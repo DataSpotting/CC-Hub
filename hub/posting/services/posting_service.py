@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -77,7 +77,8 @@ class PostOutcome:
     status: str
     results: list[PlatformOutcome] = field(default_factory=list)
     message: str | None = None
-    retry_scheduled_for: Any = None
+    #: When the retry will run, for the caller that re-registers its job.
+    retry_scheduled_for: datetime | None = None
 
     @property
     def succeeded(self) -> list[str]:

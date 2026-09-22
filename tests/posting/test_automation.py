@@ -383,6 +383,28 @@ def test_posting_rate_is_estimated_for_the_runway_figure(expression, expected):
     assert occurrences_per_month(expression) == pytest.approx(expected, abs=0.5)
 
 
+@pytest.mark.parametrize(
+    ("cron", "expected"),
+    [
+        ("0 9 * * *", 30.0),
+        ("0 9,21 * * *", 60.0),
+        ("0 9 * * mon", 30 / 7),
+        # Gaps of one day then six: the reason a single gap is not enough.
+        ("0 9 * * mon,tue", 60 / 7),
+        ("0 9 * * mon-fri", 150 / 7),
+        ("0 9 1 * *", 1.0),
+    ],
+)
+def test_an_uneven_cron_is_averaged_not_read_off_its_first_gap(cron, expected):
+    """The runway estimate divides the pool by this number.
+
+    Taken from the first gap alone, "0 9 * * mon,tue" reported 30 posts a
+    month against an actual 8.6 -- so the pool looked like it would run dry
+    three and a half times sooner than it does.
+    """
+    assert occurrences_per_month(cron) == pytest.approx(expected, rel=0.1)
+
+
 def test_patterns_describe_themselves_for_the_ui():
     assert describe_recurrence("@every 3 days from 2026-01-01 at 09:00") == (
         "every 3 days at 9:00am"

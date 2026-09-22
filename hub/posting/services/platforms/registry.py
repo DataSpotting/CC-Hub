@@ -127,6 +127,34 @@ def _column_for(platform: str, field_key: str) -> str:
     return _SECRET_COLUMNS.get(platform, {}).get(field_key, "access_token")
 
 
+def _check_secret_columns() -> None:
+    """Every secret field needs its own column, or one silently wins.
+
+    The fallback in ``_column_for`` is "access_token", so a platform that
+    declares two secrets and forgets to map them both writes them to the same
+    column: the second overwrites the first, and the failure shows up much
+    later as a credential that does not work. Raised at import, where it is
+    the next person's problem for a few seconds rather than the operator's in
+    production.
+    """
+    for platform, cls in ADAPTERS.items():
+        secrets = [f.key for f in cls.credential_fields if f.secret]
+        columns = [_column_for(platform, key) for key in secrets]
+        if len(set(columns)) != len(columns):
+            clashes = {
+                key: column
+                for key, column in zip(secrets, columns, strict=True)
+                if columns.count(column) > 1
+            }
+            raise RuntimeError(
+                f"{platform}: secret fields share a credential column "
+                f"({clashes}). Give each one its own entry in _SECRET_COLUMNS."
+            )
+
+
+_check_secret_columns()
+
+
 def secret_column_map(platform: str) -> dict[str, str]:
     return dict(_SECRET_COLUMNS.get(platform, {}))
 

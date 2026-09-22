@@ -392,8 +392,33 @@ def test_unknown_platforms_raise():
         registry.adapter_class("myspace")
 
 
-def test_reddit_secrets_map_to_distinct_columns():
-    """Two secrets cannot share one column or the second would overwrite the
-    first."""
-    columns = registry.secret_column_map("reddit")
-    assert len(set(columns.values())) == len(columns)
+@pytest.mark.parametrize("platform", sorted(registry.ADAPTERS))
+def test_every_platforms_secrets_map_to_distinct_columns(platform):
+    """Two secrets cannot share one column or the second overwrites the first.
+
+    Checked for every adapter, not just Reddit: _column_for falls back to
+    "access_token", so a new platform that declares two secrets and forgets to
+    map them both is silently broken.
+    """
+    cls = registry.ADAPTERS[platform]
+    secrets = [f.key for f in cls.credential_fields if f.secret]
+    columns = [registry._column_for(platform, key) for key in secrets]
+
+    assert len(set(columns)) == len(columns), f"{platform} reuses a column: {columns}"
+
+
+def test_a_platform_that_reuses_a_column_is_refused_at_import(monkeypatch):
+    """The guard that makes the rule above hold for code not written yet."""
+    from services.platforms.base import PlatformField
+
+    class TwoSecrets(BlueskyAdapter):
+        name = "twosecrets"
+        credential_fields = (
+            PlatformField(key="first", label="First", secret=True),
+            PlatformField(key="second", label="Second", secret=True),
+        )
+
+    monkeypatch.setitem(registry.ADAPTERS, "twosecrets", TwoSecrets)
+
+    with pytest.raises(RuntimeError, match="share a credential column"):
+        registry._check_secret_columns()

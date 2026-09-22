@@ -59,6 +59,10 @@ MAX_INTERVAL_DAYS = 365
 #: hand on Compose used to do.
 MAX_RECURRENCE_LENGTH = 512
 
+#: Occurrences sampled when estimating a cron's rate. Enough to span a few
+#: cycles of a weekly pattern, so an uneven run of gaps averages out.
+CRON_SAMPLES = 12
+
 WEEKDAY_CODES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 WEEKDAY_NAMES = (
     "Monday",
@@ -466,11 +470,17 @@ def occurrences_per_month(expression: str | None) -> float:
     """
     parsed = parse_recurrence(expression)
     if parsed is None:
-        times = preview_occurrences(expression, 2)
+        # Averaged over the whole run of samples, not read off the first gap.
+        # A cron's gaps are not all equal: "0 9 * * mon,tue" goes one day, then
+        # six, so the first gap alone reported 30 a month against an actual 8.6
+        # -- and that number is what the runway estimate divides the pool by.
+        times = preview_occurrences(expression, CRON_SAMPLES)
         if len(times) < 2:
             return 0.0
-        gap_days = (times[1] - times[0]).total_seconds() / 86400
-        return 30.0 / gap_days if gap_days > 0 else 0.0
+        span_days = (times[-1] - times[0]).total_seconds() / 86400
+        if span_days <= 0:
+            return 0.0
+        return (len(times) - 1) * 30.0 / span_days
 
     start = _local_wall_clock().date()
     matching = sum(

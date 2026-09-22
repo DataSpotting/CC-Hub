@@ -9,6 +9,7 @@ cheaper in complexity than caching and refreshing session strings.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 import re
@@ -265,7 +266,13 @@ class BlueskyAdapter(PlatformAdapter):
         return builder
 
     def _read_image(self, path: Path) -> bytes:
-        """Read an image, recompressing if it exceeds the blob limit."""
+        """Read an image, recompressing if it exceeds the blob limit.
+
+        Synchronous on purpose -- it is called through asyncio.to_thread, the
+        way image_service runs its render. Reading a file and having Pillow
+        re-encode it is not something to do on the event loop of the one
+        worker that also holds the scheduler.
+        """
         data = path.read_bytes()
         if len(data) <= MAX_BLOB_BYTES:
             return data
@@ -339,7 +346,7 @@ class BlueskyAdapter(PlatformAdapter):
         if content.has_images():
             images = []
             for path in content.image_paths:
-                blob_data = self._read_image(Path(path))
+                blob_data = await asyncio.to_thread(self._read_image, Path(path))
                 try:
                     upload = await client.upload_blob(blob_data)
                 except AtProtocolError as exc:

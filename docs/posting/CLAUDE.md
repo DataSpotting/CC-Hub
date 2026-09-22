@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 369 tests, real MySQL
+.venv/bin/python -m pytest                        # 377 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -194,7 +194,9 @@ how often that test failed.
 One module in `services/platforms/` subclassing `PlatformAdapter`, then one
 line in `ADAPTERS` in `registry.py`. Secrets map onto the fixed credential
 columns via `_SECRET_COLUMNS` — give each secret its own column or the second
-will overwrite the first. The Settings form, Compose checkboxes, scheduler and
+will overwrite the first. `_check_secret_columns()` runs at import and raises
+if two share one, so that mistake is a startup error rather than a credential
+that mysteriously does not work. The Settings form, Compose checkboxes, scheduler and
 logging all derive from the adapter class.
 
 ## Known gaps

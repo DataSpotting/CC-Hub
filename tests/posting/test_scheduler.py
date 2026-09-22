@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import pytest
+from sqlalchemy import select
 
 from app.config import settings
 from app.models import ScheduledPost
@@ -194,6 +195,131 @@ async def test_a_badly_overdue_post_is_skipped_not_fired(session, scheduler):
     assert counts["skipped"] == 1
     assert not scheduler.is_registered(post.id)
     assert "grace window" in post.error_message
+
+
+async def test_an_overdue_recurring_head_continues_the_series(session, scheduler):
+    """The bug this guards against: a series only advances when one of its rows
+    fires, so skipping the head used to end it for good. Two hours of downtime
+    silently stopped a daily schedule forever."""
+    head = await make_post(
+        session,
+        recurrence="@slots 09:00,18:00",
+        when=utcnow() - timedelta(hours=settings.misfire_grace_hours + 3),
+    )
+
+    counts = await scheduler.rehydrate()
+
+    await session.rollback()
+    await session.refresh(head)
+    assert head.status == "skipped"
+    assert counts["revived"] == 1
+
+    successor = (
+        (
+            await session.execute(
+                select(ScheduledPost).where(
+                    ScheduledPost.status == "pending",
+                    ScheduledPost.id != head.id,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(successor) == 1
+    assert successor[0].recurrence == "@slots 09:00,18:00"
+    assert successor[0].scheduled_time > utcnow()
+
+
+async def test_the_revived_successor_keeps_its_job(session, scheduler):
+    """The successor is not in the row set rehydrate iterated, so the stale-job
+    sweep at the end would otherwise cancel the job just registered for it."""
+    head = await make_post(
+        session,
+        recurrence="@slots 09:00",
+        when=utcnow() - timedelta(hours=settings.misfire_grace_hours + 3),
+    )
+    # Read before the rollback: it expires `head`, and touching an expired
+    # attribute afterwards is a lazy reload, which cannot run from here.
+    head_id = head.id
+
+    await scheduler.rehydrate()
+    await session.rollback()
+
+    successor = (
+        (
+            await session.execute(
+                select(ScheduledPost).where(
+                    ScheduledPost.status == "pending",
+                    ScheduledPost.id != head_id,
+                )
+            )
+        )
+        .scalars()
+        .one()
+    )
+    assert scheduler.is_registered(successor.id)
+
+
+async def test_a_skipped_head_cannot_fork_the_series(session, scheduler):
+    """Retrying a skipped post fires it, and a head that still carried its
+    recurrence would materialise a second successor."""
+    head = await make_post(
+        session,
+        recurrence="@slots 09:00",
+        when=utcnow() - timedelta(hours=settings.misfire_grace_hours + 3),
+    )
+
+    await scheduler.rehydrate()
+    await session.rollback()
+    await session.refresh(head)
+
+    assert head.recurrence is None
+
+
+async def test_a_skipped_head_with_an_unusable_recurrence_ends_cleanly(
+    session, scheduler
+):
+    head = await make_post(
+        session,
+        recurrence="not a schedule",
+        when=utcnow() - timedelta(hours=settings.misfire_grace_hours + 3),
+    )
+
+    counts = await scheduler.rehydrate()
+
+    await session.rollback()
+    await session.refresh(head)
+    assert head.status == "skipped"
+    assert head.recurrence is None
+    assert counts["revived"] == 0
+
+    pending = (
+        (
+            await session.execute(
+                select(ScheduledPost).where(ScheduledPost.status == "pending")
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert pending == []
+
+
+async def test_an_overdue_one_off_still_just_skips(session, scheduler):
+    """Only a series is revived; a one-off missed post stays missed."""
+    post = await make_post(
+        session, when=utcnow() - timedelta(hours=settings.misfire_grace_hours + 3)
+    )
+
+    counts = await scheduler.rehydrate()
+
+    await session.rollback()
+    assert counts["skipped"] == 1
+    assert counts["revived"] == 0
+
+    rows = (await session.execute(select(ScheduledPost))).scalars().all()
+    assert [r.id for r in rows] == [post.id]
 
 
 async def test_rehydrate_drops_jobs_whose_post_is_no_longer_pending(session, scheduler):

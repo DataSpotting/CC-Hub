@@ -42,6 +42,9 @@ QUOTE_AUTOMATION_KEY = "quote_automation"
 DEFAULT_SLOTS = ["09:00", "12:00", "15:00", "18:00"]
 DEFAULT_COOLDOWN_DAYS = 180
 MAX_SLOTS = 24
+#: Must match the width of ScheduledPost.recurrence. MySQL runs in strict mode,
+#: so an over-long expression is an insert error, not a quiet truncation.
+MAX_RECURRENCE_CHARS = 500
 
 #: Each value selects one branch of ``QuoteAutomation.day_rule``, and one panel
 #: of fields in the Automation form.
@@ -186,6 +189,11 @@ class QuoteAutomation:
             problems.append(_FREQUENCY_PROBLEMS[self.frequency])
         elif self.slots and not self.recurrence:
             problems.append("One of the time slots is not a valid time.")
+        elif len(self.recurrence) > MAX_RECURRENCE_CHARS:
+            problems.append(
+                "That schedule is too long to store. Use fewer time slots, or "
+                "fewer days of the month."
+            )
 
         if self.cooldown_days < 0:
             problems.append("Cooldown cannot be negative.")

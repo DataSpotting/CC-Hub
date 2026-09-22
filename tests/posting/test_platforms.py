@@ -8,7 +8,7 @@ from PIL import Image
 from app.models import ApiCredential
 from app.security import encrypt_secret
 from services.platforms import registry
-from services.platforms.base import PlatformError, PostContent
+from services.platforms.base import PlatformError, PlatformField, PostContent
 from services.platforms.bluesky import BlueskyAdapter, count_graphemes
 from services.platforms.dryrun import DryRunAdapter
 from services.platforms.reddit import RedditAdapter
@@ -278,3 +278,56 @@ def test_reddit_secrets_map_to_distinct_columns():
     first."""
     columns = registry.secret_column_map("reddit")
     assert len(set(columns.values())) == len(columns)
+
+
+# --- secret column mapping ---
+
+
+def test_every_adapter_secret_has_its_own_encrypted_column():
+    """The credential table's columns are shared by all platforms, so two
+    secrets mapped to one column means the second overwrites the first."""
+    for platform, cls in registry.ADAPTERS.items():
+        mapping = registry.secret_column_map(platform)
+        secrets = [f.key for f in cls.credential_fields if f.secret]
+
+        assert all(key in mapping for key in secrets), platform
+        columns = [mapping[key] for key in secrets]
+        assert len(set(columns)) == len(columns), platform
+        assert set(columns) <= registry.SECRET_COLUMNS, platform
+
+
+def test_an_adapter_with_unmapped_secrets_is_refused(monkeypatch):
+    """Guards the landmine under every future platform: an unmapped secret
+    used to fall back to access_token, so an adapter with two of them stored
+    one working credential and silently lost the other."""
+
+    class TwoSecrets(BlueskyAdapter):
+        name = "imaginary"
+        credential_fields = (
+            PlatformField(key="one", label="One", secret=True),
+            PlatformField(key="two", label="Two", secret=True),
+        )
+
+    monkeypatch.setitem(registry.ADAPTERS, "imaginary", TwoSecrets)
+
+    with pytest.raises(RuntimeError, match="_SECRET_COLUMNS"):
+        registry._check_secret_columns()
+
+
+def test_two_secrets_sharing_one_column_is_refused(monkeypatch):
+    class TwoSecrets(BlueskyAdapter):
+        name = "imaginary"
+        credential_fields = (
+            PlatformField(key="one", label="One", secret=True),
+            PlatformField(key="two", label="Two", secret=True),
+        )
+
+    monkeypatch.setitem(registry.ADAPTERS, "imaginary", TwoSecrets)
+    monkeypatch.setitem(
+        registry._SECRET_COLUMNS,
+        "imaginary",
+        {"one": "access_token", "two": "access_token"},
+    )
+
+    with pytest.raises(RuntimeError, match="overwrite"):
+        registry._check_secret_columns()

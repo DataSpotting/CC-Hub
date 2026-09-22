@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 299 tests, real MySQL
+.venv/bin/python -m pytest                        # 314 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -68,6 +68,27 @@ Without it the phase is undefined -- which days it lands on would depend on
 when the series was created and would shift on every save. `save_automation`
 pins `start_date` the first time.
 
+**A skipped head must still continue its series.** A series only advances
+when one of its rows *fires*, so `rehydrate()` marking an overdue head
+`skipped` used to end it for good -- two hours of downtime silently stopped a
+daily schedule forever. The skip branch now materialises the successor first,
+then nulls the dead head's `recurrence` (retrying a skipped post fires it, and
+a head that kept its recurrence would fork the series). Successor ids go into
+`revived` so the stale-job sweep at the end of `rehydrate` does not cancel the
+job just registered for them.
+
+**`automation_service.reconcile()` runs at startup**, from the lifespan in
+`app/main.py` and deliberately *after* `scheduler_service.start()`. It repairs
+the case where `app_settings` says the schedule is on but no live series
+exists -- otherwise the page shows "Off" with no way back except re-saving the
+form. It must not live in `SchedulerService.start()`: `automation_service`
+imports `scheduler_service`, so that would be an import cycle.
+
+**Cancelling the managed head turns the whole schedule off.** `cancel_post`
+flips `config.enabled` for the automation-flagged row. Cancelling only the row
+would leave the configuration saying enabled, and reconcile would then start
+it again on the next restart.
+
 **The Automation page owns exactly one series.** It is marked
 `options.automation = True`, and `automation_service` must never touch a
 recurring post made by hand on Compose. Re-saving unrelated settings
@@ -107,7 +128,7 @@ Tests use a real MySQL (`social_media_posting_test`, created and dropped per
 run), not SQLite: `RAND()`, native `ENUM`/`JSON`, and the `UPDATE`-based claim
 are not faithfully emulated.
 
-Two traps, both already worked around in `conftest.py`:
+Three traps, all already worked around in `conftest.py`:
 
 - Each test gets its own event loop, and async engine connections are bound to
   the loop that opened them. The engine fixture is function-scoped and the
@@ -115,6 +136,14 @@ Two traps, both already worked around in `conftest.py`:
 - `TRUNCATE` and `ALTER TABLE` are DDL in MySQL and force an implicit commit,
   which breaks out of the cleanup transaction. Cleanup uses `DELETE`, so tests
   must not assume specific row ids.
+- A module that opens its own session (`from app.database import SessionLocal`)
+  binds the symbol at import, so `bind_app_sessionmaker` in `conftest.py` has
+  to patch it on that module by name. Add new ones there or they will talk to
+  the development database.
+
+Reading an attribute of an object that was expired by `await session.rollback()`
+triggers a lazy reload, which cannot run from a sync context — capture ids
+before the rollback.
 
 Code under test commits, so assertions that read back state written by another
 session need `await session.rollback()` first to drop the read snapshot.
@@ -124,7 +153,9 @@ session need `await session.rollback()` first to drop the read snapshot.
 One module in `services/platforms/` subclassing `PlatformAdapter`, then one
 line in `ADAPTERS` in `registry.py`. Secrets map onto the fixed credential
 columns via `_SECRET_COLUMNS` — give each secret its own column or the second
-will overwrite the first. The Settings form, Compose checkboxes, scheduler and
+will overwrite the first. `_check_secret_columns()` enforces that at import,
+so a missing or doubled mapping fails at startup rather than silently storing
+one working credential and losing the other. The Settings form, Compose checkboxes, scheduler and
 logging all derive from the adapter class.
 
 ## Known gaps

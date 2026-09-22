@@ -185,7 +185,7 @@ class SchedulerService:
         was down for a week does not dump a week of posts at once.
         """
         horizon = utcnow() + timedelta(hours=settings.scheduler_horizon_hours)
-        counts = {"scheduled": 0, "fired_late": 0, "skipped": 0}
+        counts = {"scheduled": 0, "fired_late": 0, "skipped": 0, "revived": 0}
 
         async with SessionLocal() as session:
             rows = (
@@ -201,6 +201,10 @@ class SchedulerService:
 
             grace = timedelta(hours=settings.misfire_grace_hours)
             now = utcnow()
+            # Successors inserted by the skip branch below. They cannot be in
+            # `rows`, so the stale-job sweep would otherwise immediately cancel
+            # the job that was just registered for them.
+            revived: set[int] = set()
 
             for post in rows:
                 overdue_by = now - post.scheduled_time
@@ -218,6 +222,22 @@ class SchedulerService:
                         post.id,
                         _format_delta(overdue_by),
                     )
+                    self.unregister(post.id)
+
+                    # A series only advances when one of its rows fires, so
+                    # skipping the head would otherwise end it for good -- two
+                    # hours of downtime would silently stop a daily schedule
+                    # forever, with nothing to show why.
+                    if post.recurrence:
+                        successor = await self.materialise_next(session, post)
+                        if successor is not None:
+                            revived.add(successor.id)
+                            counts["revived"] += 1
+                        # Cleared whether or not a successor was made: retrying
+                        # a skipped post fires it, and a head that still held a
+                        # recurrence would materialise a second successor and
+                        # fork the series in two.
+                        post.recurrence = None
                     continue
 
                 self.register(post.id, post.scheduled_time)
@@ -228,7 +248,7 @@ class SchedulerService:
 
             # Any post that is no longer pending should not still hold a job
             # (it may have been cancelled in another process, or by a sweep).
-            live_ids = {p.id for p in rows}
+            live_ids = {p.id for p in rows} | revived
             for stale_id in self.registered_post_ids() - live_ids:
                 self.unregister(stale_id)
 
@@ -243,10 +263,12 @@ class SchedulerService:
         self.heartbeat.last_wake_reason = "horizon refill"
         counts = await self.rehydrate()
         logger.info(
-            "Horizon refill: %d scheduled, %d overdue-but-in-grace, %d skipped",
+            "Horizon refill: %d scheduled, %d overdue-but-in-grace, %d skipped, "
+            "%d series continued",
             counts["scheduled"],
             counts["fired_late"],
             counts["skipped"],
+            counts["revived"],
         )
 
     # --- Firing ---

@@ -9,6 +9,7 @@ from itertools import pairwise
 import pytest
 from sqlalchemy import select
 
+from app.config import settings
 from app.models import ScheduledPost
 from app.timeutils import to_local, to_utc, utcnow
 from services import automation_service
@@ -723,6 +724,99 @@ async def test_an_unusable_frequency_does_not_start_a_series(session):
     )
     assert await automation_service.apply(session, config) is None
     assert (await session.execute(select(ScheduledPost))).scalars().all() == []
+
+
+async def test_a_long_schedule_survives_the_database_round_trip(session):
+    """The recurrence column was String(100). Every day of the month with 24
+    slots is about 250 characters, and MySQL in strict mode rejects an
+    over-long value rather than truncating it, so this used to be a 500."""
+    config = QuoteAutomation(
+        enabled=True,
+        frequency="monthly",
+        month_days=[str(d) for d in range(1, 32)] + ["last"],
+        slots=[f"{hour:02d}:00" for hour in range(24)],
+        platforms={"bluesky": {}},
+    )
+    assert config.validate() == []
+    assert len(config.recurrence) > 100
+
+    head = await automation_service.apply(session, config)
+    await session.rollback()
+    await session.refresh(head)
+
+    assert head.recurrence == config.recurrence
+
+
+# --- surviving downtime ---
+
+
+async def test_downtime_does_not_kill_the_managed_series(session):
+    """The whole point of the managed series is that it keeps running. Before
+    this, two hours of downtime across a slot ended it permanently while the
+    saved configuration still said it was on."""
+    from services.scheduler_service import SchedulerService
+
+    config = QuoteAutomation(enabled=True, platforms={"bluesky": {}})
+    head = await automation_service.apply(session, config)
+    head_id = head.id
+
+    # The droplet was off when this slot came round.
+    head.scheduled_time = utcnow() - timedelta(
+        hours=settings.misfire_grace_hours + 4
+    )
+    await session.commit()
+
+    await SchedulerService().rehydrate()
+    await session.rollback()
+
+    revived = await automation_service.find_managed_series(session)
+    assert revived is not None, "the schedule died on a restart"
+    assert revived.id != head_id
+    assert revived.options["automation"] is True
+    assert revived.scheduled_time > utcnow()
+
+
+async def test_reconcile_recreates_a_lost_managed_head(session):
+    config = QuoteAutomation(enabled=True, platforms={"bluesky": {}})
+    # Saved, not just applied: reconcile works from the stored configuration,
+    # which is the only thing that survives a restart.
+    await save_quote_automation(session, config)
+    head = await automation_service.apply(session, config)
+
+    # However it happened -- a cancel, a skip, a hand-edit -- the series is
+    # gone while the configuration still says the schedule is on.
+    head.status = "cancelled"
+    head.recurrence = None
+    await session.commit()
+    assert await automation_service.find_managed_series(session) is None
+
+    await automation_service.reconcile()
+    await session.rollback()
+
+    assert await automation_service.find_managed_series(session) is not None
+
+
+async def test_reconcile_leaves_a_healthy_series_alone(session):
+    config = QuoteAutomation(enabled=True, platforms={"bluesky": {}})
+    await save_quote_automation(session, config)
+    head = await automation_service.apply(session, config)
+    head_id, when = head.id, head.scheduled_time
+
+    await automation_service.reconcile()
+    await session.rollback()
+
+    live = await automation_service.find_managed_series(session)
+    assert live.id == head_id
+    assert live.scheduled_time == when
+
+
+async def test_reconcile_does_not_resurrect_a_disabled_schedule(session):
+    await save_quote_automation(session, QuoteAutomation(enabled=False))
+
+    await automation_service.reconcile()
+    await session.rollback()
+
+    assert await automation_service.find_managed_series(session) is None
 
 
 async def test_disabling_cancels_the_head(session):

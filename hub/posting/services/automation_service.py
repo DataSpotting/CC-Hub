@@ -18,10 +18,11 @@ import logging
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.database import SessionLocal
 from app.models import ScheduledPost
 from services.recurrence import next_occurrence
 from services.scheduler_service import scheduler_service
-from services.settings_service import QuoteAutomation
+from services.settings_service import QuoteAutomation, get_quote_automation
 
 logger = logging.getLogger(__name__)
 
@@ -142,6 +143,32 @@ async def apply(session: AsyncSession, config: QuoteAutomation) -> ScheduledPost
 
     scheduler_service.register(head.id, head.scheduled_time)
     return head
+
+
+async def reconcile() -> ScheduledPost | None:
+    """Bring the live schedule back in line with the saved configuration.
+
+    ``apply`` is otherwise only reached by submitting the form, so nothing
+    repairs a series that ended while the configuration still says it is on --
+    and the page would show "Off" while ``app_settings`` says enabled, with no
+    way back except re-saving. Cancelling the head from the dashboard is one
+    way to land there.
+
+    Opens its own session: the lifespan has no request to borrow one from.
+    """
+    async with SessionLocal() as session:
+        config = await get_quote_automation(session)
+        existing = await find_managed_series(session)
+        head = await apply(session, config)
+
+        if config.enabled and existing is None and head is not None:
+            logger.warning(
+                "Quote schedule was enabled but had no live series; "
+                "restarted it, next post at %s",
+                head.scheduled_time,
+            )
+
+        return head
 
 
 async def stop(session: AsyncSession) -> None:

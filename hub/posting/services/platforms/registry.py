@@ -114,9 +114,23 @@ async def load_credentials(session: AsyncSession, platform: str) -> dict[str, An
     return values
 
 
+#: The encrypted columns on api_credentials a secret may be stored in.
+SECRET_COLUMNS = frozenset(
+    {
+        "access_token",
+        "refresh_token",
+        "consumer_key",
+        "consumer_secret",
+        "api_key",
+        "api_secret",
+    }
+)
+
 #: Which encrypted column backs each secret field, per platform.
 #: The spec's credential table has fixed column names, so each adapter's
 #: secrets are mapped onto them rather than adding a column per platform.
+#: Every secret field of every registered adapter must appear here, and no two
+#: may share a column -- see _check_secret_columns.
 _SECRET_COLUMNS: dict[str, dict[str, str]] = {
     "bluesky": {"app_password": "access_token"},
     "reddit": {"client_secret": "api_secret", "password": "access_token"},
@@ -124,7 +138,53 @@ _SECRET_COLUMNS: dict[str, dict[str, str]] = {
 
 
 def _column_for(platform: str, field_key: str) -> str:
-    return _SECRET_COLUMNS.get(platform, {}).get(field_key, "access_token")
+    """Which encrypted column backs one secret field.
+
+    Deliberately no default. An unmapped field used to fall back to
+    ``access_token``, so an adapter with two unmapped secrets silently wrote
+    the second over the first and stored one working credential and one that
+    was gone -- which surfaces much later as an authentication failure with no
+    obvious cause. ``_check_secret_columns`` makes this unreachable for a
+    registered adapter.
+    """
+    return _SECRET_COLUMNS[platform][field_key]
+
+
+def _check_secret_columns() -> None:
+    """Fail at import if an adapter's secrets are not mapped to their own columns.
+
+    Adding a platform is the moment this goes wrong, and the damage is silent
+    and delayed, so it is worth catching at startup rather than in production.
+    """
+    for platform, cls in ADAPTERS.items():
+        mapping = _SECRET_COLUMNS.get(platform, {})
+        secrets = [f.key for f in cls.credential_fields if f.secret]
+
+        unmapped = [key for key in secrets if key not in mapping]
+        if unmapped:
+            raise RuntimeError(
+                f"{platform}: secret field(s) {unmapped} have no entry in "
+                "_SECRET_COLUMNS. Give each one its own encrypted column in "
+                "services/platforms/registry.py."
+            )
+
+        columns = [mapping[key] for key in secrets]
+        if len(set(columns)) != len(columns):
+            raise RuntimeError(
+                f"{platform}: two secret fields map to the same column in "
+                f"_SECRET_COLUMNS ({columns}); the second would overwrite the "
+                "first."
+            )
+
+        unknown = sorted(set(columns) - SECRET_COLUMNS)
+        if unknown:
+            raise RuntimeError(
+                f"{platform}: _SECRET_COLUMNS names column(s) {unknown}, which "
+                "do not exist on api_credentials."
+            )
+
+
+_check_secret_columns()
 
 
 def secret_column_map(platform: str) -> dict[str, str]:

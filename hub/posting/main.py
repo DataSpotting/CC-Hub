@@ -21,6 +21,7 @@ from app.routes import (
     quotes,
 )
 from app.security import LoginRedirect, login_redirect_response
+from services import automation_service
 from services.scheduler_service import scheduler_service
 
 logging.basicConfig(
@@ -48,6 +49,15 @@ async def lifespan(app: FastAPI):
     # Rebuilds one-shot jobs for every pending post from the database. There
     # is no poll loop; see services/scheduler_service.py.
     await scheduler_service.start()
+
+    # After start(), which has already rehydrated: the managed series exists by
+    # now if it was going to, so this only has to repair the case where it did
+    # not. Never fatal -- a configuration the operator can fix from the page
+    # must not be able to stop the app from booting.
+    try:
+        await automation_service.reconcile()
+    except Exception:
+        logger.exception("Could not reconcile the quote schedule at startup.")
 
     yield
 

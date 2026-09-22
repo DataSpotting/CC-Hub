@@ -21,7 +21,7 @@ from app.models import Author, ScheduledPost
 from app.security import require_login
 from app.templating import templates
 from app.timeutils import parse_local_input, utcnow
-from services import posting_service, settings_service
+from services import automation_service, posting_service, settings_service
 from services.platforms import registry
 from services.recurrence import is_valid_recurrence, next_occurrence
 from services.scheduler_service import scheduler_service
@@ -255,6 +255,20 @@ async def cancel_post(
         return JSONResponse(
             {"error": f"Post is {post.status}; only pending posts can be cancelled."},
             status_code=400,
+        )
+
+    # The Automation page's own series. Cancelling just this row would leave
+    # the saved configuration saying "enabled" while the page showed "Off", and
+    # startup reconciliation would then start it again -- so turn the schedule
+    # off properly rather than half-way.
+    if post.recurrence and (post.options or {}).get(automation_service.AUTOMATION_FLAG):
+        config = await settings_service.get_quote_automation(db)
+        config.enabled = False
+        await settings_service.save_quote_automation(db, config)
+        await automation_service.apply(db, config)
+        logger.info("Quote schedule turned off by cancelling post %s", post_id)
+        return JSONResponse(
+            {"ok": True, "status": "cancelled", "automation_disabled": True}
         )
 
     post.status = "cancelled"

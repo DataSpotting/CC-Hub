@@ -75,7 +75,7 @@ async def save_credentials(
         if field.secret:
             if not submitted:
                 continue  # blank means unchanged
-            column = secret_columns.get(field.key, "access_token")
+            column = secret_columns[field.key]
             setattr(row, column, encrypt_secret(submitted))
         else:
             other_config[field.key] = submitted

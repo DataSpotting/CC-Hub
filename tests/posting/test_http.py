@@ -143,3 +143,84 @@ async def test_author_photos_are_not_public(client, tmp_path, monkeypatch):
 async def test_media_traversal_is_refused(client, escape):
     response = await client.get(f"/media/generated/{escape}")
     assert response.status_code == 404
+
+
+async def test_cancelling_the_managed_head_turns_the_schedule_off(
+    client, session, monkeypatch
+):
+    """Cancelling just the row would leave the saved configuration saying
+    "enabled" while the page showed "Off" -- and startup reconciliation would
+    then quietly start it again."""
+    from app import security
+    from services import automation_service
+    from services.settings_service import (
+        QuoteAutomation,
+        get_quote_automation,
+        save_quote_automation,
+    )
+
+    monkeypatch.setattr(
+        security.settings, "admin_password_hash", security.hash_password("test-pw")
+    )
+    await client.post("/login", data={"password": "test-pw", "next": "/"})
+
+    config = QuoteAutomation(enabled=True, platforms={"bluesky": {}})
+    await save_quote_automation(session, config)
+    head = await automation_service.apply(session, config)
+
+    response = await client.post(
+        f"/api/posts/{head.id}/cancel", headers={"Accept": "application/json"}
+    )
+    assert response.status_code == 200
+    assert response.json()["automation_disabled"] is True
+
+    await session.rollback()
+    assert (await get_quote_automation(session)).enabled is False
+    assert await automation_service.find_managed_series(session) is None
+
+
+async def test_cancelling_an_ordinary_post_leaves_the_schedule_alone(
+    client, session, monkeypatch
+):
+    from app import security
+    from app.models import ScheduledPost
+    from app.timeutils import utcnow
+    from services import automation_service
+    from services.settings_service import (
+        QuoteAutomation,
+        get_quote_automation,
+        save_quote_automation,
+    )
+
+    monkeypatch.setattr(
+        security.settings, "admin_password_hash", security.hash_password("test-pw")
+    )
+    await client.post("/login", data={"password": "test-pw", "next": "/"})
+
+    config = QuoteAutomation(enabled=True, platforms={"bluesky": {}})
+    await save_quote_automation(session, config)
+    await automation_service.apply(session, config)
+
+    one_off = ScheduledPost(
+        source="manual",
+        content_type="custom_text",
+        custom_text="Just this one.",
+        custom_headline="Title",
+        platforms={"bluesky": {}},
+        scheduled_time=utcnow(),
+        status="pending",
+        cooldown_days=180,
+    )
+    session.add(one_off)
+    await session.commit()
+    await session.refresh(one_off)
+
+    response = await client.post(
+        f"/api/posts/{one_off.id}/cancel", headers={"Accept": "application/json"}
+    )
+    assert response.status_code == 200
+    assert "automation_disabled" not in response.json()
+
+    await session.rollback()
+    assert (await get_quote_automation(session)).enabled is True
+    assert await automation_service.find_managed_series(session) is not None

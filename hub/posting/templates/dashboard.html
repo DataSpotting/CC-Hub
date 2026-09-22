@@ -101,7 +101,10 @@
             {% endif %}
           </td>
           <td>
-            <button class="btn btn-sm btn-danger" data-cancel="{{ p.id }}">Cancel</button>
+            <button class="btn btn-sm btn-danger" data-cancel="{{ p.id }}"
+                    {% if p.recurrence and (p.options or {}).get('automation') %}data-automation="1"{% endif %}>
+              Cancel
+            </button>
           </td>
         </tr>
         {% endfor %}
@@ -195,7 +198,13 @@ async function act(url, confirmText) {
 
 document.querySelectorAll('[data-cancel]').forEach(function (b) {
   b.addEventListener('click', function () {
-    act('/api/posts/' + b.dataset.cancel + '/cancel', 'Cancel this scheduled post?');
+    // Cancelling the managed head does not just drop one post -- it turns the
+    // whole quote schedule off, so say so before it happens.
+    const message = b.dataset.automation
+      ? 'This is the quote schedule\'s next post. Cancelling it turns the ' +
+        'whole schedule off, not just this one post. Carry on?'
+      : 'Cancel this scheduled post?';
+    act('/api/posts/' + b.dataset.cancel + '/cancel', message);
   });
 });
 

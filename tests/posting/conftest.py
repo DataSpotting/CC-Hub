@@ -102,17 +102,25 @@ async def engine(database) -> AsyncIterator:
 async def bind_app_sessionmaker(engine, monkeypatch):
     """Point the app's global SessionLocal at this test's engine.
 
-    Code that opens its own session -- the scheduler's rehydrate and _fire --
-    goes through app.database.SessionLocal. Left alone that is bound to a
-    module-level engine whose pooled connections would outlive each test's
-    event loop, which surfaces later as "Event loop is closed".
+    Code that opens its own session -- the scheduler's rehydrate and _fire,
+    and automation reconcile -- goes through app.database.SessionLocal. Left
+    alone that is bound to a module-level engine whose pooled connections
+    would outlive each test's event loop, which surfaces later as "Event loop
+    is closed".
+
+    Each module is patched by name as well as the origin, because they import
+    the symbol (``from app.database import SessionLocal``) rather than the
+    module, so rebinding it on app.database alone would not reach them. A new
+    module that opens its own session has to be added here.
     """
     import app.database as database
+    import services.automation_service as automation_module
     import services.scheduler_service as scheduler_module
 
     maker = async_sessionmaker(bind=engine, expire_on_commit=False)
     monkeypatch.setattr(database, "SessionLocal", maker)
     monkeypatch.setattr(scheduler_module, "SessionLocal", maker)
+    monkeypatch.setattr(automation_module, "SessionLocal", maker)
 
 
 @pytest_asyncio.fixture

@@ -1,0 +1,203 @@
+"""The contract every platform adapter implements.
+
+The scheduler and the posting service only ever talk to this interface, so
+adding X, Threads, Instagram, TikTok or YouTube later means writing one new
+module -- not touching the scheduler, the UI, or the database.
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+
+class PlatformError(Exception):
+    """A platform rejected the post.
+
+    Carries enough structure for post_log: whether retrying could plausibly
+    help, the HTTP status, and the raw response.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        http_status: int | None = None,
+        retryable: bool = False,
+        rate_limited: bool = False,
+        invalid_content: bool = False,
+        response: Any = None,
+    ) -> None:
+        super().__init__(message)
+        self.message = message
+        self.http_status = http_status
+        self.retryable = retryable
+        self.rate_limited = rate_limited
+        self.invalid_content = invalid_content
+        self.response = response
+
+    @property
+    def log_status(self) -> str:
+        """Map onto the post_log status enum."""
+        if self.rate_limited:
+            return "rate_limited"
+        if self.invalid_content:
+            return "invalid_content"
+        return "failed"
+
+
+class CredentialsMissing(PlatformError):
+    """No usable credentials are stored for this platform."""
+
+    def __init__(self, platform: str) -> None:
+        super().__init__(
+            f"No credentials stored for {platform}. Add them in Settings.",
+            retryable=False,
+        )
+        self.platform = platform
+
+
+@dataclass(slots=True)
+class PostContent:
+    """What to publish, before any platform-specific shaping."""
+
+    text: str = ""
+    # A title. Required by Reddit, ignored by platforms that have no concept of one.
+    headline: str | None = None
+    image_paths: list[Path] = field(default_factory=list)
+    # Alt text applied to every image. Accessibility, and Bluesky surfaces it.
+    image_alt: str | None = None
+    link: str | None = None
+
+    def has_images(self) -> bool:
+        return bool(self.image_paths)
+
+
+@dataclass(slots=True)
+class PostResult:
+    """A successful publish. Everything here lands in post_log."""
+
+    external_id: str | None = None
+    url: str | None = None
+    http_status: int | None = 200
+    response: Any = None
+
+
+@dataclass(slots=True)
+class VerifyResult:
+    """Outcome of a Test connection click."""
+
+    ok: bool
+    detail: str
+    account: str | None = None
+
+
+@dataclass(slots=True)
+class PlatformField:
+    """One credential input, for rendering the Settings form.
+
+    ``secret`` fields are Fernet-encrypted and never echoed back to the browser.
+    """
+
+    key: str
+    label: str
+    secret: bool = False
+    required: bool = True
+    placeholder: str = ""
+    help_text: str = ""
+
+
+class PlatformAdapter(ABC):
+    """Base class for every platform."""
+
+    #: Stable key used in the platforms JSON, the credentials table and URLs.
+    name: str = ""
+    #: Human-readable name for the UI.
+    display_name: str = ""
+    #: Hard character cap, or None if the platform has no meaningful one.
+    max_text_length: int | None = None
+    supports_images: bool = False
+    supports_video: bool = False
+    #: True when a post must carry a title (Reddit).
+    requires_headline: bool = False
+    #: Credential inputs rendered on the Settings page.
+    credential_fields: tuple[PlatformField, ...] = ()
+    #: Per-post options rendered on the Compose page.
+    post_option_fields: tuple[PlatformField, ...] = ()
+    #: Shown in the UI where it would save someone a surprise.
+    notes: str = ""
+
+    def __init__(self, credentials: dict[str, Any] | None = None) -> None:
+        self.credentials = credentials or {}
+
+    @abstractmethod
+    async def verify(self) -> VerifyResult:
+        """Check the stored credentials without publishing anything."""
+
+    @abstractmethod
+    async def post(
+        self, content: PostContent, options: dict[str, Any] | None = None
+    ) -> PostResult:
+        """Publish. Raise PlatformError on failure."""
+
+    # --- Shared helpers ---
+
+    def validate(self, content: PostContent, options: dict[str, Any] | None = None) -> None:
+        """Catch what we can before spending an API call.
+
+        Overridden by adapters with extra rules; call super() when you do.
+        """
+        options = options or {}
+
+        if not content.text.strip() and not content.has_images():
+            raise PlatformError(
+                f"{self.display_name}: nothing to post (no text and no image).",
+                invalid_content=True,
+            )
+
+        if self.max_text_length is not None:
+            length = self.text_length(content.text)
+            if length > self.max_text_length:
+                raise PlatformError(
+                    f"{self.display_name}: text is {length} characters, "
+                    f"limit is {self.max_text_length}.",
+                    invalid_content=True,
+                )
+
+        if content.has_images() and not self.supports_images:
+            raise PlatformError(
+                f"{self.display_name} does not support image posts.",
+                invalid_content=True,
+            )
+
+        if self.requires_headline and not (content.headline or "").strip():
+            raise PlatformError(
+                f"{self.display_name} requires a title.", invalid_content=True
+            )
+
+        for path in content.image_paths:
+            if not Path(path).is_file():
+                raise PlatformError(
+                    f"{self.display_name}: image not found at {path}.",
+                    invalid_content=True,
+                )
+
+    def text_length(self, text: str) -> int:
+        """Length as the platform counts it. Overridden where that differs."""
+        return len(text)
+
+    def require(self, key: str) -> str:
+        """Fetch a required credential or fail with a clear message."""
+        value = self.credentials.get(key)
+        if not value:
+            raise CredentialsMissing(self.display_name or self.name)
+        return str(value)
+
+    def has_credentials(self) -> bool:
+        return all(
+            self.credentials.get(f.key)
+            for f in self.credential_fields
+            if f.required
+        )

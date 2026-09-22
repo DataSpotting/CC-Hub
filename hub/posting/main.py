@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import PROJECT_ROOT, settings
 from app.database import dispose_engine
-from app.routes import auth, pages
+from app.routes import auth, credentials, pages
 from app.security import LoginRedirect, login_redirect_response
 
 logging.basicConfig(
@@ -67,3 +67,4 @@ async def health():
 
 app.include_router(auth.router)
 app.include_router(pages.router)
+app.include_router(credentials.router)

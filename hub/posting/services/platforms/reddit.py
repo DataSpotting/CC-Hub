@@ -1,0 +1,317 @@
+"""Reddit adapter.
+
+Uses a **script**-type app (https://www.reddit.com/prefs/apps), which
+authenticates as one account with a username and password -- no OAuth
+round-trip to host.
+
+Reddit is the one platform here that needs a per-post target: a submission
+without a subreddit is meaningless. That is why ``scheduled_posts.platforms``
+stores per-platform options rather than a bare list.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Any
+
+from services.platforms.base import (
+    CredentialsMissing,
+    PlatformAdapter,
+    PlatformError,
+    PlatformField,
+    PostContent,
+    PostResult,
+    VerifyResult,
+)
+
+logger = logging.getLogger(__name__)
+
+# Reddit titles are capped at 300 characters.
+MAX_TITLE_LENGTH = 300
+# Self-post bodies are capped at 40,000.
+MAX_BODY_LENGTH = 40_000
+
+
+class RedditAdapter(PlatformAdapter):
+    name = "reddit"
+    display_name = "Reddit"
+    max_text_length = MAX_BODY_LENGTH
+    supports_images = True
+    requires_headline = True
+
+    credential_fields = (
+        PlatformField(
+            key="client_id",
+            label="Client ID",
+            secret=False,
+            placeholder="14 characters",
+            help_text="From reddit.com/prefs/apps, under the app name.",
+        ),
+        PlatformField(
+            key="client_secret",
+            label="Client secret",
+            secret=True,
+            help_text="The 'secret' field of your script app.",
+        ),
+        PlatformField(
+            key="username",
+            label="Reddit username",
+            secret=False,
+            placeholder="your_username",
+            help_text="Without the u/ prefix.",
+        ),
+        PlatformField(
+            key="password",
+            label="Reddit password",
+            secret=True,
+            help_text=(
+                "Script apps authenticate with the account password. If the "
+                "account has 2FA on, append the current code as "
+                "password:123456 -- which expires, so a dedicated posting "
+                "account without 2FA is easier to automate."
+            ),
+        ),
+        PlatformField(
+            key="user_agent",
+            label="User agent",
+            secret=False,
+            required=False,
+            placeholder="social-posting/0.1 by u/your_username",
+            help_text="Reddit asks for a descriptive user agent. One is generated if blank.",
+        ),
+    )
+
+    post_option_fields = (
+        PlatformField(
+            key="subreddit",
+            label="Subreddit",
+            required=True,
+            placeholder="test",
+            help_text="Without the r/ prefix.",
+        ),
+        PlatformField(
+            key="flair_id",
+            label="Flair ID",
+            required=False,
+            help_text="Only needed where the subreddit requires post flair.",
+        ),
+    )
+
+    notes = (
+        "Needs a title and a target subreddit. New or low-karma accounts are "
+        "rate limited to roughly one post every 10 minutes."
+    )
+
+    def validate(
+        self, content: PostContent, options: dict[str, Any] | None = None
+    ) -> None:
+        super().validate(content, options)
+        options = options or {}
+
+        if not (options.get("subreddit") or "").strip():
+            raise PlatformError(
+                "Reddit needs a target subreddit for this post.",
+                invalid_content=True,
+            )
+
+        title = (content.headline or "").strip()
+        if len(title) > MAX_TITLE_LENGTH:
+            raise PlatformError(
+                f"Reddit titles are capped at {MAX_TITLE_LENGTH} characters; "
+                f"this one is {len(title)}.",
+                invalid_content=True,
+            )
+
+        if len(content.image_paths) > 1:
+            raise PlatformError(
+                "This adapter posts one image per Reddit submission; "
+                f"got {len(content.image_paths)}.",
+                invalid_content=True,
+            )
+
+    # --- Internals ---
+
+    def _user_agent(self) -> str:
+        configured = (self.credentials.get("user_agent") or "").strip()
+        if configured:
+            return configured
+        username = self.credentials.get("username") or "unknown"
+        return f"social-posting/0.1 by u/{username}"
+
+    def _reddit(self):
+        """Build an asyncpraw client. Caller must close it."""
+        import asyncpraw
+
+        missing = [
+            key
+            for key in ("client_id", "client_secret", "username", "password")
+            if not self.credentials.get(key)
+        ]
+        if missing:
+            raise CredentialsMissing("Reddit")
+
+        return asyncpraw.Reddit(
+            client_id=self.credentials["client_id"],
+            client_secret=self.credentials["client_secret"],
+            username=self.credentials["username"],
+            password=self.credentials["password"],
+            user_agent=self._user_agent(),
+            check_for_async=False,
+        )
+
+    @staticmethod
+    def _classify(exc: Exception) -> PlatformError:
+        """Turn an asyncpraw exception into a PlatformError with the right flags."""
+        from asyncprawcore.exceptions import (
+            Forbidden,
+            OAuthException,
+            ResponseException,
+            TooManyRequests,
+        )
+
+        message = str(exc)
+
+        if isinstance(exc, TooManyRequests):
+            return PlatformError(
+                f"Reddit rate limited this post: {message}",
+                http_status=429,
+                retryable=True,
+                rate_limited=True,
+                response=message,
+            )
+
+        if isinstance(exc, (OAuthException,)):
+            return PlatformError(
+                f"Reddit rejected the credentials: {message}. Check the client "
+                "ID, secret, username and password, and that the app is of "
+                "type 'script'.",
+                http_status=401,
+                retryable=False,
+                response=message,
+            )
+
+        if isinstance(exc, Forbidden):
+            return PlatformError(
+                f"Reddit refused this submission: {message}. The account may be "
+                "banned from the subreddit, or the subreddit may require flair "
+                "or a minimum karma.",
+                http_status=403,
+                retryable=False,
+                response=message,
+            )
+
+        # RATELIMIT comes back as a normal APIException, not TooManyRequests.
+        lowered = message.lower()
+        if "ratelimit" in lowered or "try again in" in lowered:
+            return PlatformError(
+                f"Reddit rate limited this post: {message}",
+                retryable=True,
+                rate_limited=True,
+                response=message,
+            )
+
+        for marker in (
+            "subreddit_required",
+            "no_text",
+            "too_long",
+            "invalid",
+            "banned",
+            "nonexistent",
+        ):
+            if marker in lowered:
+                return PlatformError(
+                    f"Reddit rejected the content: {message}",
+                    retryable=False,
+                    invalid_content=True,
+                    response=message,
+                )
+
+        status_code = None
+        if isinstance(exc, ResponseException):
+            status_code = getattr(exc.response, "status", None)
+
+        return PlatformError(
+            f"Reddit error: {message}",
+            http_status=status_code,
+            retryable=True,
+            response=message,
+        )
+
+    # --- Interface ---
+
+    async def verify(self) -> VerifyResult:
+        try:
+            reddit = self._reddit()
+        except CredentialsMissing as exc:
+            return VerifyResult(ok=False, detail=str(exc))
+
+        try:
+            me = await reddit.user.me()
+            if me is None:
+                return VerifyResult(
+                    ok=False,
+                    detail=(
+                        "Reddit accepted the app credentials but returned no "
+                        "user. Confirm the app type is 'script' and that the "
+                        "username and password are for the same account."
+                    ),
+                )
+            karma = getattr(me, "link_karma", None)
+            detail = f"Connected as u/{me.name}"
+            if karma is not None:
+                detail += f" ({karma} post karma)"
+            return VerifyResult(ok=True, detail=detail, account=str(me.name))
+        except Exception as exc:  # noqa: BLE001 - reported to the operator
+            return VerifyResult(ok=False, detail=self._classify(exc).message)
+        finally:
+            await reddit.close()
+
+    async def post(
+        self, content: PostContent, options: dict[str, Any] | None = None
+    ) -> PostResult:
+        self.validate(content, options)
+        options = options or {}
+
+        subreddit_name = options["subreddit"].strip().lstrip("/")
+        if subreddit_name.lower().startswith("r/"):
+            subreddit_name = subreddit_name[2:]
+
+        flair_id = (options.get("flair_id") or "").strip() or None
+        title = (content.headline or "").strip()
+
+        reddit = self._reddit()
+        try:
+            subreddit = await reddit.subreddit(subreddit_name, fetch=False)
+
+            if content.has_images():
+                submission = await subreddit.submit_image(
+                    title=title,
+                    image_path=str(Path(content.image_paths[0])),
+                    flair_id=flair_id,
+                    timeout=30,
+                )
+            else:
+                submission = await subreddit.submit(
+                    title=title,
+                    selftext=content.text or "",
+                    flair_id=flair_id,
+                )
+
+            permalink = getattr(submission, "permalink", None)
+            url = f"https://www.reddit.com{permalink}" if permalink else None
+
+            return PostResult(
+                external_id=getattr(submission, "id", None),
+                url=url,
+                http_status=200,
+                response={
+                    "id": getattr(submission, "id", None),
+                    "permalink": permalink,
+                    "subreddit": subreddit_name,
+                },
+            )
+        except Exception as exc:  # noqa: BLE001 - re-raised as PlatformError
+            raise self._classify(exc) from exc
+        finally:
+            await reddit.close()

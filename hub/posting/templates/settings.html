@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Settings</h1>
+    <p class="subtitle">Platform credentials. Secrets are encrypted before they reach the database.</p>
+  </div>
+</div>
+
+{% if saved %}
+<div class="alert alert-success">Saved credentials for <strong>{{ saved }}</strong>.</div>
+{% endif %}
+
+{% for key, p in platforms.items() %}
+<div class="card">
+  <div class="page-head" style="margin-bottom:.75rem">
+    <div>
+      <h2 style="margin:0">
+        {{ p.display_name }}
+        {% if p.configured %}
+        <span class="badge badge-success">configured</span>
+        {% else %}
+        <span class="badge badge-neutral">not set up</span>
+        {% endif %}
+      </h2>
+      {% if p.notes %}<p class="subtitle small">{{ p.notes }}</p>{% endif %}
+    </div>
+    <div class="actions">
+      <button type="button" class="btn btn-sm" data-test-platform="{{ key }}">Test connection</button>
+      {% if p.configured %}
+      <form class="inline-form" method="post" action="/settings/{{ key }}/delete"
+            onsubmit="return confirm('Delete the stored {{ p.display_name }} credentials?')">
+        <button type="submit" class="btn btn-sm btn-danger">Delete</button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="test-result small" id="test-result-{{ key }}" hidden></div>
+
+  <form method="post" action="/settings/{{ key }}">
+    {% for f in p.fields %}
+    <div class="field">
+      <label for="{{ key }}-{{ f.key }}">
+        {{ f.label }}{% if not f.required %} <span class="muted">(optional)</span>{% endif %}
+      </label>
+      <input
+        type="{{ 'password' if f.secret else 'text' }}"
+        id="{{ key }}-{{ f.key }}"
+        name="{{ f.key }}"
+        placeholder="{{ f.placeholder }}"
+        autocomplete="off"
+        {% if not f.secret %}value="{{ p.field_values.get(f.key, '') }}"{% endif %}
+        {% if f.required and not f.secret %}required{% endif %}>
+      {% if f.secret and p.secrets_set.get(f.key) %}
+      <p class="hint">A value is saved. Leave blank to keep it, or type a new one to replace it.</p>
+      {% elif f.help_text %}
+      <p class="hint">{{ f.help_text }}</p>
+      {% endif %}
+    </div>
+    {% endfor %}
+    <button type="submit" class="btn btn-primary">Save {{ p.display_name }}</button>
+  </form>
+</div>
+{% endfor %}
+
+<div class="card">
+  <h2>Not built yet</h2>
+  <p class="subtitle small">
+    The spec lists eight platforms. These are behind the same adapter interface
+    and can be added without touching the scheduler or the UI — each one is
+    gated on the setup cost noted below.
+  </p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Platform</th><th>What it needs</th></tr></thead>
+      <tbody>
+        {% for name, reason in planned.items() %}
+        <tr><td style="text-transform:capitalize">{{ name }}</td><td class="muted">{{ reason }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.querySelectorAll('[data-test-platform]').forEach(function (button) {
+  button.addEventListener('click', async function () {
+    const platform = button.dataset.testPlatform;
+    const box = document.getElementById('test-result-' + platform);
+    const original = button.textContent;
+
+    button.disabled = true;
+    button.textContent = 'Testing…';
+    box.hidden = false;
+    box.className = 'test-result small alert alert-info';
+    box.textContent = 'Contacting ' + platform + '…';
+
+    try {
+      const response = await fetch('/api/credentials/' + platform + '/test', {
+        method: 'POST',
+        headers: { 'Accept': 'application/json' },
+      });
+      if (response.status === 401) {
+        box.className = 'test-result small alert alert-error';
+        box.textContent = 'Session expired. Reload the page and log in again.';
+        return;
+      }
+      const data = await response.json();
+      box.className = 'test-result small alert ' + (data.ok ? 'alert-success' : 'alert-error');
+      box.textContent = data.detail;
+    } catch (err) {
+      box.className = 'test-result small alert alert-error';
+      box.textContent = 'Request failed: ' + err.message;
+    } finally {
+      button.disabled = false;
+      button.textContent = original;
+    }
+  });
+});
+</script>
+{% endblock %}

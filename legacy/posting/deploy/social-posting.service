@@ -1,0 +1,62 @@
+# /etc/systemd/system/social-posting.service
+#
+# Differs from the spec's unit in three ways that matter:
+#
+#   Type=simple, not notify. Plain uvicorn does not implement the sd_notify
+#   protocol, so Type=notify leaves systemd waiting for a readiness signal that
+#   never arrives and the start eventually times out.
+#
+#   One worker, not four. The scheduler runs inside the process; four workers
+#   would mean four schedulers all firing the same posts. The claim in
+#   scheduler_service makes a double-send impossible even then, but three of
+#   the four would just be burning RAM on a 1 GB droplet.
+#
+#   Port 8080, bound to localhost. Nginx terminates TLS and proxies to it, so
+#   the app is never directly exposed.
+
+[Unit]
+Description=Social Media Automation Dashboard
+Documentation=https://github.com/DataSpotting/CC-SocialPosting
+After=network-online.target mysql.service mariadb.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/home/social-media-posting
+
+# Holds DATABASE_URL and the three secrets. Keep it chmod 600, owned by
+# www-data: it is the only thing standing between a local user and the
+# encryption key.
+EnvironmentFile=/home/social-media-posting/.env
+
+ExecStart=/home/social-media-posting/venv/bin/uvicorn app.main:app \
+    --host 127.0.0.1 \
+    --port 8080 \
+    --workers 1 \
+    --proxy-headers \
+    --forwarded-allow-ips 127.0.0.1
+
+Restart=always
+RestartSec=10
+# Give in-flight posts a chance to finish and be logged before a hard kill.
+TimeoutStopSec=30
+KillSignal=SIGINT
+
+StandardOutput=append:/var/log/social-posting/app.log
+StandardError=append:/var/log/social-posting/error.log
+
+# --- Hardening ---
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+# Everything the app needs to write to.
+ReadWritePaths=/home/social-media-posting/media /var/log/social-posting
+
+[Install]
+WantedBy=multi-user.target

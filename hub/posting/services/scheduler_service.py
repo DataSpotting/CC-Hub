@@ -112,6 +112,11 @@ class SchedulerService:
             # Already due: run as soon as the loop is free.
             run_date = now + timedelta(seconds=1)
 
+        # Drop any existing job first. replace_existing only consults the
+        # jobstore, and a scheduler that has not started yet keeps jobs in a
+        # separate pending list where duplicates would accumulate silently.
+        self.unregister(post_id)
+
         self.scheduler.add_job(
             self._fire,
             DateTrigger(run_date=run_date),

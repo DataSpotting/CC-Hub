@@ -169,6 +169,15 @@ document.querySelectorAll('[data-delete]').forEach(function (b) {
 
 // Preview renders a card and shows it in a dialog. Nothing is posted and the
 // author-photo rotation is not advanced.
+// Quote text and author names are operator-supplied and arrive as JSON, so
+// Jinja's autoescaping never sees them -- this is assembled in the browser.
+// Every interpolation below goes through esc().
+function esc(value) {
+  const box = document.createElement('div');
+  box.textContent = value === null || value === undefined ? '' : String(value);
+  return box.innerHTML;
+}
+
 const dialog = document.getElementById('card-preview');
 document.querySelectorAll('[data-preview]').forEach(function (b) {
   b.addEventListener('click', async function () {
@@ -185,12 +194,12 @@ document.querySelectorAll('[data-preview]').forEach(function (b) {
     const data = await response.json().catch(function () { return {}; });
 
     if (!response.ok) {
-      body.innerHTML = '<div class="alert alert-error">' + (data.error || 'Render failed') + '</div>';
+      body.innerHTML = '<div class="alert alert-error">' + esc(data.error || 'Render failed') + '</div>';
       return;
     }
 
     body.innerHTML =
-      '<img src="' + data.url + '" alt="Quote card preview" ' +
+      '<img src="' + esc(data.url) + '" alt="Quote card preview" ' +
       'style="max-width:100%;height:auto;border-radius:8px;border:1px solid var(--border)">' +
       '<p class="hint">' +
       (data.used_author_photo

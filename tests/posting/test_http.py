@@ -224,3 +224,61 @@ async def test_a_posted_post_cannot_be_stopped_as_if_it_were_a_series(
     await session.rollback()
     await session.refresh(post)
     assert post.status == "posted", "a delivered post was cancelled"
+
+
+# --- values assembled into HTML in the browser ---
+#
+# The preview tables are built with string concatenation and assigned to
+# innerHTML, so Jinja's autoescaping never sees them. Quote text and author
+# names are operator-supplied, and the Quotes page is bulk-paste-from-anywhere
+# by design. There is no JS test runner here, so this reads the templates.
+
+INTERPOLATED = {
+    "templates/automation.html": [
+        "data.error", "data.summary", "data.posts_per_month", "data.days_of_runway",
+        "data.pool.available", "data.pool.total", "row.quote", "row.author",
+        "row.note", "when",
+    ],
+    "templates/quotes.html": ["data.error", "data.url"],
+}
+
+
+@pytest.mark.parametrize("template", sorted(INTERPOLATED))
+def test_browser_built_html_escapes_every_value(template):
+    from pathlib import Path
+
+    from app.config import PROJECT_ROOT
+
+    source = Path(PROJECT_ROOT, template).read_text()
+    assert "function esc(" in source, f"{template} has no escaper"
+
+    for line in source.splitlines():
+        if "innerHTML" not in line or "return box.innerHTML" in line:
+            continue
+        for name in INTERPOLATED[template]:
+            if f"+ {name}" in line or f"({name}" in line:
+                assert f"esc({name}" in line, (
+                    f"{template}: {name} reaches innerHTML unescaped:\n    {line.strip()}"
+                )
+
+
+async def test_quote_text_is_returned_as_data_not_markup(logged_in, session):
+    """The API is right to return the text raw; the page must escape it."""
+    from app.models import Author, Quote
+
+    author = Author(name="Anon")
+    session.add(author)
+    await session.commit()
+    session.add(
+        Quote(text="A saying. <img src=x onerror=alert(1)>", author_id=author.id,
+              status="active")
+    )
+    await session.commit()
+
+    response = await logged_in.post(
+        "/api/automation/preview",
+        data={"slots": "09:00", "frequency": "daily", "content_type": "quote",
+              "platforms": "bluesky", "count": "1"},
+    )
+    assert response.status_code == 200
+    assert "<img src=x" in response.json()["rows"][0]["quote"]

@@ -309,3 +309,48 @@ def test_prune_removes_only_old_cards(tmp_path, monkeypatch):
     assert image_service.prune_generated(older_than_days=30) == 1
     assert fresh.is_file()
     assert not stale.exists()
+
+
+# --- the preset names a file, so it cannot be taken on trust ---
+
+
+@pytest.mark.parametrize(
+    "preset",
+    ["square", "portrait", "landscape", "", None, "banana", "../../../etc/x",
+     '"><script>alert(1)</script>'],
+)
+def test_only_real_preset_names_survive(preset):
+    assert image_service.normalise_preset(preset) in PRESETS
+
+
+async def test_a_traversing_preset_cannot_write_outside_the_media_root(
+    session, quotes, tmp_path, monkeypatch
+):
+    """The preset reaches the cache filename, not just the canvas size.
+
+    render writes with parents=True, so an escaping name created directories
+    on its way out of MEDIA_ROOT -- and came back in the JSON url, which the
+    Quotes page drops into an src="..." attribute.
+    """
+    monkeypatch.setattr(image_service.settings, "media_root", tmp_path / "media")
+
+    escape = "../../../../" + str(tmp_path).lstrip("/") + "/ESCAPED/x"
+    card = await image_service.render_quote_card(
+        session, quote=quotes[0], preset=escape, force=True
+    )
+
+    generated = (tmp_path / "media" / "generated").resolve()
+    assert card.path.resolve().is_relative_to(generated)
+    assert ".." not in card.url
+    assert not list(tmp_path.glob("ESCAPED/**/*.png"))
+    assert not (tmp_path / "tmp").exists(), "directories were created outside the root"
+
+
+async def test_an_unknown_preset_still_renders_at_the_default_size(
+    session, quotes, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(image_service.settings, "media_root", tmp_path / "media")
+    card = await image_service.render_quote_card(
+        session, quote=quotes[0], preset="banana", force=True
+    )
+    assert Image.open(card.path).size == PRESETS["square"]

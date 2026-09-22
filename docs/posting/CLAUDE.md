@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 332 tests, real MySQL
+.venv/bin/python -m pytest                        # 345 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -132,6 +132,15 @@ directly in production.
   stops a re-attempt double-posting, and rows still in an open transaction do
   not survive the crash that causes the re-attempt. The parent status is
   derived, never set directly to `posted` when something failed.
+- A form value that reaches a filename goes through a normaliser first. The
+  card `preset` named the cache file as well as the canvas size, and render
+  writes with `parents=True`, so `preset="../../x"` walked the PNG out of
+  MEDIA_ROOT and returned a url with `..` in it. `normalise_preset()` is the
+  only way a preset should be read.
+- Anything concatenated into `innerHTML` goes through the `esc()` helper in
+  that template. Those strings are built in the browser from JSON, so Jinja's
+  autoescaping never sees them -- and quote text is pasted in from anywhere.
+  There is a test that reads the templates and checks it.
 - Jinja: do not name a template context key `values`, `items` or `keys` —
   Jinja resolves `obj.values` to the dict method before the key. That cost a
   500 once.

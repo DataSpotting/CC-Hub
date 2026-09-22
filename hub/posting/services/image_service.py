@@ -212,6 +212,18 @@ def _scrim(width: int, height: int, strength: int = 150) -> Image.Image:
     return layer
 
 
+def normalise_preset(preset: str | None) -> str:
+    """The name of a real preset, whatever was asked for.
+
+    Every caller takes this from a form field, and the name reaches the cache
+    filename as well as the canvas size. Left raw, ``preset="../../x"`` walked
+    the rendered card out of MEDIA_ROOT -- creating directories on the way,
+    because render writes with ``parents=True`` -- and came back in the JSON
+    ``url``, which the Quotes page drops into an ``src="..."`` attribute.
+    """
+    return preset if preset in PRESETS else "square"
+
+
 def _cache_key(
     quote_id: int, author_image_id: int | None, preset: str, text: str
 ) -> str:
@@ -230,7 +242,7 @@ def render_card_sync(
     preset: str = "square",
 ) -> Path:
     """Render one card. Pure CPU work -- called in a worker thread."""
-    width, height = PRESETS.get(preset, PRESETS["square"])
+    width, height = PRESETS[normalise_preset(preset)]
 
     if background_path and Path(background_path).is_file():
         try:
@@ -369,8 +381,16 @@ async def render_quote_card(
                 )
 
     settings.ensure_media_dirs()
+    preset = normalise_preset(preset)
     filename = _cache_key(quote.id, author_image_id, preset, quote.text)
     output_path = settings.generated_dir / filename
+
+    # Belt and braces: the card is written with parents=True, so a filename
+    # that escapes would silently create directories outside MEDIA_ROOT.
+    # media.py makes the same containment check before serving a file.
+    generated = settings.generated_dir.resolve()
+    if not output_path.resolve().is_relative_to(generated):
+        raise ImageRenderError(f"Refusing to write a card outside {generated}")
 
     if output_path.is_file() and not force:
         logger.debug("Reusing cached card %s", filename)

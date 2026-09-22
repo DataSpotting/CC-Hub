@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile, status
@@ -18,6 +17,7 @@ from app.models import Author, AuthorImage, Quote, ScheduledPost
 from app.security import require_login
 from app.templating import templates
 from app.timeutils import utcnow
+from app.uploads import UploadRejected, save_upload
 from services import quote_service, settings_service
 from services.scheduler_service import scheduler_service
 
@@ -324,7 +324,6 @@ async def upload_author_images(
 
     settings.ensure_media_dirs()
     author_dir = settings.author_images_dir / str(author_id)
-    author_dir.mkdir(parents=True, exist_ok=True)
     limit = settings.max_upload_mb * 1024 * 1024
 
     added = 0
@@ -334,18 +333,17 @@ async def upload_author_images(
         if not upload or not upload.filename:
             continue
 
-        suffix = ALLOWED_IMAGE_TYPES.get(upload.content_type or "")
-        if suffix is None:
-            problems.append(f"{upload.filename}: needs to be JPEG, PNG or WebP")
+        # One bad file in a batch is reported and skipped; the rest still land.
+        try:
+            target = await save_upload(
+                upload,
+                directory=author_dir,
+                allowed_types=ALLOWED_IMAGE_TYPES,
+                max_bytes=limit,
+            )
+        except UploadRejected as exc:
+            problems.append(str(exc))
             continue
-
-        data = await upload.read()
-        if len(data) > limit:
-            problems.append(f"{upload.filename}: over {settings.max_upload_mb} MB")
-            continue
-
-        target = author_dir / f"{uuid.uuid4().hex}{suffix}"
-        target.write_bytes(data)
 
         db.add(
             AuthorImage(

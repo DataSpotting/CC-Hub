@@ -8,7 +8,6 @@ source of truth, so a restart rebuilds the same job set.
 from __future__ import annotations
 
 import logging
-import uuid
 
 from fastapi import APIRouter, Depends, Form, Request, UploadFile, status
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -21,6 +20,7 @@ from app.models import Author, ScheduledPost
 from app.security import require_login
 from app.templating import templates
 from app.timeutils import parse_local_input, utcnow
+from app.uploads import UploadRejected, discard, save_upload
 from services import posting_service, settings_service
 from services.platforms import registry
 from services.recurrence import is_valid_recurrence, next_occurrence
@@ -94,33 +94,28 @@ async def compose_page(
 
 
 async def _save_uploads(files: list[UploadFile]) -> list[str]:
-    """Store uploaded images under MEDIA_ROOT/uploads and return their paths."""
+    """Store uploaded images under MEDIA_ROOT/uploads and return their paths.
+
+    All or nothing: a rejection part-way through takes the earlier files with
+    it, rather than leaving them on disk with nothing referencing them.
+    """
     settings.ensure_media_dirs()
     saved: list[str] = []
-    limit = settings.max_upload_mb * 1024 * 1024
 
-    for upload in files:
-        if not upload or not upload.filename:
-            continue
-
-        suffix = ALLOWED_IMAGE_TYPES.get(upload.content_type or "")
-        if suffix is None:
-            raise ValueError(
-                f"{upload.filename}: unsupported type {upload.content_type!r}. "
-                "Use JPEG, PNG, WebP or GIF."
+    try:
+        for upload in files:
+            if not upload or not upload.filename:
+                continue
+            target = await save_upload(
+                upload,
+                directory=settings.uploads_dir,
+                allowed_types=ALLOWED_IMAGE_TYPES,
+                max_bytes=settings.max_upload_mb * 1024 * 1024,
             )
-
-        data = await upload.read()
-        if len(data) > limit:
-            raise ValueError(
-                f"{upload.filename} is {len(data) // (1024 * 1024)} MB, over the "
-                f"{settings.max_upload_mb} MB limit."
-            )
-
-        # Generated name: never trust a client-supplied filename on disk.
-        target = settings.uploads_dir / f"{uuid.uuid4().hex}{suffix}"
-        target.write_bytes(data)
-        saved.append(str(target))
+            saved.append(str(target))
+    except BaseException:
+        discard(saved)
+        raise
 
     return saved
 
@@ -161,7 +156,12 @@ async def create_post(
     recurrence = (form.get("recurrence") or "").strip() or None
     force_dry_run = form.get("force_dry_run") == "on"
 
+    image_paths: list[str] = []
+
     def fail(message: str):
+        # Whatever this attempt already wrote has nothing referencing it once
+        # we redirect, and nothing else ever cleans it up.
+        discard(image_paths)
         return RedirectResponse(
             f"/compose?error={message}", status_code=status.HTTP_303_SEE_OTHER
         )
@@ -171,6 +171,9 @@ async def create_post(
 
     if recurrence and not is_valid_recurrence(recurrence):
         return fail(f"{recurrence!r} is not a valid cron expression or pattern.")
+
+    if content_type not in CONTENT_TYPES:
+        return fail(f"{content_type!r} is not a kind of post.")
 
     # --- When ---
     if post_now:
@@ -189,8 +192,8 @@ async def create_post(
 
     # --- What ---
     try:
-        image_paths = await _save_uploads(form.getlist("images"))
-    except ValueError as exc:
+        image_paths.extend(await _save_uploads(form.getlist("images")))
+    except UploadRejected as exc:
         return fail(str(exc))
 
     options: dict = {}
@@ -201,9 +204,6 @@ async def create_post(
     headline = (form.get("custom_headline") or "").strip() or None
     quote_id = None
     source = "manual"
-
-    if content_type not in CONTENT_TYPES:
-        return fail(f"{content_type!r} is not a kind of post.")
 
     if content_type in ("quote", "quote_image"):
         source = "recurring_quote" if recurrence else "manual"

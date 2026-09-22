@@ -33,8 +33,38 @@ from services.settings_service import (
 )
 
 
-def local_times(expression: str, count: int, *, fmt: str = "%H:%M") -> list[str]:
-    return [to_local(t).strftime(fmt) for t in preview_occurrences(expression, count)]
+def local_times(
+    expression: str,
+    count: int,
+    *,
+    fmt: str = "%H:%M",
+    after: datetime | None = None,
+) -> list[str]:
+    """Upcoming fire times, in local time.
+
+    Pass ``after`` whenever the assertion is about the exact sequence. Read off
+    the real clock, "the next four runs of 09:00 and 12:30" starts at 12:30 for
+    three and a half hours a day, and anything naming a date stops being true
+    once that date passes.
+    """
+    if after is None:
+        return [
+            to_local(t).strftime(fmt) for t in preview_occurrences(expression, count)
+        ]
+
+    times: list[str] = []
+    cursor = after
+    for _ in range(count):
+        cursor = next_occurrence(expression, after=cursor)
+        if cursor is None:
+            break
+        times.append(to_local(cursor).strftime(fmt))
+    return times
+
+
+#: A Tuesday, so a weekday pattern has a full week ahead of it, and early
+#: enough in the day that a morning slot is still to come.
+PINNED = datetime(2026, 9, 22, 6, 0)
 
 
 # --- slot recurrence format ---
@@ -86,7 +116,12 @@ def test_slots_express_what_cron_cannot():
     Cron cannot fire at 9:00 and 12:30 and nothing else: "0,30 9,12 * * *"
     means the cross-product, so it also fires at 9:30 and 12:00.
     """
-    assert local_times("@slots 09:00,12:30", 4) == ["09:00", "12:30", "09:00", "12:30"]
+    assert local_times("@slots 09:00,12:30", 4, after=to_utc(PINNED)) == [
+        "09:00",
+        "12:30",
+        "09:00",
+        "12:30",
+    ]
 
 
 def test_next_occurrence_walks_slots_in_order():
@@ -197,7 +232,10 @@ def test_every_n_days_keeps_its_stride_across_a_month_boundary():
     """The gap cron cannot close: "*/3" in day-of-month restarts at the 1st,
     so 31 Jan is followed by 1 Feb rather than 3 Feb."""
     days = local_times(
-        "@every 3 days from 2026-09-22 at 09:00", 6, fmt="%Y-%m-%d"
+        "@every 3 days from 2026-09-22 at 09:00",
+        6,
+        fmt="%Y-%m-%d",
+        after=to_utc(PINNED),
     )
     stamps = [datetime.strptime(d, "%Y-%m-%d") for d in days]
     assert all((later - earlier).days == 3 for earlier, later in pairwise(stamps))
@@ -207,13 +245,21 @@ def test_every_n_days_keeps_its_stride_across_a_month_boundary():
 def test_every_n_days_counts_from_its_anchor_not_from_today():
     """The anchor is in the expression so the phase cannot drift when the
     schedule is re-saved."""
-    odd = local_times("@every 2 days from 2026-09-21 at 09:00", 3, fmt="%Y-%m-%d")
-    even = local_times("@every 2 days from 2026-09-22 at 09:00", 3, fmt="%Y-%m-%d")
+    odd = local_times(
+        "@every 2 days from 2026-09-21 at 09:00", 3, fmt="%Y-%m-%d",
+        after=to_utc(PINNED),
+    )
+    even = local_times(
+        "@every 2 days from 2026-09-22 at 09:00", 3, fmt="%Y-%m-%d",
+        after=to_utc(PINNED),
+    )
     assert odd != even
 
 
 def test_an_anchor_in_the_future_is_not_fired_before_it_arrives():
-    nxt = next_occurrence("@every 5 days from 2027-03-01 at 09:00")
+    nxt = next_occurrence(
+        "@every 5 days from 2027-03-01 at 09:00", after=to_utc(PINNED)
+    )
     assert to_local(nxt).date() == date(2027, 3, 1)
 
 
@@ -226,20 +272,26 @@ def test_weekdays_fire_only_on_the_days_chosen():
 
 def test_weekday_slots_multiply_out():
     """Two weekdays and two times is four posts a week, in order."""
-    runs = local_times("@every mon,thu at 09:00,18:00", 4, fmt="%a %H:%M")
+    runs = local_times(
+        "@every mon,thu at 09:00,18:00", 4, fmt="%a %H:%M", after=to_utc(PINNED)
+    )
     assert [r.split()[1] for r in runs] == ["09:00", "18:00", "09:00", "18:00"]
     assert len({r.split()[0] for r in runs}) == 2
 
 
 def test_month_days_fire_on_those_dates():
-    dates = local_times("@every month on 1,15 at 09:00", 4, fmt="%d")
+    # Pinned after the 15th, so the next run is the 1st of next month.
+    dates = local_times(
+        "@every month on 1,15 at 09:00", 4, fmt="%d",
+        after=to_utc(datetime(2026, 9, 16, 6, 0)),
+    )
     assert dates == ["01", "15", "01", "15"]
 
 
 def test_the_last_day_of_the_month_tracks_the_month_length():
     """Quartz's "L". No cron can express it: a fixed 31 skips February."""
     dates = local_times(
-        "@every month on last at 09:00", 6, fmt="%Y-%m-%d"
+        "@every month on last at 09:00", 6, fmt="%Y-%m-%d", after=to_utc(PINNED)
     )
     for text in dates:
         day = date.fromisoformat(text)

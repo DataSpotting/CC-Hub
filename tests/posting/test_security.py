@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import base64
+
 import pytest
+from itsdangerous import URLSafeTimedSerializer
 
 from app.security import (
+    _SESSION_SALT,
     decrypt_secret,
     encrypt_secret,
     hash_password,
@@ -73,10 +77,37 @@ def test_session_token_round_trips():
     assert read_session_token(issue_session_token())["sub"] == "admin"
 
 
-def test_a_tampered_token_is_rejected():
+def test_a_tampered_signature_is_rejected():
+    """Changed in the middle, not at the end.
+
+    The signature is a 160-bit HMAC in 27 base64 characters, which carry 162
+    bits -- so the last character has 2 bits that decode to nothing and four
+    different characters produce identical bytes. Flipping it was therefore
+    not a change at all about 5.6% of the time, and this test failed at that
+    rate. (Nothing is wrong with the signature: a forger still needs the right
+    HMAC. It was only ever a bad way to write the tamper.)
+    """
     token = issue_session_token()
-    tampered = token[:-1] + ("X" if token[-1] != "X" else "Y")
+    middle = len(token) - 10
+    tampered = (
+        token[:middle] + ("A" if token[middle] != "A" else "B") + token[middle + 1 :]
+    )
+    assert tampered != token
     assert read_session_token(tampered) is None
+
+
+def test_a_forged_payload_is_rejected():
+    """What the signature is actually for: the claim cannot be swapped."""
+    token = issue_session_token()
+    _payload, timestamp, signature = token.split(".")
+    forged = base64.urlsafe_b64encode(b'{"sub":"root"}').rstrip(b"=").decode()
+
+    assert read_session_token(f"{forged}.{timestamp}.{signature}") is None
+
+
+def test_a_token_signed_with_another_secret_is_rejected():
+    other = URLSafeTimedSerializer("not the real secret", salt=_SESSION_SALT)
+    assert read_session_token(other.dumps({"sub": "admin"})) is None
 
 
 def test_garbage_is_rejected():

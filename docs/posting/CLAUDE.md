@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 345 tests, real MySQL
+.venv/bin/python -m pytest                        # 353 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -167,6 +167,20 @@ Two traps, both already worked around in `conftest.py`:
 
 Code under test commits, so assertions that read back state written by another
 session need `await session.rollback()` first to drop the read snapshot.
+
+**Pin the clock for any assertion about a sequence of occurrences.** Pass
+`after=` to `local_times` / `next_occurrence` rather than reading the real
+`now`. Five tests did not, and were failing on their own schedule: "the next
+four runs of 09:00 and 12:30" started at 12:30 for three and a half hours a
+day, and the ones naming a date were due to fail for good once that date
+passed. A sweep with `now` pinned across the clock and into 2030 is how they
+were found.
+
+**A tamper in a test has to be a real change.** The session signature is a
+160-bit HMAC in 27 base64 characters, so the final character has 2 bits that
+decode to nothing and four different characters give identical bytes.
+Flipping the last character was a no-op 5.6% of the time, which is exactly
+how often that test failed.
 
 ## Adding a platform
 

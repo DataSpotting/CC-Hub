@@ -57,10 +57,23 @@ FONT_CANDIDATES_REGULAR = (
 
 
 @dataclass
+class CardRender:
+    """What one render actually did."""
+
+    path: Path
+    #: False when the background photo could not be decoded and the card fell
+    #: back to a plain one. The caller cannot infer this from author_image_id:
+    #: that only says a photo was *selected*.
+    background_used: bool
+
+
+@dataclass
 class RenderedCard:
     path: Path
     author_image_id: int | None
     cached: bool = False
+    #: Whether the selected photo actually made it onto the card.
+    background_used: bool = False
 
     @property
     def url(self) -> str:
@@ -240,9 +253,10 @@ def render_card_sync(
     background_path: Path | None,
     output_path: Path,
     preset: str = "square",
-) -> Path:
+) -> CardRender:
     """Render one card. Pure CPU work -- called in a worker thread."""
     width, height = PRESETS[normalise_preset(preset)]
+    background_used = False
 
     if background_path and Path(background_path).is_file():
         try:
@@ -260,6 +274,7 @@ def render_card_sync(
             # Push the photo back so the text sits clearly in front of it.
             canvas = canvas.filter(ImageFilter.GaussianBlur(radius=2))
             canvas = ImageEnhance.Brightness(canvas).enhance(0.72)
+            background_used = True
         except (OSError, _SourceTooLarge, Image.DecompressionBombError) as exc:
             logger.warning(
                 "Could not use %s as a background (%s); falling back to a plain one.",
@@ -344,7 +359,7 @@ def render_card_sync(
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     canvas.convert("RGB").save(output_path, "PNG", optimize=True)
-    return output_path
+    return CardRender(path=output_path, background_used=background_used)
 
 
 async def render_quote_card(
@@ -369,10 +384,15 @@ async def render_quote_card(
     if quote.author_id:
         image = await quote_service.select_author_image(session, quote.author_id)
         if image is not None:
+            # The row is the rotation's turn either way. Keeping the id when
+            # the file is gone does two things: the caller can tell "this
+            # author's photo did not work" from "this author has no photos",
+            # and the usage counters still advance, so a dead row moves to the
+            # back of the queue instead of being picked every single time.
+            author_image_id = image.id
             candidate = Path(image.image_path)
             if candidate.is_file():
                 background = candidate
-                author_image_id = image.id
             else:
                 logger.warning(
                     "Author image %s is recorded but missing at %s",
@@ -394,14 +414,22 @@ async def render_quote_card(
 
     if output_path.is_file() and not force:
         logger.debug("Reusing cached card %s", filename)
+        # The cache key covers the photo, the text and the preset, so a hit was
+        # rendered from the same inputs -- but whether the photo decoded that
+        # time was not recorded. The only caller that reads background_used
+        # (the Preview button) passes force=True, so this is never the value
+        # anything acts on.
         return RenderedCard(
-            path=output_path, author_image_id=author_image_id, cached=True
+            path=output_path,
+            author_image_id=author_image_id,
+            cached=True,
+            background_used=author_image_id is not None,
         )
 
     try:
         # to_thread keeps the render off the event loop: a card takes long
         # enough on one vCPU to stall other requests if run inline.
-        await asyncio.to_thread(
+        render = await asyncio.to_thread(
             render_card_sync,
             quote_text=quote.text,
             author_name=author_name,
@@ -412,8 +440,21 @@ async def render_quote_card(
     except Exception as exc:
         raise ImageRenderError(f"Could not render the quote card: {exc}") from exc
 
+    if author_image_id is not None and not render.background_used:
+        # The row points at a file Pillow will not open. Say which one: the
+        # operator cannot tell from a card that simply has no photo on it.
+        logger.warning(
+            "Author image %s is in the rotation but could not be rendered; "
+            "the card fell back to a plain background.",
+            author_image_id,
+        )
+
     logger.info("Rendered quote card %s", filename)
-    return RenderedCard(path=output_path, author_image_id=author_image_id)
+    return RenderedCard(
+        path=output_path,
+        author_image_id=author_image_id,
+        background_used=render.background_used,
+    )
 
 
 def prune_generated(older_than_days: int = 30) -> int:

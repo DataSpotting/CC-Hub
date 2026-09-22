@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 377 tests, real MySQL
+.venv/bin/python -m pytest                        # 388 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -132,6 +132,18 @@ directly in production.
   stops a re-attempt double-posting, and rows still in an open transaction do
   not survive the crash that causes the re-attempt. The parent status is
   derived, never set directly to `posted` when something failed.
+- An upload is verified as a decodable image before it is kept
+  (`app.uploads._verify_image`). `content_type` is a claim by the client, not
+  a fact. An unusable author photo is worse than a missing one:
+  `select_author_image` orders by `last_used` and the counters only advance
+  after a successful post, so a file that will not render stays at the front
+  of the queue and every card for that author quietly loses its photo.
+- `RenderedCard.author_image_id` says a photo was *selected*;
+  `background_used` says it actually rendered. Only the render knows, so the
+  Preview button reports `photo_status` of `used` / `unusable` / `none`
+  rather than inferring it from the id. A row whose file is missing or corrupt
+  keeps its id on purpose -- that is what spends its turn in the rotation and
+  moves it to the back.
 - A form value that reaches a filename goes through a normaliser first. The
   card `preset` named the cache file as well as the canvas size, and render
   writes with `parents=True`, so `preset="../../x"` walked the PNG out of

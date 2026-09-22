@@ -204,12 +204,22 @@ async def preview_card(
     except image_service.ImageRenderError as exc:
         return JSONResponse({"error": str(exc)}, status_code=500)
 
+    # Three states, not two: "a photo was selected but would not decode" is
+    # not the same as "this author has no photos", and the operator cannot
+    # tell them apart from a card that simply has no photo on it.
+    if card.background_used:
+        photo_status = "used"
+    elif card.author_image_id is not None:
+        photo_status = "unusable"
+    else:
+        photo_status = "none"
+
     return JSONResponse(
         {
             "ok": True,
             # Cache-bust so a re-render is actually shown.
             "url": f"{card.url}?v={int(utcnow().timestamp())}",
-            "used_author_photo": card.author_image_id is not None,
+            "photo_status": photo_status,
         }
     )
 

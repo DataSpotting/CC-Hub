@@ -13,11 +13,13 @@ back. The check is O(1) and the copy is bounded.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from pathlib import Path
 
 from fastapi import UploadFile
+from PIL import Image
 
 logger = logging.getLogger(__name__)
 
@@ -36,11 +38,13 @@ async def save_upload(
     directory: Path,
     allowed_types: dict[str, str],
     max_bytes: int,
+    verify_image: bool = True,
 ) -> Path:
     """Store one upload under a generated name and return where it went.
 
-    Raises :class:`UploadRejected` for a type or size the app does not take,
-    leaving nothing behind on disk.
+    Raises :class:`UploadRejected` for anything the app does not take -- wrong
+    type, over the size limit, empty, or not decodable as an image -- leaving
+    nothing behind on disk. Pass ``verify_image=False`` for a non-image upload.
     """
     suffix = allowed_types.get(upload.content_type or "")
     if suffix is None:
@@ -71,11 +75,39 @@ async def save_upload(
                         f"{upload.filename} is over the {limit_mb} MB limit."
                     )
                 handle.write(chunk)
+
+        if written == 0:
+            raise UploadRejected(f"{upload.filename} is empty.")
+
+        if verify_image:
+            await asyncio.to_thread(_verify_image, target, upload.filename)
     except BaseException:
         target.unlink(missing_ok=True)
         raise
 
     return target
+
+
+def _verify_image(path: Path, filename: str | None) -> None:
+    """Refuse anything Pillow will not open.
+
+    ``content_type`` is whatever the client put in the multipart part, so it
+    is a statement of intent rather than a fact. An empty file or a text file
+    labelled ``image/png`` used to be stored, and an author photo that cannot
+    be decoded is worse than one that was never uploaded: the rotation orders
+    by ``last_used``, and the counters only advance after a successful post,
+    so a file that fails to render stays at the front of the queue and every
+    card for that author quietly loses its photo.
+
+    Synchronous, called through to_thread -- verify() walks the whole file.
+    """
+    try:
+        with Image.open(path) as probe:
+            probe.verify()
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise UploadRejected(
+            f"{filename}: not a readable image ({exc})."
+        ) from exc
 
 
 def discard(paths: list[str]) -> None:

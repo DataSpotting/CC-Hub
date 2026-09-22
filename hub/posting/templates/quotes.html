@@ -201,11 +201,12 @@ document.querySelectorAll('[data-preview]').forEach(function (b) {
     body.innerHTML =
       '<img src="' + esc(data.url) + '" alt="Quote card preview" ' +
       'style="max-width:100%;height:auto;border-radius:8px;border:1px solid var(--border)">' +
-      '<p class="hint">' +
-      (data.used_author_photo
-        ? 'Rendered over one of this author’s photos.'
-        : 'No author photo available, so a plain background was used.') +
-      '</p>';
+      '<p class="hint">' + esc({
+        used: 'Rendered over one of this author’s photos.',
+        unusable: 'This author’s next photo could not be read, so a plain ' +
+                  'background was used. Check the server log for which file.',
+        none: 'No author photo available, so a plain background was used.',
+      }[data.photo_status] || '') + '</p>';
   });
 });
 

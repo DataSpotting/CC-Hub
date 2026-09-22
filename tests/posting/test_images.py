@@ -276,18 +276,26 @@ async def test_rendering_does_not_advance_photo_rotation(
     assert image.last_used is None
 
 
-async def test_a_recorded_photo_that_is_missing_on_disk_is_skipped(
+async def test_a_recorded_photo_that_is_missing_on_disk_spends_its_turn(
     session, quotes, author, tmp_path, monkeypatch
 ):
+    """Changed contract: the row's id is kept even though the file is gone.
+
+    It used to be dropped, which read as "this author has no photos" and --
+    because the usage counters only advance for a recorded id -- left the dead
+    row permanently least-recently-used, so it won every draw and the author's
+    working photos were never picked.
+    """
     monkeypatch.setattr(image_service.settings, "media_root", tmp_path)
 
     session.add(AuthorImage(author_id=author.id, image_path="/no/such/photo.jpg"))
     await session.commit()
 
     card = await image_service.render_quote_card(session, quote=quotes[0])
-    # Falls back to a plain background rather than failing the post.
-    assert card.author_image_id is None
+    # Still falls back to a plain background rather than failing the post.
     assert card.path.is_file()
+    assert card.background_used is False
+    assert card.author_image_id is not None
 
 
 def test_prune_removes_only_old_cards(tmp_path, monkeypatch):
@@ -354,3 +362,95 @@ async def test_an_unknown_preset_still_renders_at_the_default_size(
         session, quote=quotes[0], preset="banana", force=True
     )
     assert Image.open(card.path).size == PRESETS["square"]
+
+
+# --- the card has to say whether the photo actually made it on ---
+
+
+def test_a_render_reports_that_it_used_the_background(tmp_path, background):
+    out = tmp_path / "card.png"
+    render = render_card_sync(
+        quote_text=MEDIUM,
+        author_name="Someone",
+        background_path=background,
+        output_path=out,
+        preset="square",
+    )
+    assert render.background_used is True
+
+
+def test_a_render_reports_a_background_it_could_not_use(tmp_path):
+    broken = tmp_path / "broken.jpg"
+    broken.write_bytes(b"not an image")
+
+    render = render_card_sync(
+        quote_text=MEDIUM,
+        author_name="Someone",
+        background_path=broken,
+        output_path=tmp_path / "card.png",
+        preset="square",
+    )
+    assert render.background_used is False, "claimed a photo it fell back from"
+
+
+async def test_an_unreadable_photo_is_not_reported_as_used(
+    session, quotes, author, tmp_path, monkeypatch
+):
+    """The bug: the card said used_author_photo=true over a plain background.
+
+    A photo row whose file will not decode -- corrupted after upload, or over
+    MAX_SOURCE_PIXELS -- still selects, so author_image_id is set. Only the
+    render knows whether it worked.
+    """
+    monkeypatch.setattr(image_service.settings, "media_root", tmp_path / "media")
+    broken = tmp_path / "broken.png"
+    broken.write_bytes(b"")
+    session.add(AuthorImage(author_id=author.id, image_path=str(broken)))
+    await session.commit()
+
+    card = await image_service.render_quote_card(
+        session, quote=quotes[0], preset="square", force=True
+    )
+
+    assert card.author_image_id is not None, "the row was still selected"
+    assert card.background_used is False, "reported a photo that never rendered"
+
+
+async def test_a_readable_photo_is_reported_as_used(
+    session, quotes, author, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(image_service.settings, "media_root", tmp_path / "media")
+    photo = tmp_path / "photo.png"
+    Image.new("RGB", (600, 400), (12, 180, 90)).save(photo)
+    session.add(AuthorImage(author_id=author.id, image_path=str(photo)))
+    await session.commit()
+
+    card = await image_service.render_quote_card(
+        session, quote=quotes[0], preset="square", force=True
+    )
+
+    assert card.author_image_id is not None
+    assert card.background_used is True
+
+
+async def test_a_photo_row_whose_file_is_gone_is_not_reported_as_no_photo(
+    session, quotes, author, tmp_path, monkeypatch
+):
+    """Same confusion as an unreadable file, one step earlier.
+
+    "No author photo available" sends the operator looking for an upload they
+    already did. Keeping the id also lets the counters advance, so a dead row
+    rotates to the back instead of winning every draw.
+    """
+    monkeypatch.setattr(image_service.settings, "media_root", tmp_path / "media")
+    session.add(
+        AuthorImage(author_id=author.id, image_path=str(tmp_path / "deleted.png"))
+    )
+    await session.commit()
+
+    card = await image_service.render_quote_card(
+        session, quote=quotes[0], preset="square", force=True
+    )
+
+    assert card.author_image_id is not None, "the rotation's turn was still spent"
+    assert card.background_used is False

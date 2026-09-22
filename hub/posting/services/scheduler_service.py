@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 
 from apscheduler.jobstores.base import JobLookupError
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -364,17 +364,86 @@ class SchedulerService:
         return successor
 
 
+#: Marks a recurrence as a list of daily times rather than a cron expression.
+SLOTS_PREFIX = "@slots "
+
+
+def format_slots(slots: list[str]) -> str:
+    """Build a slot recurrence from ``["09:00", "12:00"]``."""
+    return SLOTS_PREFIX + ",".join(slots)
+
+
+def parse_slots(expression: str | None) -> list[tuple[int, int]] | None:
+    """Parse a slot recurrence into sorted (hour, minute) pairs.
+
+    Returns None when the expression is not a slot list, which is how callers
+    tell the two recurrence kinds apart.
+
+    Slot lists exist because cron cannot express an arbitrary set of times:
+    "0,30 9,12 * * *" means the cross-product 9:00, 9:30, 12:00, 12:30, so
+    there is no cron that fires at 9:00 and 12:30 and nothing else. A daily
+    schedule built from time slots in the UI needs to mean exactly the slots
+    chosen.
+    """
+    if not expression or not expression.startswith(SLOTS_PREFIX):
+        return None
+
+    parsed: set[tuple[int, int]] = set()
+    for piece in expression[len(SLOTS_PREFIX) :].split(","):
+        piece = piece.strip()
+        if not piece:
+            continue
+        try:
+            hour_text, minute_text = piece.split(":", 1)
+            hour, minute = int(hour_text), int(minute_text)
+        except ValueError:
+            logger.error("Bad time slot %r in %r", piece, expression)
+            return None
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            logger.error("Time slot %r is out of range in %r", piece, expression)
+            return None
+        parsed.add((hour, minute))
+
+    return sorted(parsed) or None
+
+
+def _next_slot_occurrence(
+    slots: list[tuple[int, int]], after: datetime | None
+) -> datetime | None:
+    """Next daily slot strictly after ``after``, as naive UTC.
+
+    Works on naive local wall-clock time for the same reason the cron path
+    does: 9am has to stay 9am across a DST change, so the offset is applied
+    only once the calendar date and time are settled.
+    """
+    base_local = _local_wall_clock(after)
+
+    # Today, then tomorrow -- two days is always enough for a daily list.
+    for day_offset in (0, 1):
+        day = (base_local + timedelta(days=day_offset)).date()
+        for hour, minute in slots:
+            candidate = datetime.combine(day, time(hour=hour, minute=minute))
+            if candidate > base_local:
+                return to_utc(candidate)
+
+    return None
+
+
 def next_occurrence(
     expression: str | None, *, after: datetime | None = None
 ) -> datetime | None:
-    """Next fire time for a cron expression, as naive UTC.
+    """Next fire time for a recurrence, as naive UTC.
 
-    The expression is evaluated in APP_TIMEZONE, because "0 9 * * *" means 9am
-    where the operator lives -- and should keep meaning that across a DST
-    change, which it would not if evaluated in UTC.
+    Accepts a cron expression or a slot list ("@slots 09:00,12:00"). Both are
+    evaluated in APP_TIMEZONE, because "9am" means 9am where the operator
+    lives -- and should keep meaning that across a DST change.
     """
     if not expression:
         return None
+
+    slots = parse_slots(expression)
+    if slots is not None:
+        return _next_slot_occurrence(slots, after)
 
     try:
         iterator = croniter(expression, _local_wall_clock(after))
@@ -385,9 +454,21 @@ def next_occurrence(
 
 
 def preview_occurrences(expression: str | None, count: int = 5) -> list[datetime]:
-    """The next N fire times, as naive UTC. Used by the Recurring page."""
+    """The next N fire times, as naive UTC. Used by the Automation page."""
     if not expression:
         return []
+
+    slots = parse_slots(expression)
+    if slots is not None:
+        results: list[datetime] = []
+        cursor: datetime | None = None
+        for _ in range(count):
+            nxt = _next_slot_occurrence(slots, cursor)
+            if nxt is None:
+                break
+            results.append(nxt)
+            cursor = nxt
+        return results
 
     try:
         iterator = croniter(expression, _local_wall_clock())
@@ -395,6 +476,26 @@ def preview_occurrences(expression: str | None, count: int = 5) -> list[datetime
     except (CroniterBadCronError, ValueError, KeyError) as exc:
         logger.error("Bad cron expression %r: %s", expression, exc)
         return []
+
+
+def describe_recurrence(expression: str | None) -> str:
+    """A human-readable summary, for the UI."""
+    if not expression:
+        return "One-off"
+
+    slots = parse_slots(expression)
+    if slots is not None:
+        times = ", ".join(_format_slot(h, m) for h, m in slots)
+        count = len(slots)
+        return f"{count} a day at {times}"
+
+    return f"cron: {expression}"
+
+
+def _format_slot(hour: int, minute: int) -> str:
+    suffix = "am" if hour < 12 else "pm"
+    display_hour = hour % 12 or 12
+    return f"{display_hour}:{minute:02d}{suffix}"
 
 
 def _local_wall_clock(after: datetime | None = None) -> datetime:
@@ -410,14 +511,23 @@ def _local_wall_clock(after: datetime | None = None) -> datetime:
     return to_local(after or utcnow()).replace(tzinfo=None)
 
 
-def is_valid_cron(expression: str | None) -> bool:
+def is_valid_recurrence(expression: str | None) -> bool:
+    """True for a usable cron expression or slot list."""
     if not expression:
         return False
+
+    if expression.startswith(SLOTS_PREFIX):
+        return parse_slots(expression) is not None
+
     try:
         croniter(expression)
         return True
     except (CroniterBadCronError, ValueError, KeyError):
         return False
+
+
+#: Kept for callers that specifically mean a cron expression.
+is_valid_cron = is_valid_recurrence
 
 
 def _format_delta(delta: timedelta) -> str:

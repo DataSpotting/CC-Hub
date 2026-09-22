@@ -10,7 +10,7 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
-PAGES = ["/", "/compose", "/quotes", "/authors", "/recurring", "/settings"]
+PAGES = ["/", "/compose", "/quotes", "/authors", "/automation", "/settings"]
 API_ENDPOINTS = [
     ("POST", "/api/posts/1/cancel"),
     ("POST", "/api/posts/1/retry"),
@@ -20,6 +20,8 @@ API_ENDPOINTS = [
     ("POST", "/api/author-images/1/delete"),
     ("POST", "/api/credentials/bluesky/test"),
     ("POST", "/api/recurring/1/stop"),
+    ("POST", "/automation"),
+    ("POST", "/api/automation/preview"),
     ("GET", "/api/scheduler/status"),
 ]
 

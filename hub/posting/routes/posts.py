@@ -21,7 +21,7 @@ from app.models import Author, ScheduledPost
 from app.security import require_login
 from app.templating import templates
 from app.timeutils import parse_local_input, utcnow
-from services import posting_service
+from services import posting_service, settings_service
 from services.platforms import registry
 from services.scheduler_service import is_valid_cron, next_occurrence, scheduler_service
 
@@ -72,7 +72,7 @@ async def compose_page(
             "authors": authors,
             "error": error,
             "created": created,
-            "default_cooldown": 180,
+            "default_cooldown": await settings_service.default_cooldown_days(db),
         },
     )
 
@@ -198,11 +198,12 @@ async def create_post(
     elif not custom_text and not image_paths:
         return fail("Write something, or attach an image.")
 
-    cooldown_raw = (form.get("cooldown_days") or "180").strip()
+    fallback_cooldown = await settings_service.default_cooldown_days(db)
+    cooldown_raw = (form.get("cooldown_days") or "").strip()
     try:
         cooldown_days = max(0, int(cooldown_raw))
     except ValueError:
-        cooldown_days = 180
+        cooldown_days = fallback_cooldown
 
     post = ScheduledPost(
         source=source,

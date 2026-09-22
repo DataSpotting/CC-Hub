@@ -5,7 +5,8 @@ quote rotation and generated quote cards. FastAPI, MySQL, plain HTML and CSS,
 running on a single small droplet.
 
 **Working now:** manual scheduled posts, the quote poster with cooldown
-rotation, and the Pillow card generator, posting to **Bluesky** and **Reddit**.
+rotation configured from an **Automation** page, and the Pillow card generator,
+posting to **Bluesky** and **Reddit**.
 
 **Not built yet:** video upload with Whisper transcription and FFmpeg caption
 burning, and the other six platforms. See [Roadmap](#roadmap).
@@ -81,6 +82,20 @@ derived from those rows, so a post that reached Bluesky but failed on Reddit is
 recorded as `partial` — not as a success. Retries re-attempt **only** platforms
 that have not already succeeded, so a retry can never double-post.
 
+### The quote schedule is configured, not coded
+
+Posting quotes N times a day is set up on the **Automation** page: add or
+remove time slots, pick the cooldown, the card shape, the author to draw from
+and where it posts, then turn it on. That configuration lives in
+`app_settings` and drives a normal recurring series, so the scheduler's model
+does not change — the page just owns one series and keeps it in step.
+
+Slots are stored as `@slots 09:00,12:30,18:00` rather than a cron expression,
+because **cron cannot express an arbitrary set of times**. `0,30 9,12 * * *`
+means the cross-product — 9:00, 9:30, 12:00 *and* 12:30 — so there is no cron
+that fires at 9:00 and 12:30 and nothing else. Cron still works for series made
+by hand on Compose; both forms are handled by `next_occurrence()`.
+
 ### Quote rotation
 
 Selection is least-recently-used, then least-used, among quotes whose cooldown
@@ -113,12 +128,14 @@ that boundary is crossed.
 app/
   main.py          FastAPI app; the lifespan starts and stops the scheduler
   config.py        settings from .env
-  models.py        the seven tables
+  models.py        the seven tables plus app_settings
   security.py      login, session cookie, Fernet credential encryption
   timeutils.py     UTC <-> display timezone, in one place
-  routes/          auth · pages · posts · quotes · credentials · media
+  routes/          auth · pages · posts · quotes · automation · credentials · media
 services/
   scheduler_service.py   event-driven scheduling, claiming, recurrence
+  settings_service.py    operator-editable configuration
+  automation_service.py  keeps the managed quote series in step with it
   posting_service.py     fan-out, per-platform logging, retries
   content_builder.py     ScheduledPost -> PostContent
   quote_service.py       cooldown selection and photo rotation
@@ -127,7 +144,7 @@ services/
 templates/ static/       Jinja2 and one hand-written stylesheet
 scripts/                 init_db · seed_demo · gen_secrets · cleanup · devserver
 deploy/                  systemd unit, Nginx config, DEPLOY.md
-tests/                   175 tests against a real MySQL
+tests/                   222 tests against a real MySQL
 ```
 
 ## Adding a platform
@@ -162,6 +179,7 @@ behaviour most:
 | Variable | Default | Why you would change it |
 |---|---|---|
 | `DRY_RUN` | `true` | Set `false` to post for real |
+| — | — | *The quote schedule's slots, cooldown, platforms and card shape are set on the Automation page, not here* |
 | `APP_TIMEZONE` | `America/New_York` | Display times and cron |
 | `MISFIRE_GRACE_HOURS` | `2` | How late a missed post may still go out |
 | `SCHEDULER_HORIZON_HOURS` | `24` | How far ahead jobs are registered |

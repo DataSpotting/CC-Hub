@@ -15,7 +15,7 @@ from app.models import PostLog, Quote, ScheduledPost
 from app.security import require_login
 from app.templating import templates
 from app.timeutils import utcnow
-from services import quote_service
+from services import quote_service, settings_service
 from services.posting_service import normalise_platforms
 from services.scheduler_service import scheduler_service
 
@@ -128,7 +128,8 @@ async def dashboard(
         )
     ).scalar_one()
 
-    pool = await quote_service.pool_status(db, cooldown_days=180)
+    cooldown = await settings_service.default_cooldown_days(db)
+    pool = await quote_service.pool_status(db, cooldown_days=cooldown)
 
     return templates.TemplateResponse(
         request,

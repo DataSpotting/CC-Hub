@@ -18,13 +18,8 @@ from app.models import Author, AuthorImage, Quote, ScheduledPost
 from app.security import require_login
 from app.templating import templates
 from app.timeutils import utcnow
-from services import quote_service
-from services.posting_service import normalise_platforms
-from services.scheduler_service import (
-    is_valid_cron,
-    preview_occurrences,
-    scheduler_service,
-)
+from services import quote_service, settings_service
+from services.scheduler_service import scheduler_service
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["quotes"])
@@ -71,7 +66,8 @@ async def quotes_page(
     )
 
     authors = (await db.execute(select(Author).order_by(Author.name))).scalars().all()
-    pool = await quote_service.pool_status(db, cooldown_days=180)
+    cooldown = await settings_service.default_cooldown_days(db)
+    pool = await quote_service.pool_status(db, cooldown_days=cooldown)
 
     return templates.TemplateResponse(
         request,
@@ -438,114 +434,13 @@ async def delete_author(
 # --- Recurring schedules ----------------------------------------------------
 
 
-@router.get("/recurring", response_class=HTMLResponse)
-async def recurring_page(
-    request: Request,
-    message: str | None = None,
-    db: AsyncSession = Depends(get_db),
-    _user: str = Depends(require_login),
-):
-    """Live recurring series.
+@router.get("/recurring")
+async def recurring_redirect(_user: str = Depends(require_login)):
+    """The Recurring page became the Automation page.
 
-    Exactly one pending row exists per series at a time, so the pending rows
-    with a recurrence *are* the list of series.
+    Kept as a redirect so an old bookmark still lands somewhere useful.
     """
-    series = (
-        (
-            await db.execute(
-                select(ScheduledPost)
-                .where(
-                    ScheduledPost.recurrence.is_not(None),
-                    ScheduledPost.status == "pending",
-                )
-                .order_by(ScheduledPost.scheduled_time)
-            )
-        )
-        .unique()
-        .scalars()
-        .all()
-    )
-
-    authors = (await db.execute(select(Author).order_by(Author.name))).scalars().all()
-
-    return templates.TemplateResponse(
-        request,
-        "recurring.html",
-        {
-            "series": series,
-            "authors": authors,
-            "message": message,
-            "platforms_of": normalise_platforms,
-            "registered": scheduler_service.registered_post_ids(),
-        },
-    )
-
-
-@router.post("/api/recurring/preview")
-async def preview_recurring(
-    recurrence: str = Form(...),
-    cooldown_days: int = Form(180),
-    author_id: str = Form(""),
-    count: int = Form(5),
-    db: AsyncSession = Depends(get_db),
-    _user: str = Depends(require_login),
-):
-    """Show the next N fire times and which quotes would be chosen.
-
-    Read-only: it registers nothing and records nothing. Quote selection is
-    simulated by excluding each pick from the next round, which is what the
-    real sequence does through last_posted.
-    """
-    if not is_valid_cron(recurrence):
-        return JSONResponse(
-            {"error": f"{recurrence!r} is not a valid cron expression."},
-            status_code=400,
-        )
-
-    count = max(1, min(count, 20))
-    times = preview_occurrences(recurrence, count)
-
-    author = int(author_id) if author_id.strip() else None
-    chosen: list[int] = []
-    rows = []
-
-    for when in times:
-        quote = await quote_service.select_quote(
-            db,
-            cooldown_days=cooldown_days,
-            author_id=author,
-            exclude_ids=set(chosen),
-        )
-        if quote is None:
-            rows.append(
-                {
-                    "when": when.isoformat(),
-                    "quote": None,
-                    "author": None,
-                    "note": "Pool exhausted — this run would be skipped.",
-                }
-            )
-            continue
-
-        chosen.append(quote.id)
-        rows.append(
-            {
-                "when": when.isoformat(),
-                "quote": quote.text[:120] + ("…" if len(quote.text) > 120 else ""),
-                "author": quote.author.name if quote.author else None,
-                "note": None,
-            }
-        )
-
-    pool = await quote_service.pool_status(db, cooldown_days=cooldown_days, author_id=author)
-
-    return JSONResponse(
-        {
-            "ok": True,
-            "rows": rows,
-            "pool": {"available": pool.available_now, "total": pool.total_active},
-        }
-    )
+    return RedirectResponse("/automation", status_code=status.HTTP_301_MOVED_PERMANENTLY)
 
 
 @router.post("/api/recurring/{post_id}/stop")

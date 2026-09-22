@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 175 tests, real MySQL
+.venv/bin/python -m pytest                        # 222 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -42,6 +42,17 @@ exists to prevent exactly that; there is a regression test.
 **Quote and photo counters advance in `posting_service`, not in the renderer.**
 Rendering a card must not consume an author photo's turn, or the Preview button
 would silently rotate the pool.
+
+**Recurrences come in two forms.** A cron expression, or `@slots 09:00,12:30`
+for a daily time list. Slots exist because cron cannot express an arbitrary set
+of times -- `0,30 9,12 * * *` is the cross-product, so no cron fires at 9:00
+and 12:30 only. `parse_slots()` returning None is how the two are told apart;
+both go through `next_occurrence()`.
+
+**The Automation page owns exactly one series.** It is marked
+`options.automation = True`, and `automation_service` must never touch a
+recurring post made by hand on Compose. Re-saving unrelated settings
+deliberately does not move the next run -- only a slot change does.
 
 **`platforms` is an options mapping, not a list.** `{"reddit": {"subreddit":
 "test"}}`. Reddit needs a per-post target and the spec's schema had nowhere for

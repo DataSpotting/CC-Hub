@@ -356,6 +356,31 @@ class ApiCredential(Base):
 # --- Post log ---------------------------------------------------------------
 
 
+class AppSetting(Base):
+    """Operator-editable configuration, keyed by name.
+
+    Distinct from ``app.config.Settings``, which holds deployment facts that
+    belong in .env (database URL, secrets, timezone). This table holds choices
+    the operator changes from the UI -- the quote schedule's time slots,
+    default cooldown, which platforms a quote goes to -- which should not
+    require editing a file and restarting the service.
+    """
+
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[dict | None] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        server_default=func.current_timestamp(),
+        onupdate=func.current_timestamp(),
+        nullable=False,
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<AppSetting {self.key}>"
+
+
 class PostLog(Base):
     """One row per platform per attempt. The audit trail for every send."""
 

@@ -71,6 +71,17 @@ class ImageRenderError(Exception):
     pass
 
 
+class _SourceTooLarge(Exception):
+    """A background photo too big to decode on a 1 GB droplet."""
+
+
+#: Ceiling on a background photo's decoded size. 40 MP is ~120 MB as RGB --
+#: roomier than any real camera photo, and far below Pillow's own 89 MP guard,
+#: which was never chosen with this droplet's memory in mind. A photo over the
+#: limit falls back to a plain background rather than taking the process out.
+MAX_SOURCE_PIXELS = 40_000_000
+
+
 def _find_font(candidates: tuple[str, ...]) -> str | None:
     for path in candidates:
         if Path(path).is_file():
@@ -93,21 +104,30 @@ def _cover_crop(image: Image.Image, width: int, height: int) -> Image.Image:
 
     The spec resized straight to the target, which distorts any photo whose
     aspect ratio differs -- faces end up stretched.
+
+    Crops first, then resizes, which is the same pixels as the other order but
+    never builds the oversized intermediate. Scaling up to cover and cropping
+    afterwards multiplies the overflowing side by the ratio mismatch: a
+    10000x1 PNG -- 114 bytes, and accepted by every upload check -- asked for a
+    12,000,000 x 1200 intermediate, or 43 GB, which is the OOM killer taking
+    uvicorn and the in-process scheduler with it.
     """
     target_ratio = width / height
     source_ratio = image.width / image.height
 
+    # The largest centred box in the source that already has the target shape.
     if source_ratio > target_ratio:
-        new_height = height
-        new_width = max(width, round(height * source_ratio))
+        crop_width = max(1, round(image.height * target_ratio))
+        crop_height = image.height
     else:
-        new_width = width
-        new_height = max(height, round(width / source_ratio))
+        crop_width = image.width
+        crop_height = max(1, round(image.width / target_ratio))
 
-    resized = image.resize((new_width, new_height), Image.Resampling.LANCZOS)
-    left = (new_width - width) // 2
-    top = (new_height - height) // 2
-    return resized.crop((left, top, left + width, top + height))
+    left = (image.width - crop_width) // 2
+    top = (image.height - crop_height) // 2
+    cropped = image.crop((left, top, left + crop_width, top + crop_height))
+
+    return cropped.resize((width, height), Image.Resampling.LANCZOS)
 
 
 def _wrap_to_width(
@@ -215,11 +235,20 @@ def render_card_sync(
     if background_path and Path(background_path).is_file():
         try:
             with Image.open(background_path) as source:
+                # Checked before convert(), which is what decodes the pixels.
+                # Pillow's own bomb guard allows 89 MP -- 268 MB once it is RGB
+                # -- which a 1 GB droplet running MySQL cannot spare.
+                pixels = source.width * source.height
+                if pixels > MAX_SOURCE_PIXELS:
+                    raise _SourceTooLarge(
+                        f"{source.width}x{source.height} is {pixels / 1e6:.0f} MP, "
+                        f"over the {MAX_SOURCE_PIXELS / 1e6:.0f} MP limit"
+                    )
                 canvas = _cover_crop(source.convert("RGB"), width, height)
             # Push the photo back so the text sits clearly in front of it.
             canvas = canvas.filter(ImageFilter.GaussianBlur(radius=2))
             canvas = ImageEnhance.Brightness(canvas).enhance(0.72)
-        except OSError as exc:
+        except (OSError, _SourceTooLarge, Image.DecompressionBombError) as exc:
             logger.warning(
                 "Could not use %s as a background (%s); falling back to a plain one.",
                 background_path,

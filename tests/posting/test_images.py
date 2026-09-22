@@ -147,6 +147,75 @@ def test_cover_crop_handles_tall_sources():
     assert result.size == (1200, 675)
 
 
+# --- background photos that would take the process down ---
+
+
+@pytest.mark.parametrize("size", [(10000, 1), (1, 10000), (16384, 16), (30000, 100)])
+def test_a_lopsided_photo_never_allocates_a_giant_intermediate(monkeypatch, size):
+    """Scaling up to cover multiplies the overflowing side by the mismatch.
+
+    A 10000x1 PNG is 114 bytes and passes every upload check, but asked for a
+    12,000,000 x 1200 intermediate -- 43 GB. On the droplet that is the OOM
+    killer taking uvicorn, and the scheduler lives in that process.
+    """
+    requested: list[tuple[int, int]] = []
+    original = Image.Image.resize
+
+    def spy(self, target, *args, **kwargs):
+        requested.append(target)
+        if target[0] * target[1] > 50_000_000:
+            raise AssertionError(
+                f"tried to allocate {target[0]}x{target[1]} "
+                f"({target[0] * target[1] / 1e6:.0f} MP) for a {size} source"
+            )
+        return original(self, target, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "resize", spy)
+
+    result = image_service._cover_crop(Image.new("RGB", size), 1200, 1200)
+
+    assert result.size == (1200, 1200)
+    assert requested, "nothing was resized"
+
+
+def test_a_lopsided_photo_still_renders_a_card(tmp_path):
+    """End to end: the upload is valid, so the card has to come out."""
+    panorama = tmp_path / "panorama.png"
+    Image.new("RGB", (10000, 1), (200, 30, 30)).save(panorama)
+    assert panorama.stat().st_size < 1024, "a pathological photo is a tiny file"
+
+    out = tmp_path / "card.png"
+    render_card_sync(
+        quote_text=MEDIUM,
+        author_name="Someone",
+        background_path=panorama,
+        output_path=out,
+        preset="square",
+    )
+    assert Image.open(out).size == PRESETS["square"]
+
+
+def test_an_enormous_photo_falls_back_to_a_plain_background(tmp_path, monkeypatch):
+    """Pillow's own guard allows 89 MP, which is 268 MB once it is RGB."""
+    monkeypatch.setattr(image_service, "MAX_SOURCE_PIXELS", 10_000)
+
+    big = tmp_path / "big.png"
+    Image.new("RGB", (200, 200), (10, 200, 10)).save(big)  # 40k pixels
+
+    out = tmp_path / "card.png"
+    render_card_sync(
+        quote_text=SHORT,
+        author_name="Someone",
+        background_path=big,
+        output_path=out,
+        preset="square",
+    )
+    assert out.is_file()
+    # The plain background is (24, 28, 38); the photo was bright green.
+    corner = Image.open(out).convert("RGB").getpixel((5, 5))
+    assert corner[1] < 100, f"the oversized photo was used anyway: {corner}"
+
+
 async def test_render_caches_by_content(session, quotes, tmp_path, monkeypatch):
     monkeypatch.setattr(image_service.settings, "media_root", tmp_path)
 

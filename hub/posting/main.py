@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import PROJECT_ROOT, settings
 from app.database import dispose_engine
-from app.routes import auth, credentials, pages, posts
+from app.routes import auth, credentials, media, pages, posts, quotes
 from app.security import LoginRedirect, login_redirect_response
 from services.scheduler_service import scheduler_service
 
@@ -75,3 +75,5 @@ app.include_router(auth.router)
 app.include_router(pages.router)
 app.include_router(credentials.router)
 app.include_router(posts.router)
+app.include_router(quotes.router)
+app.include_router(media.router)

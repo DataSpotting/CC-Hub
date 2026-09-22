@@ -1,0 +1,139 @@
+{% extends "base.html" %}
+{% block title %}Recurring{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Recurring schedules</h1>
+    <p class="subtitle">Series that keep posting on a cron schedule.</p>
+  </div>
+  <a href="/compose" class="btn btn-primary">New series</a>
+</div>
+
+{% if message %}<div class="alert alert-info">{{ message }}</div>{% endif %}
+
+<div class="card">
+  <h2>Preview a schedule</h2>
+  <p class="subtitle small">
+    Shows the next fire times and which quotes would be chosen. Nothing is
+    scheduled and nothing is recorded.
+  </p>
+
+  <div class="field-row">
+    <div class="field">
+      <label for="p-cron">Cron expression</label>
+      <input type="text" id="p-cron" value="0 9,12,15,18 * * *">
+      <p class="hint">Minute, hour, day of month, month, day of week — in {{ app_timezone }}.</p>
+    </div>
+    <div class="field">
+      <label for="p-cooldown">Cooldown (days)</label>
+      <input type="number" id="p-cooldown" value="180" min="0" max="3650">
+    </div>
+    <div class="field">
+      <label for="p-author">Author</label>
+      <select id="p-author">
+        <option value="">Any</option>
+        {% for a in authors %}<option value="{{ a.id }}">{{ a.name }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="field" style="flex:0">
+      <label>&nbsp;</label>
+      <button type="button" class="btn" id="p-run">Preview next 5</button>
+    </div>
+  </div>
+
+  <div id="p-out"></div>
+</div>
+
+<div class="card">
+  <h2>Live series</h2>
+  {% if series %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>Schedule</th><th>Next run</th><th>Type</th><th>Platforms</th><th>Cooldown</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for s in series %}
+        <tr>
+          <td><code>{{ s.recurrence }}</code></td>
+          <td>
+            {{ s.scheduled_time|localtime }}<br>
+            <span class="muted small">
+              {{ s.scheduled_time|relative }}
+              {% if s.id not in registered %}
+              · <span style="color:var(--warn)">outside the scheduler window</span>
+              {% endif %}
+            </span>
+          </td>
+          <td class="small">{{ s.content_type }}</td>
+          <td class="small">{{ platforms_of(s.platforms).keys()|join(', ') }}</td>
+          <td class="small">{{ s.cooldown_days }}d</td>
+          <td><button class="btn btn-sm btn-danger" data-stop="{{ s.id }}">Stop</button></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="hint" style="margin-top:.75rem">
+    Only the next occurrence of each series exists as a row. When it fires it
+    posts and creates the one after it, so a series is always exactly one
+    pending post.
+  </p>
+  {% else %}
+  <div class="empty">
+    No recurring series. Create one from <a href="/compose">Compose</a> by
+    filling in the repeat field.
+  </div>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.getElementById('p-run').addEventListener('click', async function () {
+  const out = document.getElementById('p-out');
+  const form = new FormData();
+  form.append('recurrence', document.getElementById('p-cron').value);
+  form.append('cooldown_days', document.getElementById('p-cooldown').value);
+  form.append('author_id', document.getElementById('p-author').value);
+  form.append('count', '5');
+
+  out.innerHTML = '<p class="muted small">Working…</p>';
+
+  const response = await fetch('/api/recurring/preview', { method: 'POST', body: form });
+  const data = await response.json().catch(function () { return {}; });
+
+  if (!response.ok) {
+    out.innerHTML = '<div class="alert alert-error">' + (data.error || 'Preview failed') + '</div>';
+    return;
+  }
+
+  let html = '<p class="small muted">Pool: ' + data.pool.available + ' of ' +
+             data.pool.total + ' quotes off cooldown.</p>' +
+             '<div class="table-wrap"><table><thead><tr><th>When</th><th>Quote</th><th>Author</th></tr></thead><tbody>';
+
+  data.rows.forEach(function (row) {
+    const when = new Date(row.when + 'Z').toLocaleString();
+    if (row.note) {
+      html += '<tr><td class="small">' + when +
+              '</td><td colspan="2" style="color:var(--warn)">' + row.note + '</td></tr>';
+    } else {
+      html += '<tr><td class="small">' + when + '</td><td>' + row.quote +
+              '</td><td class="small">' + (row.author || '—') + '</td></tr>';
+    }
+  });
+
+  out.innerHTML = html + '</tbody></table></div>';
+});
+
+document.querySelectorAll('[data-stop]').forEach(function (b) {
+  b.addEventListener('click', async function () {
+    if (!confirm('Stop this series? Posts already sent are kept.')) return;
+    const response = await fetch('/api/recurring/' + b.dataset.stop + '/stop', { method: 'POST' });
+    if (!response.ok) { alert('Could not stop the series'); return; }
+    location.reload();
+  });
+});
+</script>
+{% endblock %}

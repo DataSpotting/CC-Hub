@@ -154,7 +154,16 @@ class SchedulerService:
 
         # Includes the daily refill, so "next wake" is genuinely the next time
         # this process does anything at all.
-        run_times = [job.next_run_time for job in all_jobs if job.next_run_time]
+        #
+        # getattr, not attribute access: APScheduler only gives a Job a
+        # next_run_time once it has been added to a *running* scheduler. Jobs
+        # queued before start() lack the attribute entirely, and reading it
+        # directly would raise inside whatever called register().
+        run_times = [
+            run_time
+            for run_time in (getattr(job, "next_run_time", None) for job in all_jobs)
+            if run_time is not None
+        ]
         self.heartbeat.next_wake = (
             min(run_times).astimezone(UTC).replace(tzinfo=None)
             if run_times
@@ -362,10 +371,9 @@ def next_occurrence(
     if not expression:
         return None
 
-    base_local = to_local(after or utcnow())
     try:
-        iterator = croniter(expression, base_local)
-        return to_utc(iterator.get_next(datetime).replace(tzinfo=None))
+        iterator = croniter(expression, _local_wall_clock(after))
+        return to_utc(iterator.get_next(datetime))
     except (CroniterBadCronError, ValueError, KeyError) as exc:
         logger.error("Bad cron expression %r: %s", expression, exc)
         return None
@@ -376,16 +384,25 @@ def preview_occurrences(expression: str | None, count: int = 5) -> list[datetime
     if not expression:
         return []
 
-    base_local = to_local(utcnow())
     try:
-        iterator = croniter(expression, base_local)
-        return [
-            to_utc(iterator.get_next(datetime).replace(tzinfo=None))
-            for _ in range(count)
-        ]
+        iterator = croniter(expression, _local_wall_clock())
+        return [to_utc(iterator.get_next(datetime)) for _ in range(count)]
     except (CroniterBadCronError, ValueError, KeyError) as exc:
         logger.error("Bad cron expression %r: %s", expression, exc)
         return []
+
+
+def _local_wall_clock(after: datetime | None = None) -> datetime:
+    """Local time as a *naive* wall-clock reading, for croniter.
+
+    croniter must be given a naive datetime here. Handed an aware one it does
+    absolute-duration arithmetic across a DST transition, so "0 9 * * *"
+    advancing over the November fall-back lands on 10:00 rather than 9:00.
+    Naive input makes it do calendar arithmetic -- "the next 9 o'clock" -- and
+    to_utc then applies whichever offset is in force on that date, which is
+    what a daily 9am schedule means.
+    """
+    return to_local(after or utcnow()).replace(tzinfo=None)
 
 
 def is_valid_cron(expression: str | None) -> bool:

@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+{% block title %}Quotes{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Quotes</h1>
+    <p class="subtitle">
+      {{ pool.available_now }} of {{ pool.total_active }} active quotes are off cooldown.
+    </p>
+  </div>
+</div>
+
+{% if message %}<div class="alert alert-info">{{ message }}</div>{% endif %}
+
+<div class="card">
+  <h2>Add quotes</h2>
+  <form method="post" action="/quotes/add">
+    <div class="field">
+      <label for="author_name">Author</label>
+      <input type="text" id="author_name" name="author_name" list="author-list" required
+             placeholder="Maya Angelou">
+      <datalist id="author-list">
+        {% for a in authors %}<option value="{{ a.name }}">{% endfor %}
+      </datalist>
+      <p class="hint">A new name creates the author.</p>
+    </div>
+    <div class="field">
+      <label for="text">Quote</label>
+      <textarea id="text" name="text" required
+                placeholder="Paste one quote, or tick bulk and paste one per line."></textarea>
+    </div>
+    <div class="field">
+      <label style="display:flex;align-items:center;gap:.5rem">
+        <input type="checkbox" name="bulk" style="width:auto;margin:0">
+        Bulk — treat each line as its own quote
+      </label>
+    </div>
+    <button type="submit" class="btn btn-primary">Add</button>
+  </form>
+</div>
+
+<div class="card">
+  <form method="get" action="/quotes" class="field-row" style="align-items:flex-end">
+    <div class="field">
+      <label for="q">Search</label>
+      <input type="text" id="q" name="q" value="{{ q }}" placeholder="Text or author">
+    </div>
+    <div class="field">
+      <label for="author_id">Author</label>
+      <select id="author_id" name="author_id">
+        <option value="">All</option>
+        {% for a in authors %}
+        <option value="{{ a.id }}" {{ 'selected' if author_id == a.id }}>{{ a.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="show">Status</label>
+      <select id="show" name="show">
+        {% for s in ['active', 'archived', 'inactive', 'all'] %}
+        <option value="{{ s }}" {{ 'selected' if show == s }}>{{ s }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field" style="flex:0">
+      <button type="submit" class="btn">Filter</button>
+    </div>
+  </form>
+</div>
+
+<div class="card">
+  <h2>{{ quotes|length }} quote{{ '' if quotes|length == 1 else 's' }}</h2>
+  {% if quotes %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>Quote</th><th>Author</th><th>Last posted</th><th>Used</th><th>Status</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for quote in quotes %}
+        <tr>
+          <td style="max-width:44ch">{{ quote.text }}</td>
+          <td class="small">{{ quote.author.name if quote.author else '—' }}</td>
+          <td class="small">
+            {% if quote.last_posted %}
+              {{ quote.last_posted|localtime }}<br>
+              <span class="muted">{{ quote.last_posted|relative }}</span>
+            {% else %}
+              <span class="muted">never</span>
+            {% endif %}
+          </td>
+          <td class="small">{{ quote.times_posted }}</td>
+          <td><span class="badge badge-{{ 'success' if quote.status == 'active' else 'neutral' }}">{{ quote.status }}</span></td>
+          <td>
+            <div class="actions">
+              {% if quote.status == 'active' %}
+              <button class="btn btn-sm" data-status="{{ quote.id }}" data-value="archived">Archive</button>
+              {% else %}
+              <button class="btn btn-sm" data-status="{{ quote.id }}" data-value="active">Activate</button>
+              {% endif %}
+              {% if quote.last_posted %}
+              <button class="btn btn-sm" data-reset="{{ quote.id }}" title="Clear last posted so the rotation can pick it again">Reset</button>
+              {% endif %}
+              <button class="btn btn-sm btn-danger" data-delete="{{ quote.id }}">Delete</button>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty">No quotes match.</div>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+async function send(url, body) {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Accept': 'application/json' },
+    body: body,
+  });
+  const data = await response.json().catch(function () { return {}; });
+  if (!response.ok) { alert(data.error || 'Request failed'); return false; }
+  return true;
+}
+
+document.querySelectorAll('[data-status]').forEach(function (b) {
+  b.addEventListener('click', async function () {
+    const form = new FormData();
+    form.append('new_status', b.dataset.value);
+    if (await send('/api/quotes/' + b.dataset.status + '/status', form)) location.reload();
+  });
+});
+
+document.querySelectorAll('[data-reset]').forEach(function (b) {
+  b.addEventListener('click', async function () {
+    if (!confirm('Clear this quote’s cooldown so it can be posted again?')) return;
+    if (await send('/api/quotes/' + b.dataset.reset + '/reset-cooldown')) location.reload();
+  });
+});
+
+document.querySelectorAll('[data-delete]').forEach(function (b) {
+  b.addEventListener('click', async function () {
+    if (!confirm('Delete this quote permanently?')) return;
+    if (await send('/api/quotes/' + b.dataset.delete + '/delete')) location.reload();
+  });
+});
+</script>
+{% endblock %}

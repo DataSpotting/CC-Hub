@@ -30,13 +30,13 @@ async def scheduler_status(_user: str = Depends(require_login)):
     how you confirm a job was registered, moved, or removed.
     """
     heartbeat = scheduler_service.heartbeat
-    jobs = [
-        {
-            "id": job.id,
-            "next_run": job.next_run_time.isoformat() if job.next_run_time else None,
-        }
-        for job in scheduler_service.scheduler.get_jobs()
-    ]
+    jobs = []
+    for job in scheduler_service.scheduler.get_jobs():
+        # A job queued before the scheduler started has no next_run_time yet.
+        run_time = getattr(job, "next_run_time", None)
+        jobs.append(
+            {"id": job.id, "next_run": run_time.isoformat() if run_time else None}
+        )
     jobs.sort(key=lambda j: (j["next_run"] or ""))
 
     return {

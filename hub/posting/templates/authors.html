@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% block title %}Authors{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Authors</h1>
+    <p class="subtitle">
+      Each author has a pool of photos. Quote cards cycle through them
+      least-recently-used first, so the same face does not keep reappearing.
+    </p>
+  </div>
+</div>
+
+{% if message %}<div class="alert alert-info">{{ message }}</div>{% endif %}
+
+<div class="card">
+  <h2>Add or update an author</h2>
+  <form method="post" action="/authors/add">
+    <div class="field-row">
+      <div class="field">
+        <label for="name">Name</label>
+        <input type="text" id="name" name="name" required placeholder="Martin Luther King Jr.">
+      </div>
+      <div class="field">
+        <label for="biography">Note <span class="muted">(optional)</span></label>
+        <input type="text" id="biography" name="biography" placeholder="Civil rights leader, 1929-1968">
+      </div>
+    </div>
+    <button type="submit" class="btn btn-primary">Save</button>
+  </form>
+</div>
+
+{% for author in authors %}
+<div class="card">
+  <div class="page-head" style="margin-bottom:.75rem">
+    <div>
+      <h2 style="margin:0">{{ author.name }}</h2>
+      <p class="subtitle small">
+        {{ quote_counts.get(author.id, 0) }} active quote(s) ·
+        {{ author.images|length }} photo(s)
+        {% if author.biography %} · {{ author.biography }}{% endif %}
+      </p>
+    </div>
+    <button class="btn btn-sm btn-danger" data-delete-author="{{ author.id }}">Delete</button>
+  </div>
+
+  {% if author.images %}
+  <div style="display:flex;gap:.75rem;flex-wrap:wrap;margin-bottom:1rem">
+    {% for image in author.images %}
+    <figure style="margin:0;width:140px">
+      <img src="/media/authors/{{ author.id }}/{{ image.image_path.split('/')[-1] }}"
+           alt="{{ author.name }}" loading="lazy"
+           style="width:140px;height:140px;object-fit:cover;border-radius:8px;border:1px solid var(--border)">
+      <figcaption class="small muted" style="margin-top:.3rem">
+        used {{ image.times_used }}×<br>
+        {% if image.last_used %}{{ image.last_used|relative }}{% else %}never used{% endif %}
+        <br>
+        <button class="btn btn-sm btn-danger" data-delete-image="{{ image.id }}"
+                style="margin-top:.25rem">Remove</button>
+      </figcaption>
+    </figure>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="muted small" style="margin-bottom:1rem">
+    No photos yet — quote cards for {{ author.name }} will use a plain dark background.
+  </p>
+  {% endif %}
+
+  <form method="post" action="/authors/{{ author.id }}/images" enctype="multipart/form-data">
+    <div class="field">
+      <label for="images-{{ author.id }}">Add photos</label>
+      <input type="file" id="images-{{ author.id }}" name="images" accept="image/jpeg,image/png,image/webp" multiple required>
+      <p class="hint">JPEG, PNG or WebP. Landscape or square works best for cards.</p>
+    </div>
+    <button type="submit" class="btn">Upload</button>
+  </form>
+</div>
+{% else %}
+<div class="card"><div class="empty">No authors yet. Add one above.</div></div>
+{% endfor %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+async function remove(url, confirmText) {
+  if (!confirm(confirmText)) return;
+  const response = await fetch(url, { method: 'POST', headers: { 'Accept': 'application/json' } });
+  const data = await response.json().catch(function () { return {}; });
+  if (!response.ok) { alert(data.error || 'Request failed'); return; }
+  location.reload();
+}
+
+document.querySelectorAll('[data-delete-image]').forEach(function (b) {
+  b.addEventListener('click', function () {
+    remove('/api/author-images/' + b.dataset.deleteImage + '/delete', 'Remove this photo?');
+  });
+});
+
+document.querySelectorAll('[data-delete-author]').forEach(function (b) {
+  b.addEventListener('click', function () {
+    remove('/api/authors/' + b.dataset.deleteAuthor + '/delete',
+           'Delete this author and all their photos?');
+  });
+});
+</script>
+{% endblock %}

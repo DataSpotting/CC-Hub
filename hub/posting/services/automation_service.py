@@ -3,8 +3,8 @@
 The runtime mechanism is unchanged: a recurring series is one pending
 ``scheduled_posts`` row that, when it fires, posts and inserts its successor.
 This module owns the *managed* series -- the one the Automation page controls --
-so turning the schedule on, off, or editing its slots updates that row and its
-scheduler job rather than leaving the operator to hand-edit a post.
+so turning the schedule on, off, or changing when it runs updates that row and
+its scheduler job rather than leaving the operator to hand-edit a post.
 
 The managed series is marked with ``options.automation = True``. That flag is
 what separates it from recurring posts created by hand on the Compose page,
@@ -19,7 +19,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import ScheduledPost
-from services.scheduler_service import next_occurrence, scheduler_service
+from services.recurrence import next_occurrence
+from services.scheduler_service import scheduler_service
 from services.settings_service import QuoteAutomation
 
 logger = logging.getLogger(__name__)
@@ -124,13 +125,16 @@ async def apply(session: AsyncSession, config: QuoteAutomation) -> ScheduledPost
         head.cooldown_days = config.cooldown_days
         head.max_retries = config.max_retries
 
-        # Only move the next run when the slots actually changed. Re-saving
+        # Only move the next run when the schedule itself changed. Re-saving
         # unrelated settings should not push the next post back.
         if head.recurrence != config.recurrence:
             head.recurrence = config.recurrence
             head.scheduled_time = next_time
             logger.info(
-                "Quote schedule slots changed; post %s moves to %s", head.id, next_time
+                "Quote schedule changed to %r; post %s moves to %s",
+                config.recurrence,
+                head.id,
+                next_time,
             )
 
         await session.commit()

@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 222 tests, real MySQL
+.venv/bin/python -m pytest                        # 299 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -43,11 +43,30 @@ exists to prevent exactly that; there is a regression test.
 Rendering a card must not consume an author photo's turn, or the Preview button
 would silently rotate the pool.
 
-**Recurrences come in two forms.** A cron expression, or `@slots 09:00,12:30`
-for a daily time list. Slots exist because cron cannot express an arbitrary set
-of times -- `0,30 9,12 * * *` is the cross-product, so no cron fires at 9:00
-and 12:30 only. `parse_slots()` returning None is how the two are told apart;
-both go through `next_occurrence()`.
+**Recurrences live in `services/recurrence.py`, not the scheduler.** A
+recurrence is *(which days) × (which times)*: a `DayRule` says whether a date
+qualifies, and a list of slots says when. Three spellings:
+
+- `@slots 09:00,12:30` — every day, the canonical form for a plain daily list
+- `@every month on 3rd mon at 09:00` — a day rule plus times
+- `0 9 * * *` — cron, for series typed by hand on Compose
+
+`parse_recurrence()` returning None is how a cron is told apart from a pattern;
+everything goes through `next_occurrence()`. Patterns exist because cron cannot
+express an arbitrary set of times (`0,30 9,12 * * *` is the cross-product), nor
+every-N-days, nor `MON#3`, nor `L`.
+
+**Adding a day rule is one class**, not a new search: subclass `DayRule` with
+`matches` / `encode` / `describe`, add a branch to `_parse_rule`, and a
+`frequency` value in `settings_service`. `_next_pattern_occurrence` walks
+forward a day at a time asking `matches`, bounded by `SEARCH_DAYS` -- a linear
+scan on purpose, because one correct search beats six chances to get month-end
+arithmetic wrong, and it runs once per fire.
+
+**An "every N days" schedule carries its anchor date in the expression.**
+Without it the phase is undefined -- which days it lands on would depend on
+when the series was created and would shift on every save. `save_automation`
+pins `start_date` the first time.
 
 **The Automation page owns exactly one series.** It is marked
 `options.automation = True`, and `automation_service` must never touch a
@@ -76,6 +95,10 @@ directly in production.
 - Jinja: do not name a template context key `values`, `items` or `keys` —
   Jinja resolves `obj.values` to the dict method before the key. That cost a
   500 once.
+- Show/hide in templates is `el.hidden = …`, which works only because
+  `app.css` carries `[hidden] { display: none !important }`. The UA rule is
+  plain `display: none`, so anything with a display of its own — `.field-row`
+  is flex — ignores the attribute and stays on screen. Do not remove it.
 - Comments explain *why*. The code already says what.
 
 ## Testing

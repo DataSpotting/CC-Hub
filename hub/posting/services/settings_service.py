@@ -12,13 +12,27 @@ from __future__ import annotations
 
 import logging
 from dataclasses import asdict, dataclass, field
+from datetime import date
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AppSetting
-from services.scheduler_service import format_slots, parse_slots
+from app.timeutils import to_local, utcnow
+from services.recurrence import (
+    LAST,
+    MAX_INTERVAL_DAYS,
+    WEEKDAY_CODES,
+    DayRule,
+    EveryDay,
+    EveryNDays,
+    MonthDays,
+    NthWeekday,
+    Quarterly,
+    Weekdays,
+    format_recurrence,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -29,10 +43,32 @@ DEFAULT_SLOTS = ["09:00", "12:00", "15:00", "18:00"]
 DEFAULT_COOLDOWN_DAYS = 180
 MAX_SLOTS = 24
 
+#: Each value selects one branch of ``QuoteAutomation.day_rule``, and one panel
+#: of fields in the Automation form.
+FREQUENCIES = ("daily", "interval", "weekly", "monthly", "nth", "quarterly")
+
+#: What to tell the operator when a frequency's own fields are incomplete.
+_FREQUENCY_PROBLEMS = {
+    "interval": (
+        f"Repeating every so many days needs a number from 1 to "
+        f"{MAX_INTERVAL_DAYS}."
+    ),
+    "weekly": "Choose at least one day of the week.",
+    "monthly": "Choose at least one day of the month.",
+    "nth": "Choose which weekday of the month to post on.",
+    "quarterly": "Choose the first or last day of the quarter.",
+}
+
 
 @dataclass
 class QuoteAutomation:
-    """Configuration for the recurring quote poster."""
+    """Configuration for the recurring quote poster.
+
+    The schedule is *(which days) x (which times)*: ``frequency`` and the
+    fields belonging to it choose the days, ``slots`` chooses the times. Only
+    the fields for the selected frequency are read, so switching between them
+    does not lose whatever was filled in for the others.
+    """
 
     enabled: bool = False
     slots: list[str] = field(default_factory=lambda: list(DEFAULT_SLOTS))
@@ -45,10 +81,95 @@ class QuoteAutomation:
     author_id: int | None = None
     max_retries: int = 3
 
+    # --- which days ---
+    frequency: str = "daily"
+    #: frequency="interval": every N days, counted from start_date.
+    interval_days: int = 3
+    #: ISO date. Sticky: it fixes the phase of an interval schedule, so it is
+    #: kept across saves rather than reset to today.
+    start_date: str | None = None
+    #: frequency="weekly": "mon", "thu", ...
+    weekdays: list[str] = field(default_factory=lambda: ["mon"])
+    #: frequency="monthly": "1".."31", and/or "last".
+    month_days: list[str] = field(default_factory=lambda: ["1"])
+    #: frequency="nth": "1".."5" or "last", paired with nth_weekday.
+    nth: str = "3"
+    nth_weekday: str = "mon"
+    #: frequency="quarterly": "first" or "last".
+    quarter_day: str = "first"
+
+    @property
+    def day_rule(self) -> DayRule | None:
+        """The day rule this configuration selects, or None if incomplete."""
+        if self.frequency == "daily":
+            return EveryDay()
+
+        if self.frequency == "interval":
+            if not 1 <= self.interval_days <= MAX_INTERVAL_DAYS:
+                return None
+            return EveryNDays(self.interval_days, self.anchor_date)
+
+        if self.frequency == "weekly":
+            days = tuple(
+                sorted(
+                    WEEKDAY_CODES.index(code)
+                    for code in self.weekdays
+                    if code in WEEKDAY_CODES
+                )
+            )
+            return Weekdays(days) if days else None
+
+        if self.frequency == "monthly":
+            numbers = tuple(
+                sorted(
+                    {
+                        int(d)
+                        for d in self.month_days
+                        if d.isdigit() and 1 <= int(d) <= 31
+                    }
+                )
+            )
+            last = "last" in self.month_days
+            return MonthDays(numbers, last) if (numbers or last) else None
+
+        if self.frequency == "nth":
+            if self.nth_weekday not in WEEKDAY_CODES:
+                return None
+            weekday = WEEKDAY_CODES.index(self.nth_weekday)
+            if self.nth == "last":
+                return NthWeekday(LAST, weekday)
+            if self.nth.isdigit() and 1 <= int(self.nth) <= 5:
+                return NthWeekday(int(self.nth), weekday)
+            return None
+
+        if self.frequency == "quarterly":
+            if self.quarter_day not in ("first", "last"):
+                return None
+            return Quarterly(at_end=self.quarter_day == "last")
+
+        return None
+
+    @property
+    def anchor_date(self) -> date:
+        """Where an "every N days" schedule counts from.
+
+        Falls back to today so a configuration that predates this field still
+        produces a usable schedule rather than none at all.
+        """
+        try:
+            return date.fromisoformat((self.start_date or "").strip())
+        except ValueError:
+            return to_local(utcnow()).date()
+
     @property
     def recurrence(self) -> str:
-        """The recurrence string the scheduler understands."""
-        return format_slots(self.slots)
+        """The recurrence string the scheduler understands.
+
+        Empty when the configuration cannot describe a schedule; callers treat
+        that as "nothing to run" and ``validate`` explains why.
+        """
+        rule = self.day_rule
+        return format_recurrence(rule, self.slots) if rule else ""
 
     def validate(self) -> list[str]:
         """Problems with this configuration, as messages for the operator."""
@@ -58,7 +179,12 @@ class QuoteAutomation:
             problems.append("Add at least one time slot.")
         elif len(self.slots) > MAX_SLOTS:
             problems.append(f"That is more than {MAX_SLOTS} slots in a day.")
-        elif parse_slots(self.recurrence) is None:
+
+        if self.frequency not in FREQUENCIES:
+            problems.append("Unknown repeat frequency.")
+        elif self.day_rule is None:
+            problems.append(_FREQUENCY_PROBLEMS[self.frequency])
+        elif self.slots and not self.recurrence:
             problems.append("One of the time slots is not a valid time.")
 
         if self.cooldown_days < 0:
@@ -151,9 +277,9 @@ async def save_quote_automation(
 ) -> None:
     await _write(session, QUOTE_AUTOMATION_KEY, asdict(config))
     logger.info(
-        "Quote automation saved: enabled=%s slots=%s cooldown=%s platforms=%s",
+        "Quote automation saved: enabled=%s schedule=%r cooldown=%s platforms=%s",
         config.enabled,
-        config.slots,
+        config.recurrence,
         config.cooldown_days,
         list(config.platforms),
     )

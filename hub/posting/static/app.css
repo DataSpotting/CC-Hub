@@ -41,6 +41,11 @@
 
 * { box-sizing: border-box; }
 
+/* The UA stylesheet's [hidden] rule is only `display: none`, so any element
+   given a display of its own (.field-row is flex) ignores the attribute and
+   stays on screen. Every show/hide toggle in this app sets el.hidden. */
+[hidden] { display: none !important; }
+
 body {
   margin: 0;
   background: var(--bg);
@@ -355,4 +360,37 @@ input:focus, select:focus, textarea:focus {
 .slot-row input[type=time] {
   flex: 1;
   font-variant-numeric: tabular-nums;
+}
+
+/* Day-of-month and weekday pickers: a wrapping row of small toggles. */
+.check-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+}
+
+.check-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .3rem;
+  min-width: 2.4rem;
+  padding: .3rem .5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-size: .85rem;
+  cursor: pointer;
+  user-select: none;
+}
+
+.check-chip input {
+  width: auto;
+  margin: 0;
+}
+
+.check-chip:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--info-bg);
+  font-weight: 600;
 }

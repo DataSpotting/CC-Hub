@@ -130,14 +130,17 @@
         <input type="datetime-local" id="scheduled_time" name="scheduled_time">
       </div>
       <div class="field">
-        <label for="recurrence">Repeat <span class="muted">(optional cron)</span></label>
+        <label for="recurrence">Repeat <span class="muted">(optional)</span></label>
         <input type="text" id="recurrence" name="recurrence"
                placeholder="0 9,12,15,18 * * *">
         <p class="hint">
-          Leave blank for a one-off. <code>0 9,12,15,18 * * *</code> is four a
-          day at 9am, noon, 3pm and 6pm. For the regular quote schedule use
-          <a href="/automation">Automation</a> instead — it has a slot picker
-          and can express times cron cannot.
+          Leave blank for a one-off. A cron expression works —
+          <code>0 9,12,15,18 * * *</code> is four a day at 9am, noon, 3pm and
+          6pm — and so does a pattern for the things cron cannot say:
+          <code>@every month on 3rd mon at 09:00</code>,
+          <code>@every 10 days from 2026-01-01 at 08:00</code>,
+          <code>@every quarter on first at 09:00</code>.
+          <a href="/automation">Automation</a> has a picker for all of these.
         </p>
       </div>
     </div>

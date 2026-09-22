@@ -9,13 +9,12 @@ import pytest
 from app.config import settings
 from app.models import ScheduledPost
 from app.timeutils import to_aware_utc, to_local, to_utc, utcnow
-from services.scheduler_service import (
-    SchedulerService,
-    is_valid_cron,
-    job_id_for,
+from services.recurrence import (
+    is_valid_recurrence,
     next_occurrence,
     preview_occurrences,
 )
+from services.scheduler_service import SchedulerService, job_id_for
 
 
 @pytest.fixture
@@ -244,12 +243,12 @@ async def test_a_broken_cron_ends_the_series_rather_than_looping(session, schedu
 
 
 def test_cron_validation():
-    assert is_valid_cron("0 9 * * *")
-    assert is_valid_cron("*/15 * * * *")
-    assert not is_valid_cron("")
-    assert not is_valid_cron(None)
-    assert not is_valid_cron("not a cron")
-    assert not is_valid_cron("99 99 * * *")
+    assert is_valid_recurrence("0 9 * * *")
+    assert is_valid_recurrence("*/15 * * * *")
+    assert not is_valid_recurrence("")
+    assert not is_valid_recurrence(None)
+    assert not is_valid_recurrence("not a cron")
+    assert not is_valid_recurrence("99 99 * * *")
 
 
 def test_preview_returns_increasing_times():

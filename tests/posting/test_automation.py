@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from calendar import monthrange
+from datetime import date, datetime, timedelta
+from itertools import pairwise
 
 import pytest
 from sqlalchemy import select
@@ -10,12 +12,14 @@ from sqlalchemy import select
 from app.models import ScheduledPost
 from app.timeutils import to_local, to_utc, utcnow
 from services import automation_service
-from services.scheduler_service import (
+from services.recurrence import (
+    EveryDay,
     describe_recurrence,
-    format_slots,
+    format_recurrence,
     is_valid_recurrence,
     next_occurrence,
-    parse_slots,
+    occurrences_per_month,
+    parse_recurrence,
     preview_occurrences,
 )
 from services.settings_service import (
@@ -26,33 +30,45 @@ from services.settings_service import (
     save_quote_automation,
 )
 
+
+def local_times(expression: str, count: int, *, fmt: str = "%H:%M") -> list[str]:
+    return [to_local(t).strftime(fmt) for t in preview_occurrences(expression, count)]
+
+
 # --- slot recurrence format ---
 
 
 def test_format_and_parse_round_trip():
-    expression = format_slots(["09:00", "12:30"])
+    expression = format_recurrence(EveryDay(), ["09:00", "12:30"])
     assert expression == "@slots 09:00,12:30"
-    assert parse_slots(expression) == [(9, 0), (12, 30)]
+    assert parse_recurrence(expression).times == ((9, 0), (12, 30))
 
 
 def test_slots_are_sorted_and_deduplicated_on_parse():
-    assert parse_slots("@slots 18:00,09:00,18:00,12:30") == [(9, 0), (12, 30), (18, 0)]
+    parsed = parse_recurrence("@slots 18:00,09:00,18:00,12:30")
+    assert parsed.times == ((9, 0), (12, 30), (18, 0))
 
 
-def test_a_cron_expression_is_not_a_slot_list():
-    """parse_slots returning None is how the two recurrence kinds are told
-    apart, so a cron must not accidentally parse as slots."""
-    assert parse_slots("0 9 * * *") is None
-    assert parse_slots(None) is None
-    assert parse_slots("") is None
+def test_a_cron_expression_is_not_a_pattern():
+    """parse_recurrence returning None is how the two recurrence kinds are
+    told apart, so a cron must not accidentally parse as a pattern."""
+    assert parse_recurrence("0 9 * * *") is None
+    assert parse_recurrence(None) is None
+    assert parse_recurrence("") is None
 
 
 @pytest.mark.parametrize(
     "bad", ["@slots 25:00", "@slots 09:99", "@slots nonsense", "@slots ", "@slots :"]
 )
 def test_malformed_slot_lists_are_rejected(bad):
-    assert parse_slots(bad) is None
+    assert parse_recurrence(bad) is None
     assert not is_valid_recurrence(bad)
+
+
+def test_a_partly_valid_slot_list_is_rejected_whole():
+    """Dropping just the bad slot would quietly change when a live series
+    posts, which is worse than refusing the edit."""
+    assert parse_recurrence("@slots 09:00,99:99") is None
 
 
 def test_both_recurrence_kinds_validate():
@@ -68,8 +84,7 @@ def test_slots_express_what_cron_cannot():
     Cron cannot fire at 9:00 and 12:30 and nothing else: "0,30 9,12 * * *"
     means the cross-product, so it also fires at 9:30 and 12:00.
     """
-    times = [to_local(t).strftime("%H:%M") for t in preview_occurrences("@slots 09:00,12:30", 4)]
-    assert times == ["09:00", "12:30", "09:00", "12:30"]
+    assert local_times("@slots 09:00,12:30", 4) == ["09:00", "12:30", "09:00", "12:30"]
 
 
 def test_next_occurrence_walks_slots_in_order():
@@ -120,6 +135,222 @@ def test_describe_reads_as_a_sentence():
     )
     assert describe_recurrence(None) == "One-off"
     assert "cron" in describe_recurrence("0 9 * * *")
+
+
+# --- day rules ---
+#
+# The point of these is the set of schedules standard cron cannot express at
+# all: every N days across a month boundary, the nth weekday of a month, and
+# the last day of a month.
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "@slots 09:00,12:30",
+        "@every 3 days from 2026-09-22 at 09:00",
+        "@every mon,thu at 09:00,18:00",
+        "@every month on 1,15 at 09:00",
+        "@every month on last at 18:00",
+        "@every month on 3rd mon at 09:00",
+        "@every month on last fri at 17:00",
+        "@every quarter on first at 09:00",
+        "@every quarter on last at 17:00",
+    ],
+)
+def test_every_pattern_round_trips_through_its_canonical_form(expression):
+    """What is written to the database must parse back to the same thing, or
+    a saved schedule would drift from the one that was chosen."""
+    assert parse_recurrence(expression).encode() == expression
+    assert is_valid_recurrence(expression)
+
+
+def test_every_day_is_written_in_the_shorter_form():
+    """Two spellings of "daily" would both be valid; only one is written."""
+    assert parse_recurrence("@every day at 09:00").encode() == "@slots 09:00"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "@every xyz at 09:00",
+        "@every mon",
+        "@every month on 9th mon at 09:00",
+        "@every month on 0 at 09:00",
+        "@every month on 32 at 09:00",
+        "@every month on at 09:00",
+        "@every quarter on tuesday at 09:00",
+        "@every 0 days from 2026-01-01 at 09:00",
+        "@every 400 days from 2026-01-01 at 09:00",
+        "@every 3 days from 2026-13-01 at 09:00",
+        "@every 3 days at 09:00",
+    ],
+)
+def test_malformed_patterns_are_rejected(bad):
+    assert parse_recurrence(bad) is None
+    assert not is_valid_recurrence(bad)
+
+
+def test_every_n_days_keeps_its_stride_across_a_month_boundary():
+    """The gap cron cannot close: "*/3" in day-of-month restarts at the 1st,
+    so 31 Jan is followed by 1 Feb rather than 3 Feb."""
+    days = local_times(
+        "@every 3 days from 2026-09-22 at 09:00", 6, fmt="%Y-%m-%d"
+    )
+    stamps = [datetime.strptime(d, "%Y-%m-%d") for d in days]
+    assert all((later - earlier).days == 3 for earlier, later in pairwise(stamps))
+    assert "2026-10-01" in days  # the boundary itself
+
+
+def test_every_n_days_counts_from_its_anchor_not_from_today():
+    """The anchor is in the expression so the phase cannot drift when the
+    schedule is re-saved."""
+    odd = local_times("@every 2 days from 2026-09-21 at 09:00", 3, fmt="%Y-%m-%d")
+    even = local_times("@every 2 days from 2026-09-22 at 09:00", 3, fmt="%Y-%m-%d")
+    assert odd != even
+
+
+def test_an_anchor_in_the_future_is_not_fired_before_it_arrives():
+    nxt = next_occurrence("@every 5 days from 2027-03-01 at 09:00")
+    assert to_local(nxt).date() == date(2027, 3, 1)
+
+
+def test_weekdays_fire_only_on_the_days_chosen():
+    days = {
+        to_local(t).strftime("%a") for t in preview_occurrences("@every mon,thu at 09:00", 8)
+    }
+    assert days == {"Mon", "Thu"}
+
+
+def test_weekday_slots_multiply_out():
+    """Two weekdays and two times is four posts a week, in order."""
+    runs = local_times("@every mon,thu at 09:00,18:00", 4, fmt="%a %H:%M")
+    assert [r.split()[1] for r in runs] == ["09:00", "18:00", "09:00", "18:00"]
+    assert len({r.split()[0] for r in runs}) == 2
+
+
+def test_month_days_fire_on_those_dates():
+    dates = local_times("@every month on 1,15 at 09:00", 4, fmt="%d")
+    assert dates == ["01", "15", "01", "15"]
+
+
+def test_the_last_day_of_the_month_tracks_the_month_length():
+    """Quartz's "L". No cron can express it: a fixed 31 skips February."""
+    dates = local_times(
+        "@every month on last at 09:00", 6, fmt="%Y-%m-%d"
+    )
+    for text in dates:
+        day = date.fromisoformat(text)
+        assert day.day == monthrange(day.year, day.month)[1]
+
+
+def test_a_month_day_that_some_months_lack_simply_skips_them():
+    months = {
+        to_local(t).month for t in preview_occurrences("@every month on 31 at 09:00", 6)
+    }
+    assert 2 not in months  # February never has a 31st
+    assert 11 not in months  # nor does November
+
+
+def test_the_nth_weekday_of_the_month():
+    """Quartz's "MON#3", which standard cron has no syntax for."""
+    for when in preview_occurrences("@every month on 3rd mon at 09:00", 5):
+        local = to_local(when)
+        assert local.strftime("%a") == "Mon"
+        assert 15 <= local.day <= 21  # the third Monday can only land here
+
+
+def test_the_last_weekday_of_the_month():
+    for when in preview_occurrences("@every month on last fri at 17:00", 5):
+        local = to_local(when).date()
+        assert local.strftime("%a") == "Fri"
+        assert local.day + 7 > monthrange(local.year, local.month)[1]
+
+
+def test_a_fifth_weekday_skips_the_months_without_one():
+    """Not every month has a fifth Monday, and the ones that do are irregular
+    -- so the walk must skip rather than fall back to the fourth."""
+    for when in preview_occurrences("@every month on 5th mon at 09:00", 4):
+        local = to_local(when)
+        assert local.strftime("%a") == "Mon"
+        assert local.day >= 29
+
+
+def test_quarters_start_in_january_april_july_and_october():
+    for when in preview_occurrences("@every quarter on first at 09:00", 4):
+        local = to_local(when)
+        assert local.month in (1, 4, 7, 10)
+        assert local.day == 1
+
+
+def test_quarters_end_in_march_june_september_and_december():
+    """The asymmetry worth a test: quarters start in Jan but end in Mar."""
+    for when in preview_occurrences("@every quarter on last at 17:00", 4):
+        local = to_local(when).date()
+        assert local.month in (3, 6, 9, 12)
+        assert local.day == monthrange(local.year, local.month)[1]
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "@every 3 days from 2026-01-01 at 09:00",
+        "@every mon,thu at 09:00",
+        "@every month on 3rd mon at 09:00",
+        "@every quarter on first at 09:00",
+    ],
+)
+@pytest.mark.parametrize("start", ["2026-10-31", "2026-11-01", "2026-03-07"])
+def test_every_pattern_holds_its_local_time_across_dst(expression, start):
+    """Same guarantee the daily path has, for every day rule: 9am stays 9am."""
+    base = to_utc(datetime.strptime(f"{start} 08:00:00", "%Y-%m-%d %H:%M:%S"))
+    assert to_local(next_occurrence(expression, after=base)).strftime("%H:%M") == "09:00"
+
+
+def test_preview_is_strictly_increasing_for_a_sparse_rule():
+    """A rule that matches a handful of days a year still has to advance --
+    each step has to start from the last occurrence, not from now."""
+    times = preview_occurrences("@every quarter on first at 09:00", 6)
+    assert len(times) == 6
+    assert times == sorted(times)
+    assert len(set(times)) == 6
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("@slots 09:00,12:00", 60),
+        ("@every mon,thu at 09:00", 8.7),
+        ("@every month on 1,15 at 09:00", 2),
+        ("@every quarter on first at 09:00", 0.3),
+    ],
+)
+def test_posting_rate_is_estimated_for_the_runway_figure(expression, expected):
+    assert occurrences_per_month(expression) == pytest.approx(expected, abs=0.5)
+
+
+def test_patterns_describe_themselves_for_the_ui():
+    assert describe_recurrence("@every 3 days from 2026-01-01 at 09:00") == (
+        "every 3 days at 9:00am"
+    )
+    assert describe_recurrence("@every mon,thu at 09:00,18:00") == (
+        "every Monday and Thursday at 9:00am, 6:00pm"
+    )
+    assert describe_recurrence("@every mon,tue,wed,thu,fri at 07:30") == (
+        "every weekday at 7:30am"
+    )
+    assert describe_recurrence("@every month on 1,15,last at 09:00") == (
+        "on the 1st, 15th and last day of each month at 9:00am"
+    )
+    assert describe_recurrence("@every month on 3rd mon at 09:00") == (
+        "on the 3rd Monday of each month at 9:00am"
+    )
+    assert describe_recurrence("@every month on last fri at 17:00") == (
+        "on the last Friday of each month at 5:00pm"
+    )
+    assert describe_recurrence("@every quarter on first at 09:00") == (
+        "on the first day of each quarter at 9:00am"
+    )
 
 
 # --- slot normalisation ---
@@ -188,6 +419,144 @@ def test_absurd_cooldowns_are_rejected(cooldown):
 
 def test_unknown_preset_is_rejected():
     assert QuoteAutomation(image_preset="hexagon").validate()
+
+
+# --- frequency, as the form sets it ---
+
+
+def test_the_default_frequency_is_plain_daily():
+    assert QuoteAutomation().recurrence == "@slots 09:00,12:00,15:00,18:00"
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        (
+            QuoteAutomation(
+                frequency="interval",
+                interval_days=10,
+                start_date="2026-01-01",
+                slots=["08:00"],
+            ),
+            "@every 10 days from 2026-01-01 at 08:00",
+        ),
+        (
+            QuoteAutomation(
+                frequency="weekly", weekdays=["thu", "mon"], slots=["09:00", "18:00"]
+            ),
+            "@every mon,thu at 09:00,18:00",
+        ),
+        (
+            QuoteAutomation(
+                frequency="monthly", month_days=["15", "1", "last"], slots=["09:00"]
+            ),
+            "@every month on 1,15,last at 09:00",
+        ),
+        (
+            QuoteAutomation(
+                frequency="nth", nth="3", nth_weekday="mon", slots=["09:00"]
+            ),
+            "@every month on 3rd mon at 09:00",
+        ),
+        (
+            QuoteAutomation(
+                frequency="nth", nth="last", nth_weekday="fri", slots=["17:00"]
+            ),
+            "@every month on last fri at 17:00",
+        ),
+        (
+            QuoteAutomation(
+                frequency="quarterly", quarter_day="last", slots=["17:00"]
+            ),
+            "@every quarter on last at 17:00",
+        ),
+    ],
+)
+def test_each_frequency_builds_its_recurrence(config, expected):
+    assert config.recurrence == expected
+    assert config.validate() == []
+
+
+def test_fields_belonging_to_other_frequencies_are_ignored():
+    """Switching frequency in the form must not be tripped up by whatever was
+    left in the panels that are now hidden."""
+    config = QuoteAutomation(
+        frequency="weekly",
+        weekdays=["fri"],
+        slots=["09:00"],
+        interval_days=999,  # invalid, but belongs to a frequency not in use
+        month_days=[],
+        nth="nonsense",
+    )
+    assert config.recurrence == "@every fri at 09:00"
+    assert config.validate() == []
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        QuoteAutomation(frequency="weekly", weekdays=[]),
+        QuoteAutomation(frequency="weekly", weekdays=["funday"]),
+        QuoteAutomation(frequency="monthly", month_days=[]),
+        QuoteAutomation(frequency="monthly", month_days=["40"]),
+        QuoteAutomation(frequency="interval", interval_days=0),
+        QuoteAutomation(frequency="interval", interval_days=9999),
+        QuoteAutomation(frequency="nth", nth="7", nth_weekday="mon"),
+        QuoteAutomation(frequency="nth", nth="3", nth_weekday="funday"),
+        QuoteAutomation(frequency="quarterly", quarter_day="middle"),
+        QuoteAutomation(frequency="fortnightly"),
+    ],
+)
+def test_an_incomplete_frequency_is_reported_not_silently_daily(config):
+    """The dangerous failure would be falling back to daily: a schedule meant
+    to post once a quarter would post thirty times a month instead."""
+    assert config.validate()
+    assert config.recurrence == ""
+
+
+def test_a_missing_anchor_falls_back_to_today():
+    """An interval schedule saved before start_date existed still has to run."""
+    config = QuoteAutomation(
+        frequency="interval", interval_days=4, start_date=None, slots=["09:00"]
+    )
+    assert config.anchor_date == to_local(utcnow()).date()
+    assert config.validate() == []
+    assert next_occurrence(config.recurrence) is not None
+
+
+async def test_a_configuration_stored_before_frequencies_existed_still_loads(session):
+    """The rows written by the previous version carry no frequency fields; the
+    defaults have to reproduce exactly what that version scheduled."""
+    from app.models import AppSetting
+    from services.settings_service import QUOTE_AUTOMATION_KEY
+
+    session.add(
+        AppSetting(
+            key=QUOTE_AUTOMATION_KEY,
+            value={"enabled": True, "slots": ["07:00", "19:00"], "cooldown_days": 90},
+        )
+    )
+    await session.commit()
+
+    loaded = await get_quote_automation(session)
+    assert loaded.frequency == "daily"
+    assert loaded.recurrence == "@slots 07:00,19:00"
+
+
+async def test_a_frequency_configuration_round_trips(session):
+    config = QuoteAutomation(
+        enabled=True,
+        frequency="nth",
+        nth="2",
+        nth_weekday="wed",
+        slots=["07:30"],
+        platforms={"bluesky": {}},
+    )
+    await save_quote_automation(session, config)
+
+    loaded = await get_quote_automation(session)
+    assert loaded == config
+    assert loaded.recurrence == "@every month on 2nd wed at 07:30"
 
 
 async def test_configuration_round_trips(session):
@@ -312,6 +681,48 @@ async def test_adding_a_slot_that_already_passed_today_does_not_move_the_run(ses
 
     assert after.scheduled_time == before
     assert already_gone in after.recurrence
+
+
+async def test_changing_frequency_moves_the_managed_series(session):
+    config = QuoteAutomation(
+        enabled=True, slots=["09:00"], platforms={"bluesky": {}}
+    )
+    head = await automation_service.apply(session, config)
+    assert head.recurrence == "@slots 09:00"
+
+    config.frequency = "quarterly"
+    config.quarter_day = "first"
+    moved = await automation_service.apply(session, config)
+
+    assert moved.id == head.id
+    assert moved.recurrence == "@every quarter on first at 09:00"
+    assert to_local(moved.scheduled_time).month in (1, 4, 7, 10)
+
+
+async def test_a_sparse_schedule_still_gets_a_next_run(session):
+    """A quarterly series' next run can be months away, which is past the
+    scheduler's horizon -- the row still has to exist and carry a real time."""
+    config = QuoteAutomation(
+        enabled=True,
+        frequency="nth",
+        nth="last",
+        nth_weekday="fri",
+        slots=["17:00"],
+        platforms={"bluesky": {}},
+    )
+    head = await automation_service.apply(session, config)
+
+    assert head is not None
+    assert head.scheduled_time > utcnow()
+    assert to_local(head.scheduled_time).strftime("%a") == "Fri"
+
+
+async def test_an_unusable_frequency_does_not_start_a_series(session):
+    config = QuoteAutomation(
+        enabled=True, frequency="weekly", weekdays=[], platforms={"bluesky": {}}
+    )
+    assert await automation_service.apply(session, config) is None
+    assert (await session.execute(select(ScheduledPost))).scalars().all() == []
 
 
 async def test_disabling_cancels_the_head(session):

@@ -13,14 +13,18 @@ from app.database import get_db
 from app.models import Author, ScheduledPost
 from app.security import require_login
 from app.templating import templates
+from app.timeutils import to_local, utcnow
 from services import automation_service, quote_service
 from services.platforms import registry
 from services.posting_service import normalise_platforms
-from services.scheduler_service import (
+from services.recurrence import (
+    WEEKDAY_CODES,
+    WEEKDAY_NAMES,
     describe_recurrence,
+    occurrences_per_month,
     preview_occurrences,
-    scheduler_service,
 )
+from services.scheduler_service import scheduler_service
 from services.settings_service import (
     DEFAULT_COOLDOWN_DAYS,
     MAX_SLOTS,
@@ -32,6 +36,27 @@ from services.settings_service import (
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["automation"])
+
+#: (code, full name) pairs for the weekday controls.
+WEEKDAYS = list(zip(WEEKDAY_CODES, WEEKDAY_NAMES, strict=True))
+
+FREQUENCY_CHOICES = [
+    ("daily", "Every day"),
+    ("interval", "Every so many days"),
+    ("weekly", "On chosen days of the week"),
+    ("monthly", "On chosen days of the month"),
+    ("nth", "On the nth weekday of the month"),
+    ("quarterly", "Once a quarter"),
+]
+
+NTH_CHOICES = [
+    ("1", "first"),
+    ("2", "second"),
+    ("3", "third"),
+    ("4", "fourth"),
+    ("5", "fifth"),
+    ("last", "last"),
+]
 
 
 def _collect_platforms(form) -> dict[str, dict]:
@@ -50,6 +75,41 @@ def _collect_platforms(form) -> dict[str, dict]:
                     options[key[len(prefix) :]] = text
         result[platform] = options
     return result
+
+
+def _config_from_form(form) -> QuoteAutomation:
+    """Build a configuration from the Automation form.
+
+    Shared by saving and previewing so that what the preview shows is exactly
+    what saving would schedule.
+    """
+
+    def number(name: str, fallback: int) -> int:
+        try:
+            return int((form.get(name) or "").strip())
+        except ValueError:
+            return fallback
+
+    author_raw = (form.get("author_id") or "").strip()
+
+    return QuoteAutomation(
+        enabled=form.get("enabled") == "on",
+        slots=normalise_slots(form.getlist("slots")),
+        cooldown_days=number("cooldown_days", DEFAULT_COOLDOWN_DAYS),
+        content_type=form.get("content_type") or "quote_image",
+        image_preset=form.get("image_preset") or "square",
+        platforms=_collect_platforms(form),
+        author_id=int(author_raw) if author_raw else None,
+        max_retries=3,
+        frequency=form.get("frequency") or "daily",
+        interval_days=number("interval_days", 3),
+        start_date=(form.get("start_date") or "").strip() or None,
+        weekdays=form.getlist("weekdays"),
+        month_days=form.getlist("month_days"),
+        nth=form.get("nth") or "3",
+        nth_weekday=form.get("nth_weekday") or "mon",
+        quarter_day=form.get("quarter_day") or "first",
+    )
 
 
 @router.get("/automation", response_class=HTMLResponse)
@@ -116,12 +176,17 @@ async def automation_page(
             "message": message,
             "error": error,
             "max_slots": MAX_SLOTS,
-            "upcoming": preview_occurrences(config.recurrence, 6)
-            if config.slots
-            else [],
-            "summary": describe_recurrence(config.recurrence) if config.slots else "",
+            "upcoming": preview_occurrences(config.recurrence, 6),
+            "summary": describe_recurrence(config.recurrence)
+            if config.recurrence
+            else "",
             "platforms_of": normalise_platforms,
             "registered": scheduler_service.registered_post_ids(),
+            "weekdays": WEEKDAYS,
+            "frequencies": FREQUENCY_CHOICES,
+            "nth_choices": NTH_CHOICES,
+            "month_day_numbers": range(1, 32),
+            "today": to_local(utcnow()).date().isoformat(),
         },
     )
 
@@ -133,28 +198,13 @@ async def save_automation(
     _user: str = Depends(require_login),
 ):
     form = await request.form()
+    config = _config_from_form(form)
 
-    slots = normalise_slots(form.getlist("slots"))
-
-    try:
-        cooldown_days = int(
-            (form.get("cooldown_days") or str(DEFAULT_COOLDOWN_DAYS)).strip()
-        )
-    except ValueError:
-        cooldown_days = DEFAULT_COOLDOWN_DAYS
-
-    author_raw = (form.get("author_id") or "").strip()
-
-    config = QuoteAutomation(
-        enabled=form.get("enabled") == "on",
-        slots=slots,
-        cooldown_days=cooldown_days,
-        content_type=form.get("content_type") or "quote_image",
-        image_preset=form.get("image_preset") or "square",
-        platforms=_collect_platforms(form),
-        author_id=int(author_raw) if author_raw else None,
-        max_retries=3,
-    )
+    # Pin the phase of an "every N days" schedule the first time it is saved.
+    # Left unset, the anchor would default to whatever today happens to be, so
+    # every later save would silently shift which days the series lands on.
+    if config.frequency == "interval" and not config.start_date:
+        config.start_date = config.anchor_date.isoformat()
 
     problems = config.validate()
     if problems:
@@ -197,22 +247,20 @@ async def preview_automation(
     rotation state is touched.
     """
     form = await request.form()
-    slots = normalise_slots(form.getlist("slots"))
+    config = _config_from_form(form)
 
-    if not slots:
+    if not config.slots:
         return JSONResponse({"error": "Add at least one time slot."}, status_code=400)
 
-    try:
-        cooldown_days = int(
-            (form.get("cooldown_days") or str(DEFAULT_COOLDOWN_DAYS)).strip()
+    if not config.recurrence:
+        problems = config.validate()
+        return JSONResponse(
+            {"error": problems[0] if problems else "That schedule is not usable."},
+            status_code=400,
         )
-    except ValueError:
-        cooldown_days = DEFAULT_COOLDOWN_DAYS
 
-    author_raw = (form.get("author_id") or "").strip()
-    author_id = int(author_raw) if author_raw else None
-
-    config = QuoteAutomation(slots=slots, cooldown_days=cooldown_days)
+    cooldown_days = config.cooldown_days
+    author_id = config.author_id
     times = preview_occurrences(config.recurrence, max(1, min(count, 20)))
 
     chosen: list[int] = []
@@ -248,6 +296,7 @@ async def preview_automation(
     pool = await quote_service.pool_status(
         db, cooldown_days=cooldown_days, author_id=author_id
     )
+    per_month = occurrences_per_month(config.recurrence)
 
     return JSONResponse(
         {
@@ -255,9 +304,11 @@ async def preview_automation(
             "summary": describe_recurrence(config.recurrence),
             "rows": rows,
             "pool": {"available": pool.available_now, "total": pool.total_active},
-            "runs_per_day": len(slots),
+            "posts_per_month": round(per_month, 1),
+            # How long the pool lasts at this rate. None when the schedule
+            # posts so rarely that the number would be meaningless.
             "days_of_runway": (
-                round(pool.available_now / len(slots), 1) if slots else 0
+                round(pool.available_now * 30 / per_month) if per_month else None
             ),
         }
     )

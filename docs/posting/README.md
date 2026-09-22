@@ -84,17 +84,36 @@ that have not already succeeded, so a retry can never double-post.
 
 ### The quote schedule is configured, not coded
 
-Posting quotes N times a day is set up on the **Automation** page: add or
-remove time slots, pick the cooldown, the card shape, the author to draw from
-and where it posts, then turn it on. That configuration lives in
-`app_settings` and drives a normal recurring series, so the scheduler's model
-does not change — the page just owns one series and keeps it in step.
+The **Automation** page sets it up: how often it runs, the times of day, the
+cooldown, the card shape, the author to draw from and where it posts. That
+configuration lives in `app_settings` and drives a normal recurring series, so
+the scheduler's model does not change — the page just owns one series and keeps
+it in step.
 
-Slots are stored as `@slots 09:00,12:30,18:00` rather than a cron expression,
-because **cron cannot express an arbitrary set of times**. `0,30 9,12 * * *`
-means the cross-product — 9:00, 9:30, 12:00 *and* 12:30 — so there is no cron
-that fires at 9:00 and 12:30 and nothing else. Cron still works for series made
-by hand on Compose; both forms are handled by `next_occurrence()`.
+A schedule is *(which days) × (which times)*. The days come from a picker —
+every day, every N days, chosen weekdays, chosen days of the month, the nth
+weekday of a month, or once a quarter — and the times from a list of slots.
+The two combine, so "the third Monday of the month, at 9am and 6pm" is six
+clicks rather than an expression nobody can read back.
+
+That needs a format of its own, because **cron cannot express most of it**:
+
+| Wanted | Cron | Why not |
+|---|---|---|
+| 9:00 and 12:30, nothing else | — | `0,30 9,12 * * *` is the cross-product: 9:00, 9:30, 12:00 *and* 12:30 |
+| Every 3 days | — | `*/3` in day-of-month restarts each month, so it skips a beat every February |
+| The 3rd Monday of the month | — | Quartz has `MON#3`; standard cron has no syntax for it |
+| The last day of the month | — | Quartz has `L`; a fixed `31` skips February |
+| Every Monday, the 1st and 15th, quarterly | ✓ | but only one time-of-day pattern at a time |
+
+So patterns are stored as `@slots 09:00,12:30` for a plain daily list and
+`@every month on 3rd mon at 09:00` for everything else. Rather than add a
+second cron dialect, `services/recurrence.py` names the day rule outright: one
+`DayRule` decides whether a date qualifies and the search walks forward a day
+at a time asking it, which is the same code path for all six rules.
+
+Cron is still accepted everywhere, and is still the right thing for a series
+typed by hand on Compose. Both forms go through `next_occurrence()`.
 
 ### Quote rotation
 
@@ -133,7 +152,8 @@ app/
   timeutils.py     UTC <-> display timezone, in one place
   routes/          auth · pages · posts · quotes · automation · credentials · media
 services/
-  scheduler_service.py   event-driven scheduling, claiming, recurrence
+  scheduler_service.py   event-driven scheduling, claiming, materialising
+  recurrence.py          day rules x time slots, and cron
   settings_service.py    operator-editable configuration
   automation_service.py  keeps the managed quote series in step with it
   posting_service.py     fan-out, per-platform logging, retries
@@ -144,7 +164,7 @@ services/
 templates/ static/       Jinja2 and one hand-written stylesheet
 scripts/                 init_db · seed_demo · gen_secrets · cleanup · devserver
 deploy/                  systemd unit, Nginx config, DEPLOY.md
-tests/                   222 tests against a real MySQL
+tests/                   299 tests against a real MySQL
 ```
 
 ## Adding a platform
@@ -179,7 +199,7 @@ behaviour most:
 | Variable | Default | Why you would change it |
 |---|---|---|
 | `DRY_RUN` | `true` | Set `false` to post for real |
-| — | — | *The quote schedule's slots, cooldown, platforms and card shape are set on the Automation page, not here* |
+| — | — | *The quote schedule's frequency, slots, cooldown, platforms and card shape are set on the Automation page, not here* |
 | `APP_TIMEZONE` | `America/New_York` | Display times and cron |
 | `MISFIRE_GRACE_HOURS` | `2` | How late a missed post may still go out |
 | `SCHEDULER_HORIZON_HOURS` | `24` | How far ahead jobs are registered |

@@ -6,7 +6,7 @@
   <div>
     <h1>Quote automation</h1>
     <p class="subtitle">
-      Post a quote from the rotation several times a day, automatically.
+      Post a quote from the rotation on a schedule, automatically.
     </p>
   </div>
   {% if config.enabled and head %}
@@ -37,9 +37,110 @@
 <form method="post" action="/automation" id="automation-form">
 
   <div class="card">
+    <h2>How often</h2>
+    <p class="subtitle small">
+      Which days the schedule runs on. The times of day are set below, and the
+      two combine — “the third Monday of the month, at 9am and 6pm”.
+    </p>
+
+    <div class="field">
+      <label for="frequency">Repeat</label>
+      <select id="frequency" name="frequency">
+        {% for value, label in frequencies %}
+        <option value="{{ value }}" {{ 'selected' if config.frequency == value }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div class="field-row" data-when-freq="interval" hidden>
+      <div class="field">
+        <label for="interval_days">Every … days</label>
+        <input type="number" id="interval_days" name="interval_days"
+               min="1" max="365" value="{{ config.interval_days }}">
+      </div>
+      <div class="field">
+        <label for="start_date">Counting from</label>
+        <input type="date" id="start_date" name="start_date"
+               value="{{ config.start_date or today }}">
+        <p class="hint">
+          Fixes which days it lands on. Cron has no way to say this:
+          <code>*/3</code> restarts at each month boundary, so it skips a beat
+          every February.
+        </p>
+      </div>
+    </div>
+
+    <div class="field" data-when-freq="weekly" hidden>
+      <label>Days of the week</label>
+      <div class="check-grid">
+        {% for code, name in weekdays %}
+        <label class="check-chip">
+          <input type="checkbox" name="weekdays" value="{{ code }}"
+                 {{ 'checked' if code in config.weekdays }}>
+          {{ name[:3] }}
+        </label>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div class="field" data-when-freq="monthly" hidden>
+      <label>Days of the month</label>
+      <div class="check-grid">
+        {% for n in month_day_numbers %}
+        <label class="check-chip">
+          <input type="checkbox" name="month_days" value="{{ n }}"
+                 {{ 'checked' if n|string in config.month_days }}>
+          {{ n }}
+        </label>
+        {% endfor %}
+        <label class="check-chip">
+          <input type="checkbox" name="month_days" value="last"
+                 {{ 'checked' if 'last' in config.month_days }}>
+          Last
+        </label>
+      </div>
+      <p class="hint">
+        “Last” means the last day whatever its number, so short months work too.
+        A 31 on its own simply skips the months that have no 31st.
+      </p>
+    </div>
+
+    <div class="field-row" data-when-freq="nth" hidden>
+      <div class="field">
+        <label for="nth">Which one</label>
+        <select id="nth" name="nth">
+          {% for value, label in nth_choices %}
+          <option value="{{ value }}" {{ 'selected' if config.nth == value }}>The {{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label for="nth_weekday">Weekday of each month</label>
+        <select id="nth_weekday" name="nth_weekday">
+          {% for code, name in weekdays %}
+          <option value="{{ code }}" {{ 'selected' if config.nth_weekday == code }}>{{ name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+
+    <div class="field" data-when-freq="quarterly" hidden>
+      <label for="quarter_day">Which day of the quarter</label>
+      <select id="quarter_day" name="quarter_day">
+        <option value="first" {{ 'selected' if config.quarter_day == 'first' }}>
+          First day — 1 Jan, 1 Apr, 1 Jul, 1 Oct
+        </option>
+        <option value="last" {{ 'selected' if config.quarter_day == 'last' }}>
+          Last day — 31 Mar, 30 Jun, 30 Sep, 31 Dec
+        </option>
+      </select>
+    </div>
+  </div>
+
+  <div class="card">
     <h2>Time slots</h2>
     <p class="subtitle small">
-      One post per slot, every day, in {{ app_timezone }}.
+      One post per slot, on each day the schedule runs, in {{ app_timezone }}.
       A slot list is used rather than a cron expression because cron cannot
       express an arbitrary set of times — <code>0,30 9,12 * * *</code> means
       9:00, 9:30, 12:00 <em>and</em> 12:30, not just the two you wanted.
@@ -243,10 +344,20 @@ function slotRow(value) {
 function refreshSlots() {
   const rows = slotList.querySelectorAll('.slot-row');
   document.getElementById('slot-count').textContent =
-    rows.length + ' slot' + (rows.length === 1 ? '' : 's') + ' a day';
+    rows.length + ' slot' + (rows.length === 1 ? '' : 's') + ' per run day';
   document.getElementById('slot-empty').hidden = rows.length > 0;
   document.getElementById('add-slot').disabled = rows.length >= MAX_SLOTS;
 }
+
+// Each frequency has its own panel of fields; show only the chosen one. The
+// others keep their values so switching back and forth loses nothing.
+const freqSelect = document.getElementById('frequency');
+function refreshFrequency() {
+  document.querySelectorAll('[data-when-freq]').forEach(function (el) {
+    el.hidden = el.dataset.whenFreq !== freqSelect.value;
+  });
+}
+freqSelect.addEventListener('change', refreshFrequency);
 
 // Suggest a time that is not already taken, so adding a slot mid-list does
 // not silently collapse into an existing one when duplicates are removed.
@@ -295,12 +406,8 @@ document.getElementById('preview-btn').addEventListener('click', async function 
   const out = document.getElementById('preview-out');
   out.innerHTML = '<p class="muted small">Working…</p>';
 
-  const form = new FormData();
-  slotList.querySelectorAll('input[name="slots"]').forEach(function (input) {
-    if (input.value) form.append('slots', input.value);
-  });
-  form.append('cooldown_days', document.getElementById('cooldown_days').value);
-  form.append('author_id', document.getElementById('author_id').value);
+  // The whole form, so the preview reflects every field the server reads.
+  const form = new FormData(document.getElementById('automation-form'));
   form.append('count', '6');
 
   const response = await fetch('/api/automation/preview', { method: 'POST', body: form });
@@ -311,11 +418,13 @@ document.getElementById('preview-btn').addEventListener('click', async function 
     return;
   }
 
-  let html = '<p class="small muted">' + data.summary + ' · pool: ' +
+  let html = '<p class="small muted">' + data.summary + ' · about ' +
+             data.posts_per_month + ' posts a month · pool: ' +
              data.pool.available + ' of ' + data.pool.total + ' off cooldown';
-  if (data.runs_per_day > 0) {
-    html += ' · about ' + data.days_of_runway + ' days of runway at ' +
-            data.runs_per_day + ' a day';
+  if (data.days_of_runway !== null) {
+    html += ' · ' + (data.days_of_runway > 730
+      ? 'years of runway'
+      : 'about ' + data.days_of_runway + ' days of runway');
   }
   html += '</p><div class="table-wrap"><table><thead><tr>' +
           '<th>When</th><th>Quote</th><th>Author</th></tr></thead><tbody>';
@@ -346,5 +455,6 @@ document.querySelectorAll('[data-stop]').forEach(function (b) {
 
 refreshType();
 refreshSlots();
+refreshFrequency();
 </script>
 {% endblock %}

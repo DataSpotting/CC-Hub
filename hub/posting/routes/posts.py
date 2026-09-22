@@ -23,7 +23,8 @@ from app.templating import templates
 from app.timeutils import parse_local_input, utcnow
 from services import posting_service, settings_service
 from services.platforms import registry
-from services.scheduler_service import is_valid_cron, next_occurrence, scheduler_service
+from services.recurrence import is_valid_recurrence, next_occurrence
+from services.scheduler_service import scheduler_service
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["posts"])
@@ -153,8 +154,8 @@ async def create_post(
     if not platforms:
         return fail("Select at least one platform.")
 
-    if recurrence and not is_valid_cron(recurrence):
-        return fail(f"{recurrence!r} is not a valid cron expression.")
+    if recurrence and not is_valid_recurrence(recurrence):
+        return fail(f"{recurrence!r} is not a valid cron expression or pattern.")
 
     # --- When ---
     if post_now:
@@ -162,7 +163,7 @@ async def create_post(
     elif recurrence and not when_raw:
         scheduled_time = next_occurrence(recurrence)
         if scheduled_time is None:
-            return fail("Could not work out the first run from that cron expression.")
+            return fail("Could not work out the first run from that schedule.")
     else:
         try:
             scheduled_time = parse_local_input(when_raw)

@@ -180,6 +180,47 @@ async def reset_cooldown(
     return JSONResponse({"ok": True})
 
 
+@router.post("/api/quotes/{quote_id}/preview-card")
+async def preview_card(
+    quote_id: int,
+    preset: str = Form("square"),
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    """Render a quote card without posting it.
+
+    Uses force=True so tweaking the design shows up immediately instead of
+    returning the cached file. Rotation counters are untouched: previewing
+    must not consume an author photo's turn.
+    """
+    from services import image_service
+
+    quote = (
+        await db.execute(
+            select(Quote).options(joinedload(Quote.author)).where(Quote.id == quote_id)
+        )
+    ).unique().scalar_one_or_none()
+
+    if quote is None:
+        return JSONResponse({"error": "No such quote"}, status_code=404)
+
+    try:
+        card = await image_service.render_quote_card(
+            db, quote=quote, preset=preset, force=True
+        )
+    except image_service.ImageRenderError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=500)
+
+    return JSONResponse(
+        {
+            "ok": True,
+            # Cache-bust so a re-render is actually shown.
+            "url": f"{card.url}?v={int(utcnow().timestamp())}",
+            "used_author_photo": card.author_image_id is not None,
+        }
+    )
+
+
 @router.post("/api/quotes/{quote_id}/delete")
 async def delete_quote(
     quote_id: int,

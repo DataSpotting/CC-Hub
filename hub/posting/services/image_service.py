@@ -240,7 +240,7 @@ def render_card_sync(
     max_text_height = int(height * 0.62)
 
     quote_font_path = _find_font(FONT_CANDIDATES_BOLD)
-    author_font = _load_font(FONT_CANDIDATES_REGULAR, max(18, int(width * 0.026)))
+    author_font = _load_font(FONT_CANDIDATES_REGULAR, max(22, int(width * 0.034)))
 
     body = quote_text.strip().strip('"“”')
     font, lines, line_height = _fit_text(
@@ -260,20 +260,29 @@ def render_card_sync(
         draw.textbbox((0, 0), attribution, font=author_font)[3] if attribution else 0
     )
 
+    # Decorative opening quotation mark, centred above the text. Centred
+    # rather than left-aligned: everything else on the card is centred, and a
+    # lone mark off to one side reads as a mistake.
+    mark_size = int(width * 0.11)
+    mark_offset = int(mark_size * 0.95)
+
     total_height = text_block_height + (
         attribution_gap + attribution_height if attribution else 0
     )
-    start_y = (height - total_height) // 2
+    # The mark sits above the text, so its height has to be part of what gets
+    # centred -- otherwise the whole composition rides high on the canvas.
+    composition_height = total_height + mark_offset
+    start_y = (height - composition_height) // 2 + mark_offset
 
-    # Opening quotation mark, sitting just above the text.
-    mark_font = _load_font(FONT_CANDIDATES_BOLD, int(width * 0.13))
-    mark_y = start_y - int(width * 0.115)
+    mark_y = start_y - mark_offset
     if mark_y > margin // 2:
+        mark_font = _load_font(FONT_CANDIDATES_BOLD, mark_size)
+        mark_width = draw.textlength("“", font=mark_font)
         draw.text(
-            (margin, mark_y),
+            ((width - mark_width) / 2, mark_y),
             "“",
             font=mark_font,
-            fill=(255, 255, 255, 90),
+            fill=(255, 255, 255, 105),
         )
 
     y = start_y

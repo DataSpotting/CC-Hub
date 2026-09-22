@@ -102,6 +102,7 @@
               {% if quote.last_posted %}
               <button class="btn btn-sm" data-reset="{{ quote.id }}" title="Clear last posted so the rotation can pick it again">Reset</button>
               {% endif %}
+              <button class="btn btn-sm" data-preview="{{ quote.id }}" title="Render a card without posting">Preview card</button>
               <button class="btn btn-sm btn-danger" data-delete="{{ quote.id }}">Delete</button>
             </div>
           </td>
@@ -114,6 +115,21 @@
   <div class="empty">No quotes match.</div>
   {% endif %}
 </div>
+
+<dialog id="card-preview" class="card" style="max-width:640px;width:92%;border:1px solid var(--border)">
+  <div class="page-head" style="margin-bottom:.75rem">
+    <h2 style="margin:0">Card preview</h2>
+    <div class="actions">
+      <select id="preview-preset" style="width:auto">
+        <option value="square">Square</option>
+        <option value="portrait">Portrait</option>
+        <option value="landscape">Landscape</option>
+      </select>
+      <button type="button" class="btn btn-sm" id="preview-close">Close</button>
+    </div>
+  </div>
+  <div id="card-preview-body"></div>
+</dialog>
 {% endblock %}
 
 {% block scripts %}
@@ -149,6 +165,43 @@ document.querySelectorAll('[data-delete]').forEach(function (b) {
     if (!confirm('Delete this quote permanently?')) return;
     if (await send('/api/quotes/' + b.dataset.delete + '/delete')) location.reload();
   });
+});
+
+// Preview renders a card and shows it in a dialog. Nothing is posted and the
+// author-photo rotation is not advanced.
+const dialog = document.getElementById('card-preview');
+document.querySelectorAll('[data-preview]').forEach(function (b) {
+  b.addEventListener('click', async function () {
+    const body = document.getElementById('card-preview-body');
+    body.innerHTML = '<p class="muted">Rendering…</p>';
+    dialog.showModal();
+
+    const form = new FormData();
+    form.append('preset', document.getElementById('preview-preset').value);
+
+    const response = await fetch('/api/quotes/' + b.dataset.preview + '/preview-card', {
+      method: 'POST', body: form,
+    });
+    const data = await response.json().catch(function () { return {}; });
+
+    if (!response.ok) {
+      body.innerHTML = '<div class="alert alert-error">' + (data.error || 'Render failed') + '</div>';
+      return;
+    }
+
+    body.innerHTML =
+      '<img src="' + data.url + '" alt="Quote card preview" ' +
+      'style="max-width:100%;height:auto;border-radius:8px;border:1px solid var(--border)">' +
+      '<p class="hint">' +
+      (data.used_author_photo
+        ? 'Rendered over one of this author’s photos.'
+        : 'No author photo available, so a plain background was used.') +
+      '</p>';
+  });
+});
+
+document.getElementById('preview-close').addEventListener('click', function () {
+  dialog.close();
 });
 </script>
 {% endblock %}

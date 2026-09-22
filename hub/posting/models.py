@@ -1,0 +1,391 @@
+"""SQLAlchemy models.
+
+Implements PART B of the technical spec, with three deliberate deviations:
+
+1. ``scheduled_posts.status`` gains ``processing`` and ``partial``.
+   ``processing`` is the in-flight marker the scheduler sets when it claims a
+   row, so a row can never be claimed twice. ``partial`` records the real
+   outcome when a post reaches some platforms but not others -- without it a
+   post that made it to Bluesky but failed on Reddit would be logged as a flat
+   success or a flat failure, and neither is true.
+
+2. ``scheduled_posts.platforms`` holds an object of per-platform options rather
+   than a bare list::
+
+       {"bluesky": {}, "reddit": {"subreddit": "quotes", "flair_id": null}}
+
+   Reddit requires a target subreddit and the spec's schema had nowhere to put
+   one. A plain list is still accepted on input and normalised to this shape.
+
+3. ``authors`` is declared before ``quotes`` so the foreign key resolves.
+
+All datetimes are stored in UTC. The display timezone is a presentation concern
+handled at the edges (see ``app.config.Settings.tz``).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.dialects.mysql import JSON, LONGTEXT
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.database import Base
+
+# --- Enumerations -----------------------------------------------------------
+
+QuoteStatus = Enum(
+    "active", "archived", "inactive", name="quote_status", native_enum=True
+)
+
+VideoStatus = Enum(
+    "uploaded",
+    "transcribed",
+    "captioned",
+    "ready_to_post",
+    "posted",
+    name="video_status",
+    native_enum=True,
+)
+
+PostSource = Enum(
+    "manual",
+    "recurring_quote",
+    "video",
+    "news_curator",
+    name="post_source",
+    native_enum=True,
+)
+
+ContentType = Enum(
+    "custom_text",
+    "quote",
+    "video",
+    "quote_image",
+    "news_link",
+    name="content_type",
+    native_enum=True,
+)
+
+PostStatus = Enum(
+    "pending",
+    "processing",
+    "posted",
+    "partial",
+    "failed",
+    "cancelled",
+    "skipped",
+    name="post_status",
+    native_enum=True,
+)
+
+LogStatus = Enum(
+    "success",
+    "failed",
+    "rate_limited",
+    "invalid_content",
+    name="log_status",
+    native_enum=True,
+)
+
+
+# --- Authors ----------------------------------------------------------------
+
+
+class Author(Base):
+    __tablename__ = "authors"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
+    biography: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.current_timestamp(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        server_default=func.current_timestamp(),
+        onupdate=func.current_timestamp(),
+        nullable=False,
+    )
+
+    images: Mapped[list["AuthorImage"]] = relationship(
+        back_populates="author", cascade="all, delete-orphan", lazy="selectin"
+    )
+    quotes: Mapped[list["Quote"]] = relationship(back_populates="author")
+
+    __table_args__ = (Index("ix_authors_name", "name"),)
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<Author {self.id} {self.name!r}>"
+
+
+class AuthorImage(Base):
+    __tablename__ = "author_images"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    author_id: Mapped[int] = mapped_column(
+        ForeignKey("authors.id", ondelete="CASCADE"), nullable=False
+    )
+    image_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    file_name: Mapped[str | None] = mapped_column(String(255))
+    # Rotation state: pick least-recently-used, then least-used.
+    last_used: Mapped[datetime | None] = mapped_column(DateTime)
+    times_used: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    uploaded_date: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.current_timestamp(), nullable=False
+    )
+
+    author: Mapped["Author"] = relationship(back_populates="images")
+
+    __table_args__ = (
+        UniqueConstraint("author_id", "image_path", name="uq_author_image_path"),
+        Index("ix_author_images_author_id", "author_id"),
+        Index("ix_author_images_rotation", "author_id", "last_used", "times_used"),
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<AuthorImage {self.id} author={self.author_id}>"
+
+
+# --- Quotes -----------------------------------------------------------------
+
+
+class Quote(Base):
+    __tablename__ = "quotes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    text: Mapped[str] = mapped_column(LONGTEXT, nullable=False)
+    author_id: Mapped[int] = mapped_column(ForeignKey("authors.id"), nullable=False)
+    # Cooldown state: the rotation never picks a quote posted inside the window.
+    last_posted: Mapped[datetime | None] = mapped_column(DateTime)
+    times_posted: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.current_timestamp(), nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+        QuoteStatus, default="active", server_default="active", nullable=False
+    )
+
+    author: Mapped["Author"] = relationship(back_populates="quotes", lazy="joined")
+
+    __table_args__ = (
+        Index("ix_quotes_last_posted", "last_posted"),
+        Index("ix_quotes_times_posted", "times_posted"),
+        Index("ix_quotes_status", "status"),
+        # Composite index matching the rotation query's ORDER BY.
+        Index("ix_quotes_rotation", "status", "last_posted", "times_posted"),
+        Index("ft_quotes_text", "text", mysql_prefix="FULLTEXT"),
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        preview = (self.text or "")[:40]
+        return f"<Quote {self.id} {preview!r}>"
+
+
+# --- Videos -----------------------------------------------------------------
+
+
+class Video(Base):
+    """Schema only for now.
+
+    The Whisper/FFmpeg pipeline is deliberately not built into this app: on a
+    1 vCPU / 1 GB droplet transcription and H.264 encoding would starve the web
+    process. The table ships now so the local-machine worker can be pointed at
+    it later without a migration.
+    """
+
+    __tablename__ = "videos"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    file_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    file_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    original_file_path: Mapped[str | None] = mapped_column(String(500))
+    duration_seconds: Mapped[int | None] = mapped_column(Integer)
+    file_size_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.current_timestamp(), nullable=False
+    )
+    transcribed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    caption_burned_at: Mapped[datetime | None] = mapped_column(DateTime)
+    status: Mapped[str] = mapped_column(
+        VideoStatus, default="uploaded", server_default="uploaded", nullable=False
+    )
+    original_transcript: Mapped[str | None] = mapped_column(Text)
+    error_log: Mapped[str | None] = mapped_column(Text)
+
+    __table_args__ = (
+        Index("ix_videos_status", "status"),
+        Index("ix_videos_created_at", "created_at"),
+    )
+
+
+# --- Scheduled posts --------------------------------------------------------
+
+
+class ScheduledPost(Base):
+    __tablename__ = "scheduled_posts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int | None] = mapped_column(Integer)
+    source: Mapped[str] = mapped_column(
+        PostSource, default="manual", server_default="manual", nullable=False
+    )
+    content_type: Mapped[str] = mapped_column(ContentType, nullable=False)
+
+    quote_id: Mapped[int | None] = mapped_column(ForeignKey("quotes.id"))
+    video_id: Mapped[int | None] = mapped_column(ForeignKey("videos.id"))
+    custom_text: Mapped[str | None] = mapped_column(LONGTEXT)
+    custom_headline: Mapped[str | None] = mapped_column(String(280))
+
+    # {"bluesky": {}, "reddit": {"subreddit": "quotes"}} -- see module docstring.
+    platforms: Mapped[dict] = mapped_column(JSON, nullable=False)
+    # Free-form extras: image preset, author filter for recurring series, etc.
+    options: Mapped[dict | None] = mapped_column(JSON)
+
+    scheduled_time: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    # Cron expression. Non-null marks this row as the live head of a series:
+    # exactly one pending row exists per series at any time.
+    recurrence: Mapped[str | None] = mapped_column(String(100))
+    cooldown_days: Mapped[int] = mapped_column(
+        Integer, default=180, server_default="180", nullable=False
+    )
+
+    status: Mapped[str] = mapped_column(
+        PostStatus, default="pending", server_default="pending", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.current_timestamp(), nullable=False
+    )
+    posted_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # Also carries the reason when status is 'skipped'.
+    error_message: Mapped[str | None] = mapped_column(LONGTEXT)
+    retry_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    max_retries: Mapped[int] = mapped_column(
+        Integer, default=3, server_default="3", nullable=False
+    )
+    # Path of the card rendered for this post, once one exists.
+    generated_image_path: Mapped[str | None] = mapped_column(String(500))
+
+    quote: Mapped["Quote | None"] = relationship(lazy="joined")
+    video: Mapped["Video | None"] = relationship(lazy="joined")
+    logs: Mapped[list["PostLog"]] = relationship(
+        back_populates="post", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        Index("ix_scheduled_posts_scheduled_time", "scheduled_time"),
+        Index("ix_scheduled_posts_status", "status"),
+        Index("ix_scheduled_posts_source", "source"),
+        Index("ix_scheduled_posts_recurrence", "recurrence"),
+        # The claim query filters on both and orders by time.
+        Index("ix_scheduled_posts_due", "status", "scheduled_time"),
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<ScheduledPost {self.id} {self.content_type} "
+            f"{self.status} at {self.scheduled_time}>"
+        )
+
+
+# --- Credentials ------------------------------------------------------------
+
+
+class ApiCredential(Base):
+    """Platform credentials.
+
+    Every secret-bearing column holds Fernet ciphertext, not plaintext -- the
+    spec's schema stored raw tokens while the parameters document called for
+    encryption. See ``app.security.encrypt_secret`` / ``decrypt_secret``.
+    """
+
+    __tablename__ = "api_credentials"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    platform: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
+    access_token: Mapped[str | None] = mapped_column(LONGTEXT)
+    refresh_token: Mapped[str | None] = mapped_column(LONGTEXT)
+    token_expiry: Mapped[datetime | None] = mapped_column(DateTime)
+    consumer_key: Mapped[str | None] = mapped_column(String(500))
+    consumer_secret: Mapped[str | None] = mapped_column(String(500))
+    api_key: Mapped[str | None] = mapped_column(String(500))
+    api_secret: Mapped[str | None] = mapped_column(String(500))
+    # Non-secret settings (handle, username, user agent). Secrets never go here.
+    other_config: Mapped[dict | None] = mapped_column(JSON)
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="1", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.current_timestamp(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        server_default=func.current_timestamp(),
+        onupdate=func.current_timestamp(),
+        nullable=False,
+    )
+
+    __table_args__ = (
+        Index("ix_api_credentials_platform", "platform"),
+        Index("ix_api_credentials_is_active", "is_active"),
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<ApiCredential {self.platform} active={self.is_active}>"
+
+
+# --- Post log ---------------------------------------------------------------
+
+
+class PostLog(Base):
+    """One row per platform per attempt. The audit trail for every send."""
+
+    __tablename__ = "post_log"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    post_id: Mapped[int] = mapped_column(
+        ForeignKey("scheduled_posts.id", ondelete="CASCADE"), nullable=False
+    )
+    platform: Mapped[str] = mapped_column(String(50), nullable=False)
+    post_external_id: Mapped[str | None] = mapped_column(String(500))
+    status: Mapped[str] = mapped_column(LogStatus, nullable=False)
+    http_status_code: Mapped[int | None] = mapped_column(Integer)
+    error_message: Mapped[str | None] = mapped_column(LONGTEXT)
+    response_json: Mapped[str | None] = mapped_column(LONGTEXT)
+    attempt_number: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False
+    )
+    posted_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.current_timestamp(), nullable=False
+    )
+
+    post: Mapped["ScheduledPost"] = relationship(back_populates="logs")
+
+    __table_args__ = (
+        Index("ix_post_log_platform", "platform"),
+        Index("ix_post_log_status", "status"),
+        Index("ix_post_log_posted_at", "posted_at"),
+        Index("ix_post_log_post_id", "post_id"),
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<PostLog {self.id} post={self.post_id} {self.platform} {self.status}>"

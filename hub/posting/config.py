@@ -1,0 +1,119 @@
+"""Application settings, loaded from the environment / .env file."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ROOT / ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # --- Database ---
+    database_url: str = (
+        "mysql+asyncmy://smp:devpass@127.0.0.1:3307/social_media_posting"
+    )
+
+    # --- App ---
+    app_host: str = "127.0.0.1"
+    app_port: int = 8080
+    app_timezone: str = "America/New_York"
+    public_base_url: str = "http://127.0.0.1:8080"
+    log_level: str = "INFO"
+
+    # --- Safety ---
+    dry_run: bool = True
+
+    # --- Secrets ---
+    credential_encryption_key: str = ""
+    session_secret: str = ""
+    admin_password_hash: str = ""
+    session_max_age_seconds: int = 604800
+
+    # --- Media ---
+    media_root: Path = PROJECT_ROOT / "media"
+    max_upload_mb: int = 25
+
+    # --- Scheduler ---
+    misfire_grace_hours: int = 2
+    scheduler_horizon_hours: int = 24
+    scheduler_refill_hour: int = 3
+
+    @field_validator("app_timezone")
+    @classmethod
+    def _valid_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(f"APP_TIMEZONE {value!r} is not a valid IANA name") from exc
+        return value
+
+    @field_validator("public_base_url")
+    @classmethod
+    def _strip_trailing_slash(cls, value: str) -> str:
+        return value.rstrip("/")
+
+    @field_validator("media_root")
+    @classmethod
+    def _absolute_media_root(cls, value: Path) -> Path:
+        return value if value.is_absolute() else (PROJECT_ROOT / value).resolve()
+
+    @property
+    def tz(self) -> ZoneInfo:
+        """Display timezone. Everything in the database is UTC."""
+        return ZoneInfo(self.app_timezone)
+
+    @property
+    def cookies_secure(self) -> bool:
+        """Only mark the session cookie Secure when we're actually on HTTPS."""
+        return self.public_base_url.startswith("https://")
+
+    @property
+    def generated_dir(self) -> Path:
+        return self.media_root / "generated"
+
+    @property
+    def uploads_dir(self) -> Path:
+        return self.media_root / "uploads"
+
+    @property
+    def author_images_dir(self) -> Path:
+        return self.media_root / "authors"
+
+    def ensure_media_dirs(self) -> None:
+        for directory in (
+            self.media_root,
+            self.generated_dir,
+            self.uploads_dir,
+            self.author_images_dir,
+        ):
+            directory.mkdir(parents=True, exist_ok=True)
+
+    def missing_secrets(self) -> list[str]:
+        """Names of secrets that must be set before the app can serve traffic."""
+        missing = []
+        if not self.credential_encryption_key:
+            missing.append("CREDENTIAL_ENCRYPTION_KEY")
+        if not self.session_secret:
+            missing.append("SESSION_SECRET")
+        if not self.admin_password_hash:
+            missing.append("ADMIN_PASSWORD_HASH")
+        return missing
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()

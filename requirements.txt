@@ -1,0 +1,36 @@
+# --- Web framework ---
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+jinja2==3.1.5
+python-multipart==0.0.20
+itsdangerous==2.2.0
+
+# --- Config ---
+pydantic==2.10.5
+pydantic-settings==2.7.1
+
+# --- Database ---
+sqlalchemy==2.0.36
+asyncmy==0.2.10
+alembic==1.14.0
+
+# --- Scheduling ---
+apscheduler==3.11.0
+croniter==6.0.0
+tzdata==2024.2
+
+# --- Security ---
+cryptography==44.0.0
+argon2-cffi==23.1.0
+
+# --- Imaging ---
+pillow==11.1.0
+
+# --- Platform SDKs ---
+atproto==0.0.61
+asyncpraw==7.8.1
+httpx==0.28.1
+
+# --- Testing ---
+pytest==8.3.4
+pytest-asyncio==0.25.2

@@ -262,7 +262,7 @@ class RedditAdapter(PlatformAdapter):
             if karma is not None:
                 detail += f" ({karma} post karma)"
             return VerifyResult(ok=True, detail=detail, account=str(me.name))
-        except Exception as exc:  # noqa: BLE001 - reported to the operator
+        except Exception as exc:
             return VerifyResult(ok=False, detail=self._classify(exc).message)
         finally:
             await reddit.close()
@@ -311,7 +311,7 @@ class RedditAdapter(PlatformAdapter):
                     "subreddit": subreddit_name,
                 },
             )
-        except Exception as exc:  # noqa: BLE001 - re-raised as PlatformError
+        except Exception as exc:
             raise self._classify(exc) from exc
         finally:
             await reddit.close()

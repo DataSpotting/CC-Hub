@@ -7,19 +7,19 @@ through this module, so there is exactly one place to get it wrong.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from app.config import settings
 
 
 def utcnow() -> datetime:
     """Current UTC time, naive -- matching how it is stored."""
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 def aware_utcnow() -> datetime:
     """Current UTC time, timezone-aware. For APScheduler, which wants aware."""
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def to_local(dt: datetime | None) -> datetime | None:
@@ -27,7 +27,7 @@ def to_local(dt: datetime | None) -> datetime | None:
     if dt is None:
         return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     return dt.astimezone(settings.tz)
 
 
@@ -37,7 +37,7 @@ def to_utc(dt: datetime | None) -> datetime | None:
         return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=settings.tz)
-    return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt.astimezone(UTC).replace(tzinfo=None)
 
 
 def to_aware_utc(dt: datetime | None) -> datetime | None:
@@ -45,8 +45,8 @@ def to_aware_utc(dt: datetime | None) -> datetime | None:
     if dt is None:
         return None
     if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 def format_local(dt: datetime | None, fmt: str = "%b %d, %Y %-I:%M %p") -> str:

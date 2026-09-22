@@ -1,0 +1,335 @@
+"""Composing, scheduling, cancelling and retrying posts.
+
+Every mutation keeps the scheduler in step: creating or rescheduling a post
+registers its one-shot job, cancelling removes it. The database stays the
+source of truth, so a restart rebuilds the same job set.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+
+from fastapi import APIRouter, Depends, Form, Request, UploadFile, status
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import settings
+from app.database import get_db
+from app.models import Author, ScheduledPost
+from app.security import require_login
+from app.templating import templates
+from app.timeutils import parse_local_input, utcnow
+from services import posting_service
+from services.platforms import registry
+from services.scheduler_service import is_valid_cron, next_occurrence, scheduler_service
+
+logger = logging.getLogger(__name__)
+router = APIRouter(tags=["posts"])
+
+ALLOWED_IMAGE_TYPES = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+}
+
+
+@router.get("/compose", response_class=HTMLResponse)
+async def compose_page(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    error: str | None = None,
+    created: int | None = None,
+    _user: str = Depends(require_login),
+):
+    platform_cards = []
+    for name, cls in registry.ADAPTERS.items():
+        creds = await registry.load_credentials(db, name)
+        platform_cards.append(
+            {
+                "key": name,
+                "display_name": cls.display_name,
+                "max_text_length": cls.max_text_length,
+                "requires_headline": cls.requires_headline,
+                "supports_images": cls.supports_images,
+                "notes": cls.notes,
+                "options": cls.post_option_fields,
+                "configured": cls(creds).has_credentials(),
+            }
+        )
+
+    authors = (
+        (await db.execute(select(Author).order_by(Author.name))).scalars().all()
+    )
+
+    return templates.TemplateResponse(
+        request,
+        "compose.html",
+        {
+            "platforms": platform_cards,
+            "authors": authors,
+            "error": error,
+            "created": created,
+            "default_cooldown": 180,
+        },
+    )
+
+
+async def _save_uploads(files: list[UploadFile]) -> list[str]:
+    """Store uploaded images under MEDIA_ROOT/uploads and return their paths."""
+    settings.ensure_media_dirs()
+    saved: list[str] = []
+    limit = settings.max_upload_mb * 1024 * 1024
+
+    for upload in files:
+        if not upload or not upload.filename:
+            continue
+
+        suffix = ALLOWED_IMAGE_TYPES.get(upload.content_type or "")
+        if suffix is None:
+            raise ValueError(
+                f"{upload.filename}: unsupported type {upload.content_type!r}. "
+                "Use JPEG, PNG, WebP or GIF."
+            )
+
+        data = await upload.read()
+        if len(data) > limit:
+            raise ValueError(
+                f"{upload.filename} is {len(data) // (1024 * 1024)} MB, over the "
+                f"{settings.max_upload_mb} MB limit."
+            )
+
+        # Generated name: never trust a client-supplied filename on disk.
+        target = settings.uploads_dir / f"{uuid.uuid4().hex}{suffix}"
+        target.write_bytes(data)
+        saved.append(str(target))
+
+    return saved
+
+
+def _collect_platforms(form) -> dict[str, dict]:
+    """Read the platform checkboxes and their per-platform option inputs.
+
+    Options arrive as ``opt__<platform>__<field>``.
+    """
+    selected = form.getlist("platforms")
+    result: dict[str, dict] = {}
+
+    for platform in selected:
+        options: dict[str, str] = {}
+        prefix = f"opt__{platform}__"
+        for key, value in form.multi_items():
+            if key.startswith(prefix):
+                text = (value or "").strip()
+                if text:
+                    options[key[len(prefix) :]] = text
+        result[platform] = options
+
+    return result
+
+
+@router.post("/compose")
+async def create_post(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    form = await request.form()
+
+    content_type = form.get("content_type") or "custom_text"
+    platforms = _collect_platforms(form)
+    when_raw = (form.get("scheduled_time") or "").strip()
+    post_now = form.get("post_now") == "on"
+    recurrence = (form.get("recurrence") or "").strip() or None
+    force_dry_run = form.get("force_dry_run") == "on"
+
+    def fail(message: str):
+        return RedirectResponse(
+            f"/compose?error={message}", status_code=status.HTTP_303_SEE_OTHER
+        )
+
+    if not platforms:
+        return fail("Select at least one platform.")
+
+    if recurrence and not is_valid_cron(recurrence):
+        return fail(f"{recurrence!r} is not a valid cron expression.")
+
+    # --- When ---
+    if post_now:
+        scheduled_time = utcnow()
+    elif recurrence and not when_raw:
+        scheduled_time = next_occurrence(recurrence)
+        if scheduled_time is None:
+            return fail("Could not work out the first run from that cron expression.")
+    else:
+        try:
+            scheduled_time = parse_local_input(when_raw)
+        except ValueError:
+            return fail("Enter a valid date and time.")
+        if scheduled_time is None:
+            return fail("Choose when this should go out.")
+
+    # --- What ---
+    try:
+        image_paths = await _save_uploads(form.getlist("images"))
+    except ValueError as exc:
+        return fail(str(exc))
+
+    options: dict = {}
+    if image_paths:
+        options["image_paths"] = image_paths
+
+    custom_text = (form.get("custom_text") or "").strip() or None
+    headline = (form.get("custom_headline") or "").strip() or None
+    quote_id = None
+    source = "manual"
+
+    if content_type in ("quote", "quote_image"):
+        source = "recurring_quote" if recurrence else "manual"
+        options["image_preset"] = form.get("image_preset") or "square"
+        author_raw = (form.get("author_id") or "").strip()
+        if author_raw:
+            options["author_id"] = int(author_raw)
+        quote_raw = (form.get("quote_id") or "").strip()
+        if quote_raw:
+            quote_id = int(quote_raw)
+    elif not custom_text and not image_paths:
+        return fail("Write something, or attach an image.")
+
+    cooldown_raw = (form.get("cooldown_days") or "180").strip()
+    try:
+        cooldown_days = max(0, int(cooldown_raw))
+    except ValueError:
+        cooldown_days = 180
+
+    post = ScheduledPost(
+        source=source,
+        content_type=content_type,
+        quote_id=quote_id,
+        custom_text=custom_text,
+        custom_headline=headline,
+        platforms=platforms,
+        options=options or None,
+        scheduled_time=scheduled_time,
+        recurrence=recurrence,
+        cooldown_days=cooldown_days,
+        status="pending",
+    )
+    db.add(post)
+    await db.commit()
+    await db.refresh(post)
+
+    if post_now:
+        # Run it inline so the operator sees the result immediately rather
+        # than watching a row sit at "pending".
+        claimed = await scheduler_service.claim(db, post.id)
+        if claimed is not None:
+            await posting_service.execute_post(
+                db, claimed, force_dry_run=force_dry_run
+            )
+            if post.recurrence:
+                await scheduler_service.materialise_next(db, claimed)
+    else:
+        scheduler_service.register(post.id, post.scheduled_time)
+
+    return RedirectResponse(
+        f"/?created={post.id}", status_code=status.HTTP_303_SEE_OTHER
+    )
+
+
+@router.post("/api/posts/{post_id}/cancel")
+async def cancel_post(
+    post_id: int,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    post = await db.get(ScheduledPost, post_id)
+    if post is None:
+        return JSONResponse({"error": "No such post"}, status_code=404)
+
+    if post.status not in ("pending", "processing"):
+        return JSONResponse(
+            {"error": f"Post is {post.status}; only pending posts can be cancelled."},
+            status_code=400,
+        )
+
+    post.status = "cancelled"
+    await db.commit()
+    scheduler_service.unregister(post_id)
+
+    logger.info("Post %s cancelled", post_id)
+    return JSONResponse({"ok": True, "status": "cancelled"})
+
+
+@router.post("/api/posts/{post_id}/retry")
+async def retry_post(
+    post_id: int,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    """Re-attempt a failed post now.
+
+    Only the platforms that have not already succeeded are tried again, so a
+    retry after a partial failure cannot double-post.
+    """
+    post = await db.get(ScheduledPost, post_id)
+    if post is None:
+        return JSONResponse({"error": "No such post"}, status_code=404)
+
+    if post.status not in ("failed", "partial", "skipped", "cancelled"):
+        return JSONResponse(
+            {"error": f"Post is {post.status}; nothing to retry."}, status_code=400
+        )
+
+    post.status = "pending"
+    post.scheduled_time = utcnow()
+    post.error_message = None
+    await db.commit()
+
+    claimed = await scheduler_service.claim(db, post_id)
+    if claimed is None:
+        return JSONResponse({"error": "Could not claim the post."}, status_code=409)
+
+    outcome = await posting_service.execute_post(db, claimed)
+    return JSONResponse(
+        {
+            "ok": outcome.status in ("posted", "partial"),
+            "status": outcome.status,
+            "succeeded": outcome.succeeded,
+            "failed": outcome.failed,
+            "message": outcome.message,
+        }
+    )
+
+
+@router.post("/api/posts/{post_id}/reschedule")
+async def reschedule_post(
+    post_id: int,
+    scheduled_time: str = Form(...),
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    post = await db.get(ScheduledPost, post_id)
+    if post is None:
+        return JSONResponse({"error": "No such post"}, status_code=404)
+
+    if post.status != "pending":
+        return JSONResponse(
+            {"error": f"Post is {post.status}; only pending posts can be moved."},
+            status_code=400,
+        )
+
+    try:
+        when = parse_local_input(scheduled_time)
+    except ValueError:
+        return JSONResponse({"error": "Invalid date and time"}, status_code=400)
+
+    post.scheduled_time = when
+    await db.commit()
+
+    # Moves the existing job rather than leaving a stale one behind.
+    scheduler_service.register(post_id, when)
+
+    return JSONResponse({"ok": True, "scheduled_time": when.isoformat()})

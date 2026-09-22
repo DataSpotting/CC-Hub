@@ -1,20 +1,149 @@
-"""HTML pages.
-
-The dashboard body is filled in once the posting service exists; for now this
-carries the protected app shell.
-"""
+"""HTML pages: the dashboard."""
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import joinedload
 
+from app.database import get_db
+from app.models import PostLog, Quote, ScheduledPost
 from app.security import require_login
 from app.templating import templates
+from app.timeutils import utcnow
+from services import quote_service
+from services.posting_service import normalise_platforms
+from services.scheduler_service import scheduler_service
 
 router = APIRouter(tags=["pages"])
 
 
+@router.get("/api/scheduler/status")
+async def scheduler_status(_user: str = Depends(require_login)):
+    """What the scheduler currently holds.
+
+    Exposed because an event-driven scheduler is invisible when idle: this is
+    how you confirm a job was registered, moved, or removed.
+    """
+    heartbeat = scheduler_service.heartbeat
+    jobs = [
+        {
+            "id": job.id,
+            "next_run": job.next_run_time.isoformat() if job.next_run_time else None,
+        }
+        for job in scheduler_service.scheduler.get_jobs()
+    ]
+    jobs.sort(key=lambda j: (j["next_run"] or ""))
+
+    return {
+        "running": heartbeat.running,
+        "started_at": heartbeat.started_at.isoformat() if heartbeat.started_at else None,
+        "last_wake": heartbeat.last_wake.isoformat() if heartbeat.last_wake else None,
+        "last_wake_reason": heartbeat.last_wake_reason,
+        "next_wake": heartbeat.next_wake.isoformat() if heartbeat.next_wake else None,
+        "post_jobs": heartbeat.scheduled_jobs,
+        "jobs": jobs,
+    }
+
+
 @router.get("/", response_class=HTMLResponse)
-async def dashboard(request: Request, _user: str = Depends(require_login)):
-    return templates.TemplateResponse(request, "dashboard.html", {})
+async def dashboard(
+    request: Request,
+    created: int | None = None,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    now = utcnow()
+    day_ago = now - timedelta(hours=24)
+
+    upcoming = (
+        (
+            await db.execute(
+                select(ScheduledPost)
+                .options(joinedload(ScheduledPost.quote).joinedload(Quote.author))
+                .where(ScheduledPost.status.in_(("pending", "processing")))
+                .order_by(ScheduledPost.scheduled_time)
+                .limit(25)
+            )
+        )
+        .unique()
+        .scalars()
+        .all()
+    )
+
+    recent = (
+        (
+            await db.execute(
+                select(ScheduledPost)
+                .options(joinedload(ScheduledPost.quote).joinedload(Quote.author))
+                .where(
+                    ScheduledPost.status.in_(
+                        ("posted", "partial", "failed", "skipped", "cancelled")
+                    )
+                )
+                .order_by(ScheduledPost.id.desc())
+                .limit(15)
+            )
+        )
+        .unique()
+        .scalars()
+        .all()
+    )
+
+    logs = (
+        (
+            await db.execute(
+                select(PostLog).order_by(PostLog.id.desc()).limit(20)
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    pending_count = (
+        await db.execute(
+            select(func.count())
+            .select_from(ScheduledPost)
+            .where(ScheduledPost.status == "pending")
+        )
+    ).scalar_one()
+
+    sent_24h = (
+        await db.execute(
+            select(func.count())
+            .select_from(PostLog)
+            .where(PostLog.status == "success", PostLog.posted_at >= day_ago)
+        )
+    ).scalar_one()
+
+    failed_24h = (
+        await db.execute(
+            select(func.count())
+            .select_from(PostLog)
+            .where(PostLog.status != "success", PostLog.posted_at >= day_ago)
+        )
+    ).scalar_one()
+
+    pool = await quote_service.pool_status(db, cooldown_days=180)
+
+    return templates.TemplateResponse(
+        request,
+        "dashboard.html",
+        {
+            "upcoming": upcoming,
+            "recent": recent,
+            "logs": logs,
+            "pending_count": pending_count,
+            "sent_24h": sent_24h,
+            "failed_24h": failed_24h,
+            "pool": pool,
+            "heartbeat": scheduler_service.heartbeat,
+            "created": created,
+            "now": now,
+            "platforms_of": normalise_platforms,
+        },
+    )

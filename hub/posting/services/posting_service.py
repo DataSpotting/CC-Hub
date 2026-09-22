@@ -1,0 +1,343 @@
+"""Send a scheduled post to its platforms and record exactly what happened.
+
+One post_log row per platform per attempt. The parent row's status is derived
+from those rows, so a post that reached Bluesky but failed on Reddit is
+recorded as 'partial' rather than being flattened into a success or a failure.
+
+Retries re-attempt only the platforms that have not yet succeeded, so a retry
+can never double-post to a platform that already accepted the content.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass, field
+from datetime import timedelta
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import PostLog, Quote, ScheduledPost
+from app.timeutils import utcnow
+from services.content_builder import ContentUnavailable, build_content
+from services.platforms import registry
+from services.platforms.base import PlatformError
+
+logger = logging.getLogger(__name__)
+
+#: Backoff before each retry. Index is the retry number, capped at the last.
+RETRY_BACKOFF_MINUTES = (5, 20, 60)
+
+
+def normalise_platforms(raw: Any) -> dict[str, dict]:
+    """Accept either shape and return the per-platform options mapping.
+
+    ``["bluesky", "reddit"]`` and
+    ``{"bluesky": {}, "reddit": {"subreddit": "quotes"}}`` both normalise to
+    the latter, so older rows and hand-written JSON keep working.
+    """
+    if not raw:
+        return {}
+
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except json.JSONDecodeError:
+            logger.error("Could not parse platforms JSON: %r", raw)
+            return {}
+
+    if isinstance(raw, list):
+        return {str(name): {} for name in raw}
+
+    if isinstance(raw, dict):
+        return {
+            str(name): (options if isinstance(options, dict) else {})
+            for name, options in raw.items()
+        }
+
+    logger.error("Unexpected platforms value: %r", raw)
+    return {}
+
+
+@dataclass
+class PlatformOutcome:
+    platform: str
+    ok: bool
+    external_id: str | None = None
+    url: str | None = None
+    error: str | None = None
+    retryable: bool = False
+    log_status: str = "success"
+
+
+@dataclass
+class PostOutcome:
+    status: str
+    results: list[PlatformOutcome] = field(default_factory=list)
+    message: str | None = None
+    retry_scheduled_for: Any = None
+
+    @property
+    def succeeded(self) -> list[str]:
+        return [r.platform for r in self.results if r.ok]
+
+    @property
+    def failed(self) -> list[str]:
+        return [r.platform for r in self.results if not r.ok]
+
+
+async def already_succeeded(session: AsyncSession, post_id: int) -> set[str]:
+    """Platforms that have already accepted this post.
+
+    Consulted before every attempt so a retry never double-posts.
+    """
+    rows = await session.execute(
+        select(PostLog.platform).where(
+            PostLog.post_id == post_id, PostLog.status == "success"
+        )
+    )
+    return set(rows.scalars().all())
+
+
+async def execute_post(
+    session: AsyncSession,
+    post: ScheduledPost,
+    *,
+    force_dry_run: bool = False,
+) -> PostOutcome:
+    """Publish one post. Commits its own work.
+
+    Never raises for an ordinary platform failure -- those are recorded and
+    reflected in the returned outcome.
+    """
+    attempt = post.retry_count + 1
+    targets = normalise_platforms(post.platforms)
+
+    if not targets:
+        return await _finish(
+            session, post, "failed", message="No platforms selected for this post."
+        )
+
+    # Build content first: if it cannot be built, nothing was sent anywhere and
+    # the post is skipped rather than retried.
+    try:
+        content, side_effects = await build_content(session, post)
+    except ContentUnavailable as exc:
+        logger.warning("Post %s skipped: %s", post.id, exc)
+        return await _finish(session, post, "skipped", message=str(exc))
+    except Exception as exc:
+        logger.exception("Post %s: content build failed", post.id)
+        return await _finish(
+            session, post, "failed", message=f"Could not build content: {exc}"
+        )
+
+    done = await already_succeeded(session, post.id)
+    pending_targets = {p: o for p, o in targets.items() if p not in done}
+
+    if not pending_targets:
+        return await _finish(session, post, "posted", message="Already posted.")
+
+    results: list[PlatformOutcome] = []
+
+    for platform, options in pending_targets.items():
+        try:
+            adapter = await registry.get_adapter(
+                session, platform, force_dry_run=force_dry_run
+            )
+        except ValueError:
+            results.append(
+                PlatformOutcome(
+                    platform=platform,
+                    ok=False,
+                    error=f"Unknown platform {platform!r}.",
+                    log_status="failed",
+                )
+            )
+            continue
+
+        try:
+            result = await adapter.post(content, options)
+        except PlatformError as exc:
+            logger.warning("Post %s -> %s failed: %s", post.id, platform, exc.message)
+            session.add(
+                PostLog(
+                    post_id=post.id,
+                    platform=platform,
+                    status=exc.log_status,
+                    http_status_code=exc.http_status,
+                    error_message=exc.message,
+                    response_json=_as_json(exc.response),
+                    attempt_number=attempt,
+                )
+            )
+            results.append(
+                PlatformOutcome(
+                    platform=platform,
+                    ok=False,
+                    error=exc.message,
+                    retryable=exc.retryable,
+                    log_status=exc.log_status,
+                )
+            )
+            continue
+        except Exception as exc:
+            # take down the others or the scheduler.
+            logger.exception("Post %s -> %s raised", post.id, platform)
+            message = f"{type(exc).__name__}: {exc}"
+            session.add(
+                PostLog(
+                    post_id=post.id,
+                    platform=platform,
+                    status="failed",
+                    error_message=message,
+                    attempt_number=attempt,
+                )
+            )
+            results.append(
+                PlatformOutcome(
+                    platform=platform,
+                    ok=False,
+                    error=message,
+                    retryable=True,
+                    log_status="failed",
+                )
+            )
+            continue
+
+        logger.info(
+            "Post %s -> %s ok (%s)", post.id, platform, result.external_id or "no id"
+        )
+        session.add(
+            PostLog(
+                post_id=post.id,
+                platform=platform,
+                post_external_id=result.external_id,
+                status="success",
+                http_status_code=result.http_status,
+                response_json=_as_json(result.response),
+                attempt_number=attempt,
+            )
+        )
+        results.append(
+            PlatformOutcome(
+                platform=platform,
+                ok=True,
+                external_id=result.external_id,
+                url=result.url,
+            )
+        )
+
+    any_success = any(r.ok for r in results) or bool(done)
+    failures = [r for r in results if not r.ok]
+
+    # Only record content side effects once something actually went out --
+    # otherwise a total failure would still burn the quote's cooldown.
+    if any_success:
+        await _apply_side_effects(session, post, side_effects)
+
+    if not failures:
+        return await _finish(session, post, "posted", results=results)
+
+    retryable = [r for r in failures if r.retryable]
+    if retryable and post.retry_count < post.max_retries:
+        return await _schedule_retry(session, post, results)
+
+    status = "partial" if any_success else "failed"
+    message = "; ".join(f"{r.platform}: {r.error}" for r in failures)
+    return await _finish(session, post, status, results=results, message=message)
+
+
+async def _apply_side_effects(
+    session: AsyncSession, post: ScheduledPost, side_effects: dict
+) -> None:
+    """Persist what the content build consumed: quote usage, the rendered card."""
+    if "quote_id" in side_effects:
+        post.quote_id = side_effects["quote_id"]
+
+    if "generated_image_path" in side_effects:
+        post.generated_image_path = side_effects["generated_image_path"]
+
+    quote_id = side_effects.get("quote_id") or post.quote_id
+    if quote_id and post.content_type in ("quote", "quote_image"):
+        quote = await session.get(Quote, quote_id)
+        if quote is not None:
+            quote.last_posted = utcnow()
+            quote.times_posted = (quote.times_posted or 0) + 1
+
+    if "author_image_id" in side_effects:
+        from app.models import AuthorImage
+
+        image = await session.get(AuthorImage, side_effects["author_image_id"])
+        if image is not None:
+            image.last_used = utcnow()
+            image.times_used = (image.times_used or 0) + 1
+
+
+async def _schedule_retry(
+    session: AsyncSession, post: ScheduledPost, results: list[PlatformOutcome]
+) -> PostOutcome:
+    """Push the post back to pending at a later time.
+
+    Reusing 'pending' rather than inventing a retry state means a retry is
+    rehydrated after a restart by exactly the same path as any other post.
+    """
+    index = min(post.retry_count, len(RETRY_BACKOFF_MINUTES) - 1)
+    delay = timedelta(minutes=RETRY_BACKOFF_MINUTES[index])
+    next_time = utcnow() + delay
+
+    post.retry_count += 1
+    post.status = "pending"
+    post.scheduled_time = next_time
+    failures = [r for r in results if not r.ok]
+    post.error_message = (
+        f"Attempt {post.retry_count} of {post.max_retries}: "
+        + "; ".join(f"{r.platform}: {r.error}" for r in failures)
+    )
+
+    await session.commit()
+
+    logger.info(
+        "Post %s retrying %d platform(s) at %s (attempt %d/%d)",
+        post.id,
+        len(failures),
+        next_time,
+        post.retry_count,
+        post.max_retries,
+    )
+
+    return PostOutcome(
+        status="pending",
+        results=results,
+        message=post.error_message,
+        retry_scheduled_for=next_time,
+    )
+
+
+async def _finish(
+    session: AsyncSession,
+    post: ScheduledPost,
+    status: str,
+    *,
+    results: list[PlatformOutcome] | None = None,
+    message: str | None = None,
+) -> PostOutcome:
+    post.status = status
+    post.error_message = message
+    if status in ("posted", "partial"):
+        post.posted_at = utcnow()
+
+    await session.commit()
+
+    logger.info("Post %s finished: %s", post.id, status)
+    return PostOutcome(status=status, results=results or [], message=message)
+
+
+def _as_json(value: Any) -> str | None:
+    if value is None:
+        return None
+    try:
+        return json.dumps(value, default=str)[:60_000]
+    except (TypeError, ValueError):
+        return str(value)[:60_000]

@@ -11,8 +11,9 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import PROJECT_ROOT, settings
 from app.database import dispose_engine
-from app.routes import auth, credentials, pages
+from app.routes import auth, credentials, pages, posts
 from app.security import LoginRedirect, login_redirect_response
+from services.scheduler_service import scheduler_service
 
 logging.basicConfig(
     level=getattr(logging, settings.log_level.upper(), logging.INFO),
@@ -36,8 +37,13 @@ async def lifespan(app: FastAPI):
     if settings.dry_run:
         logger.warning("DRY_RUN is on -- posts are logged, never sent.")
 
+    # Rebuilds one-shot jobs for every pending post from the database. There
+    # is no poll loop; see services/scheduler_service.py.
+    await scheduler_service.start()
+
     yield
 
+    await scheduler_service.stop()
     await dispose_engine()
     logger.info("Shutdown complete.")
 
@@ -68,3 +74,4 @@ async def health():
 app.include_router(auth.router)
 app.include_router(pages.router)
 app.include_router(credentials.router)
+app.include_router(posts.router)

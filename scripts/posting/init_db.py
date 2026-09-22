@@ -19,9 +19,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.config import settings  # noqa: E402
-from app.database import Base, dispose_engine, engine  # noqa: E402
-from app import models  # noqa: E402,F401  (import registers the models)
+from app import models  # noqa: F401  (import registers the models)
+from app.config import settings
+from app.database import Base, dispose_engine, engine
 
 
 async def main(drop: bool) -> int:

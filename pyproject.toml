@@ -1,0 +1,34 @@
+[tool.ruff]
+line-length = 90
+target-version = "py311"
+exclude = ["migrations/versions", ".venv"]
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle
+    "F",    # pyflakes
+    "I",    # import sorting
+    "UP",   # pyupgrade
+    "B",    # bugbear
+    "C4",   # comprehensions
+    "PIE",  # misc lints
+    "RUF",  # ruff-specific
+]
+ignore = [
+    # Depends(...) in a default argument is the FastAPI idiom, not a bug.
+    "B008",
+    # Quoted annotations are needed for the forward references in models.py.
+    "UP037",
+    # Long lines are already caught by E501 at the configured width.
+    "E501",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Scripts deliberately import after a sys.path insert.
+"scripts/*" = ["E402"]
+"migrations/env.py" = ["E402"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning"]

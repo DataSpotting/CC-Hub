@@ -16,8 +16,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from argon2 import PasswordHasher  # noqa: E402
-from cryptography.fernet import Fernet  # noqa: E402
+from argon2 import PasswordHasher
+from cryptography.fernet import Fernet
 
 
 def main() -> int:

@@ -7,13 +7,203 @@
     <h1>Dashboard</h1>
     <p class="subtitle">What is scheduled, what went out, and what broke.</p>
   </div>
+  <a href="/compose" class="btn btn-primary">Compose a post</a>
+</div>
+
+{% if created %}
+<div class="alert alert-success">Post #{{ created }} created.</div>
+{% endif %}
+
+{% if pool.exhausted and pool.total_active %}
+<div class="alert alert-warn">
+  <strong>Quote pool exhausted.</strong>
+  All {{ pool.total_active }} active quotes have been posted inside the cooldown
+  window, so quote posts will be skipped
+  {%- if pool.next_available_at %} until {{ pool.next_available_at|localtime }}{% endif %}.
+  Add more quotes or shorten the cooldown.
+</div>
+{% endif %}
+
+<div class="grid">
+  <div class="card stat">
+    <div class="value">{{ pending_count }}</div>
+    <div class="label">Scheduled</div>
+  </div>
+  <div class="card stat">
+    <div class="value">{{ sent_24h }}</div>
+    <div class="label">Delivered (24h)</div>
+  </div>
+  <div class="card stat">
+    <div class="value" {% if failed_24h %}style="color:var(--err)"{% endif %}>{{ failed_24h }}</div>
+    <div class="label">Failed (24h)</div>
+  </div>
+  <div class="card stat">
+    <div class="value">{{ pool.available_now }}<span class="muted" style="font-size:1rem">/{{ pool.total_active }}</span></div>
+    <div class="label">Quotes off cooldown</div>
+  </div>
 </div>
 
 <div class="card">
-  <h2>Coming together</h2>
-  <p class="muted">
-    Scheduling, posting history and the scheduler heartbeat land here once the
-    posting service is wired up.
+  <h2>Scheduler</h2>
+  <p class="small">
+    {% if heartbeat.running %}
+    <span class="heartbeat-ok">Running</span>
+    {% else %}
+    <span class="heartbeat-stale">Not running</span>
+    {% endif %}
+    · {{ heartbeat.scheduled_jobs }} job{{ '' if heartbeat.scheduled_jobs == 1 else 's' }} registered
+    · next wake {{ heartbeat.next_wake|localtime }}
+    {%- if heartbeat.next_wake %} ({{ heartbeat.next_wake|relative }}){% endif %}
+    {% if heartbeat.last_wake %}
+    · last wake {{ heartbeat.last_wake|relative }}
+    {%- if heartbeat.last_wake_reason %} ({{ heartbeat.last_wake_reason }}){% endif %}
+    {% endif %}
+  </p>
+  <p class="hint">
+    There is no polling loop: each post has a job at its exact time, and one
+    daily job refills the next day's window. An idle scheduler makes no queries,
+    so this line is how you tell idle from dead.
   </p>
 </div>
+
+<div class="card">
+  <h2>Coming up</h2>
+  {% if upcoming %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>When</th><th>Content</th><th>Platforms</th><th>Status</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for p in upcoming %}
+        <tr>
+          <td>
+            {{ p.scheduled_time|localtime }}<br>
+            <span class="muted small">{{ p.scheduled_time|relative }}</span>
+          </td>
+          <td>
+            {% if p.content_type == 'custom_text' %}
+              <span class="truncate" style="display:inline-block">{{ p.custom_text or '—' }}</span>
+            {% elif p.quote %}
+              <span class="truncate" style="display:inline-block">{{ p.quote.text }}</span>
+            {% else %}
+              <span class="muted">{{ p.content_type }} — chosen when it fires</span>
+            {% endif %}
+            {% if p.recurrence %}
+            <br><span class="badge badge-neutral mono">{{ p.recurrence }}</span>
+            {% endif %}
+          </td>
+          <td class="small">{{ platforms_of(p.platforms).keys()|join(', ') }}</td>
+          <td>
+            <span class="badge badge-{{ p.status }}">{{ p.status }}</span>
+            {% if p.retry_count %}
+            <br><span class="muted small">retry {{ p.retry_count }}/{{ p.max_retries }}</span>
+            {% endif %}
+          </td>
+          <td>
+            <button class="btn btn-sm btn-danger" data-cancel="{{ p.id }}">Cancel</button>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty">Nothing scheduled. <a href="/compose">Compose a post</a>.</div>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>Recently finished</h2>
+  {% if recent %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>When</th><th>Content</th><th>Status</th><th>Detail</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for p in recent %}
+        <tr>
+          <td>{{ (p.posted_at or p.scheduled_time)|localtime }}</td>
+          <td>
+            {% if p.content_type == 'custom_text' %}
+              <span class="truncate" style="display:inline-block">{{ p.custom_text or '—' }}</span>
+            {% elif p.quote %}
+              <span class="truncate" style="display:inline-block">{{ p.quote.text }}</span>
+            {% else %}
+              <span class="muted">{{ p.content_type }}</span>
+            {% endif %}
+          </td>
+          <td><span class="badge badge-{{ p.status }}">{{ p.status }}</span></td>
+          <td class="small muted">{{ p.error_message or '' }}</td>
+          <td>
+            {% if p.status in ('failed', 'partial', 'skipped', 'cancelled') %}
+            <button class="btn btn-sm" data-retry="{{ p.id }}">Retry</button>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty">No posts have run yet.</div>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>Delivery log</h2>
+  {% if logs %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>When</th><th>Post</th><th>Platform</th><th>Status</th><th>Reference / error</th></tr>
+      </thead>
+      <tbody>
+        {% for l in logs %}
+        <tr>
+          <td class="small">{{ l.posted_at|localtime }}</td>
+          <td class="small">#{{ l.post_id }}{% if l.attempt_number > 1 %} <span class="muted">(try {{ l.attempt_number }})</span>{% endif %}</td>
+          <td class="small">{{ l.platform }}</td>
+          <td><span class="badge badge-{{ l.status }}">{{ l.status }}</span></td>
+          <td class="small mono muted">
+            {{ (l.error_message or l.post_external_id or '')|truncate(90) }}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty">Nothing delivered yet.</div>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+async function act(url, confirmText) {
+  if (confirmText && !confirm(confirmText)) return;
+  const response = await fetch(url, { method: 'POST', headers: { 'Accept': 'application/json' } });
+  const data = await response.json().catch(function () { return {}; });
+  if (!response.ok) {
+    alert(data.error || ('Request failed with ' + response.status));
+    return;
+  }
+  window.location.reload();
+}
+
+document.querySelectorAll('[data-cancel]').forEach(function (b) {
+  b.addEventListener('click', function () {
+    act('/api/posts/' + b.dataset.cancel + '/cancel', 'Cancel this scheduled post?');
+  });
+});
+
+document.querySelectorAll('[data-retry]').forEach(function (b) {
+  b.addEventListener('click', function () {
+    act('/api/posts/' + b.dataset.retry + '/retry',
+        'Retry this post? Only platforms that have not already succeeded are tried again.');
+  });
+});
+</script>
 {% endblock %}

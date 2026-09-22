@@ -120,7 +120,7 @@ async def test_connection(
 
     try:
         result = await adapter.verify()
-    except Exception as exc:  # noqa: BLE001 - surfaced to the operator
+    except Exception as exc:
         logger.exception("Connection test for %s raised", platform)
         return JSONResponse({"ok": False, "detail": f"{type(exc).__name__}: {exc}"})
 

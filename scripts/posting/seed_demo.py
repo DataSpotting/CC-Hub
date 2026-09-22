@@ -15,10 +15,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import select
 
-from app.database import dispose_engine, session_scope  # noqa: E402
-from app.models import Author, Quote  # noqa: E402
+from app.database import dispose_engine, session_scope
+from app.models import Author, Quote
 
 DEMO_DATA: dict[str, tuple[str, list[str]]] = {
     "Martin Luther King Jr.": (

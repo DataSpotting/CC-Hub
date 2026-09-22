@@ -1,0 +1,379 @@
+"""Quote card rendering with Pillow.
+
+A rewrite of PART E of the spec rather than a transcription of it. The original
+had four faults that show up the moment real content hits it:
+
+* ``textbbox`` was measured on wrapped text but does not account for line
+  spacing, so the backing box was the wrong height for anything over one line.
+* The box height used a magic ``+ 100``, which overflows for long quotes.
+* ``resize`` to a fixed 1200x800 stretches any photo that is not 3:2.
+* Text was wrapped at a fixed 40 characters and the font size never changed,
+  so a long quote simply ran off the canvas.
+
+This renders on a cover-crop background, wraps on measured width, and shrinks
+the font until the block fits.
+
+Rendering is the most CPU-hungry thing the droplet does -- far more than the
+scheduler this app deliberately keeps idle -- so cards are rendered lazily at
+post time, cached by content, and produced in a worker thread so the event
+loop keeps serving.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import settings
+from app.models import Quote
+
+logger = logging.getLogger(__name__)
+
+PRESETS: dict[str, tuple[int, int]] = {
+    "square": (1200, 1200),
+    "portrait": (1080, 1350),
+    "landscape": (1200, 675),
+}
+
+FONT_CANDIDATES_BOLD = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "/System/Library/Fonts/Supplemental/Georgia Bold.ttf",
+)
+
+FONT_CANDIDATES_REGULAR = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+)
+
+
+@dataclass
+class RenderedCard:
+    path: Path
+    author_image_id: int | None
+    cached: bool = False
+
+    @property
+    def url(self) -> str:
+        return f"/media/generated/{self.path.name}"
+
+
+class ImageRenderError(Exception):
+    pass
+
+
+def _find_font(candidates: tuple[str, ...]) -> str | None:
+    for path in candidates:
+        if Path(path).is_file():
+            return path
+    return None
+
+
+def _load_font(candidates: tuple[str, ...], size: int) -> ImageFont.FreeTypeFont:
+    path = _find_font(candidates)
+    if path is None:
+        # Pillow's built-in bitmap font cannot scale, but it keeps the app
+        # working on a box with no fonts installed.
+        logger.warning("No TrueType font found; falling back to the default font.")
+        return ImageFont.load_default()
+    return ImageFont.truetype(path, size=size)
+
+
+def _cover_crop(image: Image.Image, width: int, height: int) -> Image.Image:
+    """Scale and centre-crop to exactly fill the canvas, preserving aspect.
+
+    The spec resized straight to the target, which distorts any photo whose
+    aspect ratio differs -- faces end up stretched.
+    """
+    target_ratio = width / height
+    source_ratio = image.width / image.height
+
+    if source_ratio > target_ratio:
+        new_height = height
+        new_width = max(width, round(height * source_ratio))
+    else:
+        new_width = width
+        new_height = max(height, round(width / source_ratio))
+
+    resized = image.resize((new_width, new_height), Image.Resampling.LANCZOS)
+    left = (new_width - width) // 2
+    top = (new_height - height) // 2
+    return resized.crop((left, top, left + width, top + height))
+
+
+def _wrap_to_width(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.FreeTypeFont,
+    max_width: int,
+) -> list[str]:
+    """Greedy wrap on measured pixel width rather than a character count."""
+    lines: list[str] = []
+
+    for paragraph in text.split("\n"):
+        words = paragraph.split()
+        if not words:
+            lines.append("")
+            continue
+
+        current = words[0]
+        for word in words[1:]:
+            candidate = f"{current} {word}"
+            if draw.textlength(candidate, font=font) <= max_width:
+                current = candidate
+            else:
+                lines.append(current)
+                current = word
+        lines.append(current)
+
+    return lines
+
+
+def _fit_text(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font_path: str | None,
+    max_width: int,
+    max_height: int,
+    *,
+    start_size: int,
+    min_size: int = 20,
+) -> tuple[ImageFont.FreeTypeFont, list[str], int]:
+    """Largest font size at which the wrapped text fits the box."""
+    size = start_size
+
+    while size >= min_size:
+        font = (
+            ImageFont.truetype(font_path, size=size)
+            if font_path
+            else ImageFont.load_default()
+        )
+        lines = _wrap_to_width(draw, text, font, max_width)
+        line_height = int(size * 1.35)
+        total = line_height * len(lines)
+
+        if total <= max_height:
+            return font, lines, line_height
+
+        if font_path is None:
+            break  # The default font cannot be scaled.
+        size -= 2
+
+    font = (
+        ImageFont.truetype(font_path, size=min_size)
+        if font_path
+        else ImageFont.load_default()
+    )
+    lines = _wrap_to_width(draw, text, font, max_width)
+    return font, lines, int(min_size * 1.35)
+
+
+def _scrim(width: int, height: int, strength: int = 150) -> Image.Image:
+    """A soft vertical darkening so light photos never swallow the text."""
+    gradient = Image.new("L", (1, height))
+    for y in range(height):
+        position = y / max(1, height - 1)
+        # Darkest in the middle where the text sits, lighter at the edges.
+        falloff = 1.0 - abs(position - 0.5) * 0.9
+        gradient.putpixel((0, y), int(strength * falloff))
+
+    alpha = gradient.resize((width, height))
+    layer = Image.new("RGBA", (width, height), (0, 0, 0, 255))
+    layer.putalpha(alpha)
+    return layer
+
+
+def _cache_key(
+    quote_id: int, author_image_id: int | None, preset: str, text: str
+) -> str:
+    digest = hashlib.sha256(
+        f"{quote_id}|{author_image_id}|{preset}|{text}".encode()
+    ).hexdigest()[:16]
+    return f"quote-{quote_id}-{preset}-{digest}.png"
+
+
+def render_card_sync(
+    *,
+    quote_text: str,
+    author_name: str | None,
+    background_path: Path | None,
+    output_path: Path,
+    preset: str = "square",
+) -> Path:
+    """Render one card. Pure CPU work -- called in a worker thread."""
+    width, height = PRESETS.get(preset, PRESETS["square"])
+
+    if background_path and Path(background_path).is_file():
+        try:
+            with Image.open(background_path) as source:
+                canvas = _cover_crop(source.convert("RGB"), width, height)
+            # Push the photo back so the text sits clearly in front of it.
+            canvas = canvas.filter(ImageFilter.GaussianBlur(radius=2))
+            canvas = ImageEnhance.Brightness(canvas).enhance(0.72)
+        except OSError as exc:
+            logger.warning(
+                "Could not use %s as a background (%s); falling back to a plain one.",
+                background_path,
+                exc,
+            )
+            canvas = Image.new("RGB", (width, height), (24, 28, 38))
+    else:
+        canvas = Image.new("RGB", (width, height), (24, 28, 38))
+
+    canvas = canvas.convert("RGBA")
+    canvas.alpha_composite(_scrim(width, height))
+
+    draw = ImageDraw.Draw(canvas)
+
+    margin = int(width * 0.09)
+    max_text_width = width - (margin * 2)
+    # Reserve room for the attribution line and the decorative quote mark.
+    max_text_height = int(height * 0.62)
+
+    quote_font_path = _find_font(FONT_CANDIDATES_BOLD)
+    author_font = _load_font(FONT_CANDIDATES_REGULAR, max(18, int(width * 0.026)))
+
+    body = quote_text.strip().strip('"“”')
+    font, lines, line_height = _fit_text(
+        draw,
+        body,
+        quote_font_path,
+        max_text_width,
+        max_text_height,
+        start_size=int(width * 0.062),
+        min_size=max(16, int(width * 0.018)),
+    )
+
+    text_block_height = line_height * len(lines)
+    attribution = f"— {author_name}" if author_name else ""
+    attribution_gap = int(height * 0.045)
+    attribution_height = (
+        draw.textbbox((0, 0), attribution, font=author_font)[3] if attribution else 0
+    )
+
+    total_height = text_block_height + (
+        attribution_gap + attribution_height if attribution else 0
+    )
+    start_y = (height - total_height) // 2
+
+    # Opening quotation mark, sitting just above the text.
+    mark_font = _load_font(FONT_CANDIDATES_BOLD, int(width * 0.13))
+    mark_y = start_y - int(width * 0.115)
+    if mark_y > margin // 2:
+        draw.text(
+            (margin, mark_y),
+            "“",
+            font=mark_font,
+            fill=(255, 255, 255, 90),
+        )
+
+    y = start_y
+    for line in lines:
+        line_width = draw.textlength(line, font=font)
+        x = (width - line_width) / 2
+        # A soft shadow keeps the text legible over a busy photo.
+        draw.text((x + 2, y + 2), line, font=font, fill=(0, 0, 0, 130))
+        draw.text((x, y), line, font=font, fill=(255, 255, 255, 255))
+        y += line_height
+
+    if attribution:
+        y += attribution_gap
+        attribution_width = draw.textlength(attribution, font=author_font)
+        x = (width - attribution_width) / 2
+        draw.text((x + 1, y + 1), attribution, font=author_font, fill=(0, 0, 0, 120))
+        draw.text((x, y), attribution, font=author_font, fill=(235, 235, 240, 255))
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    canvas.convert("RGB").save(output_path, "PNG", optimize=True)
+    return output_path
+
+
+async def render_quote_card(
+    session: AsyncSession,
+    *,
+    quote: Quote,
+    preset: str = "square",
+    force: bool = False,
+) -> RenderedCard:
+    """Render (or reuse) the card for a quote.
+
+    Picks the author's least-recently-used photo as the background. The photo
+    is *not* marked used here -- the caller does that only once the post has
+    actually gone out, so a failed send does not rotate the pool.
+    """
+    from services import quote_service
+
+    author_name = quote.author.name if quote.author else None
+
+    background: Path | None = None
+    author_image_id: int | None = None
+    if quote.author_id:
+        image = await quote_service.select_author_image(session, quote.author_id)
+        if image is not None:
+            candidate = Path(image.image_path)
+            if candidate.is_file():
+                background = candidate
+                author_image_id = image.id
+            else:
+                logger.warning(
+                    "Author image %s is recorded but missing at %s",
+                    image.id,
+                    image.image_path,
+                )
+
+    settings.ensure_media_dirs()
+    filename = _cache_key(quote.id, author_image_id, preset, quote.text)
+    output_path = settings.generated_dir / filename
+
+    if output_path.is_file() and not force:
+        logger.debug("Reusing cached card %s", filename)
+        return RenderedCard(
+            path=output_path, author_image_id=author_image_id, cached=True
+        )
+
+    try:
+        # to_thread keeps the render off the event loop: a card takes long
+        # enough on one vCPU to stall other requests if run inline.
+        await asyncio.to_thread(
+            render_card_sync,
+            quote_text=quote.text,
+            author_name=author_name,
+            background_path=background,
+            output_path=output_path,
+            preset=preset,
+        )
+    except Exception as exc:
+        raise ImageRenderError(f"Could not render the quote card: {exc}") from exc
+
+    logger.info("Rendered quote card %s", filename)
+    return RenderedCard(path=output_path, author_image_id=author_image_id)
+
+
+def prune_generated(older_than_days: int = 30) -> int:
+    """Delete cached cards older than N days. Returns how many went."""
+    import time
+
+    cutoff = time.time() - (older_than_days * 86400)
+    removed = 0
+
+    if not settings.generated_dir.is_dir():
+        return 0
+
+    for path in settings.generated_dir.glob("quote-*.png"):
+        try:
+            if path.stat().st_mtime < cutoff:
+                path.unlink()
+                removed += 1
+        except OSError as exc:
+            logger.warning("Could not remove %s: %s", path, exc)
+
+    return removed

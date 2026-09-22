@@ -64,11 +64,11 @@ def count_graphemes(text: str) -> int:
             nxt = text[index]
             if (
                 unicodedata.combining(nxt)
-                or nxt in "︎️⃣"
+                or nxt in "\uFE0E\uFE0F\u20E3"
                 or "\U0001F3FB" <= nxt <= "\U0001F3FF"
             ):
                 index += 1
-            elif nxt == "‍" and index + 1 < length:
+            elif nxt == "\u200D" and index + 1 < length:
                 index += 2  # ZWJ plus whatever it joins
             else:
                 break
@@ -241,7 +241,7 @@ class BlueskyAdapter(PlatformAdapter):
 
     async def verify(self) -> VerifyResult:
         try:
-            client, profile = await self._client()
+            _client_unused, profile = await self._client()
         except CredentialsMissing as exc:
             return VerifyResult(ok=False, detail=str(exc))
         except PlatformError as exc:

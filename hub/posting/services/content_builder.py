@@ -1,0 +1,165 @@
+"""Turn a ScheduledPost row into the PostContent an adapter can publish.
+
+Kept apart from posting_service so the "what to say" decisions (which quote,
+which author photo, what the card looks like) stay separate from the "send it
+and record what happened" mechanics.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import ScheduledPost
+from services.platforms.base import PostContent
+
+logger = logging.getLogger(__name__)
+
+
+class ContentUnavailable(Exception):
+    """Content cannot be built, and retrying will not change that.
+
+    Raised when the quote pool is exhausted, or a video/quote referenced by the
+    post has gone missing. The caller marks the post skipped with this reason
+    rather than burning retries on it.
+    """
+
+
+def format_quote_text(quote_text: str, author_name: str | None) -> str:
+    """The standard text form of a quote post."""
+    text = (quote_text or "").strip()
+    if text and not text.startswith(('"', "\u201c")):
+        text = f"\u201c{text}\u201d"
+    if author_name:
+        text = f"{text}\n\n— {author_name}"
+    return text
+
+
+async def build_content(
+    session: AsyncSession, post: ScheduledPost
+) -> tuple[PostContent, dict]:
+    """Build the content for a post.
+
+    Returns the content plus a dict of side effects the caller should persist
+    after a successful send (quote usage counters, the generated image path) --
+    so nothing is marked as used for a post that never went out.
+    """
+    content_type = post.content_type
+    side_effects: dict = {}
+
+    if content_type == "custom_text":
+        return (
+            PostContent(
+                text=post.custom_text or "",
+                headline=post.custom_headline,
+                image_paths=_attached_images(post),
+            ),
+            side_effects,
+        )
+
+    if content_type in ("quote", "quote_image"):
+        return await _build_quote_content(session, post, side_effects)
+
+    if content_type == "news_link":
+        return (
+            PostContent(
+                text=post.custom_text or "",
+                headline=post.custom_headline,
+                link=(post.options or {}).get("link"),
+                image_paths=_attached_images(post),
+            ),
+            side_effects,
+        )
+
+    if content_type == "video":
+        raise ContentUnavailable(
+            "Video posting is not built yet. Whisper transcription and FFmpeg "
+            "caption burning are planned as a worker on a local machine, not "
+            "on the droplet."
+        )
+
+    raise ContentUnavailable(f"Unknown content type: {content_type!r}")
+
+
+def _attached_images(post: ScheduledPost) -> list[Path]:
+    """Images explicitly attached to the post by the operator."""
+    options = post.options or {}
+    paths: list[Path] = []
+    for raw in options.get("image_paths", []) or []:
+        path = Path(raw)
+        if path.is_file():
+            paths.append(path)
+        else:
+            logger.warning("Post %s references a missing image: %s", post.id, raw)
+    return paths
+
+
+async def _build_quote_content(
+    session: AsyncSession, post: ScheduledPost, side_effects: dict
+) -> tuple[PostContent, dict]:
+    """Resolve a quote post, selecting one from the rotation if needed."""
+    from services import quote_service
+
+    quote = post.quote
+
+    # A recurring series carries no quote until it fires: the whole point is to
+    # pick a fresh one each time, respecting the cooldown.
+    if quote is None:
+        options = post.options or {}
+        quote = await quote_service.select_quote(
+            session,
+            cooldown_days=post.cooldown_days,
+            author_id=options.get("author_id"),
+        )
+        if quote is None:
+            raise ContentUnavailable(
+                f"No quote is available: every active quote has been posted "
+                f"within the last {post.cooldown_days} days. Add more quotes, "
+                f"or shorten the cooldown for this schedule."
+            )
+        side_effects["quote_id"] = quote.id
+
+    author_name = quote.author.name if quote.author else None
+    text = format_quote_text(quote.text, author_name)
+
+    image_paths: list[Path] = []
+    if post.content_type == "quote_image":
+        from services import image_service
+
+        card = await image_service.render_quote_card(
+            session,
+            quote=quote,
+            preset=(post.options or {}).get("image_preset", "square"),
+        )
+        image_paths = [card.path]
+        side_effects["generated_image_path"] = str(card.path)
+        if card.author_image_id is not None:
+            side_effects["author_image_id"] = card.author_image_id
+
+    return (
+        PostContent(
+            text=text,
+            # Reddit needs a title; the quote itself is the natural one.
+            headline=post.custom_headline or _quote_headline(quote.text, author_name),
+            image_paths=image_paths,
+            image_alt=f"{quote.text} — {author_name}" if author_name else quote.text,
+        ),
+        side_effects,
+    )
+
+
+def _quote_headline(quote_text: str, author_name: str | None, limit: int = 280) -> str:
+    """A title for platforms that require one, trimmed on a word boundary."""
+    text = (quote_text or "").strip()
+    suffix = f" — {author_name}" if author_name else ""
+    budget = limit - len(suffix)
+
+    if len(text) > budget:
+        trimmed = text[: budget - 1]
+        if " " in trimmed:
+            trimmed = trimmed.rsplit(" ", 1)[0]
+        text = trimmed + "…"
+
+    return f"{text}{suffix}"

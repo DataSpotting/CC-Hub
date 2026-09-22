@@ -53,6 +53,12 @@ PATTERN_PREFIX = "@every "
 SEARCH_DAYS = 400
 MAX_INTERVAL_DAYS = 365
 
+#: Must match the width of ``scheduled_posts.recurrence``. An expression that
+#: does not fit is rejected here, where the operator is told why, rather than
+#: reaching the INSERT and surfacing as a 500 -- which is what a cron typed by
+#: hand on Compose used to do.
+MAX_RECURRENCE_LENGTH = 512
+
 WEEKDAY_CODES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 WEEKDAY_NAMES = (
     "Monday",
@@ -490,6 +496,14 @@ def describe_recurrence(expression: str | None) -> str:
 def is_valid_recurrence(expression: str | None) -> bool:
     """True for a usable pattern or cron expression."""
     if not expression:
+        return False
+
+    if len(expression.strip()) > MAX_RECURRENCE_LENGTH:
+        logger.error(
+            "Recurrence is %d characters, over the %d the column holds",
+            len(expression.strip()),
+            MAX_RECURRENCE_LENGTH,
+        )
         return False
 
     if expression.strip().startswith((SLOTS_PREFIX.strip(), PATTERN_PREFIX.strip())):

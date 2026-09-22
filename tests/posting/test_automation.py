@@ -13,6 +13,7 @@ from app.models import ScheduledPost
 from app.timeutils import to_local, to_utc, utcnow
 from services import automation_service
 from services.recurrence import (
+    MAX_RECURRENCE_LENGTH,
     EveryDay,
     describe_recurrence,
     format_recurrence,
@@ -24,6 +25,7 @@ from services.recurrence import (
 )
 from services.settings_service import (
     DEFAULT_SLOTS,
+    MAX_SLOTS,
     QuoteAutomation,
     get_quote_automation,
     normalise_slots,
@@ -830,3 +832,54 @@ async def test_a_duplicate_head_is_cleaned_up(session):
 
     await session.refresh(first)
     assert first.status == "cancelled"
+
+
+# --- the schedule has to fit the column it is stored in ---
+
+
+def test_the_busiest_legal_schedule_fits_the_column():
+    """MAX_SLOTS said 24 while scheduled_posts.recurrence held 100 characters.
+
+    Saving a 16-slot schedule raised a DataError the route did not catch, so
+    the operator got a 500 -- after the settings blob had already been
+    committed, leaving the Automation page showing a schedule the scheduler
+    was not running.
+    """
+    config = QuoteAutomation(
+        frequency="daily", slots=[f"{hour:02d}:00" for hour in range(MAX_SLOTS)]
+    )
+    assert config.validate() == []
+    assert len(config.recurrence) <= MAX_RECURRENCE_LENGTH
+
+
+def test_the_longest_possible_pattern_fits_the_column():
+    """Every day of the month plus the last, at every slot: the worst case."""
+    config = QuoteAutomation(
+        frequency="monthly",
+        month_days=[str(d) for d in range(1, 32)] + ["last"],
+        slots=[f"{hour:02d}:{minute:02d}" for hour in range(12) for minute in (0, 30)],
+    )
+    assert config.validate() == []
+    assert len(config.recurrence) <= MAX_RECURRENCE_LENGTH
+
+
+def test_a_recurrence_too_long_to_store_is_rejected_not_truncated():
+    """Compose takes a hand-typed expression, which nothing else bounds."""
+    assert not is_valid_recurrence("@slots " + ",".join(["09:00"] * 200))
+
+
+async def test_a_full_day_of_slots_round_trips_through_the_database(session):
+    config = QuoteAutomation(
+        enabled=True,
+        frequency="daily",
+        slots=[f"{hour:02d}:00" for hour in range(MAX_SLOTS)],
+        platforms={"bluesky": {}},
+        content_type="quote",
+    )
+    head = await automation_service.apply(session, config)
+
+    assert head is not None
+    await session.rollback()
+    await session.refresh(head)
+    assert head.recurrence == config.recurrence
+    assert head.recurrence.count(",") + 1 == MAX_SLOTS

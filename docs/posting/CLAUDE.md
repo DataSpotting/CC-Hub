@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 317 tests, real MySQL
+.venv/bin/python -m pytest                        # 332 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -90,6 +90,15 @@ arithmetic wrong, and it runs once per fire.
 Without it the phase is undefined -- which days it lands on would depend on
 when the series was created and would shift on every save. `save_automation`
 pins `start_date` the first time.
+
+**A schedule has to fit `scheduled_posts.recurrence`.** The column is
+`String(512)` because `MAX_SLOTS` allows 24 times a day, and the longest legal
+pattern -- every day of the month plus the last, at 24 times -- encodes to 251
+characters. It was `String(100)`, so a 16-slot schedule that `validate()`
+approved was rejected by MySQL, as a 500 raised after the settings blob had
+already been committed: the page then showed a schedule the scheduler was not
+running. Raising `MAX_SLOTS` again means checking `MAX_RECURRENCE_LENGTH` and
+widening the column together.
 
 **The Automation page owns exactly one series.** It is marked
 `options.automation = True`, and `automation_service` must never touch a

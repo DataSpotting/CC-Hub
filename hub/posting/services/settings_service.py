@@ -23,6 +23,7 @@ from app.timeutils import to_local, utcnow
 from services.recurrence import (
     LAST,
     MAX_INTERVAL_DAYS,
+    MAX_RECURRENCE_LENGTH,
     WEEKDAY_CODES,
     DayRule,
     EveryDay,
@@ -186,6 +187,13 @@ class QuoteAutomation:
             problems.append(_FREQUENCY_PROBLEMS[self.frequency])
         elif self.slots and not self.recurrence:
             problems.append("One of the time slots is not a valid time.")
+        elif len(self.recurrence) > MAX_RECURRENCE_LENGTH:
+            # Defence in depth: no combination the form can produce reaches
+            # this now that the column is wide enough. It exists so that
+            # raising MAX_SLOTS again is caught here rather than by MySQL.
+            problems.append(
+                "That schedule is too long to store. Use fewer time slots."
+            )
 
         if self.cooldown_days < 0:
             problems.append("Cooldown cannot be negative.")

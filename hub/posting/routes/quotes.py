@@ -458,6 +458,20 @@ async def stop_series(
     if post is None:
         return JSONResponse({"error": "No such series"}, status_code=404)
 
+    # Only the live head of a series can be stopped. Without this any post id
+    # would do, so one stale button on an open tab could flip a post that went
+    # out last month to 'cancelled' and lose that history.
+    if post.status != "pending" or post.recurrence is None:
+        return JSONResponse(
+            {
+                "error": (
+                    f"Post {post_id} is {post.status} and is not the live head "
+                    "of a series, so there is nothing to stop."
+                )
+            },
+            status_code=400,
+        )
+
     post.status = "cancelled"
     post.recurrence = None
     await db.commit()

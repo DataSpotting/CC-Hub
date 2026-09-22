@@ -36,6 +36,21 @@ ALLOWED_IMAGE_TYPES = {
     "image/gif": ".gif",
 }
 
+#: Values the content_type ENUM accepts. Anything else reaches the INSERT and
+#: comes back as a 500 rather than a message the operator can act on.
+CONTENT_TYPES = ("custom_text", "quote", "quote_image", "news_link", "video")
+
+
+def _optional_int(raw: str | None) -> int | None:
+    """A form field that is either blank or a number. None means neither."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        return None
+
 
 @router.get("/compose", response_class=HTMLResponse)
 async def compose_page(
@@ -187,15 +202,20 @@ async def create_post(
     quote_id = None
     source = "manual"
 
+    if content_type not in CONTENT_TYPES:
+        return fail(f"{content_type!r} is not a kind of post.")
+
     if content_type in ("quote", "quote_image"):
         source = "recurring_quote" if recurrence else "manual"
         options["image_preset"] = form.get("image_preset") or "square"
-        author_raw = (form.get("author_id") or "").strip()
-        if author_raw:
-            options["author_id"] = int(author_raw)
-        quote_raw = (form.get("quote_id") or "").strip()
-        if quote_raw:
-            quote_id = int(quote_raw)
+        author_id = _optional_int(form.get("author_id"))
+        if author_id is None and (form.get("author_id") or "").strip():
+            return fail("That author is not a valid choice.")
+        if author_id is not None:
+            options["author_id"] = author_id
+        quote_id = _optional_int(form.get("quote_id"))
+        if quote_id is None and (form.get("quote_id") or "").strip():
+            return fail("That quote is not a valid choice.")
     elif not custom_text and not image_paths:
         return fail("Write something, or attach an image.")
 

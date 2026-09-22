@@ -90,7 +90,16 @@ def _config_from_form(form) -> QuoteAutomation:
         except ValueError:
             return fallback
 
-    author_raw = (form.get("author_id") or "").strip()
+    def optional_int(name: str) -> int | None:
+        """Blank or unparseable both mean "no filter", as an empty select does."""
+        text = (form.get(name) or "").strip()
+        if not text:
+            return None
+        try:
+            return int(text)
+        except ValueError:
+            logger.warning("Ignoring unparseable %s %r", name, text)
+            return None
 
     return QuoteAutomation(
         enabled=form.get("enabled") == "on",
@@ -99,7 +108,7 @@ def _config_from_form(form) -> QuoteAutomation:
         content_type=form.get("content_type") or "quote_image",
         image_preset=form.get("image_preset") or "square",
         platforms=_collect_platforms(form),
-        author_id=int(author_raw) if author_raw else None,
+        author_id=optional_int("author_id"),
         max_retries=3,
         frequency=form.get("frequency") or "daily",
         interval_days=number("interval_days", 3),

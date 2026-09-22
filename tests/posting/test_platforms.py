@@ -268,6 +268,125 @@ async def test_an_undecryptable_secret_is_treated_as_unset(session):
     assert not BlueskyAdapter(credentials).has_credentials()
 
 
+# --- error classification ---
+#
+# These flags are what posting_service reads to decide whether to retry, so
+# getting them wrong costs either a post that was never sent (a transient
+# failure given up on) or three doomed attempts and 85 minutes of backoff
+# against a rejection that will never change.
+
+
+def _bluesky_error(status: int, name: str, detail: str = "nope"):
+    """A real atproto exception, built the way the library builds one."""
+    from atproto_client.exceptions import RequestErrorBase
+    from atproto_client.models.common import XrpcError
+    from atproto_client.request import Response
+
+    return RequestErrorBase(
+        Response(
+            success=False,
+            status_code=status,
+            content=XrpcError(error=name, message=detail),
+            headers={},
+        )
+    )
+
+
+def test_a_rate_limited_post_is_retried():
+    """A rate limit is the whole reason the backoff exists."""
+    error = BlueskyAdapter._classify(
+        _bluesky_error(429, "RateLimitExceeded"), "Bluesky rejected the post"
+    )
+    assert error.rate_limited is True
+    assert error.retryable is True
+    assert error.log_status == "rate_limited"
+    assert error.http_status == 429
+
+
+def test_a_rejected_record_is_not_retried():
+    """The server has judged the content; sending it again changes nothing."""
+    error = BlueskyAdapter._classify(
+        _bluesky_error(
+            400, "InvalidRequest", "Record/text must not be longer than 300 graphemes"
+        ),
+        "Bluesky rejected the post",
+    )
+    assert error.retryable is False
+    assert error.invalid_content is True
+    assert error.log_status == "invalid_content"
+
+
+def test_bad_credentials_are_not_retried():
+    error = BlueskyAdapter._classify(
+        _bluesky_error(401, "AuthenticationRequired", "Invalid identifier or password"),
+        "Bluesky login failed",
+    )
+    assert error.retryable is False
+    assert "app password" in error.message
+
+
+def test_a_server_error_is_retried():
+    error = BlueskyAdapter._classify(
+        _bluesky_error(502, "InternalServerError"), "Bluesky rejected the post"
+    )
+    assert error.retryable is True
+    assert error.rate_limited is False
+    assert error.invalid_content is False
+
+
+def test_a_timeout_with_no_response_is_retried():
+    """InvokeTimeoutError carries no response and str()s to the empty string."""
+    from atproto_client.exceptions import InvokeTimeoutError
+
+    error = BlueskyAdapter._classify(
+        InvokeTimeoutError(), "Bluesky rejected the post"
+    )
+    assert error.retryable is True
+    assert error.http_status is None
+    assert error.message.strip() != "Bluesky rejected the post:"
+    assert "InvokeTimeoutError" in error.message
+
+
+def test_the_logged_message_names_the_error_not_the_response_repr():
+    """str() on these exceptions is the repr of the whole Response object."""
+    error = BlueskyAdapter._classify(
+        _bluesky_error(400, "InvalidRequest", "Record/text is too long"),
+        "Bluesky rejected the post",
+    )
+    assert "Record/text is too long" in error.message
+    assert "InvalidRequest" in error.message
+    assert "Response(success=" not in error.message
+    assert "headers=" not in error.message
+
+
+def test_both_adapters_agree_on_what_a_rate_limit_means():
+    """Two adapters disagreeing on identical semantics is how one of them is
+    wrong without anyone noticing."""
+    import typing as t
+
+    from asyncprawcore.exceptions import TooManyRequests
+
+    class _FakeResponse:
+        status = 429
+        headers: t.ClassVar[dict[str, str]] = {}
+
+        def json(self):
+            return {}
+
+        @property
+        def text(self):
+            return ""
+
+    bluesky = BlueskyAdapter._classify(
+        _bluesky_error(429, "RateLimitExceeded"), "Bluesky rejected the post"
+    )
+    reddit = RedditAdapter._classify(TooManyRequests(_FakeResponse()))
+
+    assert (bluesky.retryable, bluesky.rate_limited) == (True, True)
+    assert (reddit.retryable, reddit.rate_limited) == (True, True)
+    assert bluesky.log_status == reddit.log_status == "rate_limited"
+
+
 def test_unknown_platforms_raise():
     with pytest.raises(ValueError):
         registry.adapter_class("myspace")

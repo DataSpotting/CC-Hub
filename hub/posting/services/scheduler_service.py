@@ -20,6 +20,7 @@ drift out of sync with it.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -41,6 +42,10 @@ logger = logging.getLogger(__name__)
 
 JOB_PREFIX = "post:"
 REFILL_JOB_ID = "horizon-refill"
+
+#: How long shutdown waits for posts that are mid-send. Comfortably inside the
+#: systemd unit's TimeoutStopSec=30, after which systemd sends SIGKILL.
+SHUTDOWN_DRAIN_SECONDS = 20.0
 
 
 def job_id_for(post_id: int) -> str:
@@ -67,6 +72,8 @@ class SchedulerService:
     def __init__(self) -> None:
         self.scheduler = AsyncIOScheduler(timezone="UTC")
         self.heartbeat = Heartbeat()
+        #: Posts currently being sent, so shutdown can wait for them.
+        self._in_flight: set[asyncio.Task] = set()
 
     # --- Lifecycle ---
 
@@ -89,6 +96,10 @@ class SchedulerService:
             misfire_grace_time=3600,
         )
 
+        # Before rehydrating: anything still marked 'processing' belongs to a
+        # previous life of this process and would otherwise be invisible.
+        await self.reclaim_abandoned()
+
         await self.rehydrate()
         logger.info(
             "Scheduler started: %d post job(s) registered, next wake %s",
@@ -98,9 +109,36 @@ class SchedulerService:
 
     async def stop(self) -> None:
         if self.scheduler.running:
+            # pause() first so no further post starts, then let the ones
+            # already sending finish. Order matters: shutdown() cancels them.
+            self.scheduler.pause()
+            await self._drain()
             self.scheduler.shutdown(wait=False)
         self.heartbeat.running = False
         logger.info("Scheduler stopped.")
+
+    async def _drain(self, timeout: float = SHUTDOWN_DRAIN_SECONDS) -> None:
+        """Let posts that are mid-send finish before the process goes away.
+
+        Not ``scheduler.shutdown(wait=True)``: AsyncIOExecutor.shutdown ignores
+        the flag ("no way to honor wait=True without converting this method
+        into a coroutine method") and cancels its pending futures either way.
+        A cancelled _fire raises inside the CancelledError-blind `except
+        Exception`, so the post stays 'processing' -- recoverable at the next
+        startup, but a restart mid-send should not need recovering from.
+        """
+        if not self._in_flight:
+            return
+
+        logger.info("Waiting for %d post(s) mid-send...", len(self._in_flight))
+        _done, pending = await asyncio.wait(set(self._in_flight), timeout=timeout)
+        if pending:
+            logger.warning(
+                "%d post(s) still sending after %ss. They will be reclaimed at "
+                "the next startup and re-attempted.",
+                len(pending),
+                timeout,
+            )
 
     # --- Registration ---
 
@@ -177,6 +215,42 @@ class SchedulerService:
 
     # --- Rehydration ---
 
+    async def reclaim_abandoned(self) -> int:
+        """Return posts abandoned mid-send to 'pending'. Startup only.
+
+        ``claim()`` commits 'processing' before the first network call, and
+        nothing else ever moves a row out of that state: ``rehydrate`` looks
+        only at 'pending'. So a process that dies -- or is restarted -- between
+        the claim and the final status leaves a row no code path will ever look
+        at again. For a series head that is worse than one lost post: the
+        successor is only inserted once a fire completes, so the series stops
+        for good, silently.
+
+        Safe because the app runs exactly one scheduler process (see the
+        systemd unit and scripts/devserver.sh), which means nothing can be
+        genuinely in flight while this runs at startup -- and because
+        ``already_succeeded()`` skips any platform whose post_log row says it
+        has already gone out. Deliberately *not* called from the daily refill,
+        where a post really could be mid-send.
+        """
+        async with SessionLocal() as session:
+            result = await session.execute(
+                update(ScheduledPost)
+                .where(ScheduledPost.status == "processing")
+                .values(status="pending")
+            )
+            await session.commit()
+
+        count = result.rowcount
+        if count:
+            logger.warning(
+                "Reclaimed %d post(s) left mid-send by a previous run; they "
+                "will be re-attempted, skipping any platform already logged "
+                "as successful.",
+                count,
+            )
+        return count
+
     async def rehydrate(self) -> dict[str, int]:
         """Rebuild the job set from the database.
 
@@ -185,7 +259,7 @@ class SchedulerService:
         was down for a week does not dump a week of posts at once.
         """
         horizon = utcnow() + timedelta(hours=settings.scheduler_horizon_hours)
-        counts = {"scheduled": 0, "fired_late": 0, "skipped": 0}
+        counts = {"scheduled": 0, "fired_late": 0, "skipped": 0, "resumed": 0}
 
         async with SessionLocal() as session:
             rows = (
@@ -201,6 +275,9 @@ class SchedulerService:
 
             grace = timedelta(hours=settings.misfire_grace_hours)
             now = utcnow()
+            # Successors created below. They are live jobs but are not in
+            # `rows`, so the stale-job sweep at the end must know about them.
+            resumed_ids: set[int] = set()
 
             for post in rows:
                 overdue_by = now - post.scheduled_time
@@ -218,6 +295,16 @@ class SchedulerService:
                         post.id,
                         _format_delta(overdue_by),
                     )
+
+                    # Only a fire creates the next occurrence, and this one is
+                    # not going to fire. Without this the series ends here --
+                    # a droplet down longer than the grace window would stop
+                    # the schedule permanently rather than resuming it.
+                    if post.recurrence:
+                        successor = await self.materialise_next(session, post)
+                        if successor is not None:
+                            resumed_ids.add(successor.id)
+                            counts["resumed"] += 1
                     continue
 
                 self.register(post.id, post.scheduled_time)
@@ -228,7 +315,7 @@ class SchedulerService:
 
             # Any post that is no longer pending should not still hold a job
             # (it may have been cancelled in another process, or by a sweep).
-            live_ids = {p.id for p in rows}
+            live_ids = {p.id for p in rows} | resumed_ids
             for stale_id in self.registered_post_ids() - live_ids:
                 self.unregister(stale_id)
 
@@ -243,10 +330,12 @@ class SchedulerService:
         self.heartbeat.last_wake_reason = "horizon refill"
         counts = await self.rehydrate()
         logger.info(
-            "Horizon refill: %d scheduled, %d overdue-but-in-grace, %d skipped",
+            "Horizon refill: %d scheduled, %d overdue-but-in-grace, %d skipped, "
+            "%d series resumed",
             counts["scheduled"],
             counts["fired_late"],
             counts["skipped"],
+            counts["resumed"],
         )
 
     # --- Firing ---
@@ -277,6 +366,10 @@ class SchedulerService:
         self.heartbeat.last_wake = utcnow()
         self.heartbeat.last_wake_reason = f"post {post_id}"
         self._refresh_heartbeat()
+
+        task = asyncio.current_task()
+        if task is not None:
+            self._in_flight.add(task)
 
         try:
             async with SessionLocal() as session:
@@ -313,6 +406,8 @@ class SchedulerService:
         except Exception:
             logger.exception("Unhandled error while firing post %s", post_id)
         finally:
+            if task is not None:
+                self._in_flight.discard(task)
             self._refresh_heartbeat()
 
     async def materialise_next(

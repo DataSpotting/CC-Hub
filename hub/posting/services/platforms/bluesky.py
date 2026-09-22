@@ -34,6 +34,18 @@ MAX_IMAGES = 4
 
 _URL_RE = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
 
+#: XRPC error names that mean the credentials are the problem, not the content.
+#: A fresh login happens per post, so none of these get better on a retry.
+AUTH_ERROR_NAMES = frozenset(
+    {
+        "AuthenticationRequired",
+        "AuthFactorTokenRequired",
+        "AccountTakedown",
+        "ExpiredToken",
+        "InvalidToken",
+    }
+)
+
 
 def count_graphemes(text: str) -> int:
     """Approximate grapheme count, which is how Bluesky counts its 300 limit.
@@ -131,6 +143,70 @@ class BlueskyAdapter(PlatformAdapter):
 
     # --- Internals ---
 
+    @staticmethod
+    def _classify(exc: Exception, doing: str) -> PlatformError:
+        """Turn an atproto exception into a PlatformError with the right flags.
+
+        Read off the HTTP status and the XRPC error name, never matched against
+        the exception's text: ``str()`` on a RequestErrorBase is the repr of the
+        whole Response object, so substring tests on it match whatever happens
+        to appear in a header or payload -- and it is empty for a timeout,
+        which has no response at all.
+
+        The flags decide whether posting_service retries, so the two directions
+        matter equally: a rate limit is the case the backoff exists for, and a
+        record the server has rejected will be rejected identically three more
+        times.
+        """
+        response = getattr(exc, "response", None)
+        status = getattr(response, "status_code", None)
+        content = getattr(response, "content", None)
+        name = getattr(content, "error", None)
+        detail = getattr(content, "message", None)
+
+        summary = " -- ".join(p for p in (name, detail) if p)
+        if not summary:
+            summary = str(exc) or type(exc).__name__
+        message = f"{doing}: {summary}"
+        if status is not None:
+            message += f" (HTTP {status})"
+
+        payload = {"status": status, "error": name, "message": detail}
+
+        if status == 429 or name == "RateLimitExceeded":
+            return PlatformError(
+                message,
+                http_status=status,
+                retryable=True,
+                rate_limited=True,
+                response=payload,
+            )
+
+        if status in (401, 403) or name in AUTH_ERROR_NAMES:
+            return PlatformError(
+                f"{message}. Check the handle and app password in Settings.",
+                http_status=status,
+                retryable=False,
+                response=payload,
+            )
+
+        if status is not None and 400 <= status < 500:
+            # The server has judged the content itself; sending it again
+            # unchanged only burns the retry budget.
+            return PlatformError(
+                message,
+                http_status=status,
+                retryable=False,
+                invalid_content=True,
+                response=payload,
+            )
+
+        # A 5xx, a timeout, or a network error with no response at all. The
+        # post is fine -- the far end is not -- so let the backoff have it.
+        return PlatformError(
+            message, http_status=status, retryable=True, response=payload
+        )
+
     def _service_url(self) -> str:
         return (self.credentials.get("service_url") or "https://bsky.social").rstrip("/")
 
@@ -148,11 +224,7 @@ class BlueskyAdapter(PlatformAdapter):
         try:
             profile = await client.login(handle, app_password)
         except AtProtocolError as exc:
-            raise PlatformError(
-                f"Bluesky login failed: {exc}. Check the handle and app password.",
-                retryable=False,
-                response=str(exc),
-            ) from exc
+            raise self._classify(exc, "Bluesky login failed") from exc
         return client, profile
 
     def _build_text(self, content: PostContent):
@@ -271,10 +343,8 @@ class BlueskyAdapter(PlatformAdapter):
                 try:
                     upload = await client.upload_blob(blob_data)
                 except AtProtocolError as exc:
-                    raise PlatformError(
-                        f"Bluesky rejected the image upload: {exc}",
-                        retryable=True,
-                        response=str(exc),
+                    raise self._classify(
+                        exc, "Bluesky rejected the image upload"
                     ) from exc
                 images.append(
                     models.AppBskyEmbedImages.Image(
@@ -288,14 +358,7 @@ class BlueskyAdapter(PlatformAdapter):
                 text=self._build_text(content), embed=embed, langs=["en"]
             )
         except AtProtocolError as exc:
-            message = str(exc)
-            lowered = message.lower()
-            raise PlatformError(
-                f"Bluesky rejected the post: {message}",
-                retryable="rate" not in lowered,
-                rate_limited="rate" in lowered or "429" in message,
-                response=message,
-            ) from exc
+            raise self._classify(exc, "Bluesky rejected the post") from exc
 
         uri = getattr(response, "uri", None)
         url = None

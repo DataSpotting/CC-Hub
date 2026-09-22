@@ -88,6 +88,19 @@ class PostOutcome:
         return [r.platform for r in self.results if not r.ok]
 
 
+async def _record(session: AsyncSession, log: PostLog) -> None:
+    """Persist one platform's outcome immediately.
+
+    Committed per platform rather than once at the end of the run: this row is
+    the only evidence that the platform took the post, and ``already_succeeded``
+    is what stops the next attempt sending it twice. Held in an uncommitted
+    transaction across the remaining platforms' network calls, it would be lost
+    by exactly the crash that makes a re-attempt happen.
+    """
+    session.add(log)
+    await session.commit()
+
+
 async def already_succeeded(session: AsyncSession, post_id: int) -> set[str]:
     """Platforms that have already accepted this post.
 
@@ -161,7 +174,8 @@ async def execute_post(
             result = await adapter.post(content, options)
         except PlatformError as exc:
             logger.warning("Post %s -> %s failed: %s", post.id, platform, exc.message)
-            session.add(
+            await _record(
+                session,
                 PostLog(
                     post_id=post.id,
                     platform=platform,
@@ -183,10 +197,12 @@ async def execute_post(
             )
             continue
         except Exception as exc:
-            # take down the others or the scheduler.
+            # An adapter raising something other than PlatformError is a bug in
+            # that adapter; it must not take down the others or the scheduler.
             logger.exception("Post %s -> %s raised", post.id, platform)
             message = f"{type(exc).__name__}: {exc}"
-            session.add(
+            await _record(
+                session,
                 PostLog(
                     post_id=post.id,
                     platform=platform,
@@ -209,7 +225,8 @@ async def execute_post(
         logger.info(
             "Post %s -> %s ok (%s)", post.id, platform, result.external_id or "no id"
         )
-        session.add(
+        await _record(
+            session,
             PostLog(
                 post_id=post.id,
                 platform=platform,

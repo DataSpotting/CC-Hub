@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.models import PostLog, Quote, ScheduledPost
 from app.timeutils import utcnow
@@ -184,6 +184,94 @@ async def test_retry_never_reposts_a_platform_that_already_succeeded(
     assert bluesky[0].status == "success"
     assert len(reddit) == 3, "Reddit should have been retried each round"
     assert post.status == "partial"
+
+
+class SpyAdapter(DryRunAdapter):
+    """Reports what a second connection can already see when it is reached."""
+
+    def __init__(self, name: str):
+        super().__init__(None)
+        self.name = name
+        self.display_name = name
+        self.committed_before: int | None = None
+
+    async def post(self, content: PostContent, options=None) -> PostResult:
+        import app.database as database
+
+        async with database.SessionLocal() as other:
+            self.committed_before = (
+                await other.execute(
+                    select(func.count())
+                    .select_from(PostLog)
+                    .where(PostLog.post_id == self.post_id)
+                )
+            ).scalar_one()
+        return await super().post(content, options)
+
+
+async def test_each_platform_outcome_is_durable_before_the_next_is_tried(
+    session, patch_adapters
+):
+    """What makes re-running an abandoned post safe.
+
+    already_succeeded() only protects against a double-send if the rows it
+    reads survived the crash. Held uncommitted until the end of the run, they
+    would be rolled back by exactly the failure that causes the re-attempt.
+    """
+    post = await make_post(session)
+    spy = SpyAdapter("reddit")
+    spy.post_id = post.id
+    patch_adapters({"reddit": spy})
+
+    outcome = await posting_service.execute_post(session, post)
+
+    assert outcome.status == "posted"
+    assert spy.committed_before == 1, (
+        "Bluesky's log row was not committed before Reddit was contacted"
+    )
+
+
+async def test_a_reclaimed_post_does_not_repost_where_it_already_succeeded(
+    session, patch_adapters
+):
+    """The end of the abandoned-post path: reclaim, re-run, no double-send."""
+    post = await make_post(session)
+
+    # A first run that reached Bluesky and then died before finishing, exactly
+    # as scheduler.reclaim_abandoned() finds it.
+    session.add(
+        PostLog(
+            post_id=post.id,
+            platform="bluesky",
+            status="success",
+            post_external_id="at://already-sent",
+            attempt_number=1,
+        )
+    )
+    post.status = "processing"
+    await session.commit()
+
+    post.status = "pending"  # what reclaim_abandoned does
+    await session.commit()
+    post.status = "processing"  # what the re-fire's claim() does
+    await session.commit()
+
+    await posting_service.execute_post(session, post)
+
+    bluesky = (
+        (
+            await session.execute(
+                select(PostLog).where(
+                    PostLog.post_id == post.id, PostLog.platform == "bluesky"
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(bluesky) == 1, "Bluesky was sent the post twice"
+    assert bluesky[0].post_external_id == "at://already-sent"
+    assert post.status == "posted"
 
 
 async def test_rate_limited_failures_are_logged_as_such(session, patch_adapters):

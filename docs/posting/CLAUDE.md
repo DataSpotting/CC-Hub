@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 299 tests, real MySQL
+.venv/bin/python -m pytest                        # 317 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -25,6 +25,29 @@ already runs at startup and daily at `SCHEDULER_REFILL_HOUR`.
 **One uvicorn worker.** The scheduler lives in-process. Four workers means four
 schedulers. The claim in `scheduler_service.claim()` makes a double-send
 impossible regardless, but the extra copies are pure waste on a 1 GB droplet.
+
+**Startup hands `processing` rows back to `pending`.** `claim()` commits
+`processing` before the first network call, and `rehydrate()` only ever looks
+at `pending` -- so a process that dies or restarts mid-send leaves a row no
+code path would look at again. For a series head that is worse than one lost
+post: the successor is only inserted once a fire completes, so the schedule
+stops for good, silently. `reclaim_abandoned()` runs at startup only, where
+the one-worker rule guarantees nothing is genuinely in flight. Do not call it
+from the refill, where a post really could be mid-send.
+
+**Shutdown pauses, drains, then shuts down -- in that order.**
+`scheduler.shutdown(wait=True)` does *not* wait: `AsyncIOExecutor.shutdown`
+ignores the flag ("no way to honor wait=True without converting this method
+into a coroutine method") and cancels its pending futures either way, so a
+post mid-send is cancelled by a plain `systemctl restart`. `pause()` stops new
+posts starting, `_drain()` waits `SHUTDOWN_DRAIN_SECONDS` for the ones already
+sending, and only then does the scheduler shut down. Anything still going is
+left to `reclaim_abandoned()` at the next startup.
+
+**A skipped series head still materialises its successor.** Only a fire creates
+the next occurrence, and a badly overdue head never fires. Without the branch
+in `rehydrate()`, a droplet down longer than `MISFIRE_GRACE_HOURS` would end
+the series rather than resume it -- the same silent failure by a second route.
 
 **The APScheduler jobstore is in memory, deliberately.** `scheduled_posts` is
 the single source of truth and jobs are rebuilt from it at startup. A
@@ -89,9 +112,17 @@ directly in production.
 - Adapters raise `PlatformError` with `retryable` / `rate_limited` /
   `invalid_content` set. The retry logic reads those flags; getting them wrong
   means a permanent failure gets retried three times, or a transient one does
-  not.
-- Anything that can fail per-platform gets a `post_log` row. The parent status
-  is derived, never set directly to `posted` when something failed.
+  not. Set them from the HTTP status and the platform's own error code, never
+  by matching on the exception's text -- `str()` on an atproto
+  `RequestErrorBase` is the repr of the whole `Response`, so a substring test
+  matches whatever happens to be in a header. Each adapter has a `_classify`
+  for this; the two must agree on what a rate limit means, and there is a test
+  that says so.
+- Anything that can fail per-platform gets a `post_log` row, committed as it
+  happens rather than at the end of the run -- `already_succeeded()` is what
+  stops a re-attempt double-posting, and rows still in an open transaction do
+  not survive the crash that causes the re-attempt. The parent status is
+  derived, never set directly to `posted` when something failed.
 - Jinja: do not name a template context key `values`, `items` or `keys` —
   Jinja resolves `obj.values` to the dict method before the key. That cost a
   500 once.

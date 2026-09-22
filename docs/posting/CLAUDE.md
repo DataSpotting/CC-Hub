@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 353 tests, real MySQL
+.venv/bin/python -m pytest                        # 369 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -141,6 +141,13 @@ directly in production.
   that template. Those strings are built in the browser from JSON, so Jinja's
   autoescaping never sees them -- and quote text is pasted in from anywhere.
   There is a test that reads the templates and checks it.
+- Redirects that carry a message go through `app.redirects.see_other`, which
+  encodes it. These messages are built from user input, and interpolated raw a
+  `#` truncates the message and an `&` splits it into a second parameter.
+- `add_header` in Nginx does **not** inherit into a location that sets one of
+  its own. `deploy/nginx.conf` repeats the four security headers in every
+  location that adds a header; forgetting to silently drops all of them for
+  that path, which is how `/media/generated/` was served without `nosniff`.
 - Jinja: do not name a template context key `values`, `items` or `keys` —
   Jinja resolves `obj.values` to the dict method before the key. That cost a
   500 once.

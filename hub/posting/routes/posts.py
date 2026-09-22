@@ -9,14 +9,15 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, Form, Request, UploadFile, status
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi import APIRouter, Depends, Form, Request, UploadFile
+from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import get_db
 from app.models import Author, ScheduledPost
+from app.redirects import see_other
 from app.security import require_login
 from app.templating import templates
 from app.timeutils import parse_local_input, utcnow
@@ -162,9 +163,7 @@ async def create_post(
         # Whatever this attempt already wrote has nothing referencing it once
         # we redirect, and nothing else ever cleans it up.
         discard(image_paths)
-        return RedirectResponse(
-            f"/compose?error={message}", status_code=status.HTTP_303_SEE_OTHER
-        )
+        return see_other("/compose", error=message)
 
     if not platforms:
         return fail("Select at least one platform.")
@@ -256,9 +255,7 @@ async def create_post(
     else:
         scheduler_service.register(post.id, post.scheduled_time)
 
-    return RedirectResponse(
-        f"/?created={post.id}", status_code=status.HTTP_303_SEE_OTHER
-    )
+    return see_other("/", created=post.id)
 
 
 @router.post("/api/posts/{post_id}/cancel")

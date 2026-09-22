@@ -151,9 +151,22 @@ async def _build_quote_content(
 
 
 def _quote_headline(quote_text: str, author_name: str | None, limit: int = 280) -> str:
-    """A title for platforms that require one, trimmed on a word boundary."""
+    """A title for platforms that require one, trimmed on a word boundary.
+
+    Never longer than ``limit``, whatever it is handed. A long enough author
+    name drives the budget to zero or below, and ``text[:budget - 1]`` then
+    counts from the end -- so instead of trimming it returned nearly the whole
+    quote, and Reddit rejected the submission as over its 300-character title
+    cap. The authors.name column is 255, which keeps the budget positive
+    today; this does not depend on that staying true.
+    """
     text = (quote_text or "").strip()
     suffix = f" — {author_name}" if author_name else ""
+
+    if len(suffix) >= limit:
+        # No room for any quote. Keep the attribution, cut it to fit.
+        return suffix[:limit]
+
     budget = limit - len(suffix)
 
     if len(text) > budget:

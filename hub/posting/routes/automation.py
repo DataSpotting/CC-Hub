@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, Form, Request, status
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi import APIRouter, Depends, Form, Request
+from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.models import Author, ScheduledPost
+from app.redirects import see_other
 from app.security import require_login
 from app.templating import templates
 from app.timeutils import to_local, utcnow
@@ -220,10 +221,7 @@ async def save_automation(
         # Save anyway when the schedule is off, so a half-finished setup is not
         # lost -- but never start a schedule that would fail on every run.
         if config.enabled:
-            return RedirectResponse(
-                f"/automation?error={' '.join(problems)}",
-                status_code=status.HTTP_303_SEE_OTHER,
-            )
+            return see_other("/automation", error=" ".join(problems))
 
     await save_quote_automation(db, config)
     head = await automation_service.apply(db, config)
@@ -238,9 +236,7 @@ async def save_automation(
     if problems:
         message += " Still to fix: " + " ".join(problems)
 
-    return RedirectResponse(
-        f"/automation?message={message}", status_code=status.HTTP_303_SEE_OTHER
-    )
+    return see_other("/automation", message=message)
 
 
 @router.post("/api/automation/preview")

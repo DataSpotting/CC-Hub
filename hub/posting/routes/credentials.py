@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, Request, status
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.models import ApiCredential
+from app.redirects import see_other
 from app.security import encrypt_secret, require_login
 from app.templating import templates
 from services.platforms import registry
@@ -86,9 +87,7 @@ async def save_credentials(
     await db.commit()
     logger.info("Saved credentials for %s", platform)
 
-    return RedirectResponse(
-        f"/settings?saved={platform}", status_code=status.HTTP_303_SEE_OTHER
-    )
+    return see_other("/settings", saved=platform)
 
 
 @router.post("/api/credentials/{platform}/test")
@@ -146,4 +145,4 @@ async def delete_credentials(
         await db.commit()
         logger.info("Deleted credentials for %s", platform)
 
-    return RedirectResponse("/settings", status_code=status.HTTP_303_SEE_OTHER)
+    return see_other("/settings")

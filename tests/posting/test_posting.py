@@ -375,3 +375,37 @@ async def test_video_posts_report_that_the_pipeline_is_not_built(session):
 
     assert outcome.status == "skipped"
     assert "video" in (outcome.message or "").lower()
+
+
+# --- headline trimming ---
+
+
+@pytest.mark.parametrize("author_length", [0, 10, 255, 277, 300, 500])
+def test_a_headline_never_exceeds_the_limit(author_length):
+    """A long enough author name drove the budget to zero or below.
+
+    text[:budget - 1] then counts from the end, so instead of trimming it
+    returned nearly the whole quote -- a 480-character title against Reddit's
+    300-character cap, rejected as invalid content. authors.name is 255, which
+    keeps the budget positive today; this does not rely on that.
+    """
+    from services.content_builder import _quote_headline
+
+    author = "A" * author_length if author_length else None
+    headline = _quote_headline("B" * 500, author)
+
+    assert len(headline) <= 280
+
+
+def test_a_headline_still_trims_on_a_word_boundary():
+    from services.content_builder import _quote_headline
+
+    text = "The quick brown fox jumps over the lazy dog. " * 20
+    headline = _quote_headline(text, "Aesop")
+
+    assert headline.endswith("— Aesop")
+    assert "…" in headline
+    # The ellipsis replaces a whole word, not half of one.
+    body = headline.split("…")[0]
+    assert text.startswith(body)
+    assert not body.endswith(" ")

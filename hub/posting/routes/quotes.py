@@ -14,6 +14,7 @@ from sqlalchemy.orm import joinedload
 from app.config import settings
 from app.database import get_db
 from app.models import Author, AuthorImage, Quote, ScheduledPost
+from app.redirects import see_other
 from app.security import require_login
 from app.templating import templates
 from app.timeutils import utcnow
@@ -101,9 +102,7 @@ async def add_quotes(
     try:
         author = await quote_service.get_or_create_author(db, author_name)
     except ValueError as exc:
-        return RedirectResponse(
-            f"/quotes?message={exc}", status_code=status.HTTP_303_SEE_OTHER
-        )
+        return see_other("/quotes", message=str(exc))
 
     lines = (
         [line.strip() for line in text.splitlines() if line.strip()]
@@ -136,9 +135,7 @@ async def add_quotes(
     if skipped:
         message += f" Skipped {skipped} already present."
 
-    return RedirectResponse(
-        f"/quotes?message={message}", status_code=status.HTTP_303_SEE_OTHER
-    )
+    return see_other("/quotes", message=message)
 
 
 @router.post("/api/quotes/{quote_id}/status")
@@ -295,17 +292,13 @@ async def add_author(
     try:
         author = await quote_service.get_or_create_author(db, name)
     except ValueError as exc:
-        return RedirectResponse(
-            f"/authors?message={exc}", status_code=status.HTTP_303_SEE_OTHER
-        )
+        return see_other("/authors", message=str(exc))
 
     if biography.strip():
         author.biography = biography.strip()
     await db.commit()
 
-    return RedirectResponse(
-        f"/authors?message=Saved {author.name}.", status_code=status.HTTP_303_SEE_OTHER
-    )
+    return see_other("/authors", message=f"Saved {author.name}.")
 
 
 @router.post("/authors/{author_id}/images")
@@ -318,9 +311,7 @@ async def upload_author_images(
     """Add photos to an author's rotation pool."""
     author = await db.get(Author, author_id)
     if author is None:
-        return RedirectResponse(
-            "/authors?message=No such author", status_code=status.HTTP_303_SEE_OTHER
-        )
+        return see_other("/authors", message="No such author")
 
     settings.ensure_media_dirs()
     author_dir = settings.author_images_dir / str(author_id)
@@ -360,9 +351,7 @@ async def upload_author_images(
     if problems:
         message += " Rejected: " + "; ".join(problems)
 
-    return RedirectResponse(
-        f"/authors?message={message}", status_code=status.HTTP_303_SEE_OTHER
-    )
+    return see_other("/authors", message=message)
 
 
 @router.post("/api/author-images/{image_id}/delete")

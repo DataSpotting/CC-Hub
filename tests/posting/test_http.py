@@ -282,3 +282,65 @@ async def test_quote_text_is_returned_as_data_not_markup(logged_in, session):
     )
     assert response.status_code == 200
     assert "<img src=x" in response.json()["rows"][0]["quote"]
+
+
+# --- login throttling, through the route ---
+
+
+async def test_repeated_wrong_passwords_lock_the_client_out(client, monkeypatch):
+    from app import security
+
+    monkeypatch.setattr(
+        security.settings, "admin_password_hash", security.hash_password("pw")
+    )
+    monkeypatch.setattr(security.settings, "login_max_attempts", 3)
+
+    for _ in range(3):
+        rejected = await client.post("/login", data={"password": "wrong"})
+        assert rejected.status_code == 401
+
+    locked = await client.post("/login", data={"password": "wrong"})
+    assert locked.status_code == 429
+    assert int(locked.headers["retry-after"]) > 0
+
+    # And the lockout is not bypassed by knowing the password.
+    with_correct = await client.post("/login", data={"password": "pw"})
+    assert with_correct.status_code == 429
+
+
+async def test_a_successful_login_resets_the_count(client, monkeypatch):
+    from app import security
+
+    monkeypatch.setattr(
+        security.settings, "admin_password_hash", security.hash_password("pw")
+    )
+    monkeypatch.setattr(security.settings, "login_max_attempts", 3)
+
+    for _ in range(2):
+        await client.post("/login", data={"password": "wrong"})
+
+    good = await client.post("/login", data={"password": "pw"})
+    assert good.status_code == 303
+
+    # Back to a full budget: two more failures must not lock.
+    for _ in range(2):
+        again = await client.post("/login", data={"password": "wrong"})
+        assert again.status_code == 401
+
+
+# --- messages survive the redirect that carries them ---
+
+
+async def test_a_message_with_url_punctuation_arrives_intact(logged_in):
+    """These carry user input. Raw, a # truncates it and an & splits it."""
+    from urllib.parse import parse_qs, urlparse
+
+    name = "Ruth B&B #1 = 100% sure?"
+    response = await logged_in.post(
+        "/quotes/add", data={"text": "A quote.", "author_name": name, "bulk": ""}
+    )
+
+    assert response.status_code == 303
+    query = parse_qs(urlparse(response.headers["location"]).query)
+    assert list(query) == ["message"], f"extra parameters injected: {list(query)}"
+    assert name in query["message"][0]

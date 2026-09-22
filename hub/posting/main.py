@@ -1,0 +1,69 @@
+"""FastAPI application entry point."""
+
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from app.config import PROJECT_ROOT, settings
+from app.database import dispose_engine
+from app.routes import auth, pages
+from app.security import LoginRedirect, login_redirect_response
+
+logging.basicConfig(
+    level=getattr(logging, settings.log_level.upper(), logging.INFO),
+    format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    missing = settings.missing_secrets()
+    if missing:
+        raise RuntimeError(
+            "Missing required secrets: "
+            + ", ".join(missing)
+            + ". Generate them with: python scripts/gen_secrets.py"
+        )
+
+    settings.ensure_media_dirs()
+
+    if settings.dry_run:
+        logger.warning("DRY_RUN is on -- posts are logged, never sent.")
+
+    yield
+
+    await dispose_engine()
+    logger.info("Shutdown complete.")
+
+
+app = FastAPI(
+    title="Social Media Automation Dashboard",
+    version="0.1.0",
+    lifespan=lifespan,
+    # The UI is the product here; the generated API docs are a dev convenience.
+    docs_url="/api/docs",
+    redoc_url=None,
+)
+
+app.mount("/static", StaticFiles(directory=str(PROJECT_ROOT / "static")), name="static")
+
+
+@app.exception_handler(LoginRedirect)
+async def _handle_login_redirect(request: Request, exc: LoginRedirect):
+    """Browser hit a protected page while logged out -- send them to /login."""
+    return login_redirect_response(exc.next_url)
+
+
+@app.get("/health", include_in_schema=False)
+async def health():
+    return JSONResponse({"status": "ok", "dry_run": settings.dry_run})
+
+
+app.include_router(auth.router)
+app.include_router(pages.router)

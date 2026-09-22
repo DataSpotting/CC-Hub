@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Log in · Social Posting</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="login-body">
+  <form class="login-card" method="post" action="/login">
+    <h1>📮 Social Posting</h1>
+    <p class="muted">This dashboard can post to your live accounts.</p>
+
+    {% if error %}
+    <div class="alert alert-error" role="alert">{{ error }}</div>
+    {% endif %}
+
+    <label for="password">Password</label>
+    <input type="password" id="password" name="password" required autofocus
+           autocomplete="current-password">
+
+    <input type="hidden" name="next" value="{{ next_url }}">
+    <button type="submit" class="btn btn-primary">Log in</button>
+  </form>
+</body>
+</html>

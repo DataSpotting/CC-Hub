@@ -15,3 +15,5 @@ media/
 
 .DS_Store
 *.log
+.devserver.pid
+.devserver.log

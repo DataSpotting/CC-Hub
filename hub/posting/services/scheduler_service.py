@@ -29,7 +29,8 @@ from apscheduler.jobstores.base import JobLookupError
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import SessionLocal
@@ -46,6 +47,17 @@ REFILL_JOB_ID = "horizon-refill"
 #: How long shutdown waits for posts that are mid-send. Comfortably inside the
 #: systemd unit's TimeoutStopSec=30, after which systemd sends SIGKILL.
 SHUTDOWN_DRAIN_SECONDS = 20.0
+
+
+def scheduler_lock_name() -> str:
+    """Name of the MySQL advisory lock that marks the live scheduler.
+
+    GET_LOCK names are server-wide, not per-database, so the database name is
+    part of it -- otherwise a staging and a production app sharing one MySQL
+    server would lock each other out.
+    """
+    database = settings.database_url.rsplit("/", 1)[-1].split("?", 1)[0]
+    return f"smp-scheduler:{database}"[:64]
 
 
 def job_id_for(post_id: int) -> str:
@@ -74,6 +86,8 @@ class SchedulerService:
         self.heartbeat = Heartbeat()
         #: Posts currently being sent, so shutdown can wait for them.
         self._in_flight: set[asyncio.Task] = set()
+        #: Held open for the life of the process; see _acquire_lock.
+        self._lock_session: AsyncSession | None = None
 
     # --- Lifecycle ---
 
@@ -96,9 +110,10 @@ class SchedulerService:
             misfire_grace_time=3600,
         )
 
-        # Before rehydrating: anything still marked 'processing' belongs to a
-        # previous life of this process and would otherwise be invisible.
-        await self.reclaim_abandoned()
+        # Only the process holding the lock may reclaim: 'processing' means a
+        # previous life of *this* process only if no other one is running.
+        if await self._acquire_lock():
+            await self.reclaim_abandoned()
 
         await self.rehydrate()
         logger.info(
@@ -114,8 +129,68 @@ class SchedulerService:
             self.scheduler.pause()
             await self._drain()
             self.scheduler.shutdown(wait=False)
+        await self._release_lock()
         self.heartbeat.running = False
         logger.info("Scheduler stopped.")
+
+    async def _acquire_lock(self) -> bool:
+        """Take the scheduler lock, or report that another process holds it.
+
+        Guards ``reclaim_abandoned``, which is only safe while this is the one
+        scheduler running. It is not a theoretical concern: uvicorn runs the
+        whole lifespan *before* it binds its socket, so a second instance that
+        cannot even start -- the port already taken -- still reached the
+        reclaim and handed a mid-send post back to 'pending'.
+
+        A MySQL advisory lock rather than a pidfile because the database
+        already knows when a process dies: the lock is tied to the connection
+        and the server drops it when the socket does, so a SIGKILLed scheduler
+        leaves nothing to clean up. The session is kept open for exactly that
+        reason -- close it and the lock goes with it.
+
+        Not acquiring is not fatal. The scheduler still runs; it just does not
+        reclaim, which leaves the guarantee that held before the reclaim
+        existed: claim() is a conditional UPDATE, so only one process can fire
+        any given post.
+        """
+        session = SessionLocal()
+        try:
+            held = (
+                await session.execute(
+                    text("SELECT GET_LOCK(:name, 0)"),
+                    {"name": scheduler_lock_name()},
+                )
+            ).scalar_one()
+        except Exception:
+            logger.exception("Could not take the scheduler lock; skipping reclaim")
+            await session.close()
+            return False
+
+        if held != 1:
+            logger.error(
+                "Another process holds %s, so this one will not reclaim posts "
+                "left mid-send. Two schedulers are running; that is not what "
+                "this app is built for -- see the systemd unit.",
+                scheduler_lock_name(),
+            )
+            await session.close()
+            return False
+
+        self._lock_session = session
+        return True
+
+    async def _release_lock(self) -> None:
+        if self._lock_session is None:
+            return
+        try:
+            await self._lock_session.execute(
+                text("SELECT RELEASE_LOCK(:name)"), {"name": scheduler_lock_name()}
+            )
+        except Exception:  # pragma: no cover - the connection may already be gone
+            logger.warning("Could not release the scheduler lock cleanly.")
+        finally:
+            await self._lock_session.close()
+            self._lock_session = None
 
     async def _drain(self, timeout: float = SHUTDOWN_DRAIN_SECONDS) -> None:
         """Let posts that are mid-send finish before the process goes away.

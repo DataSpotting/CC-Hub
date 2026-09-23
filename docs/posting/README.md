@@ -164,7 +164,7 @@ services/
 templates/ static/       Jinja2 and one hand-written stylesheet
 scripts/                 init_db · seed_demo · gen_secrets · cleanup · devserver
 deploy/                  systemd unit, Nginx config, DEPLOY.md
-tests/                   299 tests against a real MySQL
+tests/                   388 tests against a real MySQL
 ```
 
 ## Adding a platform

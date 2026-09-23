@@ -344,3 +344,24 @@ async def test_a_message_with_url_punctuation_arrives_intact(logged_in):
     query = parse_qs(urlparse(response.headers["location"]).query)
     assert list(query) == ["message"], f"extra parameters injected: {list(query)}"
     assert name in query["message"][0]
+
+
+async def test_the_retry_button_does_not_call_a_cancelled_post_a_retry(logged_in):
+    """A cancelled post was never sent, so "Retry" is the wrong question.
+
+    The route accepts 'cancelled' on purpose -- the button doubles as "send it
+    after all" -- but one click with a dialog about retrying failures sends
+    something the operator deliberately stopped.
+    """
+    from pathlib import Path
+
+    from app.config import PROJECT_ROOT
+
+    source = Path(PROJECT_ROOT, "templates/dashboard.html").read_text()
+
+    assert "data-status=" in source, "the button cannot tell cancelled from failed"
+    assert "Send anyway" in source
+    assert "You cancelled this post" in source
+
+    retry_block = source[source.index("[data-retry]") :]
+    assert "cancelled" in retry_block[:600], "the confirm text does not branch"

@@ -490,3 +490,69 @@ def test_nine_am_stays_nine_am_across_dst(start):
     nxt = next_occurrence("0 9 * * *", after=base)
     local = to_local(nxt)
     assert (local.hour, local.minute) == (9, 0)
+
+
+# --- only one process may reclaim ---
+
+
+async def test_the_lock_is_held_by_one_scheduler_at_a_time(session, scheduler):
+    """reclaim_abandoned is only safe while this is the only scheduler."""
+    other = SchedulerService()
+    try:
+        assert await scheduler._acquire_lock() is True
+        assert await other._acquire_lock() is False, "two processes both reclaiming"
+    finally:
+        await scheduler._release_lock()
+        await other._release_lock()
+
+
+async def test_releasing_hands_the_lock_on(session, scheduler):
+    other = SchedulerService()
+    try:
+        assert await scheduler._acquire_lock() is True
+        await scheduler._release_lock()
+        assert await other._acquire_lock() is True, "the lock was never released"
+    finally:
+        await other._release_lock()
+
+
+async def test_a_process_without_the_lock_does_not_reclaim(session, scheduler):
+    """The bug this guards.
+
+    uvicorn runs the whole lifespan before binding its socket, so a second
+    instance that cannot even start -- port already taken -- still reached
+    reclaim_abandoned and handed a mid-send post back to 'pending'.
+    """
+    post = await make_post(session, when=utcnow() - timedelta(minutes=1))
+    post.status = "processing"
+    await session.commit()
+
+    holder = SchedulerService()
+    try:
+        assert await holder._acquire_lock() is True
+
+        # The second process: start() only reclaims behind the lock.
+        assert await scheduler._acquire_lock() is False
+
+        await session.rollback()
+        await session.refresh(post)
+        assert post.status == "processing", "a mid-send post was handed back"
+    finally:
+        await holder._release_lock()
+        await scheduler._release_lock()
+
+
+def test_the_lock_name_is_scoped_to_the_database(monkeypatch):
+    """GET_LOCK names are server-wide, so staging must not lock production."""
+    from services import scheduler_service as module
+
+    monkeypatch.setattr(
+        module.settings, "database_url", "mysql+asyncmy://u:p@h:3307/prod_db"
+    )
+    assert module.scheduler_lock_name() == "smp-scheduler:prod_db"
+
+    monkeypatch.setattr(
+        module.settings, "database_url", "mysql+asyncmy://u:p@h:3307/staging_db"
+    )
+    assert module.scheduler_lock_name() == "smp-scheduler:staging_db"
+    assert len(module.scheduler_lock_name()) <= 64

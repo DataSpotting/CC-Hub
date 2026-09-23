@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 388 tests, real MySQL
+.venv/bin/python -m pytest                        # 393 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -31,9 +31,21 @@ impossible regardless, but the extra copies are pure waste on a 1 GB droplet.
 at `pending` -- so a process that dies or restarts mid-send leaves a row no
 code path would look at again. For a series head that is worse than one lost
 post: the successor is only inserted once a fire completes, so the schedule
-stops for good, silently. `reclaim_abandoned()` runs at startup only, where
-the one-worker rule guarantees nothing is genuinely in flight. Do not call it
-from the refill, where a post really could be mid-send.
+stops for good, silently. `reclaim_abandoned()` runs at startup only, behind
+the advisory lock below -- the one-worker rule alone was not enough. Do not
+call it from the refill, where a post really could be mid-send.
+
+**Only the process holding the MySQL advisory lock reclaims.** `GET_LOCK` is
+taken in `_acquire_lock()` on a session kept open for the life of the process,
+because the lock lives and dies with that connection -- which is the point: a
+scheduler that is SIGKILLed leaves nothing to clean up. `reclaim_abandoned()`
+runs only behind it. Without the lock, uvicorn runs the whole lifespan *before*
+it binds its socket, so a second instance that cannot even start -- port
+already taken -- still reached the reclaim and handed a post the first process
+was mid-send back to `pending`, and both sent it. Failing to take the lock is
+not fatal: the scheduler runs without reclaiming, which is exactly the
+guarantee that held before the reclaim existed. The lock name carries the
+database name because `GET_LOCK` names are server-wide, not per-database.
 
 **Shutdown pauses, drains, then shuts down -- in that order.**
 `scheduler.shutdown(wait=True)` does *not* wait: `AsyncIOExecutor.shutdown`

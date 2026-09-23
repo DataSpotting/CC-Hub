@@ -19,6 +19,7 @@ from app.security import decrypt_secret
 from services.platforms.base import PlatformAdapter, PlatformField
 from services.platforms.bluesky import BlueskyAdapter
 from services.platforms.dryrun import DryRunAdapter
+from services.platforms.mastodon import MastodonAdapter
 from services.platforms.reddit import RedditAdapter
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,7 @@ logger = logging.getLogger(__name__)
 #: Every platform the app knows about, in the order the UI lists them.
 ADAPTERS: dict[str, type[PlatformAdapter]] = {
     BlueskyAdapter.name: BlueskyAdapter,
+    MastodonAdapter.name: MastodonAdapter,
     RedditAdapter.name: RedditAdapter,
 }
 
@@ -133,6 +135,7 @@ SECRET_COLUMNS = frozenset(
 #: may share a column -- see _check_secret_columns.
 _SECRET_COLUMNS: dict[str, dict[str, str]] = {
     "bluesky": {"app_password": "access_token"},
+    "mastodon": {"access_token": "access_token"},
     "reddit": {"client_secret": "api_secret", "password": "access_token"},
 }
 

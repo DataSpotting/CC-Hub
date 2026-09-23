@@ -287,3 +287,59 @@ async def test_video_posts_report_that_the_pipeline_is_not_built(session):
 
     assert outcome.status == "skipped"
     assert "video" in (outcome.message or "").lower()
+
+
+async def test_a_mastodon_post_flows_through_the_whole_pipeline(session, monkeypatch):
+    """The adapter tests cover the API shape; this covers the wiring around it
+    -- credentials decrypted out of the database, the registry choosing the
+    real adapter over dry run, and one post_log row coming back."""
+    import httpx
+
+    from app.models import ApiCredential
+    from app.security import encrypt_secret
+    from services.platforms import mastodon, registry
+
+    monkeypatch.setattr(registry.settings, "dry_run", False)
+
+    session.add(
+        ApiCredential(
+            platform="mastodon",
+            access_token=encrypt_secret("a-real-looking-token"),
+            other_config={"instance_url": "https://example.social"},
+        )
+    )
+    await session.commit()
+
+    sent = {}
+
+    def handler(request):
+        sent["auth"] = request.headers.get("authorization")
+        sent["url"] = str(request.url)
+        return httpx.Response(
+            200, json={"id": "9001", "url": "https://example.social/@t/9001"}
+        )
+
+    monkeypatch.setattr(
+        mastodon,
+        "build_client",
+        lambda base_url, token: httpx.AsyncClient(
+            base_url=base_url,
+            headers={"Authorization": f"Bearer {token}"},
+            transport=httpx.MockTransport(handler),
+        ),
+    )
+
+    post = await make_post(session, platforms={"mastodon": {"visibility": "unlisted"}})
+    outcome = await posting_service.execute_post(session, post)
+
+    assert outcome.status == "posted"
+    assert sent["auth"] == "Bearer a-real-looking-token", "credential did not arrive"
+    assert sent["url"] == "https://example.social/api/v1/statuses"
+
+    logs = (
+        (await session.execute(select(PostLog).where(PostLog.post_id == post.id)))
+        .scalars()
+        .all()
+    )
+    assert [(row.platform, row.status) for row in logs] == [("mastodon", "success")]
+    assert logs[0].post_external_id == "9001"

@@ -6,7 +6,7 @@ running on a single small droplet.
 
 **Working now:** manual scheduled posts, the quote poster with cooldown
 rotation configured from an **Automation** page, and the Pillow card generator,
-posting to **Bluesky** and **Reddit**.
+posting to **Bluesky**, **Mastodon** and **Reddit**.
 
 **Not built yet:** video upload with Whisper transcription and FFmpeg caption
 burning, and the other six platforms. See [Roadmap](#roadmap).
@@ -52,7 +52,7 @@ Browser ──► FastAPI ──► MySQL
                │
                ├─ APScheduler   one job per post, at its exact time
                ├─ Pillow        quote cards, rendered in a worker thread
-               └─ Adapters      Bluesky · Reddit · (dry run)
+               └─ Adapters      Bluesky · Mastodon · Reddit · (dry run)
 ```
 
 ### The scheduler does not poll
@@ -160,11 +160,11 @@ services/
   content_builder.py     ScheduledPost -> PostContent
   quote_service.py       cooldown selection and photo rotation
   image_service.py       Pillow card rendering
-  platforms/             base · registry · bluesky · reddit · dryrun
+  platforms/             base · registry · bluesky · mastodon · reddit · dryrun
 templates/ static/       Jinja2 and one hand-written stylesheet
 scripts/                 init_db · seed_demo · gen_secrets · cleanup · devserver
 deploy/                  systemd unit, Nginx config, DEPLOY.md
-tests/                   314 tests against a real MySQL
+tests/                   342 tests against a real MySQL
 ```
 
 ## Adding a platform
@@ -212,6 +212,15 @@ behaviour most:
 as graphemes, so a family emoji is 1 and not 7. Up to 4 images, and links are
 turned into clickable facets automatically. Images over the 1 MB blob limit are
 recompressed rather than rejected.
+
+**Mastodon** — free, and the least work of any platform here: no app review,
+no OAuth round trip. Needs the instance URL and an access token from
+Preferences → Development → New application, with the `write:statuses` and
+`write:media` scopes. 500 characters on most instances, though instances
+configure their own limit, so *Test connection* reports what yours allows and
+an optional field overrides it. Links always count as 23 characters however
+long they are. Up to 4 images, each carrying alt text. Visibility and a content
+warning are per-post options. Pleroma, Akkoma and GoToSocial speak the same API.
 
 **Reddit** — free. Needs a script app (client ID, secret, username, password)
 and a target subreddit per post. New accounts are rate limited to roughly one

@@ -185,6 +185,25 @@ sudo ufw enable
 
 Use an app password, never the account password.
 
+### Mastodon
+
+The quickest of the three — no app review, no OAuth round trip.
+
+1. On your instance: Preferences → Development → New application.
+2. Name it anything; tick **write:statuses** and **write:media**. Nothing else
+   is needed, and a narrower token is a smaller thing to lose.
+3. Save, reopen the application, and copy **Your access token** (the third of
+   the three strings, not the client key or secret).
+4. Settings → Mastodon: the instance URL (`https://mastodon.social`) and the
+   token.
+5. Test connection — it reports the handle and the instance's real character
+   limit.
+
+Most instances allow 500 characters, but it is per-instance; if yours allows
+more, put the number in the optional **Character limit** field or posts will
+be rejected here before they are ever sent. Pleroma, Akkoma and GoToSocial
+speak the same API and work with the same adapter.
+
 ### Reddit
 
 1. reddit.com/prefs/apps → create another app → type **script**.

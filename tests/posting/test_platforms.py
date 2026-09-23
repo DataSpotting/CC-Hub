@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import json
+
+import httpx
 import pytest
 from PIL import Image
 
 from app.models import ApiCredential
 from app.security import encrypt_secret
-from services.platforms import registry
+from services.platforms import mastodon, registry
 from services.platforms.base import PlatformError, PlatformField, PostContent
 from services.platforms.bluesky import BlueskyAdapter, count_graphemes
 from services.platforms.dryrun import DryRunAdapter
+from services.platforms.mastodon import MastodonAdapter
 from services.platforms.reddit import RedditAdapter
 
 
@@ -331,3 +335,334 @@ def test_two_secrets_sharing_one_column_is_refused(monkeypatch):
 
     with pytest.raises(RuntimeError, match="overwrite"):
         registry._check_secret_columns()
+
+
+# --- Mastodon ---
+
+
+def mastodon_client(monkeypatch, handler):
+    """Point the adapter at a MockTransport, keeping the real request path.
+
+    Everything the adapter builds -- URLs, multipart bodies, the idempotency
+    header -- is exercised; only the socket is replaced.
+    """
+    def fake_build_client(base_url, token):
+        return httpx.AsyncClient(
+            base_url=base_url,
+            headers={"Authorization": f"Bearer {token}"},
+            transport=httpx.MockTransport(handler),
+        )
+
+    monkeypatch.setattr(mastodon, "build_client", fake_build_client)
+
+
+def mastodon_adapter(**overrides):
+    credentials = {
+        "instance_url": "https://example.social",
+        "access_token": "secret-token",
+    }
+    credentials.update(overrides)
+    return MastodonAdapter(credentials)
+
+
+STATUS_OK = {
+    "id": "110321",
+    "url": "https://example.social/@tester/110321",
+}
+
+
+def test_mastodon_counts_a_link_as_twenty_three_characters():
+    """Mastodon's own rule. Counting with len() would reject posts the server
+    would accept."""
+    adapter = mastodon_adapter()
+    long_url = "https://example.com/" + "a" * 200
+
+    assert adapter.text_length(long_url) == 23
+    assert adapter.text_length(f"Read this: {long_url}") == len("Read this: ") + 23
+
+
+def test_mastodon_counts_only_the_local_part_of_a_remote_mention():
+    adapter = mastodon_adapter()
+    assert adapter.text_length("@someone@a-very-long-instance.example") == len("@someone")
+
+
+def test_an_instance_character_limit_overrides_the_default():
+    assert mastodon_adapter().max_text_length == 500
+    assert mastodon_adapter(max_characters="5000").max_text_length == 5000
+    # The class attribute stays put, because Compose reads it for the counter.
+    assert MastodonAdapter.max_text_length == 500
+
+
+def test_an_unparseable_character_limit_falls_back_to_the_default():
+    assert mastodon_adapter(max_characters="lots").max_text_length == 500
+
+
+def test_mastodon_rejects_more_than_four_images(image):
+    with pytest.raises(PlatformError) as caught:
+        mastodon_adapter().validate(PostContent(text="hi", image_paths=[image] * 5))
+    assert caught.value.invalid_content
+
+
+def test_mastodon_rejects_an_unknown_visibility():
+    with pytest.raises(PlatformError) as caught:
+        mastodon_adapter().validate(PostContent(text="hi"), {"visibility": "secret"})
+    assert caught.value.invalid_content
+
+
+def test_mastodon_accepts_its_real_visibilities():
+    for visibility in ("public", "unlisted", "private", "direct"):
+        mastodon_adapter().validate(PostContent(text="hi"), {"visibility": visibility})
+
+
+async def test_mastodon_verify_reports_the_account_and_instance_limit(monkeypatch):
+    def handler(request):
+        if request.url.path == "/api/v1/accounts/verify_credentials":
+            return httpx.Response(
+                200, json={"acct": "tester", "followers_count": 42}
+            )
+        if request.url.path == "/api/v2/instance":
+            return httpx.Response(
+                200, json={"configuration": {"statuses": {"max_characters": 5000}}}
+            )
+        return httpx.Response(404)
+
+    mastodon_client(monkeypatch, handler)
+    result = await mastodon_adapter().verify()
+
+    assert result.ok
+    assert result.account == "tester"
+    assert "@tester" in result.detail
+    assert "42 followers" in result.detail
+    assert "5000 characters" in result.detail
+
+
+async def test_mastodon_verify_falls_back_to_the_v1_instance_endpoint(monkeypatch):
+    """Pleroma, Akkoma and older servers only have the v1 endpoint."""
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.path)
+        if request.url.path == "/api/v1/accounts/verify_credentials":
+            return httpx.Response(200, json={"acct": "tester"})
+        if request.url.path == "/api/v2/instance":
+            return httpx.Response(404)
+        if request.url.path == "/api/v1/instance":
+            return httpx.Response(
+                200, json={"configuration": {"statuses": {"max_characters": 500}}}
+            )
+        return httpx.Response(404)
+
+    mastodon_client(monkeypatch, handler)
+    result = await mastodon_adapter().verify()
+
+    assert result.ok
+    assert "/api/v2/instance" in seen and "/api/v1/instance" in seen
+
+
+async def test_mastodon_verify_reports_a_bad_token(monkeypatch):
+    mastodon_client(
+        monkeypatch,
+        lambda request: httpx.Response(401, json={"error": "The access token is invalid"}),
+    )
+    result = await mastodon_adapter().verify()
+
+    assert not result.ok
+    assert "credentials" in result.detail
+
+
+async def test_mastodon_verify_without_credentials_does_not_raise():
+    result = await MastodonAdapter({}).verify()
+    assert not result.ok
+
+
+async def test_mastodon_posts_text(monkeypatch):
+    sent = {}
+
+    def handler(request):
+        sent["path"] = request.url.path
+        sent["body"] = json.loads(request.content)
+        sent["idempotency"] = request.headers.get("idempotency-key")
+        return httpx.Response(200, json=STATUS_OK)
+
+    mastodon_client(monkeypatch, handler)
+    result = await mastodon_adapter().post(PostContent(text="Hello fediverse."))
+
+    assert sent["path"] == "/api/v1/statuses"
+    assert sent["body"] == {"status": "Hello fediverse.", "visibility": "public"}
+    assert sent["idempotency"]
+    assert result.external_id == "110321"
+    assert result.url == "https://example.social/@tester/110321"
+
+
+async def test_mastodon_sends_visibility_and_content_warning(monkeypatch):
+    sent = {}
+
+    def handler(request):
+        sent.update(json.loads(request.content))
+        return httpx.Response(200, json=STATUS_OK)
+
+    mastodon_client(monkeypatch, handler)
+    await mastodon_adapter().post(
+        PostContent(text="Spoilers."),
+        {"visibility": "unlisted", "spoiler_text": "Book three"},
+    )
+
+    assert sent["visibility"] == "unlisted"
+    assert sent["spoiler_text"] == "Book three"
+
+
+async def test_mastodon_appends_a_link_to_the_text(monkeypatch):
+    sent = {}
+
+    def handler(request):
+        sent.update(json.loads(request.content))
+        return httpx.Response(200, json=STATUS_OK)
+
+    mastodon_client(monkeypatch, handler)
+    await mastodon_adapter().post(
+        PostContent(text="Worth reading.", link="https://example.com/piece")
+    )
+
+    assert sent["status"].endswith("https://example.com/piece")
+
+
+async def test_the_idempotency_key_is_stable_for_the_same_content(monkeypatch):
+    """A random key per call would protect against nothing. The point is that
+    a retry after a lost response lands on the same key."""
+    keys = []
+
+    def handler(request):
+        keys.append(request.headers.get("idempotency-key"))
+        return httpx.Response(200, json=STATUS_OK)
+
+    mastodon_client(monkeypatch, handler)
+    adapter = mastodon_adapter()
+    await adapter.post(PostContent(text="Same words."))
+    await adapter.post(PostContent(text="Same words."))
+    await adapter.post(PostContent(text="Different words."))
+
+    assert keys[0] == keys[1]
+    assert keys[2] != keys[0]
+
+
+async def test_mastodon_uploads_images_and_attaches_them(monkeypatch, image):
+    sent = {}
+
+    def handler(request):
+        if request.url.path == "/api/v2/media":
+            sent["uploaded"] = True
+            sent["alt_in_body"] = b"A test picture" in request.content
+            return httpx.Response(200, json={"id": "77"})
+        sent["body"] = json.loads(request.content)
+        return httpx.Response(200, json=STATUS_OK)
+
+    mastodon_client(monkeypatch, handler)
+    await mastodon_adapter().post(
+        PostContent(text="Look", image_paths=[image], image_alt="A test picture")
+    )
+
+    assert sent["uploaded"]
+    assert sent["alt_in_body"], "alt text was not sent with the upload"
+    assert sent["body"]["media_ids"] == ["77"]
+
+
+async def test_mastodon_waits_for_an_image_that_is_still_processing(
+    monkeypatch, image
+):
+    """A large upload returns 202, and attaching it before the server has
+    finished can be rejected."""
+    monkeypatch.setattr(mastodon, "MEDIA_POLL_SECONDS", 0)
+    calls = {"checks": 0}
+
+    def handler(request):
+        if request.url.path == "/api/v2/media":
+            return httpx.Response(202, json={"id": "77"})
+        if request.url.path == "/api/v1/media/77":
+            calls["checks"] += 1
+            return httpx.Response(206 if calls["checks"] < 3 else 200, json={"id": "77"})
+        return httpx.Response(200, json=STATUS_OK)
+
+    mastodon_client(monkeypatch, handler)
+    await mastodon_adapter().post(PostContent(text="Look", image_paths=[image]))
+
+    assert calls["checks"] == 3
+
+
+async def test_mastodon_gives_up_on_an_image_stuck_in_processing(monkeypatch, image):
+    monkeypatch.setattr(mastodon, "MEDIA_POLL_SECONDS", 0)
+    monkeypatch.setattr(mastodon, "MEDIA_POLL_ATTEMPTS", 2)
+
+    def handler(request):
+        if request.url.path == "/api/v2/media":
+            return httpx.Response(202, json={"id": "77"})
+        return httpx.Response(206, json={"id": "77"})
+
+    mastodon_client(monkeypatch, handler)
+    with pytest.raises(PlatformError) as caught:
+        await mastodon_adapter().post(PostContent(text="Look", image_paths=[image]))
+
+    assert caught.value.retryable
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        # Rate limiting is both: record it as such, and try again later.
+        (429, {"rate_limited", "retryable"}),
+        # The request itself is wrong, so repeating it cannot help.
+        (422, {"invalid_content"}),
+        (401, set()),
+        (403, set()),
+        (500, {"retryable"}),
+        (503, {"retryable"}),
+    ],
+)
+async def test_mastodon_maps_http_errors_onto_the_retry_flags(
+    monkeypatch, status, expected
+):
+    """The retry logic reads these flags: get them wrong and a permanent
+    failure is retried three times, or a transient one never is."""
+    mastodon_client(
+        monkeypatch, lambda request: httpx.Response(status, json={"error": "nope"})
+    )
+
+    with pytest.raises(PlatformError) as caught:
+        await mastodon_adapter().post(PostContent(text="hi"))
+
+    error = caught.value
+    assert error.http_status == status
+    for name in ("rate_limited", "invalid_content", "retryable"):
+        assert getattr(error, name) is (name in expected), name
+
+
+async def test_a_network_failure_is_retryable(monkeypatch):
+    def handler(request):
+        raise httpx.ConnectError("no route to host")
+
+    mastodon_client(monkeypatch, handler)
+    with pytest.raises(PlatformError) as caught:
+        await mastodon_adapter().post(PostContent(text="hi"))
+
+    assert caught.value.retryable
+    assert not caught.value.invalid_content
+
+
+async def test_mastodon_does_not_post_when_validation_fails(monkeypatch):
+    """validate() runs before any request, so an over-long post costs nothing."""
+    called = False
+
+    def handler(request):
+        nonlocal called
+        called = True
+        return httpx.Response(200, json=STATUS_OK)
+
+    mastodon_client(monkeypatch, handler)
+    with pytest.raises(PlatformError):
+        await mastodon_adapter().post(PostContent(text="x" * 501))
+
+    assert not called
+
+
+def test_an_instance_url_without_a_scheme_is_accepted():
+    adapter = mastodon_adapter(instance_url="example.social")
+    assert adapter._base_url() == "https://example.social"

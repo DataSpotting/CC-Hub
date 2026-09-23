@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Create every table from the SQLAlchemy models.
+"""Create every table from the SQLAlchemy models, for a fresh database.
 
-For a fresh database. Once the schema is live, use Alembic for changes:
+The schema is then stamped as current, so Alembic takes over from here:
     alembic revision --autogenerate -m "describe change"
     alembic upgrade head
 
@@ -47,18 +47,43 @@ async def main(drop: bool) -> int:
 
         settings.ensure_media_dirs()
         print(f"Media directories ready under {settings.media_root}")
-
-        missing = settings.missing_secrets()
-        if missing:
-            print(
-                "\nStill to do before the app will start: set "
-                + ", ".join(missing)
-                + "\nGenerate them with: python scripts/gen_secrets.py"
-            )
         return 0
     finally:
         # Must dispose inside this loop; the pooled connections belong to it.
         await dispose_engine()
+
+
+def stamp_alembic() -> None:
+    """Record the fresh schema as already up to date.
+
+    create_all() builds the tables straight from the models, which leaves
+    Alembic with no idea what it is looking at: alembic_version stays empty,
+    so the next `alembic upgrade head` replays the initial migration and dies
+    on "Table 'api_credentials' already exists". Nothing warns you until the
+    first time you pull an update that carries a migration.
+
+    Stamping here means a database created this way takes later migrations
+    like any other deployment.
+
+    Called from __main__, not from main(): migrations/env.py runs its own
+    asyncio.run(), which cannot be nested inside one.
+    """
+    from alembic import command
+    from alembic.config import Config
+
+    config = Config(str(Path(__file__).resolve().parent.parent / "alembic.ini"))
+    command.stamp(config, "head")
+    print("Alembic stamped at head; later migrations will apply cleanly.")
+
+
+def report_missing_secrets() -> None:
+    missing = settings.missing_secrets()
+    if missing:
+        print(
+            "\nStill to do before the app will start: set "
+            + ", ".join(missing)
+            + "\nGenerate them with: python scripts/gen_secrets.py"
+        )
 
 
 if __name__ == "__main__":
@@ -76,4 +101,8 @@ if __name__ == "__main__":
             print("Aborted.")
             raise SystemExit(1)
 
-    raise SystemExit(asyncio.run(main(args.drop)))
+    code = asyncio.run(main(args.drop))
+    if code == 0:
+        stamp_alembic()
+        report_missing_secrets()
+    raise SystemExit(code)

@@ -145,6 +145,14 @@ Reading an attribute of an object that was expired by `await session.rollback()`
 triggers a lazy reload, which cannot run from a sync context — capture ids
 before the rollback.
 
+**A test that previews from *now* must not assert an order.**
+`preview_occurrences()` starts at the current time, so which slot comes first
+depends on when the suite runs. Four tests asserted a fixed order and failed
+between 11% and 46% of the day; they passed in CI and on the machine they were
+written on, and blew up on a fresh clone at lunchtime. Assert the set and the
+alternation, or pin the clock by passing `after=` to `next_occurrence()`. Never
+hardcode a future date either — it expires.
+
 Code under test commits, so assertions that read back state written by another
 session need `await session.rollback()` first to drop the read snapshot.
 

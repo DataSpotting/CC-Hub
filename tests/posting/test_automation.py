@@ -85,7 +85,12 @@ def test_slots_express_what_cron_cannot():
     Cron cannot fire at 9:00 and 12:30 and nothing else: "0,30 9,12 * * *"
     means the cross-product, so it also fires at 9:30 and 12:00.
     """
-    assert local_times("@slots 09:00,12:30", 4) == ["09:00", "12:30", "09:00", "12:30"]
+    times = local_times("@slots 09:00,12:30", 4)
+    # Which of the two comes first depends on the time of day this runs, so
+    # assert the set and the alternation rather than a fixed order.
+    assert set(times) == {"09:00", "12:30"}
+    assert times[0] != times[1]
+    assert times[:2] == times[2:]
 
 
 def test_next_occurrence_walks_slots_in_order():
@@ -195,12 +200,13 @@ def test_malformed_patterns_are_rejected(bad):
 def test_every_n_days_keeps_its_stride_across_a_month_boundary():
     """The gap cron cannot close: "*/3" in day-of-month restarts at the 1st,
     so 31 Jan is followed by 1 Feb rather than 3 Feb."""
-    days = local_times(
-        "@every 3 days from 2026-09-22 at 09:00", 6, fmt="%Y-%m-%d"
-    )
-    stamps = [datetime.strptime(d, "%Y-%m-%d") for d in days]
+    # Twelve occurrences is 33 days, so the run spans a month end whenever it
+    # happens to be run -- naming a specific date would expire.
+    days = local_times("@every 3 days from 2026-01-01 at 09:00", 12, fmt="%Y-%m-%d")
+    stamps = [date.fromisoformat(d) for d in days]
+
     assert all((later - earlier).days == 3 for earlier, later in pairwise(stamps))
-    assert "2026-10-01" in days  # the boundary itself
+    assert len({d.month for d in stamps}) > 1, "never crossed a month boundary"
 
 
 def test_every_n_days_counts_from_its_anchor_not_from_today():
@@ -226,13 +232,17 @@ def test_weekdays_fire_only_on_the_days_chosen():
 def test_weekday_slots_multiply_out():
     """Two weekdays and two times is four posts a week, in order."""
     runs = local_times("@every mon,thu at 09:00,18:00", 4, fmt="%a %H:%M")
-    assert [r.split()[1] for r in runs] == ["09:00", "18:00", "09:00", "18:00"]
-    assert len({r.split()[0] for r in runs}) == 2
+    # Two slots a day means four runs never fit in one day, whenever this runs.
+    assert {r.split()[0] for r in runs} == {"Mon", "Thu"}
+    assert {r.split()[1] for r in runs} == {"09:00", "18:00"}
 
 
 def test_month_days_fire_on_those_dates():
     dates = local_times("@every month on 1,15 at 09:00", 4, fmt="%d")
-    assert dates == ["01", "15", "01", "15"]
+    # Which comes first depends on today's date.
+    assert set(dates) == {"01", "15"}
+    assert dates[0] != dates[1]
+    assert dates[:2] == dates[2:]
 
 
 def test_the_last_day_of_the_month_tracks_the_month_length():

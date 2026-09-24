@@ -41,6 +41,38 @@
 </div>
 
 <div class="card">
+  <h2>Import a CSV</h2>
+  <p class="subtitle small">
+    Columns are matched by their header name, so a file exported from a
+    spreadsheet or a notebook imports as it is. Anything else in the file is
+    ignored. Re-importing the same file adds nothing.
+  </p>
+
+  <form method="post" action="/quotes/import" enctype="multipart/form-data">
+    <div class="field">
+      <label for="csv">File</label>
+      <input type="file" id="csv" name="file" accept=".csv,text/csv" required>
+      <p class="hint">
+        Needs a quote column (<code>quote</code>, <code>text</code> or
+        <code>body</code>) and an author column (<code>author</code>,
+        <code>author_name</code> or <code>name</code>). Optionally
+        <code>source</code> and <code>field</code>.
+      </p>
+    </div>
+
+    <div class="field">
+      <label style="display:flex;align-items:center;gap:.5rem">
+        <input type="checkbox" name="preview" checked style="width:auto;margin:0">
+        Preview only — report what would happen, save nothing
+      </label>
+      <p class="hint">Worth leaving ticked the first time, to check the columns were read the way you meant.</p>
+    </div>
+
+    <button type="submit" class="btn btn-primary">Import</button>
+  </form>
+</div>
+
+<div class="card">
   <form method="get" action="/quotes" class="field-row" style="align-items:flex-end">
     <div class="field">
       <label for="q">Search</label>
@@ -80,8 +112,18 @@
       <tbody>
         {% for quote in quotes %}
         <tr>
-          <td style="max-width:44ch">{{ quote.text }}</td>
-          <td class="small">{{ quote.author.name if quote.author else '—' }}</td>
+          <td style="max-width:44ch">
+            {{ quote.text }}
+            {% if quote.source %}
+            <div class="muted small" style="margin-top:.25rem">from {{ quote.source }}</div>
+            {% endif %}
+          </td>
+          <td class="small">
+            {{ quote.author.name if quote.author else '—' }}
+            {% if quote.author and quote.author.field %}
+            <div class="muted">{{ quote.author.field }}</div>
+            {% endif %}
+          </td>
           <td class="small">
             {% if quote.last_posted %}
               {{ quote.last_posted|localtime }}<br>

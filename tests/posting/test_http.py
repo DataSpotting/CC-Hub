@@ -6,6 +6,8 @@ just the helper functions.
 
 from __future__ import annotations
 
+from urllib.parse import unquote
+
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
@@ -22,6 +24,7 @@ API_ENDPOINTS = [
     ("POST", "/api/recurring/1/stop"),
     ("POST", "/automation"),
     ("POST", "/api/automation/preview"),
+    ("POST", "/quotes/import"),
     ("GET", "/api/scheduler/status"),
 ]
 
@@ -224,3 +227,60 @@ async def test_cancelling_an_ordinary_post_leaves_the_schedule_alone(
     await session.rollback()
     assert (await get_quote_automation(session)).enabled is True
     assert await automation_service.find_managed_series(session) is not None
+
+
+async def test_a_csv_upload_imports_through_the_real_app(client, session, monkeypatch):
+    """The service is covered directly; this checks the wiring -- multipart
+    upload, the preview checkbox, and what comes back on the page."""
+    from sqlalchemy import func, select
+
+    from app import security
+    from app.models import Quote
+
+    monkeypatch.setattr(
+        security.settings, "admin_password_hash", security.hash_password("test-pw")
+    )
+    await client.post("/login", data={"password": "test-pw", "next": "/"})
+
+    csv = b"quote,author,source\nA quote worth keeping.,Someone,A Book\n"
+
+    dry = await client.post(
+        "/quotes/import",
+        files={"file": ("quotes.csv", csv, "text/csv")},
+        data={"preview": "on"},
+    )
+    assert dry.status_code == 303
+    assert "Preview only" in unquote(dry.headers["location"])
+
+    await session.rollback()
+    assert (
+        await session.execute(select(func.count()).select_from(Quote))
+    ).scalar_one() == 0
+
+    wet = await client.post(
+        "/quotes/import", files={"file": ("quotes.csv", csv, "text/csv")}
+    )
+    assert wet.status_code == 303
+
+    await session.rollback()
+    stored = (await session.execute(select(Quote))).scalars().all()
+    assert len(stored) == 1
+    assert stored[0].source == "A Book"
+
+
+async def test_a_csv_the_importer_cannot_read_says_why(client, monkeypatch):
+    from app import security
+
+    monkeypatch.setattr(
+        security.settings, "admin_password_hash", security.hash_password("test-pw")
+    )
+    await client.post("/login", data={"password": "test-pw", "next": "/"})
+
+    response = await client.post(
+        "/quotes/import",
+        files={"file": ("wrong.csv", b"colour,shape\nred,round\n", "text/csv")},
+    )
+    assert response.status_code == 303
+    location = unquote(response.headers["location"])
+    # Names both what is missing and what the file actually had.
+    assert "author" in location and "colour" in location

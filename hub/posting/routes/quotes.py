@@ -14,11 +14,11 @@ from sqlalchemy.orm import joinedload
 
 from app.config import settings
 from app.database import get_db
-from app.models import Author, AuthorImage, Quote, ScheduledPost
+from app.models import AUTHOR_FIELDS, Author, AuthorImage, Quote, ScheduledPost
 from app.security import require_login
 from app.templating import templates
 from app.timeutils import utcnow
-from services import quote_service, settings_service
+from services import quote_import, quote_service, settings_service
 from services.scheduler_service import scheduler_service
 
 logger = logging.getLogger(__name__)
@@ -135,6 +135,46 @@ async def add_quotes(
     message = f"Added {added} quote(s) for {author.name}."
     if skipped:
         message += f" Skipped {skipped} already present."
+
+    return RedirectResponse(
+        f"/quotes?message={message}", status_code=status.HTTP_303_SEE_OTHER
+    )
+
+
+@router.post("/quotes/import")
+async def import_quotes_csv(
+    file: UploadFile = File(...),
+    preview: str = Form(""),
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    """Load a CSV of quotes, matching its columns by header name."""
+    data = await file.read()
+
+    limit = settings.max_upload_mb * 1024 * 1024
+    if len(data) > limit:
+        return RedirectResponse(
+            f"/quotes?message=That file is over the {settings.max_upload_mb} MB limit.",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    if not data:
+        return RedirectResponse(
+            "/quotes?message=That file is empty.",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+
+    try:
+        report = await quote_import.import_csv(
+            db, data, preview_only=(preview == "on")
+        )
+    except quote_import.ImportProblem as exc:
+        return RedirectResponse(
+            f"/quotes?message={exc}", status_code=status.HTTP_303_SEE_OTHER
+        )
+
+    message = report.summary()
+    if report.problems:
+        message += " First problems: " + " ".join(report.problems)
 
     return RedirectResponse(
         f"/quotes?message={message}", status_code=status.HTTP_303_SEE_OTHER
@@ -281,7 +321,12 @@ async def authors_page(
     return templates.TemplateResponse(
         request,
         "authors.html",
-        {"authors": authors, "quote_counts": counts, "message": message},
+        {
+            "authors": authors,
+            "quote_counts": counts,
+            "message": message,
+            "author_fields": AUTHOR_FIELDS,
+        },
     )
 
 
@@ -289,6 +334,7 @@ async def authors_page(
 async def add_author(
     name: str = Form(...),
     biography: str = Form(""),
+    field: str = Form(""),
     db: AsyncSession = Depends(get_db),
     _user: str = Depends(require_login),
 ):
@@ -301,6 +347,14 @@ async def add_author(
 
     if biography.strip():
         author.biography = biography.strip()
+
+    chosen = field.strip()
+    if chosen in AUTHOR_FIELDS:
+        author.field = chosen
+    elif not chosen:
+        # An empty submission clears it; "not known" is a normal state.
+        author.field = None
+
     await db.commit()
 
     return RedirectResponse(

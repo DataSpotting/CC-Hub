@@ -26,6 +26,16 @@
         <label for="biography">Note <span class="muted">(optional)</span></label>
         <input type="text" id="biography" name="biography" placeholder="Civil rights leader, 1929-1968">
       </div>
+      <div class="field">
+        <label for="field">Field <span class="muted">(optional)</span></label>
+        <select id="field" name="field">
+          <option value="">Not known</option>
+          {% for value in author_fields %}
+          <option value="{{ value }}">{{ value }}</option>
+          {% endfor %}
+        </select>
+        <p class="hint">What they are known for. Saving an existing author updates it.</p>
+      </div>
     </div>
     <button type="submit" class="btn btn-primary">Save</button>
   </form>
@@ -37,6 +47,7 @@
     <div>
       <h2 style="margin:0">{{ author.name }}</h2>
       <p class="subtitle small">
+        {% if author.field %}<span class="badge badge-neutral">{{ author.field }}</span> · {% endif %}
         {{ quote_counts.get(author.id, 0) }} active quote(s) ·
         {{ author.images|length }} photo(s)
         {% if author.biography %} · {{ author.biography }}{% endif %}

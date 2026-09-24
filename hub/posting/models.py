@@ -105,12 +105,40 @@ LogStatus = Enum(
 # --- Authors ----------------------------------------------------------------
 
 
+#: What an author is known for. A fixed list rather than free text so that
+#: "draw this week from Self-Help" stays reliable -- a typo would silently
+#: shrink the pool. Add to it here; nothing stores a value not in this tuple.
+AUTHOR_FIELDS: tuple[str, ...] = (
+    "Activism",
+    "Business",
+    "Civil Rights",
+    "Creative Craft",
+    "Economics",
+    "Education",
+    "History",
+    "Journalism",
+    "Literature",
+    "Philosophy",
+    "Poetry",
+    "Politics",
+    "Psychology",
+    "Science",
+    "Self-Help",
+    "Sociology",
+    "Spirituality",
+    "Strategy",
+)
+
+
 class Author(Base):
     __tablename__ = "authors"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
     biography: Mapped[str | None] = mapped_column(Text)
+    #: One of AUTHOR_FIELDS, or NULL when it is not known. Not an ENUM: adding
+    #: a category should not need a migration.
+    field: Mapped[str | None] = mapped_column(String(40))
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.current_timestamp(), nullable=False
     )
@@ -171,6 +199,9 @@ class Quote(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     text: Mapped[str] = mapped_column(LONGTEXT, nullable=False)
     author_id: Mapped[int] = mapped_column(ForeignKey("authors.id"), nullable=False)
+    #: The book, speech or essay it came from, when the import knew. Kept to
+    #: answer "where is this from"; deliberately never rendered on the card.
+    source: Mapped[str | None] = mapped_column(String(500))
     # Cooldown state: the rotation never picks a quote posted inside the window.
     last_posted: Mapped[datetime | None] = mapped_column(DateTime)
     times_posted: Mapped[int] = mapped_column(

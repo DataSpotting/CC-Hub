@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 342 tests, real MySQL
+.venv/bin/python -m pytest                        # 422 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -97,6 +97,38 @@ deliberately does not move the next run -- only a slot change does.
 **`platforms` is an options mapping, not a list.** `{"reddit": {"subreddit":
 "test"}}`. Reddit needs a per-post target and the spec's schema had nowhere for
 it. `normalise_platforms()` still accepts a bare list.
+
+**The card font is vendored, not taken from the host.** Every entry in
+`FONT_CANDIDATES_*` used to be a Linux or macOS path, so on Windows the lookup
+failed and Pillow's built-in face was used -- at `load_default()`'s default
+size 10, on a 1080px canvas, with no em-dash and no accented letters. The
+vendored DejaVu Serif in `static/fonts` is tried first, and `_font_at()`
+always passes a size so a future gap degrades to small-but-readable rather
+than illegible. The tests measure the rendered ink, because the old ones
+checked dimensions and non-blankness and passed throughout.
+
+**Card text is placed where the photo is quiet.** `_calmest_band()` scores
+candidate positions on edge energy and luminance spread and takes the lowest,
+with a gentle pull toward the centre so a flat background still centres.
+Centring unconditionally put the quote across the subject's face. The scrim
+follows the text rather than always darkening the middle. Pillow only --
+numpy is not a dependency and this does not justify making it one.
+
+**Presets are Instagram's two shapes only**, square 1080 and portrait
+1080x1350. A stored `landscape` heals to square when the config loads
+(`get_quote_automation`), but `validate()` still rejects an unknown shape
+submitted through the form: the loader forgives old data, not bad input.
+
+**Quote selection is length-aware.** `select_quote(max_chars=...)` filters on
+the length of the *posted* form -- text plus the wrapper and the author's name
+-- because that is what the platform measures. `registry.tightest_text_limit`
+gives the cap from the platforms a post targets. Without it the rotation hands
+a 700-character quote to Bluesky and the adapter rejects it at send time.
+
+**`AUTHOR_FIELDS` is a fixed tuple in `app/models.py`, not an ENUM.** Fixed
+because free text means "draw from Self-Help" silently missing a typo'd
+"Self Help"; not an ENUM because adding a category should not need a
+migration. Importers only accept a value already in the tuple.
 
 **Generated cards are public; uploads and author photos are not.** Instagram's
 publishing API fetches media from a URL rather than accepting bytes, so

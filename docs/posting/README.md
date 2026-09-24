@@ -115,6 +115,30 @@ at a time asking it, which is the same code path for all six rules.
 Cron is still accepted everywhere, and is still the right thing for a series
 typed by hand on Compose. Both forms go through `next_occurrence()`.
 
+### Filling the quote pool
+
+Two ways in, both idempotent — re-running either adds nothing.
+
+**Upload a CSV** on the Quotes page. Columns are matched by *header name*, so
+an export from a spreadsheet or a notebook imports as it is: `quote`/`text`
+for the words, `author` for who said them, optionally `source` for the book it
+came from and `field` for what the author is known for. Columns it does not
+recognise are ignored. Preview-only is ticked by default and reports exactly
+what a real run would do. Around 5,000 rows takes about three seconds.
+
+**Fetch from Wikiquote**, which has an API, is CC BY-SA, and permits automated
+access with a descriptive User-Agent:
+
+```bash
+.venv/bin/python scripts/fetch_wikiquote.py --dry-run     # look first
+.venv/bin/python scripts/fetch_wikiquote.py --field Self-Help
+```
+
+It ships with a curated list of authors mapped to fields. Wikitext is not a
+data format, so the parser is deliberately timid — it takes top-level bullets,
+treats the sub-bullet beneath one as the source, skips the "Quotes about"
+sections that hold other people's words, and drops anything it is unsure of.
+
 ### Quote rotation
 
 Selection is least-recently-used, then least-used, among quotes whose cooldown
@@ -131,6 +155,13 @@ nothing is eligible the post is marked `skipped` with an explanation and the
 dashboard warns, rather than failing or quietly reposting. Author photos rotate
 by the same rule, and neither counter advances until a post has actually gone
 out — so a failed send never burns a quote's cooldown.
+
+Selection is also length-aware. A scrape runs to hundreds of characters, and
+Bluesky caps a post at 300, so the rotation filters on the length of the
+*posted* form — the quote, its quotation marks and the `— Author` line — using
+the tightest limit among the platforms that post targets. A 400-character
+quote stays available for Mastodon and Reddit and is simply never chosen for a
+post that includes Bluesky.
 
 ### Times
 
@@ -159,12 +190,14 @@ services/
   posting_service.py     fan-out, per-platform logging, retries
   content_builder.py     ScheduledPost -> PostContent
   quote_service.py       cooldown selection and photo rotation
+  quote_import.py        CSV import, columns matched by header name
+  wikiquote.py           reading quotes off Wikiquote
   image_service.py       Pillow card rendering
   platforms/             base · registry · bluesky · mastodon · reddit · dryrun
-templates/ static/       Jinja2 and one hand-written stylesheet
-scripts/                 init_db · seed_demo · gen_secrets · cleanup · devserver
+templates/ static/       Jinja2, one hand-written stylesheet, the card font
+scripts/                 init_db · seed_demo · fetch_wikiquote · gen_secrets · cleanup · devserver
 deploy/                  systemd unit, Nginx config, DEPLOY.md
-tests/                   342 tests against a real MySQL
+tests/                   422 tests against a real MySQL
 ```
 
 ## Adding a platform

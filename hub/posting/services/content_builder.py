@@ -107,17 +107,28 @@ async def _build_quote_content(
     # A recurring series carries no quote until it fires: the whole point is to
     # pick a fresh one each time, respecting the cooldown.
     if quote is None:
+        from services.platforms import registry
+        from services.posting_service import normalise_platforms
+
         options = post.options or {}
+        # Never pick something a target is certain to reject: a 700-character
+        # quote sent to Bluesky is a failed post, not a long one.
+        max_chars = registry.tightest_text_limit(normalise_platforms(post.platforms))
+
         quote = await quote_service.select_quote(
             session,
             cooldown_days=post.cooldown_days,
             author_id=options.get("author_id"),
+            max_chars=max_chars,
         )
         if quote is None:
+            limit_note = (
+                f" and short enough for {max_chars} characters" if max_chars else ""
+            )
             raise ContentUnavailable(
-                f"No quote is available: every active quote has been posted "
-                f"within the last {post.cooldown_days} days. Add more quotes, "
-                f"or shorten the cooldown for this schedule."
+                f"No quote is available: every active quote{limit_note} has "
+                f"been posted within the last {post.cooldown_days} days. Add "
+                f"more quotes, or shorten the cooldown for this schedule."
             )
         side_effects["quote_id"] = quote.id
 

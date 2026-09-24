@@ -150,3 +150,82 @@ async def test_get_or_create_author_is_idempotent(session):
     await session.commit()
     second = await quote_service.get_or_create_author(session, "  Repeated Name  ")
     assert first.id == second.id
+
+
+# --- length-aware selection ---
+#
+# An imported scrape runs to hundreds of characters. Without a cap the
+# rotation happily picks a 700-character quote for a post that includes
+# Bluesky, which rejects anything over 300 -- a failed post when a shorter
+# quote was sitting right there.
+
+
+async def test_a_quote_too_long_for_the_target_is_not_picked(session, author):
+    from app.models import Quote
+
+    session.add_all(
+        [
+            Quote(text="x" * 500, author_id=author.id, status="active"),
+            Quote(text="Short enough.", author_id=author.id, status="active"),
+        ]
+    )
+    await session.commit()
+
+    picked = await quote_service.select_quote(session, max_chars=300)
+    assert picked is not None
+    assert picked.text == "Short enough."
+
+
+async def test_the_cap_counts_the_attribution_too(session, author):
+    """What gets posted is the quote in quotation marks with "— Name" after
+    it, so measuring the bare quote would let a post over the line."""
+    from app.models import Quote
+
+    # Bare text fits 60; wrapper plus this author's name pushes it over.
+    overhead = len(author.name) + quote_service.QUOTE_WRAPPER_CHARS
+    session.add(Quote(text="y" * 60, author_id=author.id, status="active"))
+    await session.commit()
+
+    assert await quote_service.select_quote(session, max_chars=60) is None
+    assert await quote_service.select_quote(session, max_chars=60 + overhead) is not None
+
+
+async def test_no_cap_means_every_quote_stays_eligible(session, author):
+    """A post with no capped platform must still reach the long quotes."""
+    from app.models import Quote
+
+    session.add(Quote(text="z" * 900, author_id=author.id, status="active"))
+    await session.commit()
+
+    assert await quote_service.select_quote(session, max_chars=None) is not None
+
+
+async def test_pool_status_does_not_count_quotes_that_are_too_long(session, author):
+    from app.models import Quote
+
+    session.add_all(
+        [
+            Quote(text="w" * 500, author_id=author.id, status="active"),
+            Quote(text="Short.", author_id=author.id, status="active"),
+        ]
+    )
+    await session.commit()
+
+    unbounded = await quote_service.pool_status(session)
+    bounded = await quote_service.pool_status(session, max_chars=300)
+
+    assert unbounded.total_active == 2
+    assert bounded.total_active == 1, "the runway estimate counted an unusable quote"
+    assert bounded.available_now == 1
+
+
+def test_the_tightest_limit_across_platforms_wins():
+    from services.platforms import registry
+
+    # Bluesky 300, Mastodon 500, Reddit 40,000.
+    assert registry.tightest_text_limit(["bluesky", "mastodon"]) == 300
+    assert registry.tightest_text_limit(["mastodon", "reddit"]) == 500
+    assert registry.tightest_text_limit(["reddit"]) == 40_000
+    # Nothing to cap against is not the same as a cap of zero.
+    assert registry.tightest_text_limit([]) is None
+    assert registry.tightest_text_limit(["nonexistent"]) is None

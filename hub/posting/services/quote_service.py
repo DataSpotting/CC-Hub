@@ -20,6 +20,11 @@ from app.timeutils import utcnow
 
 logger = logging.getLogger(__name__)
 
+#: What format_quote_text() adds around a quote: two quotation marks, two
+#: newlines, an em-dash and a space. The length cap applies to the posted
+#: text, so the filter has to account for the wrapper and the author's name.
+QUOTE_WRAPPER_CHARS = 6
+
 
 async def select_quote(
     session: AsyncSession,
@@ -27,12 +32,19 @@ async def select_quote(
     cooldown_days: int = 180,
     author_id: int | None = None,
     exclude_ids: set[int] | None = None,
+    max_chars: int | None = None,
 ) -> Quote | None:
     """Pick the next quote to post, or None if the pool is exhausted.
 
     None is a real outcome, not an error: it means every active quote has been
     posted inside the cooldown window. The caller surfaces that as a skipped
     post with an explanation rather than a failure.
+
+    ``max_chars`` is the tightest limit among the platforms the post targets.
+    Without it a 700-character quote gets picked for a post that includes
+    Bluesky, travels all the way to the adapter, and is rejected there as
+    invalid content -- a failed post when the pool almost certainly held a
+    shorter quote that would have worked.
     """
     cutoff = utcnow() - timedelta(days=cooldown_days)
 
@@ -61,7 +73,19 @@ async def select_quote(
     if exclude_ids:
         query = query.where(Quote.id.notin_(exclude_ids))
 
+    if max_chars is not None:
+        query = query.join(Author).where(_within_length(max_chars))
+
     return (await session.execute(query)).unique().scalar_one_or_none()
+
+
+def _within_length(max_chars: int):
+    """Quotes whose *posted* form fits, wrapper and attribution included."""
+    return (
+        func.char_length(Quote.text)
+        + func.char_length(Author.name)
+        + QUOTE_WRAPPER_CHARS
+    ) <= max_chars
 
 
 @dataclass
@@ -78,14 +102,24 @@ class PoolStatus:
 
 
 async def pool_status(
-    session: AsyncSession, *, cooldown_days: int = 180, author_id: int | None = None
+    session: AsyncSession,
+    *,
+    cooldown_days: int = 180,
+    author_id: int | None = None,
+    max_chars: int | None = None,
 ) -> PoolStatus:
-    """Used by the dashboard to warn before the pool actually runs dry."""
+    """Used by the dashboard to warn before the pool actually runs dry.
+
+    Takes ``max_chars`` for the same reason selection does: counting quotes
+    that are too long to post would overstate the runway.
+    """
     cutoff = utcnow() - timedelta(days=cooldown_days)
 
     base = select(func.count()).select_from(Quote).where(Quote.status == "active")
     if author_id is not None:
         base = base.where(Quote.author_id == author_id)
+    if max_chars is not None:
+        base = base.join(Author).where(_within_length(max_chars))
 
     total = (await session.execute(base)).scalar_one()
 
@@ -99,6 +133,8 @@ async def pool_status(
         oldest = select(func.min(Quote.last_posted)).where(Quote.status == "active")
         if author_id is not None:
             oldest = oldest.where(Quote.author_id == author_id)
+        if max_chars is not None:
+            oldest = oldest.join(Author).where(_within_length(max_chars))
         oldest_posted = (await session.execute(oldest)).scalar_one()
         if oldest_posted is not None:
             next_at = oldest_posted + timedelta(days=cooldown_days)

@@ -62,6 +62,26 @@ def post_option_fields(platform: str) -> tuple[PlatformField, ...]:
     return adapter_class(platform).post_option_fields
 
 
+def tightest_text_limit(platforms) -> int | None:
+    """The smallest character cap among these platforms, or None if none caps.
+
+    Used to keep the rotation from picking a quote one of the targets is
+    certain to reject. Reads the class attribute rather than a configured
+    instance, so a Mastodon server that allows more than 500 is still treated
+    as 500 -- conservative, and the alternative is loading credentials just to
+    choose a quote.
+    """
+    limits = []
+    for name in platforms:
+        try:
+            cap = adapter_class(name).max_text_length
+        except ValueError:
+            continue  # An unknown platform caps nothing.
+        if cap is not None:
+            limits.append(cap)
+    return min(limits) if limits else None
+
+
 async def load_credentials(session: AsyncSession, platform: str) -> dict[str, Any]:
     """Decrypt the stored credentials for one platform.
 

@@ -140,7 +140,10 @@ async def automation_page(
 
     authors = (await db.execute(select(Author).order_by(Author.name))).scalars().all()
     pool = await quote_service.pool_status(
-        db, cooldown_days=config.cooldown_days, author_id=config.author_id
+        db,
+        cooldown_days=config.cooldown_days,
+        author_id=config.author_id,
+        max_chars=registry.tightest_text_limit(config.platforms),
     )
 
     # Hand-made recurring posts, which the managed schedule must not touch.
@@ -261,6 +264,9 @@ async def preview_automation(
 
     cooldown_days = config.cooldown_days
     author_id = config.author_id
+    # The preview must apply the same length filter posting will, or it shows
+    # quotes that would never actually be chosen.
+    max_chars = registry.tightest_text_limit(config.platforms)
     times = preview_occurrences(config.recurrence, max(1, min(count, 20)))
 
     chosen: list[int] = []
@@ -271,6 +277,7 @@ async def preview_automation(
             cooldown_days=cooldown_days,
             author_id=author_id,
             exclude_ids=set(chosen),
+            max_chars=max_chars,
         )
         if quote is None:
             rows.append(
@@ -294,7 +301,7 @@ async def preview_automation(
         )
 
     pool = await quote_service.pool_status(
-        db, cooldown_days=cooldown_days, author_id=author_id
+        db, cooldown_days=cooldown_days, author_id=author_id, max_chars=max_chars
     )
     per_month = occurrences_per_month(config.recurrence)
 

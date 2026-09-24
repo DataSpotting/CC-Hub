@@ -204,6 +204,76 @@ more, put the number in the optional **Character limit** field or posts will
 be rejected here before they are ever sent. Pleroma, Akkoma and GoToSocial
 speak the same API and work with the same adapter.
 
+### Facebook Page and Threads (Meta)
+
+Both come from one Meta developer app. You post as yourself, so the app
+**stays in Development mode and needs no App Review and no business
+verification** -- that is only for apps other people log in to.
+
+**Once: the app.**
+
+1. Go to developers.facebook.com, log in with the Facebook account that
+   administers your Page, and accept the developer terms.
+2. **My Apps -> Create App.** Name it anything. When asked for use cases,
+   choose the one for managing a **Page** (posting to and reading your Page).
+   Then add the **Threads API** use case too. If the dashboard will not put
+   both in one app, make a second app for Threads -- nothing here assumes they
+   share one.
+3. Leave the app in Development mode. Note the **App ID** and **App secret**
+   (App settings -> Basic).
+
+**Facebook Page.**
+
+1. Open **Graph API Explorer** (Tools -> Graph API Explorer). Pick your app,
+   then *Generate Access Token* with these permissions ticked:
+   `pages_manage_posts`, `pages_read_engagement`, `pages_show_list`.
+2. That token dies in about an hour, and a Page token copied from it dies
+   with it. Swap it for one that does not expire:
+
+   ```bash
+   .venv/bin/python scripts/meta_token.py --app-id YOUR_APP_ID
+   ```
+
+   It prompts for the app secret and the token, so neither is left in your
+   shell history, and prints each Page's ID and a token marked
+   `Expires: never`. It stores nothing.
+3. **Settings -> Facebook Page**: paste the Page ID and Page token ->
+   *Test connection*. Leave *App secret* blank unless you switched on
+   "Require App Secret" under App settings -> Advanced.
+
+Facebook uploads images directly, so card posts work from your own machine
+as well as the droplet.
+
+**Threads.**
+
+1. In the app: **App roles -> Roles -> Add People -> Threads Tester**, and
+   enter your Threads username.
+2. Accept the invite in Threads: **Settings -> Account -> Website
+   permissions -> Invites**. Until you do, every call fails with a
+   permissions error.
+3. In the Threads use case, generate a user token with `threads_basic` and
+   `threads_content_publish`. It lasts an hour; swap it for a 60-day one:
+
+   ```bash
+   .venv/bin/python scripts/meta_token.py --threads
+   ```
+
+   The Threads use case has its own app secret, shown in its settings.
+4. **Settings -> Threads**: paste the token (leave the user ID blank) ->
+   *Test connection*.
+
+After that the token looks after itself: the daily job renews it every week,
+and Settings shows when it was last renewed and when it expires. If a renewal
+fails, Settings says why and the dashboard warns you with two weeks to spare.
+
+Threads fetches images from a URL rather than taking the bytes, so **card
+posts to Threads only work on the droplet** with HTTPS and `PUBLIC_BASE_URL`
+set to its address. Run locally, image posts to Threads are refused with that
+explanation; text posts work anywhere.
+
+**Limits.** Threads: 500 characters, where an emoji counts as several;
+250 posts a day. Facebook: generous enough not to matter here.
+
 ### Reddit
 
 1. reddit.com/prefs/apps → create another app → type **script**.

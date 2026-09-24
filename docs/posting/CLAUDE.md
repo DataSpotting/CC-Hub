@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 520 tests, real MySQL
+.venv/bin/python -m pytest                        # 577 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -326,6 +326,29 @@ with it. Assert on the *delta*, since the staged rows no longer start at zero.
 decode to nothing and four different characters give identical bytes.
 Flipping the last character was a no-op 5.6% of the time, which is exactly
 how often that test failed.
+
+## Meta platforms
+
+**Meta adapters share `services/platforms/meta_graph.py`.** Graph reports
+failures by numeric `code`, and that code -- not the HTTP status -- is what
+decides the retry flags: 190 and the 200s are dead tokens, 4/17/32/613 rate
+limits, 100/506 the content's fault. Instagram should reuse it, not copy it.
+`GRAPH_VERSION` is pinned; moving it is a deliberate change.
+
+**Threads images need `settings.media_is_public`.** Meta fetches the image
+rather than taking bytes, so `ThreadsAdapter.validate()` refuses an image post
+when `PUBLIC_BASE_URL` is not public HTTPS, and refuses anything that is not a
+generated card. Uploads and author photos are deliberately never public.
+Facebook takes bytes and has no such restriction.
+
+**Expiring tokens are renewed by `services/token_refresh.py`**, called from
+the scheduler's daily refill -- not a loop of its own. An adapter opts in by
+implementing `refresh_credentials()`. Bookkeeping lives in
+`api_credentials.other_config` (`token_refreshed_at`, `token_expires_at`,
+`token_refresh_error`); saving a new secret in Settings clears it. The first
+sighting of a token only records a timestamp, because Meta refuses to refresh
+a token less than a day old. A failed renewal must leave the old token in
+place.
 
 ## Adding a platform
 

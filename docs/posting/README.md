@@ -6,10 +6,11 @@ running on a single small droplet.
 
 **Working now:** manual scheduled posts, the quote poster with cooldown
 rotation configured from an **Automation** page, and the Pillow card generator,
-posting to **Bluesky**, **Mastodon** and **Reddit**.
+posting to **Bluesky**, **Mastodon**, **Reddit**, a **Facebook Page** and
+**Threads**.
 
 **Not built yet:** video upload with Whisper transcription and FFmpeg caption
-burning, and the other six platforms. See [Roadmap](#roadmap).
+burning, Instagram, X, TikTok and YouTube. See [Roadmap](#roadmap).
 
 ---
 
@@ -52,7 +53,7 @@ Browser ──► FastAPI ──► MySQL
                │
                ├─ APScheduler   one job per post, at its exact time
                ├─ Pillow        quote cards, rendered in a worker thread
-               └─ Adapters      Bluesky · Mastodon · Reddit · (dry run)
+               └─ Adapters      Bluesky · Mastodon · Reddit · Facebook · Threads · (dry run)
 ```
 
 ### The scheduler does not poll
@@ -193,11 +194,13 @@ services/
   quote_import.py        CSV import, columns matched by header name
   wikiquote.py           reading quotes off Wikiquote
   image_service.py       Pillow card rendering
-  platforms/             base · registry · bluesky · mastodon · reddit · dryrun
+  platforms/             base · registry · meta_graph · bluesky · facebook · mastodon
+                         · reddit · threads · dryrun
+  token_refresh.py       renews expiring platform tokens from the daily job
 templates/ static/       Jinja2, one hand-written stylesheet, the card font
-scripts/                 init_db · seed_demo · fetch_wikiquote · gen_secrets · cleanup · devserver
+scripts/                 init_db · seed_demo · fetch_wikiquote · meta_token · gen_secrets · cleanup · devserver
 deploy/                  systemd unit, Nginx config, DEPLOY.md
-tests/                   520 tests against a real MySQL
+tests/                   577 tests against a real MySQL
 ```
 
 ## Adding a platform
@@ -255,6 +258,21 @@ an optional field overrides it. Links always count as 23 characters however
 long they are. Up to 4 images, each carrying alt text. Visibility and a content
 warning are per-post options. Pleroma, Akkoma and GoToSocial speak the same API.
 
+**Facebook Page** — free, and no App Review for a Page you administer: the
+Meta app stays in Development mode. Needs the Page ID and a Page token;
+`scripts/meta_token.py` turns the one-hour token Graph API Explorer hands out
+into one that never expires. Uploads image bytes directly, so it works without
+a public URL.
+
+**Threads** — free, no App Review: add yourself as a Threads Tester instead.
+500 characters, with emoji counted by their UTF-8 bytes, so one emoji is up to
+four. Text posts work anywhere; **image posts need the droplet**, because Meta
+fetches the image from `PUBLIC_BASE_URL` rather than taking the bytes. Tokens
+last 60 days and are renewed weekly by the daily job; Settings shows when, and
+the dashboard warns if a renewal fails.
+
+Full Meta setup, from creating the developer app: [deploy/DEPLOY.md](deploy/DEPLOY.md).
+
 **Reddit** — free. Needs a script app (client ID, secret, username, password)
 and a target subreddit per post. New accounts are rate limited to roughly one
 post per subreddit per ten minutes.
@@ -269,10 +287,12 @@ Ordered by what it costs to get working, not by preference.
    already exists.
 2. **X/Twitter.** API v2. Writes work on the free tier but are capped at a few
    hundred a month, so the "$0 API cost" assumption only half holds.
-3. **Threads, Instagram, Facebook.** Meta Graph API: a Meta app, a Business or
-   Creator account, and app review. Instagram will not accept uploaded bytes —
-   it fetches media from a public HTTPS URL, which is why `/media/generated/`
-   is public and served directly by Nginx.
+3. **Instagram.** The same Meta app as Facebook and Threads, and
+   `meta_graph.py` already has the error handling. What is left: cards must be
+   **JPEG** (they render as PNG today), Meta fetches them from a public HTTPS
+   URL — which is why `/media/generated/` is public and served directly by
+   Nginx — there is no text-only post, and the cap is 100 posts in a rolling
+   24 hours, whose error (subcode 2207042) must not be retried.
 4. **TikTok.** The Content Posting API needs an app audit before it can post
    anything publicly; unaudited apps are limited to private posts.
 5. **YouTube Shorts.** OAuth plus a quota that works out to roughly six uploads

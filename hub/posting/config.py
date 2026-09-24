@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ipaddress
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import field_validator
@@ -77,6 +79,26 @@ class Settings(BaseSettings):
     def tz(self) -> ZoneInfo:
         """Display timezone. Everything in the database is UTC."""
         return ZoneInfo(self.app_timezone)
+
+    @property
+    def media_is_public(self) -> bool:
+        """Whether Meta's servers could fetch a file from PUBLIC_BASE_URL.
+
+        Threads and Instagram take an image *URL* and fetch it themselves, so
+        a localhost or private address is not a slow failure but a certain
+        one -- better refused up front with a reason than sent to fail inside
+        Meta with an opaque error.
+        """
+        parsed = urlsplit(self.public_base_url)
+        host = parsed.hostname or ""
+        if parsed.scheme != "https" or not host:
+            return False
+        if host == "localhost" or host.endswith((".local", ".internal", ".lan")):
+            return False
+        try:
+            return ipaddress.ip_address(host).is_global
+        except ValueError:
+            return True  # a hostname; assume it resolves publicly
 
     @property
     def cookies_secure(self) -> bool:

@@ -512,3 +512,39 @@ async def test_the_retry_button_does_not_call_a_cancelled_post_a_retry(logged_in
 
     retry_block = source[source.index("[data-retry]") :]
     assert "cancelled" in retry_block[:600], "the confirm text does not branch"
+
+
+async def test_saving_a_new_token_restarts_the_renewal_clock(client, session, monkeypatch):
+    """A new token has its own age. Keeping the old one's history would mean
+    renewing on the wrong schedule, and a stale failure would keep warning."""
+    from sqlalchemy import select
+
+    from app import security
+    from app.models import ApiCredential
+    from services import token_refresh
+
+    monkeypatch.setattr(
+        security.settings, "admin_password_hash", security.hash_password("test-pw")
+    )
+    await client.post("/login", data={"password": "test-pw", "next": "/"})
+
+    session.add(
+        ApiCredential(
+            platform="threads",
+            other_config={
+                token_refresh.REFRESHED_AT: "2026-01-01T00:00:00",
+                token_refresh.REFRESH_ERROR: "expired",
+            },
+            is_active=True,
+        )
+    )
+    await session.commit()
+
+    await client.post("/settings/threads", data={"access_token": "brand-new"})
+
+    await session.rollback()
+    row = (
+        await session.execute(select(ApiCredential).where(ApiCredential.platform == "threads"))
+    ).scalar_one()
+    assert token_refresh.REFRESHED_AT not in row.other_config
+    assert token_refresh.REFRESH_ERROR not in row.other_config

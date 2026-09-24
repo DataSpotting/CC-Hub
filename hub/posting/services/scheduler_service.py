@@ -486,6 +486,18 @@ class SchedulerService:
             counts["resumed"],
         )
 
+        # Renewing expiring platform tokens rides on this wake rather than
+        # getting a loop of its own. Imported here: token_refresh reaches the
+        # platform registry, which the scheduler has no other need for.
+        try:
+            from services import token_refresh
+
+            outcomes = await token_refresh.refresh_due_tokens()
+            if outcomes:
+                logger.info("Token refresh: %s", outcomes)
+        except Exception:
+            logger.exception("Token refresh failed; posting is unaffected")
+
     # --- Firing ---
 
     async def claim(self, session, post_id: int) -> ScheduledPost | None:

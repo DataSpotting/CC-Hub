@@ -675,3 +675,25 @@ async def test_the_refill_retakes_a_lock_it_lost(session, scheduler):
         assert await scheduler._verify_lock() is True
     finally:
         await scheduler._release_lock()
+
+
+async def test_a_token_refresh_failure_cannot_break_the_daily_refill(
+    session, scheduler, monkeypatch
+):
+    """Renewing tokens rides on the refill. If it raised through, one bad
+    platform response would stop the day's posts being scheduled."""
+    from services import token_refresh
+
+    async def explode(**_):
+        raise RuntimeError("Meta is down")
+
+    monkeypatch.setattr(token_refresh, "refresh_due_tokens", explode)
+    post = await make_post(session, when=utcnow() + timedelta(hours=1))
+
+    try:
+        await scheduler._refill_job()  # must not raise
+        assert scheduler.is_registered(post.id)
+    finally:
+        # The refill takes the advisory lock on a connection of its own; left
+        # held, it is found by the garbage collector in some later test.
+        await scheduler._release_lock()

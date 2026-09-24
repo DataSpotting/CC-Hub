@@ -1,0 +1,335 @@
+"""Threads adapter (graph.threads.net).
+
+Publishing is two steps: create a media container, then publish it. Text
+posts work from anywhere. Image posts do not send bytes -- Meta fetches the
+image from a URL -- so they only work when PUBLIC_BASE_URL is a public HTTPS
+address serving /media/generated/, which in practice means the droplet.
+
+Tokens are long-lived but not forever: 60 days, renewable once a token is at
+least a day old. ``refresh_credentials`` does the renewing and
+``services/token_refresh`` calls it from the daily job; without that, posting
+stops two months after setup with no warning.
+
+No App Review is needed to post as yourself: add your account as a Threads
+Tester on the app and leave it in Development mode.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from app.config import settings
+from services.platforms.base import (
+    CredentialsMissing,
+    PlatformAdapter,
+    PlatformError,
+    PlatformField,
+    PostContent,
+    PostResult,
+    VerifyResult,
+)
+from services.platforms.meta_graph import TIMEOUT, graph_error, network_error
+
+logger = logging.getLogger(__name__)
+
+HOST = "https://graph.threads.net"
+API_BASE = f"{HOST}/v1.0"
+MAX_CHARACTERS = 500
+
+#: Meta suggests waiting for an image container to finish processing before
+#: publishing it; publishing early fails. Bounded, like Mastodon's media poll.
+CONTAINER_POLL_ATTEMPTS = 10
+CONTAINER_POLL_SECONDS = 3.0
+
+
+def build_client() -> httpx.AsyncClient:
+    """The one place a client is made, so tests can swap the transport."""
+    return httpx.AsyncClient(base_url=HOST, timeout=TIMEOUT)
+
+
+def public_url_for(path: Path) -> str | None:
+    """The address Meta can fetch an image from, or None if it has none.
+
+    Only generated cards are public -- Nginx serves /media/generated/ without
+    a login, because this is exactly what it is for. Uploads and author photos
+    are deliberately not, so they cannot be sent to Threads at all.
+    """
+    try:
+        resolved = Path(path).resolve()
+        resolved.relative_to(settings.generated_dir.resolve())
+    except (OSError, ValueError):
+        return None
+    return f"{settings.public_base_url}/media/generated/{resolved.name}"
+
+
+class ThreadsAdapter(PlatformAdapter):
+    name = "threads"
+    display_name = "Threads"
+    max_text_length = MAX_CHARACTERS
+    supports_images = True
+    requires_headline = False
+
+    credential_fields = (
+        PlatformField(
+            key="user_id",
+            label="Threads user ID",
+            required=False,
+            placeholder="me",
+            help_text="Leave blank to post as whoever the token belongs to.",
+        ),
+        PlatformField(
+            key="access_token",
+            label="Long-lived access token",
+            secret=True,
+            help_text=(
+                "Lasts 60 days. It is renewed automatically once a week, so "
+                "you should only need to paste it once."
+            ),
+        ),
+    )
+
+    notes = (
+        "500 characters, with emoji counting as several. Images need the app on "
+        "a public HTTPS address (the droplet); text works anywhere. Token renews "
+        "itself weekly."
+    )
+
+    # --- Counting ---
+
+    def text_length(self, text: str) -> int:
+        """Length as Threads counts it: emoji by their UTF-8 byte length.
+
+        A rocket emoji is four of the 500, not one. Counting the whole text in
+        UTF-8 bytes over-counts accented letters slightly -- a harmless error
+        in the safe direction, where counting characters would let an emoji-
+        heavy post through validation and have it rejected at send.
+        """
+        return len(text.encode("utf-8"))
+
+    def validate(
+        self, content: PostContent, options: dict[str, Any] | None = None
+    ) -> None:
+        super().validate(content, options)
+        if not content.has_images():
+            return
+
+        if len(content.image_paths) > 1:
+            raise PlatformError(
+                "Threads posts here carry one image.", invalid_content=True
+            )
+        if not settings.media_is_public:
+            raise PlatformError(
+                "Threads fetches images from a public HTTPS address, and "
+                f"PUBLIC_BASE_URL ({settings.public_base_url}) is not one Meta can "
+                "reach. Image posts to Threads work from the droplet; text posts "
+                "work anywhere.",
+                invalid_content=True,
+            )
+        if public_url_for(content.image_paths[0]) is None:
+            raise PlatformError(
+                "Threads can only post a generated quote card -- other images are "
+                "not served publicly, so Meta could not fetch them.",
+                invalid_content=True,
+            )
+
+    # --- Internals ---
+
+    def _token(self) -> str:
+        token = self.credentials.get("access_token")
+        if not token:
+            raise CredentialsMissing(self.display_name)
+        return str(token)
+
+    def _user(self) -> str:
+        return (str(self.credentials.get("user_id") or "").strip()) or "me"
+
+    def _compose_text(self, content: PostContent) -> str:
+        text = (content.text or "").strip()
+        if content.link and content.link not in text:
+            text = f"{text}\n\n{content.link}".strip()
+        return text
+
+    async def _call(
+        self,
+        client: httpx.AsyncClient,
+        method: str,
+        path: str,
+        *,
+        action: str,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        try:
+            response = await client.request(method, path, params=params)
+        except httpx.RequestError as exc:
+            raise network_error(exc, platform=self.display_name, action=action) from exc
+        if response.status_code != 200:
+            raise graph_error(response, platform=self.display_name, action=action)
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise PlatformError(
+                "Threads returned something that is not JSON.",
+                retryable=True,
+                response=response.text[:300],
+            ) from exc
+
+    async def _await_container(self, client: httpx.AsyncClient, container: str) -> None:
+        for _ in range(CONTAINER_POLL_ATTEMPTS):
+            state = await self._call(
+                client,
+                "GET",
+                f"/v1.0/{container}",
+                action="media check",
+                params={"fields": "status,error_message", "access_token": self._token()},
+            )
+            status = state.get("status")
+            if status == "FINISHED":
+                return
+            if status in ("ERROR", "EXPIRED"):
+                raise PlatformError(
+                    f"Threads could not process the image: "
+                    f"{state.get('error_message') or status}",
+                    # Usually Meta failing to fetch or accept the file, which a
+                    # second attempt will not change.
+                    invalid_content=True,
+                    response=state,
+                )
+            await asyncio.sleep(CONTAINER_POLL_SECONDS)
+
+        raise PlatformError(
+            "Threads was still processing the image after "
+            f"{CONTAINER_POLL_ATTEMPTS * CONTAINER_POLL_SECONDS:.0f}s.",
+            retryable=True,
+        )
+
+    # --- Interface ---
+
+    async def verify(self) -> VerifyResult:
+        try:
+            token = self._token()
+        except CredentialsMissing as exc:
+            return VerifyResult(ok=False, detail=str(exc))
+
+        async with build_client() as client:
+            try:
+                me = await self._call(
+                    client,
+                    "GET",
+                    f"/v1.0/{self._user()}",
+                    action="verification",
+                    params={"fields": "id,username", "access_token": token},
+                )
+            except PlatformError as exc:
+                return VerifyResult(ok=False, detail=exc.message)
+
+        handle = me.get("username") or me.get("id") or "?"
+        detail = f"Connected as @{handle}"
+        if not settings.media_is_public:
+            detail += (
+                ". Text posts will work; image posts need PUBLIC_BASE_URL to be "
+                "a public HTTPS address"
+            )
+        return VerifyResult(ok=True, detail=detail, account=handle)
+
+    async def post(
+        self, content: PostContent, options: dict[str, Any] | None = None
+    ) -> PostResult:
+        self.validate(content, options)
+        token = self._token()
+        user = self._user()
+
+        params: dict[str, Any] = {"text": self._compose_text(content), "access_token": token}
+        if content.has_images():
+            params["media_type"] = "IMAGE"
+            params["image_url"] = public_url_for(content.image_paths[0])
+        else:
+            params["media_type"] = "TEXT"
+
+        async with build_client() as client:
+            created = await self._call(
+                client, "POST", f"/v1.0/{user}/threads", action="post", params=params
+            )
+            container = created.get("id")
+            if not container:
+                raise PlatformError(
+                    "Threads accepted the post but returned no container id.",
+                    retryable=True,
+                    response=created,
+                )
+
+            if content.has_images():
+                await self._await_container(client, container)
+
+            published = await self._call(
+                client,
+                "POST",
+                f"/v1.0/{user}/threads_publish",
+                action="publish",
+                params={"creation_id": container, "access_token": token},
+            )
+
+            post_id = published.get("id")
+            permalink = None
+            if post_id:
+                try:
+                    details = await self._call(
+                        client,
+                        "GET",
+                        f"/v1.0/{post_id}",
+                        action="permalink lookup",
+                        params={"fields": "permalink", "access_token": token},
+                    )
+                    permalink = details.get("permalink")
+                except PlatformError:
+                    # It is published; a missing link is not a failed post.
+                    logger.info("Threads post %s published; permalink unavailable", post_id)
+
+        return PostResult(
+            external_id=str(post_id) if post_id else None,
+            url=permalink,
+            http_status=200,
+            response={"id": post_id, "container": container},
+        )
+
+    async def refresh_credentials(self) -> dict[str, Any] | None:
+        """Swap the token for a fresh 60-day one. Meta allows it once it is a day old."""
+        async with build_client() as client:
+            renewed = await self._call(
+                client,
+                "GET",
+                "/refresh_access_token",
+                action="token refresh",
+                params={"grant_type": "th_refresh_token", "access_token": self._token()},
+            )
+
+        token = renewed.get("access_token")
+        if not token:
+            raise PlatformError(
+                "Threads answered the token refresh without a token.", response=renewed
+            )
+        return {"access_token": token, "expires_in": renewed.get("expires_in")}
+
+
+async def exchange_for_long_lived(
+    client: httpx.AsyncClient, *, app_secret: str, short_token: str
+) -> dict[str, Any]:
+    """Turn the one-hour token the dashboard generates into a 60-day one."""
+    try:
+        response = await client.get(
+            "/access_token",
+            params={
+                "grant_type": "th_exchange_token",
+                "client_secret": app_secret,
+                "access_token": short_token,
+            },
+        )
+    except httpx.RequestError as exc:
+        raise network_error(exc, platform="Threads", action="exchange the token") from exc
+    if response.status_code != 200:
+        raise graph_error(response, platform="Threads", action="token exchange")
+    return response.json()

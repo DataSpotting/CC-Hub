@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Get a Facebook Page token that does not expire.
+"""Get Meta tokens that last: a Facebook Page token, or a 60-day Threads one.
 
 A token copied out of Graph API Explorer is a *user* token that lasts about an
 hour, and a Page token taken from it dies with it -- so a poster set up that
@@ -10,7 +10,12 @@ from that, which does not expire.
 Nothing is stored. It prints; you paste the Page id and token into Settings.
 
 Usage:
-    python scripts/meta_token.py --app-id 1234567890
+    python scripts/meta_token.py --app-id 1234567890      # Facebook Page
+    python scripts/meta_token.py --threads                # Threads
+
+For Threads, generate a token in the app dashboard (Threads use case ->
+User Token Generator); it lasts an hour. This swaps it for one that lasts 60
+days, which the app then renews on its own every week.
 
 You are prompted for the app secret and the short-lived user token, so
 neither ends up in your shell history. Get the user token from Graph API
@@ -29,7 +34,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from services.platforms import facebook
+from services.platforms import facebook, threads
 from services.platforms.base import PlatformError
 
 
@@ -69,12 +74,43 @@ async def run(app_id: str, app_secret: str, user_token: str) -> int:
     return 0
 
 
+async def run_threads(app_secret: str, short_token: str) -> int:
+    async with threads.build_client() as client:
+        try:
+            result = await threads.exchange_for_long_lived(
+                client, app_secret=app_secret, short_token=short_token
+            )
+        except PlatformError as exc:
+            print(f"\n{exc.message}", file=sys.stderr)
+            return 1
+
+    days = int(result.get("expires_in") or 0) // 86400
+    print(f"\nToken:   {result['access_token']}")
+    print(f"Expires: in {days} days (renewed automatically once it is saved)")
+    print("\nPaste the token into Settings -> Threads, then click Test connection.")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--app-id", required=True, help="Your Meta app's App ID.")
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--app-id", help="Your Meta app's App ID (Facebook Page).")
+    target.add_argument(
+        "--threads", action="store_true", help="Exchange a Threads token instead."
+    )
     args = parser.parse_args()
+
+    if args.threads:
+        # The Threads use case has its own app secret, shown under its settings.
+        secret = os.environ.get("THREADS_APP_SECRET") or getpass.getpass(
+            "Threads app secret: "
+        )
+        token = os.environ.get("THREADS_USER_TOKEN") or getpass.getpass(
+            "Short-lived Threads token: "
+        )
+        return asyncio.run(run_threads(secret.strip(), token.strip()))
 
     app_secret = os.environ.get("META_APP_SECRET") or getpass.getpass("App secret: ")
     user_token = os.environ.get("META_USER_TOKEN") or getpass.getpass(

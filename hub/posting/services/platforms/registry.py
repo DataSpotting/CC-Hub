@@ -22,6 +22,7 @@ from services.platforms.dryrun import DryRunAdapter
 from services.platforms.facebook import FacebookAdapter
 from services.platforms.mastodon import MastodonAdapter
 from services.platforms.reddit import RedditAdapter
+from services.platforms.threads import ThreadsAdapter
 
 logger = logging.getLogger(__name__)
 
@@ -31,13 +32,13 @@ ADAPTERS: dict[str, type[PlatformAdapter]] = {
     FacebookAdapter.name: FacebookAdapter,
     MastodonAdapter.name: MastodonAdapter,
     RedditAdapter.name: RedditAdapter,
+    ThreadsAdapter.name: ThreadsAdapter,
 }
 
 #: Platforms from the spec that are not implemented yet, with the reason.
 #: Shown in Settings so the roadmap is visible rather than silently missing.
 PLANNED_PLATFORMS: dict[str, str] = {
     "twitter": "X API v2. Free tier allows writes but caps them at a few hundred a month.",
-    "threads": "Meta Graph API. Needs a Meta app, a Business account and app review.",
     "instagram": (
         "Meta Graph API. JPEG only, fetched by Meta from a public HTTPS URL, "
         "so it needs the droplet; 100 posts per rolling 24 hours."
@@ -162,6 +163,7 @@ _SECRET_COLUMNS: dict[str, dict[str, str]] = {
     "facebook": {"page_access_token": "access_token", "app_secret": "api_secret"},
     "mastodon": {"access_token": "access_token"},
     "reddit": {"client_secret": "api_secret", "password": "access_token"},
+    "threads": {"access_token": "access_token"},
 }
 
 

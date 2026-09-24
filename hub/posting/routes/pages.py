@@ -15,7 +15,7 @@ from app.models import PostLog, Quote, ScheduledPost
 from app.security import require_login
 from app.templating import templates
 from app.timeutils import utcnow
-from services import quote_service, settings_service
+from services import quote_service, settings_service, token_refresh
 from services.posting_service import normalise_platforms
 from services.scheduler_service import scheduler_service
 
@@ -142,6 +142,13 @@ async def dashboard(
             "sent_24h": sent_24h,
             "failed_24h": failed_24h,
             "pool": pool,
+            # Only the tokens that need attention: a warning nobody acts on
+            # for weeks is how a 60-day token runs out.
+            "token_warnings": {
+                name: status
+                for name, status in (await token_refresh.statuses(db)).items()
+                if status["warn"]
+            },
             "heartbeat": scheduler_service.heartbeat,
             "created": created,
             "now": now,

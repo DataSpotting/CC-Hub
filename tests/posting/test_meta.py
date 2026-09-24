@@ -324,3 +324,348 @@ async def test_page_tokens_reports_a_bad_exchange():
     ) as client:
         with pytest.raises(PlatformError):
             await facebook.page_tokens(client, app_id="a", app_secret="b", user_token="c")
+
+
+# --- Threads ---
+
+from datetime import timedelta  # noqa: E402
+
+from sqlalchemy import select  # noqa: E402
+
+from app.config import settings  # noqa: E402
+from app.models import ApiCredential  # noqa: E402
+from app.security import decrypt_secret, encrypt_secret  # noqa: E402
+from app.timeutils import utcnow  # noqa: E402
+from services import token_refresh  # noqa: E402
+from services.platforms import threads  # noqa: E402
+from services.platforms.threads import ThreadsAdapter  # noqa: E402
+
+
+def threads_client(monkeypatch, handler):
+    monkeypatch.setattr(
+        threads,
+        "build_client",
+        lambda: httpx.AsyncClient(base_url=threads.HOST, transport=httpx.MockTransport(handler)),
+    )
+
+
+def account(**overrides):
+    credentials = {"access_token": "th-token"}
+    credentials.update(overrides)
+    return ThreadsAdapter(credentials)
+
+
+@pytest.fixture
+def public(monkeypatch, tmp_path):
+    """A droplet: public HTTPS, with generated cards under a known directory."""
+    monkeypatch.setattr(settings, "public_base_url", "https://posts.example.com")
+    monkeypatch.setattr(settings, "media_root", tmp_path)
+    settings.ensure_media_dirs()
+    card = settings.generated_dir / "quote-1-square-abc.png"
+    Image.new("RGB", (1080, 1080)).save(card)
+    return card
+
+
+def test_threads_counts_emoji_as_their_utf8_bytes():
+    """A rocket is four of the 500, not one -- counting characters would let an
+    emoji-heavy post through validation and have Threads reject it."""
+    assert account().text_length("hi") == 2
+    assert account().text_length("\U0001F680") == 4
+
+
+def test_threads_refuses_emoji_padding_past_its_limit():
+    with pytest.raises(PlatformError) as caught:
+        account().validate(PostContent(text="\U0001F680" * 130))  # 130 chars, 520 bytes
+    assert caught.value.invalid_content
+
+
+async def test_a_text_post_is_created_then_published(monkeypatch):
+    calls = []
+
+    def handler(request):
+        params = dict(request.url.params)
+        calls.append((request.method, request.url.path, params))
+        if request.url.path.endswith("/threads"):
+            return httpx.Response(200, json={"id": "container-1"})
+        if request.url.path.endswith("/threads_publish"):
+            return httpx.Response(200, json={"id": "post-9"})
+        return httpx.Response(200, json={"permalink": "https://www.threads.net/@me/post/x"})
+
+    threads_client(monkeypatch, handler)
+    result = await account().post(PostContent(text="A thought."))
+
+    create, publish = calls[0], calls[1]
+    assert create[1] == "/v1.0/me/threads"
+    assert create[2]["media_type"] == "TEXT"
+    assert create[2]["text"] == "A thought."
+    assert publish[1] == "/v1.0/me/threads_publish"
+    assert publish[2]["creation_id"] == "container-1"
+    assert result.external_id == "post-9"
+    assert result.url == "https://www.threads.net/@me/post/x"
+
+
+async def test_an_explicit_user_id_is_used(monkeypatch):
+    paths = []
+
+    def handler(request):
+        paths.append(request.url.path)
+        return httpx.Response(200, json={"id": "x"})
+
+    threads_client(monkeypatch, handler)
+    await account(user_id="1789").post(PostContent(text="Hi."))
+    assert paths[0] == "/v1.0/1789/threads"
+
+
+async def test_a_missing_permalink_does_not_fail_a_published_post(monkeypatch):
+    def handler(request):
+        if request.url.path.endswith("/threads"):
+            return httpx.Response(200, json={"id": "c"})
+        if request.url.path.endswith("/threads_publish"):
+            return httpx.Response(200, json={"id": "post-9"})
+        return httpx.Response(500, json={"error": {"code": 2, "message": "later"}})
+
+    threads_client(monkeypatch, handler)
+    result = await account().post(PostContent(text="Hi."))
+    assert result.external_id == "post-9"
+    assert result.url is None
+
+
+def test_an_image_is_refused_when_meta_cannot_reach_it(monkeypatch, tmp_path):
+    """Locally, Threads image posts are refused with a reason rather than sent
+    to fail inside Meta."""
+    monkeypatch.setattr(settings, "public_base_url", "http://127.0.0.1:8080")
+    card = tmp_path / "card.png"
+    Image.new("RGB", (60, 60)).save(card)
+
+    with pytest.raises(PlatformError) as caught:
+        account().validate(PostContent(text="x", image_paths=[card]))
+    assert caught.value.invalid_content
+    assert "PUBLIC_BASE_URL" in caught.value.message
+
+
+def test_an_image_that_is_not_a_generated_card_is_refused(public, tmp_path):
+    """Uploads are deliberately not served publicly, so Meta could not fetch one."""
+    upload = tmp_path / "private.png"
+    Image.new("RGB", (60, 60)).save(upload)
+    with pytest.raises(PlatformError) as caught:
+        account().validate(PostContent(text="x", image_paths=[upload]))
+    assert "generated quote card" in caught.value.message
+
+
+def test_a_generated_card_maps_to_its_public_url(public):
+    assert threads.public_url_for(public) == (
+        "https://posts.example.com/media/generated/quote-1-square-abc.png"
+    )
+
+
+async def test_an_image_post_waits_for_the_container(monkeypatch, public):
+    monkeypatch.setattr(threads, "CONTAINER_POLL_SECONDS", 0)
+    checks = {"n": 0}
+    sent = {}
+
+    def handler(request):
+        path, params = request.url.path, dict(request.url.params)
+        if path.endswith("/threads"):
+            sent.update(params)
+            return httpx.Response(200, json={"id": "c1"})
+        if path == "/v1.0/c1":
+            checks["n"] += 1
+            status = "FINISHED" if checks["n"] >= 3 else "IN_PROGRESS"
+            return httpx.Response(200, json={"status": status})
+        if path.endswith("/threads_publish"):
+            assert checks["n"] >= 3, "published before the image was processed"
+            return httpx.Response(200, json={"id": "p1"})
+        return httpx.Response(200, json={})
+
+    threads_client(monkeypatch, handler)
+    await account().post(PostContent(text="Card.", image_paths=[public]))
+
+    assert sent["media_type"] == "IMAGE"
+    assert sent["image_url"].startswith("https://posts.example.com/media/generated/")
+    assert checks["n"] == 3
+
+
+async def test_a_container_that_errors_is_not_retried(monkeypatch, public):
+    monkeypatch.setattr(threads, "CONTAINER_POLL_SECONDS", 0)
+
+    def handler(request):
+        if request.url.path.endswith("/threads"):
+            return httpx.Response(200, json={"id": "c1"})
+        return httpx.Response(200, json={"status": "ERROR", "error_message": "fetch failed"})
+
+    threads_client(monkeypatch, handler)
+    with pytest.raises(PlatformError) as caught:
+        await account().post(PostContent(text="Card.", image_paths=[public]))
+    assert caught.value.invalid_content and not caught.value.retryable
+
+
+async def test_a_container_stuck_processing_is_retryable(monkeypatch, public):
+    monkeypatch.setattr(threads, "CONTAINER_POLL_SECONDS", 0)
+    monkeypatch.setattr(threads, "CONTAINER_POLL_ATTEMPTS", 2)
+
+    def handler(request):
+        if request.url.path.endswith("/threads"):
+            return httpx.Response(200, json={"id": "c1"})
+        return httpx.Response(200, json={"status": "IN_PROGRESS"})
+
+    threads_client(monkeypatch, handler)
+    with pytest.raises(PlatformError) as caught:
+        await account().post(PostContent(text="Card.", image_paths=[public]))
+    assert caught.value.retryable
+
+
+async def test_threads_verify_reports_the_handle_and_the_image_caveat(monkeypatch):
+    monkeypatch.setattr(settings, "public_base_url", "http://127.0.0.1:8080")
+    threads_client(
+        monkeypatch,
+        lambda request: httpx.Response(200, json={"id": "1", "username": "quotehub"}),
+    )
+    result = await account().verify()
+    assert result.ok and result.account == "quotehub"
+    assert "image posts need PUBLIC_BASE_URL" in result.detail
+
+
+async def test_threads_refresh_returns_the_new_token(monkeypatch):
+    seen = {}
+
+    def handler(request):
+        seen["path"] = request.url.path
+        seen["params"] = dict(request.url.params)
+        return httpx.Response(200, json={"access_token": "new", "expires_in": 5184000})
+
+    threads_client(monkeypatch, handler)
+    renewed = await account().refresh_credentials()
+
+    assert seen["path"] == "/refresh_access_token"
+    assert seen["params"]["grant_type"] == "th_refresh_token"
+    assert seen["params"]["access_token"] == "th-token"
+    assert renewed == {"access_token": "new", "expires_in": 5184000}
+
+
+async def test_exchange_for_long_lived(monkeypatch):
+    def handler(request):
+        params = dict(request.url.params)
+        assert request.url.path == "/access_token"
+        assert params["grant_type"] == "th_exchange_token"
+        return httpx.Response(200, json={"access_token": "long", "expires_in": 5184000})
+
+    async with httpx.AsyncClient(
+        base_url=threads.HOST, transport=httpx.MockTransport(handler)
+    ) as client:
+        result = await threads.exchange_for_long_lived(
+            client, app_secret="s", short_token="short"
+        )
+    assert result["access_token"] == "long"
+
+
+# --- token refresh ---
+
+
+async def save_threads(session, token="old-token", **config):
+    row = ApiCredential(
+        platform="threads",
+        access_token=encrypt_secret(token),
+        other_config=dict(config),
+        is_active=True,
+    )
+    session.add(row)
+    await session.commit()
+    return row.id
+
+
+async def stored(session):
+    await session.rollback()
+    return (
+        await session.execute(select(ApiCredential).where(ApiCredential.platform == "threads"))
+    ).scalar_one()
+
+
+def test_only_platforms_with_expiring_tokens_are_refreshable():
+    assert token_refresh.refreshable("threads")
+    assert not token_refresh.refreshable("facebook")
+    assert not token_refresh.refreshable("bluesky")
+
+
+async def test_a_first_sighting_starts_the_clock_without_calling_meta(session, monkeypatch):
+    """Meta refuses to refresh a token under a day old, and a token pasted this
+    afternoon may be exactly that."""
+    await save_threads(session)
+
+    def handler(request):
+        raise AssertionError("refreshed a token of unknown age")
+
+    threads_client(monkeypatch, handler)
+    outcomes = await token_refresh.refresh_due_tokens()
+
+    assert outcomes == {"threads": "baseline"}
+    row = await stored(session)
+    assert row.other_config[token_refresh.REFRESHED_AT]
+
+
+async def test_a_token_renewed_this_week_is_left_alone(session, monkeypatch):
+    await save_threads(session, **{token_refresh.REFRESHED_AT: utcnow().isoformat()})
+    threads_client(monkeypatch, lambda request: pytest.fail("refreshed a fresh token"))
+
+    assert await token_refresh.refresh_due_tokens() == {"threads": "fresh"}
+
+
+async def test_a_due_token_is_renewed_and_stored_encrypted(session, monkeypatch):
+    week_ago = (utcnow() - timedelta(days=8)).isoformat()
+    await save_threads(session, **{token_refresh.REFRESHED_AT: week_ago})
+    threads_client(
+        monkeypatch,
+        lambda request: httpx.Response(200, json={"access_token": "new-token", "expires_in": 5184000}),
+    )
+
+    now = utcnow()
+    assert await token_refresh.refresh_due_tokens(now=now) == {"threads": "refreshed"}
+
+    row = await stored(session)
+    assert row.access_token != "new-token", "stored in the clear"
+    assert decrypt_secret(row.access_token) == "new-token"
+    assert row.other_config[token_refresh.REFRESHED_AT] == now.isoformat()
+    assert row.other_config[token_refresh.EXPIRES_AT] == (now + timedelta(days=60)).isoformat()
+
+
+async def test_a_failed_renewal_keeps_the_old_token_and_says_so(session, monkeypatch):
+    """A failed renewal of a token with weeks left must not become an outage."""
+    week_ago = (utcnow() - timedelta(days=8)).isoformat()
+    await save_threads(session, **{token_refresh.REFRESHED_AT: week_ago})
+    threads_client(
+        monkeypatch,
+        lambda request: httpx.Response(400, json={"error": {"code": 190, "message": "expired"}}),
+    )
+
+    assert await token_refresh.refresh_due_tokens() == {"threads": "failed"}
+
+    row = await stored(session)
+    assert decrypt_secret(row.access_token) == "old-token"
+    assert "expired" in row.other_config[token_refresh.REFRESH_ERROR]
+    assert token_refresh.token_status("threads", row.other_config)["warn"]
+
+
+async def test_a_later_success_clears_the_recorded_failure(session, monkeypatch):
+    week_ago = (utcnow() - timedelta(days=8)).isoformat()
+    await save_threads(
+        session,
+        **{token_refresh.REFRESHED_AT: week_ago, token_refresh.REFRESH_ERROR: "old failure"},
+    )
+    threads_client(
+        monkeypatch,
+        lambda request: httpx.Response(200, json={"access_token": "t", "expires_in": 5184000}),
+    )
+    await token_refresh.refresh_due_tokens()
+
+    row = await stored(session)
+    assert token_refresh.REFRESH_ERROR not in row.other_config
+
+
+def test_a_token_close_to_expiry_warns():
+    soon = (utcnow() + timedelta(days=5)).isoformat()
+    later = (utcnow() + timedelta(days=50)).isoformat()
+    assert token_refresh.token_status("threads", {token_refresh.EXPIRES_AT: soon})["warn"]
+    assert not token_refresh.token_status("threads", {token_refresh.EXPIRES_AT: later})["warn"]
+
+
+def test_platforms_whose_tokens_do_not_expire_have_no_status():
+    assert token_refresh.token_status("facebook", {}) is None

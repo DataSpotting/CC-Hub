@@ -14,6 +14,7 @@ from app.models import ApiCredential
 from app.redirects import see_other
 from app.security import encrypt_secret, require_login
 from app.templating import templates
+from services import token_refresh
 from services.platforms import registry
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,7 @@ async def settings_page(
         "settings.html",
         {
             "platforms": await registry.credential_status(db),
+            "tokens": await token_refresh.statuses(db),
             "planned": registry.PLANNED_PLATFORMS,
             "saved": saved,
         },
@@ -78,6 +80,10 @@ async def save_credentials(
                 continue  # blank means unchanged
             column = secret_columns[field.key]
             setattr(row, column, encrypt_secret(submitted))
+            # A new token has its own age; the old one's renewal history and
+            # any recorded failure no longer describe it.
+            for key in token_refresh.BOOKKEEPING:
+                other_config.pop(key, None)
         else:
             other_config[field.key] = submitted
 

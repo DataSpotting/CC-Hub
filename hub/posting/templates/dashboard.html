@@ -14,6 +14,16 @@
 <div class="alert alert-success">Post #{{ created }} created.</div>
 {% endif %}
 
+{% for name, token in token_warnings.items() %}
+<div class="alert alert-warn">
+  <strong>{{ name|capitalize }} token needs attention.</strong>
+  {% if token.error %}The last automatic renewal failed: {{ token.error }}{% endif %}
+  {% if token.days_left is not none %}It expires in {{ token.days_left }} day(s);
+  after that, posts to {{ name|capitalize }} fail.{% endif %}
+  Generate a new token and save it in <a href="/settings#{{ name }}">Settings</a>.
+</div>
+{% endfor %}
+
 {% if pool.exhausted and pool.total_active %}
 <div class="alert alert-warn">
   <strong>Quote pool exhausted.</strong>

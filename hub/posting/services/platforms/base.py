@@ -142,6 +142,16 @@ class PlatformAdapter(ABC):
     ) -> PostResult:
         """Publish. Raise PlatformError on failure."""
 
+    async def refresh_credentials(self) -> dict[str, Any] | None:
+        """Renew a token that would otherwise expire, returning what changed.
+
+        None -- the default -- means this platform's credentials do not age.
+        Otherwise a dict of new values keyed by credential field, plus
+        ``expires_in`` (seconds) when the platform says. token_refresh stores
+        them; the adapter only asks.
+        """
+        return None
+
     # --- Shared helpers ---
 
     def validate(self, content: PostContent, options: dict[str, Any] | None = None) -> None:

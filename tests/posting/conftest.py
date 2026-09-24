@@ -103,7 +103,7 @@ async def bind_app_sessionmaker(engine, monkeypatch):
     """Point the app's global SessionLocal at this test's engine.
 
     Code that opens its own session -- the scheduler's rehydrate and _fire,
-    and automation reconcile -- goes through app.database.SessionLocal. Left
+    automation reconcile and token refresh -- goes through app.database.SessionLocal. Left
     alone that is bound to a module-level engine whose pooled connections
     would outlive each test's event loop, which surfaces later as "Event loop
     is closed".
@@ -116,11 +116,13 @@ async def bind_app_sessionmaker(engine, monkeypatch):
     import app.database as database
     import services.automation_service as automation_module
     import services.scheduler_service as scheduler_module
+    import services.token_refresh as token_refresh_module
 
     maker = async_sessionmaker(bind=engine, expire_on_commit=False)
     monkeypatch.setattr(database, "SessionLocal", maker)
     monkeypatch.setattr(scheduler_module, "SessionLocal", maker)
     monkeypatch.setattr(automation_module, "SessionLocal", maker)
+    monkeypatch.setattr(token_refresh_module, "SessionLocal", maker)
 
 
 @pytest_asyncio.fixture

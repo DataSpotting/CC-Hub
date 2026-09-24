@@ -48,6 +48,13 @@ REFILL_JOB_ID = "horizon-refill"
 #: systemd unit's TimeoutStopSec=30, after which systemd sends SIGKILL.
 SHUTDOWN_DRAIN_SECONDS = 20.0
 
+#: Idle timeout for the connection holding the scheduler lock. MySQL's default
+#: wait_timeout is 8 hours, and that connection is used once and then sits
+#: idle -- so the lock was being released by the server while the process that
+#: took it carried on believing it held it. A week is longer than any uptime
+#: between restarts; _verify_lock() covers the rest.
+LOCK_SESSION_TIMEOUT_SECONDS = 604800
+
 
 def scheduler_lock_name() -> str:
     """Name of the MySQL advisory lock that marks the live scheduler.
@@ -155,6 +162,11 @@ class SchedulerService:
         """
         session = SessionLocal()
         try:
+            # Before taking it: the server must not time this connection out
+            # from under us while it sits idle holding the lock.
+            await session.execute(
+                text(f"SET SESSION wait_timeout = {LOCK_SESSION_TIMEOUT_SECONDS}")
+            )
             held = (
                 await session.execute(
                     text("SELECT GET_LOCK(:name, 0)"),
@@ -179,6 +191,50 @@ class SchedulerService:
         self._lock_session = session
         return True
 
+    async def _verify_lock(self) -> bool:
+        """Check the lock is still ours, and say so loudly if it is not.
+
+        A long wait_timeout is not a guarantee: a MySQL restart, a killed
+        connection or an admin's KILL all drop it, and GET_LOCK gives no
+        notification. Without this the process goes on believing it holds a
+        lock it lost, which is worse than never having taken one -- it is the
+        reclaim guard silently switching itself off.
+        """
+        if self._lock_session is None:
+            return False
+
+        try:
+            ours = (
+                await self._lock_session.execute(
+                    text("SELECT IS_USED_LOCK(:name) = CONNECTION_ID()"),
+                    {"name": scheduler_lock_name()},
+                )
+            ).scalar_one()
+        except Exception:
+            logger.exception("Lost the connection holding the scheduler lock")
+            ours = None
+
+        if ours == 1:
+            return True
+
+        logger.error(
+            "The scheduler lock %s is no longer held by this process. Posts "
+            "left mid-send will not be reclaimed until it is taken again.",
+            scheduler_lock_name(),
+        )
+        await self._discard_lock_session()
+        return False
+
+    async def _discard_lock_session(self) -> None:
+        if self._lock_session is None:
+            return
+        try:
+            await self._lock_session.close()
+        except Exception:  # pragma: no cover - the connection may be gone
+            logger.warning("Could not close the lock session cleanly.")
+        finally:
+            self._lock_session = None
+
     async def _release_lock(self) -> None:
         if self._lock_session is None:
             return
@@ -189,8 +245,7 @@ class SchedulerService:
         except Exception:  # pragma: no cover - the connection may already be gone
             logger.warning("Could not release the scheduler lock cleanly.")
         finally:
-            await self._lock_session.close()
-            self._lock_session = None
+            await self._discard_lock_session()
 
     async def _drain(self, timeout: float = SHUTDOWN_DRAIN_SECONDS) -> None:
         """Let posts that are mid-send finish before the process goes away.
@@ -403,6 +458,18 @@ class SchedulerService:
     async def _refill_job(self) -> None:
         self.heartbeat.last_wake = utcnow()
         self.heartbeat.last_wake_reason = "horizon refill"
+
+        # The one regular wake this process has, so it is where the lock gets
+        # checked. Re-taking it matters: whatever dropped it may be long gone.
+        #
+        # Not conditioned on already holding one. _verify_lock discards the
+        # session it just found dead, and a startup that lost the race never
+        # had one -- both leave _lock_session None, which is precisely when
+        # there is something to retake. _acquire_lock is a no-op that returns
+        # False if another process still holds it.
+        if not await self._verify_lock():
+            await self._acquire_lock()
+
         counts = await self.rehydrate()
         logger.info(
             "Horizon refill: %d scheduled, %d overdue-but-in-grace, %d skipped, "

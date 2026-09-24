@@ -6,7 +6,7 @@ import asyncio
 from datetime import datetime, timedelta
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from app.config import settings
 from app.models import ScheduledPost
@@ -556,3 +556,74 @@ def test_the_lock_name_is_scoped_to_the_database(monkeypatch):
     )
     assert module.scheduler_lock_name() == "smp-scheduler:staging_db"
     assert len(module.scheduler_lock_name()) <= 64
+
+
+async def test_the_lock_session_is_not_left_to_time_out(session, scheduler):
+    """The connection holding the lock outlives the server's idle timeout.
+
+    The lock lives and dies with its connection, and that connection then sits
+    idle for as long as the process runs -- past wait_timeout, which is 8 hours
+    by default and lower on plenty of hosts. Timed out, the lock is released
+    with nothing to say so, and a second scheduler could take it and reclaim
+    posts the first one is mid-send.
+    """
+    from services.scheduler_service import LOCK_SESSION_TIMEOUT_SECONDS
+
+    try:
+        assert await scheduler._acquire_lock() is True
+        held = (
+            await scheduler._lock_session.execute(text("SELECT @@SESSION.wait_timeout"))
+        ).scalar_one()
+        assert held == LOCK_SESSION_TIMEOUT_SECONDS
+    finally:
+        await scheduler._release_lock()
+
+
+async def test_a_lock_lost_under_us_is_noticed(session, scheduler):
+    """A long timeout is not a guarantee, so the hold is re-checked.
+
+    A MySQL restart, a dropped connection or an admin's KILL all release the
+    lock, and GET_LOCK gives no notification. Believing it still holds a lock
+    it lost is worse than never taking one: the reclaim guard switches itself
+    off silently.
+    """
+    other = SchedulerService()
+    try:
+        assert await scheduler._acquire_lock() is True
+        assert await scheduler._verify_lock() is True
+
+        connection_id = (
+            await scheduler._lock_session.execute(text("SELECT CONNECTION_ID()"))
+        ).scalar_one()
+        await session.execute(text(f"KILL {connection_id}"))
+        await session.commit()
+
+        assert await scheduler._verify_lock() is False, "lost the lock without noticing"
+        assert scheduler._lock_session is None, "a dead session was kept"
+        assert await other._acquire_lock() is True, "the lock was never really released"
+    finally:
+        await scheduler._release_lock()
+        await other._release_lock()
+
+
+async def test_the_refill_retakes_a_lock_it_lost(session, scheduler):
+    """Losing the lock is not permanent; the daily refill takes it back.
+
+    Otherwise one dropped connection means no reclaim for the life of the
+    process, and the next post left mid-send by a restart stays stranded.
+    """
+    try:
+        assert await scheduler._acquire_lock() is True
+        connection_id = (
+            await scheduler._lock_session.execute(text("SELECT CONNECTION_ID()"))
+        ).scalar_one()
+        await session.execute(text(f"KILL {connection_id}"))
+        await session.commit()
+        assert await scheduler._verify_lock() is False
+
+        await scheduler._refill_job()
+
+        assert scheduler._lock_session is not None, "the refill did not retake the lock"
+        assert await scheduler._verify_lock() is True
+    finally:
+        await scheduler._release_lock()

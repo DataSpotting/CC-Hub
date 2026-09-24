@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 393 tests, real MySQL
+.venv/bin/python -m pytest                        # 399 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -47,6 +47,18 @@ not fatal: the scheduler runs without reclaiming, which is exactly the
 guarantee that held before the reclaim existed. The lock name carries the
 database name because `GET_LOCK` names are server-wide, not per-database.
 
+**The lock session sets its own `wait_timeout`, and the hold is re-checked.**
+That connection takes the lock and then sits idle for the life of the process,
+which is exactly what `wait_timeout` kills -- 8 hours by default and lower on
+plenty of hosts. Timed out, the lock is released with nothing to say so, and
+the reclaim guard is off while still looking on. `LOCK_SESSION_TIMEOUT_SECONDS`
+raises the timeout on that one session, and because no timeout is a guarantee
+-- a MySQL restart or an admin's `KILL` drop it too -- `_refill_job()` calls
+`_verify_lock()` and re-takes it. The re-take is deliberately *not* conditioned
+on already holding a session: `_verify_lock()` discards the one it just found
+dead, and a startup that lost the race never had one, so `None` is precisely
+the state with something to retake.
+
 **Shutdown pauses, drains, then shuts down -- in that order.**
 `scheduler.shutdown(wait=True)` does *not* wait: `AsyncIOExecutor.shutdown`
 ignores the flag ("no way to honor wait=True without converting this method
@@ -77,6 +89,31 @@ exists to prevent exactly that; there is a regression test.
 **Quote and photo counters advance in `posting_service`, not in the renderer.**
 Rendering a card must not consume an author photo's turn, or the Preview button
 would silently rotate the pool.
+
+**Sends are serialised, and each one starts a new transaction first.** A quote
+is chosen by `last_posted`, which the send only writes once a platform has
+accepted the post, so two sends that overlap both read the pool as unused and
+pick the same quote. They do overlap: `register()` gives every overdue post the
+same run time, so a droplet that was down fires its whole backlog inside one
+second. `_send_lock()` orders them -- but that alone fixed nothing, and this is
+the part worth remembering: InnoDB is REPEATABLE READ, so a session's first
+read fixes a view it keeps for the rest of its transaction. `_fire` loads its
+post *before* it waits for the lock, so by the time it runs, its view is older
+than the `last_posted` the previous send just committed. `execute_post` commits
+once inside the lock to drop it. `commit()` and not `rollback()`: both end the
+transaction, but `rollback()` expires every loaded instance and the next read
+of `post.retry_count` would be a lazy load with no greenlet to run it in.
+
+Two sends of the same quote is what this prevents; a lost `times_posted`
+increment is the other half, which is why the counters are `UPDATE ... SET
+times_posted = times_posted + 1` rather than read-modify-write in Python.
+
+**The send lock is one lock per event loop**, not one module-level lock.
+`asyncio.Lock` binds itself to the first loop that has to *wait* on it and
+raises on every other one -- uncontended acquires never touch a loop, so a
+single shared lock works right up until it is contended twice under different
+loops. The app runs one loop for the life of the process, so this resolves to
+one lock there; each test gets its own loop, so it would not.
 
 **Recurrences live in `services/recurrence.py`, not the scheduler.** A
 recurrence is *(which days) × (which times)*: a `DayRule` says whether a date
@@ -206,6 +243,14 @@ four runs of 09:00 and 12:30" started at 12:30 for three and a half hours a
 day, and the ones naming a date were due to fail for good once that date
 passed. A sweep with `now` pinned across the clock and into 2030 is how they
 were found.
+
+**A concurrency test has to stage a pool with no ties.** Both rotations break
+ties with `RAND()`, so overlapping sends against a pool of never-posted quotes
+land on different rows often enough to pass by luck -- the first cut of
+`tests/test_concurrency.py` caught the bug in one run out of three. Give the
+rows distinct `times_posted` / `last_used` and there is exactly one correct
+pick at each step, which fails every run without the fix and passes every run
+with it. Assert on the *delta*, since the staged rows no longer start at zero.
 
 **A tamper in a test has to be a real change.** The session signature is a
 160-bit HMAC in 27 base64 characters, so the final character has 2 bits that

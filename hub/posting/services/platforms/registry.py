@@ -19,6 +19,7 @@ from app.security import decrypt_secret
 from services.platforms.base import PlatformAdapter, PlatformField
 from services.platforms.bluesky import BlueskyAdapter
 from services.platforms.dryrun import DryRunAdapter
+from services.platforms.facebook import FacebookAdapter
 from services.platforms.mastodon import MastodonAdapter
 from services.platforms.reddit import RedditAdapter
 
@@ -27,6 +28,7 @@ logger = logging.getLogger(__name__)
 #: Every platform the app knows about, in the order the UI lists them.
 ADAPTERS: dict[str, type[PlatformAdapter]] = {
     BlueskyAdapter.name: BlueskyAdapter,
+    FacebookAdapter.name: FacebookAdapter,
     MastodonAdapter.name: MastodonAdapter,
     RedditAdapter.name: RedditAdapter,
 }
@@ -36,8 +38,10 @@ ADAPTERS: dict[str, type[PlatformAdapter]] = {
 PLANNED_PLATFORMS: dict[str, str] = {
     "twitter": "X API v2. Free tier allows writes but caps them at a few hundred a month.",
     "threads": "Meta Graph API. Needs a Meta app, a Business account and app review.",
-    "instagram": "Meta Graph API. Also needs media served from a public HTTPS URL.",
-    "facebook": "Meta Graph API. Needs a Page access token and app review.",
+    "instagram": (
+        "Meta Graph API. JPEG only, fetched by Meta from a public HTTPS URL, "
+        "so it needs the droplet; 100 posts per rolling 24 hours."
+    ),
     "tiktok": "Content Posting API. Unaudited apps can only post privately.",
     "youtube": "YouTube Data API. OAuth plus a quota of roughly 6 uploads a day.",
 }
@@ -155,6 +159,7 @@ SECRET_COLUMNS = frozenset(
 #: may share a column -- see _check_secret_columns.
 _SECRET_COLUMNS: dict[str, dict[str, str]] = {
     "bluesky": {"app_password": "access_token"},
+    "facebook": {"page_access_token": "access_token", "app_secret": "api_secret"},
     "mastodon": {"access_token": "access_token"},
     "reddit": {"client_secret": "api_secret", "password": "access_token"},
 }

@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AppSetting
 from app.timeutils import to_local, utcnow
+from services.image_service import DEFAULT_PRESET, PRESETS
 from services.recurrence import (
     LAST,
     MAX_INTERVAL_DAYS,
@@ -203,7 +204,7 @@ class QuoteAutomation:
         if self.content_type not in ("quote", "quote_image"):
             problems.append("Post type must be a text quote or a quote card.")
 
-        if self.image_preset not in ("square", "portrait", "landscape"):
+        if self.image_preset not in PRESETS:
             problems.append("Unknown card shape.")
 
         if self.enabled and not self.platforms:
@@ -277,6 +278,18 @@ async def get_quote_automation(session: AsyncSession) -> QuoteAutomation:
 
     config = QuoteAutomation(**filtered)
     config.slots = normalise_slots(config.slots)
+
+    if config.image_preset not in PRESETS:
+        # Landscape was dropped when the presets became Instagram-only. A
+        # configuration saved before that is not the operator's mistake, so
+        # move it quietly rather than making them fix a validation error.
+        logger.info(
+            "Card shape %r is no longer offered; using %s.",
+            config.image_preset,
+            DEFAULT_PRESET,
+        )
+        config.image_preset = DEFAULT_PRESET
+
     return config
 
 

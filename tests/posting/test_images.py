@@ -240,3 +240,151 @@ def test_prune_removes_only_old_cards(tmp_path, monkeypatch):
     assert image_service.prune_generated(older_than_days=30) == 1
     assert fresh.is_file()
     assert not stale.exists()
+
+
+# --- legibility ---
+#
+# The tests above all passed while cards were rendering body text at 10px with
+# a tofu box for the em-dash: they only ever checked size and non-blankness.
+# These check the thing a reader would actually notice.
+
+
+def ink_box(path):
+    """Bounding box of the bright text, ignoring the background."""
+    with Image.open(path) as img:
+        mask = img.convert("L").point(lambda v: 255 if v > 170 else 0)
+        return mask.getbbox()
+
+
+def glyph_box(char: str, size: int = 100):
+    """Ink box for one character in the card's own body font."""
+    from PIL import ImageDraw
+
+    font = image_service._load_font(image_service.FONT_CANDIDATES_BOLD, size)
+    layer = Image.new("L", (size * 4, size * 2), 0)
+    ImageDraw.Draw(layer).text((10, 10), char, font=font, fill=255)
+    return layer.getbbox()
+
+
+def test_the_vendored_font_is_present():
+    """Everything else here depends on it, and its absence is a broken
+    checkout rather than an unusual host."""
+    assert image_service._find_font(image_service.FONT_CANDIDATES_BOLD)
+    assert image_service._find_font(image_service.FONT_CANDIDATES_REGULAR)
+    assert (image_service.FONTS_DIR / "LICENSE-DejaVu.txt").is_file()
+
+
+def test_the_body_text_fills_a_sensible_share_of_the_canvas(tmp_path):
+    """The regression. A size-10 font on a 1080px canvas covered a sliver;
+    this asserts the text block is actually readable at a glance."""
+    out = tmp_path / "card.png"
+    render_card_sync(
+        quote_text=MEDIUM,
+        author_name="Maya Angelou",
+        background_path=None,
+        output_path=out,
+        preset="square",
+    )
+    width, height = PRESETS["square"]
+    left, top, right, bottom = ink_box(out)
+
+    assert (right - left) > width * 0.5, "text block is too narrow to read"
+    assert (bottom - top) > height * 0.25, "text block is too short to read"
+
+
+def test_a_short_quote_is_set_larger_than_a_long_one(tmp_path):
+    """Proves the fit loop is choosing a size rather than always bottoming
+    out, which is what a broken font lookup looks like."""
+
+    def line_height(text: str) -> int:
+        out = tmp_path / f"{len(text)}.png"
+        render_card_sync(
+            quote_text=text,
+            author_name=None,
+            background_path=None,
+            output_path=out,
+            preset="square",
+        )
+        box = ink_box(out)
+        return box[3] - box[1]
+
+    # One short line should be far shorter, top to bottom, than many long ones.
+    assert line_height(SHORT) < line_height(ABSURD)
+
+
+@pytest.mark.parametrize("char", ["—", "“", "ā", "é"])
+def test_the_characters_the_cards_need_are_real_glyphs(char):
+    """The em-dash in the attribution and the accents in names like Krishna
+    Dvaipayana Vyasa used to render as an identical .notdef box."""
+    notdef = glyph_box("￾")  # a codepoint no font defines
+    assert glyph_box(char) != notdef, f"{char!r} renders as the missing-glyph box"
+
+
+def test_text_moves_off_the_busy_part_of_a_photo(tmp_path):
+    """Centring unconditionally put the quote across the subject's face."""
+    from PIL import ImageDraw
+
+    def background(busy_top: bool):
+        path = tmp_path / f"bg-{busy_top}.png"
+        img = Image.new("RGB", (1200, 1200), (70, 80, 110))
+        draw = ImageDraw.Draw(img)
+        low, high = (0, 600) if busy_top else (600, 1200)
+        for i in range(400):
+            x = (i * 37) % 1200
+            y = low + (i * 53) % (high - low)
+            draw.ellipse([x - 25, y - 25, x + 25, y + 25], fill=(i % 255, 255 - i % 255, 90))
+        img.save(path)
+        return path
+
+    def centre(busy_top: bool) -> float:
+        out = tmp_path / f"card-{busy_top}.png"
+        render_card_sync(
+            quote_text=MEDIUM,
+            author_name="Someone",
+            background_path=background(busy_top),
+            output_path=out,
+            preset="square",
+        )
+        box = ink_box(out)
+        return ((box[1] + box[3]) / 2) / PRESETS["square"][1]
+
+    assert centre(busy_top=True) > 0.55, "text stayed on the busy top half"
+    assert centre(busy_top=False) < 0.45, "text stayed on the busy bottom half"
+
+
+def test_a_flat_photo_keeps_the_text_centred(tmp_path):
+    """With nothing to avoid, drifting to an edge would look like a bug."""
+    path = tmp_path / "flat.png"
+    Image.new("RGB", (1200, 1200), (60, 70, 95)).save(path)
+
+    out = tmp_path / "card.png"
+    render_card_sync(
+        quote_text=MEDIUM,
+        author_name="Someone",
+        background_path=path,
+        output_path=out,
+        preset="square",
+    )
+    box = ink_box(out)
+    centre = ((box[1] + box[3]) / 2) / PRESETS["square"][1]
+    assert 0.42 < centre < 0.58
+
+
+def test_only_instagram_shapes_are_offered():
+    assert set(PRESETS) == {"square", "portrait"}
+    assert PRESETS["square"] == (1080, 1080)
+    assert PRESETS["portrait"] == (1080, 1350)
+
+
+def test_an_unknown_preset_falls_back_to_square(tmp_path):
+    """Configurations saved before landscape was dropped must still render."""
+    out = tmp_path / "card.png"
+    render_card_sync(
+        quote_text=SHORT,
+        author_name=None,
+        background_path=None,
+        output_path=out,
+        preset="landscape",
+    )
+    with Image.open(out) as img:
+        assert img.size == PRESETS["square"]

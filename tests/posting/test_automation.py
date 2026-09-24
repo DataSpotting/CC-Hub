@@ -934,3 +934,33 @@ async def test_a_duplicate_head_is_cleaned_up(session):
 
     await session.refresh(first)
     assert first.status == "cancelled"
+
+
+async def test_a_configuration_saved_with_landscape_still_loads(session):
+    """Landscape was dropped when the card presets became Instagram-only.
+    A config saved before that is not the operator's mistake, so the loader
+    moves it to square rather than leaving the page in a validation error
+    they have no control over."""
+    from app.models import AppSetting
+    from services.settings_service import QUOTE_AUTOMATION_KEY
+
+    session.add(
+        AppSetting(
+            key=QUOTE_AUTOMATION_KEY,
+            value={
+                "enabled": True,
+                "image_preset": "landscape",
+                "platforms": {"bluesky": {}},
+            },
+        )
+    )
+    await session.commit()
+
+    loaded = await get_quote_automation(session)
+    assert loaded.image_preset == "square"
+    assert loaded.validate() == []
+
+
+def test_a_card_shape_typed_into_the_form_is_still_rejected():
+    """Healing on load must not turn into accepting anything at all."""
+    assert QuoteAutomation(image_preset="hexagon").validate()

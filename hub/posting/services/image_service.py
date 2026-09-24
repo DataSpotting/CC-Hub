@@ -27,33 +27,56 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageStat
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
+from app.config import PROJECT_ROOT, settings
 from app.models import Quote
 
 logger = logging.getLogger(__name__)
 
+#: Instagram's two native shapes. Portrait takes about a quarter more feed
+#: height than square, which is why it is offered at all. Landscape is gone:
+#: Instagram crops it badly and it was the only preset no platform wanted.
 PRESETS: dict[str, tuple[int, int]] = {
-    "square": (1200, 1200),
+    "square": (1080, 1080),
     "portrait": (1080, 1350),
-    "landscape": (1200, 675),
 }
+DEFAULT_PRESET = "square"
+
+#: Shipped with the app rather than taken from the host. Whether a card is
+#: legible used to depend on which fonts the machine happened to have: every
+#: candidate below the vendored ones is a Linux or macOS path, so on Windows
+#: the lookup failed, Pillow's built-in face was used at its default size 10,
+#: and a 1080px card came out with 10px text and a tofu box where the em-dash
+#: should be. See static/fonts/LICENSE-DejaVu.txt.
+FONTS_DIR = PROJECT_ROOT / "static" / "fonts"
 
 FONT_CANDIDATES_BOLD = (
+    str(FONTS_DIR / "DejaVuSerif-Bold.ttf"),
     "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
     "/System/Library/Fonts/Supplemental/Georgia Bold.ttf",
+    "C:/Windows/Fonts/georgiab.ttf",
 )
 
 FONT_CANDIDATES_REGULAR = (
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    "/System/Library/Fonts/Supplemental/Arial.ttf",
+    str(FONTS_DIR / "DejaVuSerif.ttf"),
+    "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
+    "/System/Library/Fonts/Supplemental/Georgia.ttf",
+    "C:/Windows/Fonts/georgia.ttf",
 )
+
+#: Width the background is scanned at when looking for a quiet band. The scan
+#: only needs the broad shape of the picture; doing it full size would cost
+#: more than the render it is helping.
+SCAN_WIDTH = 160
+#: How many candidate positions to score.
+BAND_STEPS = 16
+#: Weight of the pull toward the middle. Enough to settle a flat background on
+#: the centre, not enough to drag text back onto a face.
+CENTRE_BIAS = 12.0
 
 
 @dataclass
@@ -78,14 +101,31 @@ def _find_font(candidates: tuple[str, ...]) -> str | None:
     return None
 
 
+def _font_at(font_path: str | None, size: int) -> ImageFont.FreeTypeFont:
+    """A font at an exact size, whether or not a font file was found.
+
+    The size argument is the point of this. ``load_default()`` called with no
+    argument returns a face at size 10; used from a fit loop it silently
+    rendered body text at 10px on a 1080px canvas. Pillow's built-in face does
+    scale when asked, so ask.
+    """
+    if font_path:
+        return ImageFont.truetype(font_path, size=size)
+    return ImageFont.load_default(size=size)
+
+
 def _load_font(candidates: tuple[str, ...], size: int) -> ImageFont.FreeTypeFont:
     path = _find_font(candidates)
     if path is None:
-        # Pillow's built-in bitmap font cannot scale, but it keeps the app
-        # working on a box with no fonts installed.
-        logger.warning("No TrueType font found; falling back to the default font.")
-        return ImageFont.load_default()
-    return ImageFont.truetype(path, size=size)
+        # The first candidate is vendored, so reaching here means a broken
+        # checkout rather than an unusual host -- worth an error, not a shrug.
+        logger.error(
+            "No usable font found; expected one at %s. Falling back to "
+            "Pillow's built-in face, which has no em-dash and no accented "
+            "letters.",
+            FONTS_DIR,
+        )
+    return _font_at(path, size)
 
 
 def _cover_crop(image: Image.Image, width: int, height: int) -> Image.Image:
@@ -152,11 +192,7 @@ def _fit_text(
     size = start_size
 
     while size >= min_size:
-        font = (
-            ImageFont.truetype(font_path, size=size)
-            if font_path
-            else ImageFont.load_default()
-        )
+        font = _font_at(font_path, size)
         lines = _wrap_to_width(draw, text, font, max_width)
         line_height = int(size * 1.35)
         total = line_height * len(lines)
@@ -164,32 +200,102 @@ def _fit_text(
         if total <= max_height:
             return font, lines, line_height
 
-        if font_path is None:
-            break  # The default font cannot be scaled.
         size -= 2
 
-    font = (
-        ImageFont.truetype(font_path, size=min_size)
-        if font_path
-        else ImageFont.load_default()
-    )
+    font = _font_at(font_path, min_size)
     lines = _wrap_to_width(draw, text, font, max_width)
     return font, lines, int(min_size * 1.35)
 
 
-def _scrim(width: int, height: int, strength: int = 150) -> Image.Image:
-    """A soft vertical darkening so light photos never swallow the text."""
+def _calmest_band(
+    background: Image.Image, block_height: int, top_limit: int, bottom_limit: int
+) -> int:
+    """Where to put the text so it lands on the quietest part of the picture.
+
+    The text used to be centred unconditionally, which on a portrait photo
+    means straight across the subject's face. This scores candidate positions
+    by how much is going on behind them and takes the calmest.
+    """
+    span = bottom_limit - block_height - top_limit
+    if span <= 0:
+        return top_limit
+
+    scale = SCAN_WIDTH / background.width
+    small = background.convert("L").resize(
+        (SCAN_WIDTH, max(1, round(background.height * scale))),
+        Image.Resampling.BILINEAR,
+    )
+    edges = small.filter(ImageFilter.FIND_EDGES)
+
+    middle = top_limit + span / 2
+    best_y = top_limit
+    best_score: float | None = None
+
+    for step in range(BAND_STEPS + 1):
+        y = top_limit + round(span * step / BAND_STEPS)
+        top = round(y * scale)
+        bottom = min(small.height, round((y + block_height) * scale))
+        if bottom - top < 1:
+            continue
+
+        box = (0, top, small.width, bottom)
+        # Edge energy catches detail; the spread catches a strong light-to-dark
+        # transition that would swallow half a line even where it is smooth.
+        detail = ImageStat.Stat(edges.crop(box)).mean[0]
+        spread = ImageStat.Stat(small.crop(box)).stddev[0]
+        drift = abs(y - middle) / max(1.0, span) * CENTRE_BIAS
+
+        score = detail + spread + drift
+        if best_score is None or score < best_score:
+            best_y, best_score = y, score
+
+    return best_y
+
+
+def _scrim(
+    width: int,
+    height: int,
+    *,
+    focus_top: int,
+    focus_height: int,
+    strength: int = 150,
+) -> Image.Image:
+    """A soft darkening behind wherever the text actually ended up.
+
+    Anchored to the text block rather than to the middle of the canvas: once
+    the text can move to a quiet band, a fixed centre darkening would be
+    shading the wrong part of the photo.
+    """
     gradient = Image.new("L", (1, height))
+    centre = focus_top + focus_height / 2
+    half = focus_height / 2
+    falloff = max(1.0, focus_height * 0.75)
+
     for y in range(height):
-        position = y / max(1, height - 1)
-        # Darkest in the middle where the text sits, lighter at the edges.
-        falloff = 1.0 - abs(position - 0.5) * 0.9
-        gradient.putpixel((0, y), int(strength * falloff))
+        beyond = max(0.0, abs(y - centre) - half)
+        gradient.putpixel((0, y), int(strength * max(0.0, 1.0 - beyond / falloff)))
 
     alpha = gradient.resize((width, height))
     layer = Image.new("RGBA", (width, height), (0, 0, 0, 255))
     layer.putalpha(alpha)
     return layer
+
+
+def _plain_background(width: int, height: int) -> Image.Image:
+    """The no-photo fallback: a soft vertical gradient.
+
+    A flat fill read as a rendering failure, which matters because an author
+    with no photo uploaded is the normal case, not the exception.
+    """
+    top, bottom = (34, 39, 54), (16, 18, 27)
+    column = Image.new("RGB", (1, height))
+    for y in range(height):
+        position = y / max(1, height - 1)
+        column.putpixel(
+            (0, y),
+            tuple(round(top[i] + (bottom[i] - top[i]) * position) for i in range(3)),
+        )
+    return column.resize((width, height), Image.Resampling.BILINEAR)
 
 
 def _cache_key(
@@ -210,8 +316,9 @@ def render_card_sync(
     preset: str = "square",
 ) -> Path:
     """Render one card. Pure CPU work -- called in a worker thread."""
-    width, height = PRESETS.get(preset, PRESETS["square"])
+    width, height = PRESETS.get(preset, PRESETS[DEFAULT_PRESET])
 
+    has_photo = False
     if background_path and Path(background_path).is_file():
         try:
             with Image.open(background_path) as source:
@@ -219,19 +326,18 @@ def render_card_sync(
             # Push the photo back so the text sits clearly in front of it.
             canvas = canvas.filter(ImageFilter.GaussianBlur(radius=2))
             canvas = ImageEnhance.Brightness(canvas).enhance(0.72)
+            has_photo = True
         except OSError as exc:
             logger.warning(
                 "Could not use %s as a background (%s); falling back to a plain one.",
                 background_path,
                 exc,
             )
-            canvas = Image.new("RGB", (width, height), (24, 28, 38))
+            canvas = _plain_background(width, height)
     else:
-        canvas = Image.new("RGB", (width, height), (24, 28, 38))
+        canvas = _plain_background(width, height)
 
     canvas = canvas.convert("RGBA")
-    canvas.alpha_composite(_scrim(width, height))
-
     draw = ImageDraw.Draw(canvas)
 
     margin = int(width * 0.09)
@@ -270,12 +376,34 @@ def render_card_sync(
         attribution_gap + attribution_height if attribution else 0
     )
     # The mark sits above the text, so its height has to be part of what gets
-    # centred -- otherwise the whole composition rides high on the canvas.
+    # placed -- otherwise the whole composition rides high on the canvas.
     composition_height = total_height + mark_offset
-    start_y = (height - composition_height) // 2 + mark_offset
+
+    if has_photo:
+        # Let the picture decide where the words go.
+        composition_top = _calmest_band(
+            canvas, composition_height, margin // 2, height - margin // 2
+        )
+    else:
+        composition_top = (height - composition_height) // 2
+
+    start_y = composition_top + mark_offset
+
+    # Only now is it known which part of the photo needs holding back.
+    canvas.alpha_composite(
+        _scrim(
+            width,
+            height,
+            focus_top=composition_top,
+            focus_height=composition_height,
+        )
+    )
+    draw = ImageDraw.Draw(canvas)
 
     mark_y = start_y - mark_offset
-    if mark_y > margin // 2:
+    # >=, not >: the band search is allowed to place the composition flush
+    # against its top limit, and a strict test would drop the mark there.
+    if mark_y >= margin // 2:
         mark_font = _load_font(FONT_CANDIDATES_BOLD, mark_size)
         mark_width = draw.textlength("“", font=mark_font)
         draw.text(

@@ -6,7 +6,7 @@ just the helper functions.
 
 from __future__ import annotations
 
-from urllib.parse import unquote
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import pytest_asyncio
@@ -229,6 +229,12 @@ async def test_cancelling_an_ordinary_post_leaves_the_schedule_alone(
     assert await automation_service.find_managed_series(session) is not None
 
 
+def message_of(response) -> str:
+    """The ?message= a redirect carries, decoded the way a browser would."""
+    query = urlsplit(response.headers["location"]).query
+    return parse_qs(query).get("message", [""])[0]
+
+
 async def test_a_csv_upload_imports_through_the_real_app(client, session, monkeypatch):
     """The service is covered directly; this checks the wiring -- multipart
     upload, the preview checkbox, and what comes back on the page."""
@@ -250,7 +256,7 @@ async def test_a_csv_upload_imports_through_the_real_app(client, session, monkey
         data={"preview": "on"},
     )
     assert dry.status_code == 303
-    assert "Preview only" in unquote(dry.headers["location"])
+    assert "Preview only" in message_of(dry)
 
     await session.rollback()
     assert (
@@ -281,6 +287,228 @@ async def test_a_csv_the_importer_cannot_read_says_why(client, monkeypatch):
         files={"file": ("wrong.csv", b"colour,shape\nred,round\n", "text/csv")},
     )
     assert response.status_code == 303
-    location = unquote(response.headers["location"])
+    location = message_of(response)
     # Names both what is missing and what the file actually had.
     assert "author" in location and "colour" in location
+
+
+# --- malformed form input ---
+#
+# Every one of these reached the database and came back as a 500. The compose
+# form already guarded cooldown_days this way; the fields beside it did not.
+
+
+@pytest_asyncio.fixture
+async def logged_in(client, monkeypatch):
+    from app import security
+
+    monkeypatch.setattr(
+        security.settings, "admin_password_hash", security.hash_password("pw")
+    )
+    await client.post("/login", data={"password": "pw", "next": "/"})
+    return client
+
+
+COMPOSE = {
+    "platforms": "bluesky",
+    "content_type": "custom_text",
+    "custom_text": "hi",
+    "scheduled_time": "2027-01-01T09:00",
+}
+
+
+@pytest.mark.parametrize(
+    ("label", "overrides"),
+    [
+        ("author_id is not a number", {"content_type": "quote", "author_id": "abc"}),
+        ("quote_id is not a number", {"content_type": "quote", "quote_id": "x"}),
+        ("content_type is not in the enum", {"content_type": "banana"}),
+    ],
+)
+async def test_bad_compose_input_is_reported_not_a_500(logged_in, label, overrides):
+    response = await logged_in.post("/compose", data={**COMPOSE, **overrides})
+    assert response.status_code == 303, label
+    assert "/compose?error=" in response.headers["location"], label
+
+
+async def test_a_bad_author_filter_does_not_500_the_automation_page(logged_in):
+    response = await logged_in.post(
+        "/automation",
+        data={
+            "enabled": "on",
+            "frequency": "daily",
+            "slots": "09:00",
+            "platforms": "bluesky",
+            "content_type": "quote",
+            "author_id": "abc",
+        },
+    )
+    assert response.status_code == 303
+
+
+async def test_a_posted_post_cannot_be_stopped_as_if_it_were_a_series(
+    logged_in, session
+):
+    """Any post id would do, so a stale button could erase real history."""
+    from app.models import ScheduledPost
+    from app.timeutils import utcnow
+
+    post = ScheduledPost(
+        source="manual",
+        content_type="custom_text",
+        custom_text="already sent",
+        platforms={"bluesky": {}},
+        scheduled_time=utcnow(),
+        status="posted",
+    )
+    session.add(post)
+    await session.commit()
+    await session.refresh(post)
+
+    response = await logged_in.post(f"/api/recurring/{post.id}/stop")
+
+    assert response.status_code == 400
+    await session.rollback()
+    await session.refresh(post)
+    assert post.status == "posted", "a delivered post was cancelled"
+
+
+# --- values assembled into HTML in the browser ---
+#
+# The preview tables are built with string concatenation and assigned to
+# innerHTML, so Jinja's autoescaping never sees them. Quote text and author
+# names are operator-supplied, and the Quotes page is bulk-paste-from-anywhere
+# by design. There is no JS test runner here, so this reads the templates.
+
+INTERPOLATED = {
+    "templates/automation.html": [
+        "data.error", "data.summary", "data.posts_per_month", "data.days_of_runway",
+        "data.pool.available", "data.pool.total", "row.quote", "row.author",
+        "row.note", "when",
+    ],
+    "templates/quotes.html": ["data.error", "data.url"],
+}
+
+
+@pytest.mark.parametrize("template", sorted(INTERPOLATED))
+def test_browser_built_html_escapes_every_value(template):
+    from pathlib import Path
+
+    from app.config import PROJECT_ROOT
+
+    source = Path(PROJECT_ROOT, template).read_text()
+    assert "function esc(" in source, f"{template} has no escaper"
+
+    for line in source.splitlines():
+        if "innerHTML" not in line or "return box.innerHTML" in line:
+            continue
+        for name in INTERPOLATED[template]:
+            if f"+ {name}" in line or f"({name}" in line:
+                assert f"esc({name}" in line, (
+                    f"{template}: {name} reaches innerHTML unescaped:\n    {line.strip()}"
+                )
+
+
+async def test_quote_text_is_returned_as_data_not_markup(logged_in, session):
+    """The API is right to return the text raw; the page must escape it."""
+    from app.models import Author, Quote
+
+    author = Author(name="Anon")
+    session.add(author)
+    await session.commit()
+    session.add(
+        Quote(text="A saying. <img src=x onerror=alert(1)>", author_id=author.id,
+              status="active")
+    )
+    await session.commit()
+
+    response = await logged_in.post(
+        "/api/automation/preview",
+        data={"slots": "09:00", "frequency": "daily", "content_type": "quote",
+              "platforms": "bluesky", "count": "1"},
+    )
+    assert response.status_code == 200
+    assert "<img src=x" in response.json()["rows"][0]["quote"]
+
+
+# --- login throttling, through the route ---
+
+
+async def test_repeated_wrong_passwords_lock_the_client_out(client, monkeypatch):
+    from app import security
+
+    monkeypatch.setattr(
+        security.settings, "admin_password_hash", security.hash_password("pw")
+    )
+    monkeypatch.setattr(security.settings, "login_max_attempts", 3)
+
+    for _ in range(3):
+        rejected = await client.post("/login", data={"password": "wrong"})
+        assert rejected.status_code == 401
+
+    locked = await client.post("/login", data={"password": "wrong"})
+    assert locked.status_code == 429
+    assert int(locked.headers["retry-after"]) > 0
+
+    # And the lockout is not bypassed by knowing the password.
+    with_correct = await client.post("/login", data={"password": "pw"})
+    assert with_correct.status_code == 429
+
+
+async def test_a_successful_login_resets_the_count(client, monkeypatch):
+    from app import security
+
+    monkeypatch.setattr(
+        security.settings, "admin_password_hash", security.hash_password("pw")
+    )
+    monkeypatch.setattr(security.settings, "login_max_attempts", 3)
+
+    for _ in range(2):
+        await client.post("/login", data={"password": "wrong"})
+
+    good = await client.post("/login", data={"password": "pw"})
+    assert good.status_code == 303
+
+    # Back to a full budget: two more failures must not lock.
+    for _ in range(2):
+        again = await client.post("/login", data={"password": "wrong"})
+        assert again.status_code == 401
+
+
+# --- messages survive the redirect that carries them ---
+
+
+async def test_a_message_with_url_punctuation_arrives_intact(logged_in):
+    """These carry user input. Raw, a # truncates it and an & splits it."""
+    from urllib.parse import parse_qs, urlparse
+
+    name = "Ruth B&B #1 = 100% sure?"
+    response = await logged_in.post(
+        "/quotes/add", data={"text": "A quote.", "author_name": name, "bulk": ""}
+    )
+
+    assert response.status_code == 303
+    query = parse_qs(urlparse(response.headers["location"]).query)
+    assert list(query) == ["message"], f"extra parameters injected: {list(query)}"
+    assert name in query["message"][0]
+
+
+async def test_the_retry_button_does_not_call_a_cancelled_post_a_retry(logged_in):
+    """A cancelled post was never sent, so "Retry" is the wrong question.
+
+    The route accepts 'cancelled' on purpose -- the button doubles as "send it
+    after all" -- but one click with a dialog about retrying failures sends
+    something the operator deliberately stopped.
+    """
+    from pathlib import Path
+
+    from app.config import PROJECT_ROOT
+
+    source = Path(PROJECT_ROOT, "templates/dashboard.html").read_text()
+
+    assert "data-status=" in source, "the button cannot tell cancelled from failed"
+    assert "Send anyway" in source
+    assert "You cancelled this post" in source
+
+    retry_block = source[source.index("[data-retry]") :]
+    assert "cancelled" in retry_block[:600], "the confirm text does not branch"

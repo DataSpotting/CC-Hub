@@ -10,16 +10,18 @@ can never double-post to a platform that already accepted the content.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import weakref
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import PostLog, Quote, ScheduledPost
+from app.models import AuthorImage, PostLog, Quote, ScheduledPost
 from app.timeutils import utcnow
 from services.content_builder import ContentUnavailable, build_content
 from services.platforms import registry
@@ -29,6 +31,41 @@ logger = logging.getLogger(__name__)
 
 #: Backoff before each retry. Index is the retry number, capped at the last.
 RETRY_BACKOFF_MINUTES = (5, 20, 60)
+
+#: One post at a time, across every caller.
+#:
+#: Selecting a quote and marking it used are separated by the whole send: the
+#: counters only advance once a platform has accepted the post, so two runs
+#: that overlap both read the same least-recently-used row and send it twice.
+#: That is not a rare interleaving -- register() gives every overdue post the
+#: same run time, so a droplet that was down comes back and fires its whole
+#: backlog inside one second.
+#:
+#: Held here rather than in the scheduler because post_now on Compose and the
+#: Retry button call execute_post straight from a request handler, which the
+#: scheduler never sees. The app posts a handful of times a day on one vCPU
+#: and runs one worker by design, so serialising costs nothing real -- but it
+#: only holds within a process: a second one firing posts would need the
+#: reservation to live in the database.
+#:
+#: One lock per event loop, not one module-level lock. asyncio.Lock binds
+#: itself to the first loop that has to *wait* on it and raises on every other
+#: one, so a single shared lock works until the moment it is contended twice
+#: in one process under different loops -- which is every test after the first,
+#: since each gets its own loop. The app runs one loop for the life of the
+#: process, so this resolves to one lock there.
+_send_locks: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, asyncio.Lock
+] = weakref.WeakKeyDictionary()
+
+
+def _send_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _send_locks.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _send_locks[loop] = lock
+    return lock
 
 
 def normalise_platforms(raw: Any) -> dict[str, dict]:
@@ -77,7 +114,8 @@ class PostOutcome:
     status: str
     results: list[PlatformOutcome] = field(default_factory=list)
     message: str | None = None
-    retry_scheduled_for: Any = None
+    #: When the retry will run, for the caller that re-registers its job.
+    retry_scheduled_for: datetime | None = None
 
     @property
     def succeeded(self) -> list[str]:
@@ -86,6 +124,19 @@ class PostOutcome:
     @property
     def failed(self) -> list[str]:
         return [r.platform for r in self.results if not r.ok]
+
+
+async def _record(session: AsyncSession, log: PostLog) -> None:
+    """Persist one platform's outcome immediately.
+
+    Committed per platform rather than once at the end of the run: this row is
+    the only evidence that the platform took the post, and ``already_succeeded``
+    is what stops the next attempt sending it twice. Held in an uncommitted
+    transaction across the remaining platforms' network calls, it would be lost
+    by exactly the crash that makes a re-attempt happen.
+    """
+    session.add(log)
+    await session.commit()
 
 
 async def already_succeeded(session: AsyncSession, post_id: int) -> set[str]:
@@ -111,7 +162,34 @@ async def execute_post(
 
     Never raises for an ordinary platform failure -- those are recorded and
     reflected in the returned outcome.
+
+    Serialised against every other send; see _send_lock.
     """
+    async with _send_lock():
+        # Drop whatever this session already read before it got the lock.
+        #
+        # InnoDB is REPEATABLE READ, so a session's first read fixes a view of
+        # the database that the rest of its transaction keeps seeing. _fire
+        # loads its post -- that read -- and only then waits here, so by the
+        # time it runs, the send it was queued behind has committed a
+        # last_posted the waiting session's view is too old to contain. The
+        # rotation then reads the pool as it was before any of it was used and
+        # picks the same quote again. Serialising the sends does not help on
+        # its own; the waiter has to start a new transaction to see them.
+        #
+        # commit() rather than rollback(): both end the transaction, but
+        # rollback() expires every loaded instance, and the next attribute read
+        # on `post` would be a lazy load with no greenlet to run it in.
+        await session.commit()
+        return await _execute_post(session, post, force_dry_run=force_dry_run)
+
+
+async def _execute_post(
+    session: AsyncSession,
+    post: ScheduledPost,
+    *,
+    force_dry_run: bool = False,
+) -> PostOutcome:
     attempt = post.retry_count + 1
     targets = normalise_platforms(post.platforms)
 
@@ -161,7 +239,8 @@ async def execute_post(
             result = await adapter.post(content, options)
         except PlatformError as exc:
             logger.warning("Post %s -> %s failed: %s", post.id, platform, exc.message)
-            session.add(
+            await _record(
+                session,
                 PostLog(
                     post_id=post.id,
                     platform=platform,
@@ -183,10 +262,12 @@ async def execute_post(
             )
             continue
         except Exception as exc:
-            # take down the others or the scheduler.
+            # An adapter raising something other than PlatformError is a bug in
+            # that adapter; it must not take down the others or the scheduler.
             logger.exception("Post %s -> %s raised", post.id, platform)
             message = f"{type(exc).__name__}: {exc}"
-            session.add(
+            await _record(
+                session,
                 PostLog(
                     post_id=post.id,
                     platform=platform,
@@ -209,7 +290,8 @@ async def execute_post(
         logger.info(
             "Post %s -> %s ok (%s)", post.id, platform, result.external_id or "no id"
         )
-        session.add(
+        await _record(
+            session,
             PostLog(
                 post_id=post.id,
                 platform=platform,
@@ -259,20 +341,24 @@ async def _apply_side_effects(
     if "generated_image_path" in side_effects:
         post.generated_image_path = side_effects["generated_image_path"]
 
+    # Counted in SQL, not read-modify-write in Python: two sessions touching
+    # one row would each read the old value and write the same new one, losing
+    # an increment. times_posted is part of the rotation's ORDER BY, so a lost
+    # increment makes an over-used quote look under-used and get picked again.
     quote_id = side_effects.get("quote_id") or post.quote_id
     if quote_id and post.content_type in ("quote", "quote_image"):
-        quote = await session.get(Quote, quote_id)
-        if quote is not None:
-            quote.last_posted = utcnow()
-            quote.times_posted = (quote.times_posted or 0) + 1
+        await session.execute(
+            update(Quote)
+            .where(Quote.id == quote_id)
+            .values(last_posted=utcnow(), times_posted=Quote.times_posted + 1)
+        )
 
     if "author_image_id" in side_effects:
-        from app.models import AuthorImage
-
-        image = await session.get(AuthorImage, side_effects["author_image_id"])
-        if image is not None:
-            image.last_used = utcnow()
-            image.times_used = (image.times_used or 0) + 1
+        await session.execute(
+            update(AuthorImage)
+            .where(AuthorImage.id == side_effects["author_image_id"])
+            .values(last_used=utcnow(), times_used=AuthorImage.times_used + 1)
+        )
 
 
 async def _schedule_retry(

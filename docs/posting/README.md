@@ -197,7 +197,7 @@ services/
 templates/ static/       Jinja2, one hand-written stylesheet, the card font
 scripts/                 init_db · seed_demo · fetch_wikiquote · gen_secrets · cleanup · devserver
 deploy/                  systemd unit, Nginx config, DEPLOY.md
-tests/                   422 tests against a real MySQL
+tests/                   520 tests against a real MySQL
 ```
 
 ## Adding a platform

@@ -12,6 +12,8 @@ Two separate concerns live here:
 from __future__ import annotations
 
 import logging
+import time
+from collections.abc import Callable
 from typing import Any
 
 from argon2 import PasswordHasher
@@ -48,6 +50,70 @@ def verify_password(password: str) -> bool:
 
 def hash_password(password: str) -> str:
     return _password_hasher.hash(password)
+
+
+class LoginThrottle:
+    """Sliding-window backoff on failed logins, per client address.
+
+    One operator, one password, a public HTTPS endpoint and no limit on
+    guesses. Argon2 makes each attempt cost something, which is real, but it
+    was the only thing standing in the way.
+
+    State is in-process, which is coherent because the app runs a single worker
+    by design (see deploy/social-posting.service). It resets on restart, so
+    Nginx's ``limit_req`` on /login is the layer that does not -- this one is
+    what protects a development server, and what gives the operator a clear
+    message rather than a silent 503.
+
+    The address comes from ``request.client.host``. Behind the shipped Nginx
+    config uvicorn runs with ``--forwarded-allow-ips 127.0.0.1``, so that is
+    the rightmost untrusted X-Forwarded-For entry -- the real peer, not
+    anything a client put there itself.
+    """
+
+    def __init__(self, *, now: Callable[[], float] = time.monotonic) -> None:
+        self._now = now
+        self._failures: dict[str, list[float]] = {}
+
+    def retry_after(self, client: str) -> int | None:
+        """Seconds this client must wait, or None if it may try now."""
+        window = settings.login_lockout_seconds
+        recent = self._recent(client, window)
+
+        if len(recent) < settings.login_max_attempts:
+            return None
+
+        # Locked until the oldest failure in the window rolls out of it.
+        remaining = recent[0] + window - self._now()
+        return max(1, int(remaining)) if remaining > 0 else None
+
+    def record_failure(self, client: str) -> None:
+        window = settings.login_lockout_seconds
+        recent = self._recent(client, window)
+        recent.append(self._now())
+        self._failures[client] = recent
+        self._prune(window)
+
+    def clear(self, client: str) -> None:
+        """Forget a client's failures. Called on a successful login."""
+        self._failures.pop(client, None)
+
+    def _recent(self, client: str, window: float) -> list[float]:
+        cutoff = self._now() - window
+        return [stamp for stamp in self._failures.get(client, []) if stamp > cutoff]
+
+    def _prune(self, window: float) -> None:
+        """Drop clients with nothing recent, so the dict cannot grow forever."""
+        cutoff = self._now() - window
+        self._failures = {
+            client: stamps
+            for client, stamps in self._failures.items()
+            if any(stamp > cutoff for stamp in stamps)
+        }
+
+
+#: One throttle for the app, reset by a restart along with the process.
+login_throttle = LoginThrottle()
 
 
 # --- Session cookie ---------------------------------------------------------

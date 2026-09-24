@@ -141,7 +141,10 @@
           <td class="small muted">{{ p.error_message or '' }}</td>
           <td>
             {% if p.status in ('failed', 'partial', 'skipped', 'cancelled') %}
-            <button class="btn btn-sm" data-retry="{{ p.id }}">Retry</button>
+            {# A cancelled post was never sent, so this is not a retry -- it is
+               a first send of something the operator deliberately stopped. #}
+            <button class="btn btn-sm" data-retry="{{ p.id }}"
+                    data-status="{{ p.status }}">{{ 'Send anyway' if p.status == 'cancelled' else 'Retry' }}</button>
             {% endif %}
           </td>
         </tr>
@@ -210,8 +213,12 @@ document.querySelectorAll('[data-cancel]').forEach(function (b) {
 
 document.querySelectorAll('[data-retry]').forEach(function (b) {
   b.addEventListener('click', function () {
-    act('/api/posts/' + b.dataset.retry + '/retry',
-        'Retry this post? Only platforms that have not already succeeded are tried again.');
+    // "Retry this post?" is the wrong question for one that was cancelled:
+    // it never went out, so this sends it for the first time.
+    const confirmText = b.dataset.status === 'cancelled'
+      ? 'You cancelled this post, so it was never sent. Send it now?'
+      : 'Retry this post? Only platforms that have not already succeeded are tried again.';
+    act('/api/posts/' + b.dataset.retry + '/retry', confirmText);
   });
 });
 </script>

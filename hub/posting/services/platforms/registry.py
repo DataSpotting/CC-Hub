@@ -193,10 +193,15 @@ def _check_secret_columns() -> None:
 
         columns = [mapping[key] for key in secrets]
         if len(set(columns)) != len(columns):
+            clashes = {
+                key: column
+                for key, column in zip(secrets, columns, strict=True)
+                if columns.count(column) > 1
+            }
             raise RuntimeError(
-                f"{platform}: two secret fields map to the same column in "
-                f"_SECRET_COLUMNS ({columns}); the second would overwrite the "
-                "first."
+                f"{platform}: secret fields share a credential column "
+                f"({clashes}); the second would overwrite the first. Give "
+                "each one its own entry in _SECRET_COLUMNS."
             )
 
         unknown = sorted(set(columns) - SECRET_COLUMNS)
@@ -208,6 +213,7 @@ def _check_secret_columns() -> None:
 
 
 _check_secret_columns()
+
 
 
 def secret_column_map(platform: str) -> dict[str, str]:

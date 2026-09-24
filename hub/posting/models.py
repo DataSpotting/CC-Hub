@@ -291,11 +291,11 @@ class ScheduledPost(Base):
     options: Mapped[dict | None] = mapped_column(JSON)
 
     scheduled_time: Mapped[datetime] = mapped_column(DateTime, nullable=False)
-    # A cron expression or a day pattern (see services/recurrence.py). Non-null
-    # marks this row as the live head of a series: exactly one pending row
-    # exists per series at any time. 500 because a pattern with many slots and
-    # many month-days runs to roughly 250 characters.
-    recurrence: Mapped[str | None] = mapped_column(String(500))
+    # Cron expression or @slots/@every pattern. Non-null marks this row as the
+    # live head of a series: exactly one pending row exists per series at any
+    # time. Wide enough for the longest schedule the UI can build -- every day
+    # of the month plus the last, at MAX_SLOTS times, is 251 characters.
+    recurrence: Mapped[str | None] = mapped_column(String(512))
     cooldown_days: Mapped[int] = mapped_column(
         Integer, default=180, server_default="180", nullable=False
     )

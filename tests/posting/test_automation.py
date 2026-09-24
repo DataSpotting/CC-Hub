@@ -14,6 +14,7 @@ from app.models import ScheduledPost
 from app.timeutils import to_local, to_utc, utcnow
 from services import automation_service
 from services.recurrence import (
+    MAX_RECURRENCE_LENGTH,
     EveryDay,
     describe_recurrence,
     format_recurrence,
@@ -25,6 +26,7 @@ from services.recurrence import (
 )
 from services.settings_service import (
     DEFAULT_SLOTS,
+    MAX_SLOTS,
     QuoteAutomation,
     get_quote_automation,
     normalise_slots,
@@ -32,8 +34,38 @@ from services.settings_service import (
 )
 
 
-def local_times(expression: str, count: int, *, fmt: str = "%H:%M") -> list[str]:
-    return [to_local(t).strftime(fmt) for t in preview_occurrences(expression, count)]
+def local_times(
+    expression: str,
+    count: int,
+    *,
+    fmt: str = "%H:%M",
+    after: datetime | None = None,
+) -> list[str]:
+    """Upcoming fire times, in local time.
+
+    Pass ``after`` whenever the assertion is about the exact sequence. Read off
+    the real clock, "the next four runs of 09:00 and 12:30" starts at 12:30 for
+    three and a half hours a day, and anything naming a date stops being true
+    once that date passes.
+    """
+    if after is None:
+        return [
+            to_local(t).strftime(fmt) for t in preview_occurrences(expression, count)
+        ]
+
+    times: list[str] = []
+    cursor = after
+    for _ in range(count):
+        cursor = next_occurrence(expression, after=cursor)
+        if cursor is None:
+            break
+        times.append(to_local(cursor).strftime(fmt))
+    return times
+
+
+#: A Tuesday, so a weekday pattern has a full week ahead of it, and early
+#: enough in the day that a morning slot is still to come.
+PINNED = datetime(2026, 9, 22, 6, 0)
 
 
 # --- slot recurrence format ---
@@ -85,12 +117,12 @@ def test_slots_express_what_cron_cannot():
     Cron cannot fire at 9:00 and 12:30 and nothing else: "0,30 9,12 * * *"
     means the cross-product, so it also fires at 9:30 and 12:00.
     """
-    times = local_times("@slots 09:00,12:30", 4)
-    # Which of the two comes first depends on the time of day this runs, so
-    # assert the set and the alternation rather than a fixed order.
-    assert set(times) == {"09:00", "12:30"}
-    assert times[0] != times[1]
-    assert times[:2] == times[2:]
+    assert local_times("@slots 09:00,12:30", 4, after=to_utc(PINNED)) == [
+        "09:00",
+        "12:30",
+        "09:00",
+        "12:30",
+    ]
 
 
 def test_next_occurrence_walks_slots_in_order():
@@ -200,11 +232,13 @@ def test_malformed_patterns_are_rejected(bad):
 def test_every_n_days_keeps_its_stride_across_a_month_boundary():
     """The gap cron cannot close: "*/3" in day-of-month restarts at the 1st,
     so 31 Jan is followed by 1 Feb rather than 3 Feb."""
-    # Twelve occurrences is 33 days, so the run spans a month end whenever it
-    # happens to be run -- naming a specific date would expire.
-    days = local_times("@every 3 days from 2026-01-01 at 09:00", 12, fmt="%Y-%m-%d")
-    stamps = [date.fromisoformat(d) for d in days]
-
+    days = local_times(
+        "@every 3 days from 2026-09-22 at 09:00",
+        6,
+        fmt="%Y-%m-%d",
+        after=to_utc(PINNED),
+    )
+    stamps = [datetime.strptime(d, "%Y-%m-%d") for d in days]
     assert all((later - earlier).days == 3 for earlier, later in pairwise(stamps))
     assert len({d.month for d in stamps}) > 1, "never crossed a month boundary"
 
@@ -212,13 +246,21 @@ def test_every_n_days_keeps_its_stride_across_a_month_boundary():
 def test_every_n_days_counts_from_its_anchor_not_from_today():
     """The anchor is in the expression so the phase cannot drift when the
     schedule is re-saved."""
-    odd = local_times("@every 2 days from 2026-09-21 at 09:00", 3, fmt="%Y-%m-%d")
-    even = local_times("@every 2 days from 2026-09-22 at 09:00", 3, fmt="%Y-%m-%d")
+    odd = local_times(
+        "@every 2 days from 2026-09-21 at 09:00", 3, fmt="%Y-%m-%d",
+        after=to_utc(PINNED),
+    )
+    even = local_times(
+        "@every 2 days from 2026-09-22 at 09:00", 3, fmt="%Y-%m-%d",
+        after=to_utc(PINNED),
+    )
     assert odd != even
 
 
 def test_an_anchor_in_the_future_is_not_fired_before_it_arrives():
-    nxt = next_occurrence("@every 5 days from 2027-03-01 at 09:00")
+    nxt = next_occurrence(
+        "@every 5 days from 2027-03-01 at 09:00", after=to_utc(PINNED)
+    )
     assert to_local(nxt).date() == date(2027, 3, 1)
 
 
@@ -231,24 +273,26 @@ def test_weekdays_fire_only_on_the_days_chosen():
 
 def test_weekday_slots_multiply_out():
     """Two weekdays and two times is four posts a week, in order."""
-    runs = local_times("@every mon,thu at 09:00,18:00", 4, fmt="%a %H:%M")
-    # Two slots a day means four runs never fit in one day, whenever this runs.
-    assert {r.split()[0] for r in runs} == {"Mon", "Thu"}
-    assert {r.split()[1] for r in runs} == {"09:00", "18:00"}
+    runs = local_times(
+        "@every mon,thu at 09:00,18:00", 4, fmt="%a %H:%M", after=to_utc(PINNED)
+    )
+    assert [r.split()[1] for r in runs] == ["09:00", "18:00", "09:00", "18:00"]
+    assert len({r.split()[0] for r in runs}) == 2
 
 
 def test_month_days_fire_on_those_dates():
-    dates = local_times("@every month on 1,15 at 09:00", 4, fmt="%d")
-    # Which comes first depends on today's date.
-    assert set(dates) == {"01", "15"}
-    assert dates[0] != dates[1]
-    assert dates[:2] == dates[2:]
+    # Pinned after the 15th, so the next run is the 1st of next month.
+    dates = local_times(
+        "@every month on 1,15 at 09:00", 4, fmt="%d",
+        after=to_utc(datetime(2026, 9, 16, 6, 0)),
+    )
+    assert dates == ["01", "15", "01", "15"]
 
 
 def test_the_last_day_of_the_month_tracks_the_month_length():
     """Quartz's "L". No cron can express it: a fixed 31 skips February."""
     dates = local_times(
-        "@every month on last at 09:00", 6, fmt="%Y-%m-%d"
+        "@every month on last at 09:00", 6, fmt="%Y-%m-%d", after=to_utc(PINNED)
     )
     for text in dates:
         day = date.fromisoformat(text)
@@ -338,6 +382,28 @@ def test_preview_is_strictly_increasing_for_a_sparse_rule():
 )
 def test_posting_rate_is_estimated_for_the_runway_figure(expression, expected):
     assert occurrences_per_month(expression) == pytest.approx(expected, abs=0.5)
+
+
+@pytest.mark.parametrize(
+    ("cron", "expected"),
+    [
+        ("0 9 * * *", 30.0),
+        ("0 9,21 * * *", 60.0),
+        ("0 9 * * mon", 30 / 7),
+        # Gaps of one day then six: the reason a single gap is not enough.
+        ("0 9 * * mon,tue", 60 / 7),
+        ("0 9 * * mon-fri", 150 / 7),
+        ("0 9 1 * *", 1.0),
+    ],
+)
+def test_an_uneven_cron_is_averaged_not_read_off_its_first_gap(cron, expected):
+    """The runway estimate divides the pool by this number.
+
+    Taken from the first gap alone, "0 9 * * mon,tue" reported 30 posts a
+    month against an actual 8.6 -- so the pool looked like it would run dry
+    three and a half times sooner than it does.
+    """
+    assert occurrences_per_month(cron) == pytest.approx(expected, rel=0.1)
 
 
 def test_patterns_describe_themselves_for_the_ui():
@@ -964,3 +1030,54 @@ async def test_a_configuration_saved_with_landscape_still_loads(session):
 def test_a_card_shape_typed_into_the_form_is_still_rejected():
     """Healing on load must not turn into accepting anything at all."""
     assert QuoteAutomation(image_preset="hexagon").validate()
+
+
+# --- the schedule has to fit the column it is stored in ---
+
+
+def test_the_busiest_legal_schedule_fits_the_column():
+    """MAX_SLOTS said 24 while scheduled_posts.recurrence held 100 characters.
+
+    Saving a 16-slot schedule raised a DataError the route did not catch, so
+    the operator got a 500 -- after the settings blob had already been
+    committed, leaving the Automation page showing a schedule the scheduler
+    was not running.
+    """
+    config = QuoteAutomation(
+        frequency="daily", slots=[f"{hour:02d}:00" for hour in range(MAX_SLOTS)]
+    )
+    assert config.validate() == []
+    assert len(config.recurrence) <= MAX_RECURRENCE_LENGTH
+
+
+def test_the_longest_possible_pattern_fits_the_column():
+    """Every day of the month plus the last, at every slot: the worst case."""
+    config = QuoteAutomation(
+        frequency="monthly",
+        month_days=[str(d) for d in range(1, 32)] + ["last"],
+        slots=[f"{hour:02d}:{minute:02d}" for hour in range(12) for minute in (0, 30)],
+    )
+    assert config.validate() == []
+    assert len(config.recurrence) <= MAX_RECURRENCE_LENGTH
+
+
+def test_a_recurrence_too_long_to_store_is_rejected_not_truncated():
+    """Compose takes a hand-typed expression, which nothing else bounds."""
+    assert not is_valid_recurrence("@slots " + ",".join(["09:00"] * 200))
+
+
+async def test_a_full_day_of_slots_round_trips_through_the_database(session):
+    config = QuoteAutomation(
+        enabled=True,
+        frequency="daily",
+        slots=[f"{hour:02d}:00" for hour in range(MAX_SLOTS)],
+        platforms={"bluesky": {}},
+        content_type="quote",
+    )
+    head = await automation_service.apply(session, config)
+
+    assert head is not None
+    await session.rollback()
+    await session.refresh(head)
+    assert head.recurrence == config.recurrence
+    assert head.recurrence.count(",") + 1 == MAX_SLOTS

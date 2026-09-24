@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 
 from app.config import settings
 from app.models import ScheduledPost
@@ -197,70 +198,6 @@ async def test_a_badly_overdue_post_is_skipped_not_fired(session, scheduler):
     assert "grace window" in post.error_message
 
 
-async def test_an_overdue_recurring_head_continues_the_series(session, scheduler):
-    """The bug this guards against: a series only advances when one of its rows
-    fires, so skipping the head used to end it for good. Two hours of downtime
-    silently stopped a daily schedule forever."""
-    head = await make_post(
-        session,
-        recurrence="@slots 09:00,18:00",
-        when=utcnow() - timedelta(hours=settings.misfire_grace_hours + 3),
-    )
-
-    counts = await scheduler.rehydrate()
-
-    await session.rollback()
-    await session.refresh(head)
-    assert head.status == "skipped"
-    assert counts["revived"] == 1
-
-    successor = (
-        (
-            await session.execute(
-                select(ScheduledPost).where(
-                    ScheduledPost.status == "pending",
-                    ScheduledPost.id != head.id,
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    assert len(successor) == 1
-    assert successor[0].recurrence == "@slots 09:00,18:00"
-    assert successor[0].scheduled_time > utcnow()
-
-
-async def test_the_revived_successor_keeps_its_job(session, scheduler):
-    """The successor is not in the row set rehydrate iterated, so the stale-job
-    sweep at the end would otherwise cancel the job just registered for it."""
-    head = await make_post(
-        session,
-        recurrence="@slots 09:00",
-        when=utcnow() - timedelta(hours=settings.misfire_grace_hours + 3),
-    )
-    # Read before the rollback: it expires `head`, and touching an expired
-    # attribute afterwards is a lazy reload, which cannot run from here.
-    head_id = head.id
-
-    await scheduler.rehydrate()
-    await session.rollback()
-
-    successor = (
-        (
-            await session.execute(
-                select(ScheduledPost).where(
-                    ScheduledPost.status == "pending",
-                    ScheduledPost.id != head_id,
-                )
-            )
-        )
-        .scalars()
-        .one()
-    )
-    assert scheduler.is_registered(successor.id)
-
-
 async def test_a_skipped_head_cannot_fork_the_series(session, scheduler):
     """Retrying a skipped post fires it, and a head that still carried its
     recurrence would materialise a second successor."""
@@ -292,7 +229,7 @@ async def test_a_skipped_head_with_an_unusable_recurrence_ends_cleanly(
     await session.refresh(head)
     assert head.status == "skipped"
     assert head.recurrence is None
-    assert counts["revived"] == 0
+    assert counts["resumed"] == 0
 
     pending = (
         (
@@ -306,22 +243,6 @@ async def test_a_skipped_head_with_an_unusable_recurrence_ends_cleanly(
     assert pending == []
 
 
-async def test_an_overdue_one_off_still_just_skips(session, scheduler):
-    """Only a series is revived; a one-off missed post stays missed."""
-    post = await make_post(
-        session, when=utcnow() - timedelta(hours=settings.misfire_grace_hours + 3)
-    )
-
-    counts = await scheduler.rehydrate()
-
-    await session.rollback()
-    assert counts["skipped"] == 1
-    assert counts["revived"] == 0
-
-    rows = (await session.execute(select(ScheduledPost))).scalars().all()
-    assert [r.id for r in rows] == [post.id]
-
-
 async def test_rehydrate_drops_jobs_whose_post_is_no_longer_pending(session, scheduler):
     post = await make_post(session, when=utcnow() + timedelta(hours=1))
     scheduler.register(post.id, post.scheduled_time)
@@ -331,6 +252,134 @@ async def test_rehydrate_drops_jobs_whose_post_is_no_longer_pending(session, sch
 
     await scheduler.rehydrate()
     assert not scheduler.is_registered(post.id)
+
+
+# --- posts abandoned mid-send ---
+
+
+async def test_a_post_abandoned_mid_send_is_reclaimed(session, scheduler):
+    """claim() commits 'processing' before the first network call.
+
+    If the process dies there -- or is restarted -- nothing else ever moves the
+    row: rehydrate only looks at 'pending'. Startup has to hand it back.
+    """
+    post = await make_post(session, when=utcnow() - timedelta(minutes=5))
+    post.status = "processing"
+    await session.commit()
+
+    reclaimed = await scheduler.reclaim_abandoned()
+
+    await session.rollback()
+    await session.refresh(post)
+    assert reclaimed == 1
+    assert post.status == "pending"
+
+
+async def test_a_reclaimed_post_gets_its_job_back(session, scheduler):
+    post = await make_post(session, when=utcnow() - timedelta(minutes=5))
+    post.status = "processing"
+    await session.commit()
+
+    await scheduler.reclaim_abandoned()
+    await scheduler.rehydrate()
+
+    assert scheduler.is_registered(post.id)
+
+
+async def test_reclaim_leaves_finished_posts_alone(session, scheduler):
+    """Only 'processing' is ambiguous. Everything else has a settled outcome."""
+    settled = []
+    for state in ("posted", "failed", "partial", "cancelled", "skipped", "pending"):
+        post = await make_post(session)
+        post.status = state
+        settled.append((post, state))
+    await session.commit()
+
+    assert await scheduler.reclaim_abandoned() == 0
+
+    await session.rollback()
+    for post, state in settled:
+        await session.refresh(post)
+        assert post.status == state
+
+
+async def test_an_abandoned_series_head_does_not_end_the_series(session, scheduler):
+    """The failure this guards against is silent and permanent.
+
+    A successor is only inserted once a fire completes, so a head stuck in
+    'processing' means no pending head exists, the Automation page shows a
+    schedule with nothing behind it, and the quote series never posts again.
+    """
+    head = await make_post(
+        session,
+        source="recurring_quote",
+        content_type="quote",
+        custom_text=None,
+        recurrence="@slots 09:00,12:00,15:00,18:00",
+        when=utcnow() - timedelta(minutes=5),
+    )
+    head.status = "processing"
+    await session.commit()
+
+    await scheduler.reclaim_abandoned()
+    await scheduler.rehydrate()
+
+    await session.rollback()
+    await session.refresh(head)
+    assert head.status == "pending"
+    # Live again: it fires, and firing is what inserts the next occurrence.
+    assert scheduler.is_registered(head.id)
+
+
+async def test_shutdown_waits_for_a_post_that_is_mid_send(scheduler):
+    """scheduler.shutdown(wait=True) cannot do this for us.
+
+    AsyncIOExecutor.shutdown ignores the flag -- "no way to honor wait=True
+    without converting this method into a coroutine method" -- and cancels its
+    pending futures either way. A cancelled _fire raises CancelledError, which
+    its `except Exception` cannot catch, so the post is left 'processing'.
+    """
+    finished = []
+
+    async def slow_send():
+        await asyncio.sleep(0.05)
+        finished.append("sent")
+
+    scheduler.scheduler.start()
+    task = asyncio.create_task(slow_send())
+    scheduler._in_flight.add(task)
+    task.add_done_callback(scheduler._in_flight.discard)
+
+    await scheduler.stop()
+
+    assert finished == ["sent"], "shutdown cut off a post that was mid-send"
+    assert not scheduler.heartbeat.running
+
+
+async def test_shutdown_gives_up_rather_than_hanging_on_a_stuck_send(scheduler):
+    """systemd SIGKILLs at TimeoutStopSec, so the drain has to end first.
+
+    The post is not lost: it stays 'processing' and startup reclaims it.
+    """
+    stuck = asyncio.create_task(asyncio.sleep(30))
+    scheduler._in_flight.add(stuck)
+    scheduler.scheduler.start()
+
+    started = asyncio.get_running_loop().time()
+    await scheduler._drain(timeout=0.05)
+    elapsed = asyncio.get_running_loop().time() - started
+
+    assert elapsed < 5, "shutdown blocked on a send that was never going to end"
+    assert not stuck.done()
+    stuck.cancel()
+    scheduler.scheduler.shutdown(wait=False)
+
+
+async def test_shutdown_is_quick_when_nothing_is_sending(scheduler):
+    scheduler.scheduler.start()
+    started = asyncio.get_running_loop().time()
+    await scheduler.stop()
+    assert asyncio.get_running_loop().time() - started < 1
 
 
 # --- recurring series ---
@@ -363,6 +412,69 @@ async def test_materialise_next_creates_exactly_one_successor(session, scheduler
 async def test_a_broken_cron_ends_the_series_rather_than_looping(session, scheduler):
     head = await make_post(session, recurrence="not a cron", when=utcnow())
     assert await scheduler.materialise_next(session, head) is None
+
+
+async def test_a_skipped_series_head_still_hands_on_to_its_successor(
+    session, scheduler
+):
+    """Skipping the slot must not end the schedule.
+
+    Only a fire creates the next occurrence, and a badly overdue head never
+    fires -- so without this a droplet down longer than the grace window stops
+    the series for good, which is the same silent failure as an abandoned head.
+    """
+    schedule = "@slots 09:00,12:00,15:00,18:00"
+    head = await make_post(
+        session,
+        source="recurring_quote",
+        content_type="quote",
+        custom_text=None,
+        recurrence=schedule,
+        when=utcnow() - timedelta(hours=settings.misfire_grace_hours + 3),
+    )
+
+    counts = await scheduler.rehydrate()
+
+    await session.rollback()
+    await session.refresh(head)
+    assert head.status == "skipped"
+
+    successor = (
+        (
+            await session.execute(
+                select(ScheduledPost).where(
+                    ScheduledPost.status == "pending",
+                    # Not head.recurrence: the skipped head's is cleared so a
+                    # retry cannot fork the series, which would match nothing.
+                    ScheduledPost.recurrence == schedule,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(successor) == 1
+    assert successor[0].scheduled_time > utcnow()
+    # The stale-job sweep runs after this and must not take the new job with it.
+    assert scheduler.is_registered(successor[0].id)
+    assert counts["skipped"] == 1
+    assert counts["resumed"] == 1
+
+
+async def test_a_skipped_one_off_post_creates_no_successor(session, scheduler):
+    """Only a series hands on. A plain overdue post is simply skipped."""
+    await make_post(
+        session, when=utcnow() - timedelta(hours=settings.misfire_grace_hours + 3)
+    )
+
+    counts = await scheduler.rehydrate()
+
+    assert counts["skipped"] == 1
+    assert counts["resumed"] == 0
+    total = (
+        await session.execute(select(func.count()).select_from(ScheduledPost))
+    ).scalar_one()
+    assert total == 1
 
 
 # --- cron semantics ---
@@ -426,3 +538,140 @@ def test_nine_am_stays_nine_am_across_dst(start):
     nxt = next_occurrence("0 9 * * *", after=base)
     local = to_local(nxt)
     assert (local.hour, local.minute) == (9, 0)
+
+
+# --- only one process may reclaim ---
+
+
+async def test_the_lock_is_held_by_one_scheduler_at_a_time(session, scheduler):
+    """reclaim_abandoned is only safe while this is the only scheduler."""
+    other = SchedulerService()
+    try:
+        assert await scheduler._acquire_lock() is True
+        assert await other._acquire_lock() is False, "two processes both reclaiming"
+    finally:
+        await scheduler._release_lock()
+        await other._release_lock()
+
+
+async def test_releasing_hands_the_lock_on(session, scheduler):
+    other = SchedulerService()
+    try:
+        assert await scheduler._acquire_lock() is True
+        await scheduler._release_lock()
+        assert await other._acquire_lock() is True, "the lock was never released"
+    finally:
+        await other._release_lock()
+
+
+async def test_a_process_without_the_lock_does_not_reclaim(session, scheduler):
+    """The bug this guards.
+
+    uvicorn runs the whole lifespan before binding its socket, so a second
+    instance that cannot even start -- port already taken -- still reached
+    reclaim_abandoned and handed a mid-send post back to 'pending'.
+    """
+    post = await make_post(session, when=utcnow() - timedelta(minutes=1))
+    post.status = "processing"
+    await session.commit()
+
+    holder = SchedulerService()
+    try:
+        assert await holder._acquire_lock() is True
+
+        # The second process: start() only reclaims behind the lock.
+        assert await scheduler._acquire_lock() is False
+
+        await session.rollback()
+        await session.refresh(post)
+        assert post.status == "processing", "a mid-send post was handed back"
+    finally:
+        await holder._release_lock()
+        await scheduler._release_lock()
+
+
+def test_the_lock_name_is_scoped_to_the_database(monkeypatch):
+    """GET_LOCK names are server-wide, so staging must not lock production."""
+    from services import scheduler_service as module
+
+    monkeypatch.setattr(
+        module.settings, "database_url", "mysql+asyncmy://u:p@h:3307/prod_db"
+    )
+    assert module.scheduler_lock_name() == "smp-scheduler:prod_db"
+
+    monkeypatch.setattr(
+        module.settings, "database_url", "mysql+asyncmy://u:p@h:3307/staging_db"
+    )
+    assert module.scheduler_lock_name() == "smp-scheduler:staging_db"
+    assert len(module.scheduler_lock_name()) <= 64
+
+
+async def test_the_lock_session_is_not_left_to_time_out(session, scheduler):
+    """The connection holding the lock outlives the server's idle timeout.
+
+    The lock lives and dies with its connection, and that connection then sits
+    idle for as long as the process runs -- past wait_timeout, which is 8 hours
+    by default and lower on plenty of hosts. Timed out, the lock is released
+    with nothing to say so, and a second scheduler could take it and reclaim
+    posts the first one is mid-send.
+    """
+    from services.scheduler_service import LOCK_SESSION_TIMEOUT_SECONDS
+
+    try:
+        assert await scheduler._acquire_lock() is True
+        held = (
+            await scheduler._lock_session.execute(text("SELECT @@SESSION.wait_timeout"))
+        ).scalar_one()
+        assert held == LOCK_SESSION_TIMEOUT_SECONDS
+    finally:
+        await scheduler._release_lock()
+
+
+async def test_a_lock_lost_under_us_is_noticed(session, scheduler):
+    """A long timeout is not a guarantee, so the hold is re-checked.
+
+    A MySQL restart, a dropped connection or an admin's KILL all release the
+    lock, and GET_LOCK gives no notification. Believing it still holds a lock
+    it lost is worse than never taking one: the reclaim guard switches itself
+    off silently.
+    """
+    other = SchedulerService()
+    try:
+        assert await scheduler._acquire_lock() is True
+        assert await scheduler._verify_lock() is True
+
+        connection_id = (
+            await scheduler._lock_session.execute(text("SELECT CONNECTION_ID()"))
+        ).scalar_one()
+        await session.execute(text(f"KILL {connection_id}"))
+        await session.commit()
+
+        assert await scheduler._verify_lock() is False, "lost the lock without noticing"
+        assert scheduler._lock_session is None, "a dead session was kept"
+        assert await other._acquire_lock() is True, "the lock was never really released"
+    finally:
+        await scheduler._release_lock()
+        await other._release_lock()
+
+
+async def test_the_refill_retakes_a_lock_it_lost(session, scheduler):
+    """Losing the lock is not permanent; the daily refill takes it back.
+
+    Otherwise one dropped connection means no reclaim for the life of the
+    process, and the next post left mid-send by a restart stays stranded.
+    """
+    try:
+        assert await scheduler._acquire_lock() is True
+        connection_id = (
+            await scheduler._lock_session.execute(text("SELECT CONNECTION_ID()"))
+        ).scalar_one()
+        await session.execute(text(f"KILL {connection_id}"))
+        await session.commit()
+        assert await scheduler._verify_lock() is False
+
+        await scheduler._refill_job()
+
+        assert scheduler._lock_session is not None, "the refill did not retake the lock"
+        assert await scheduler._verify_lock() is True
+    finally:
+        await scheduler._release_lock()

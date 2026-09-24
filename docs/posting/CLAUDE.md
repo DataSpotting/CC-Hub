@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 422 tests, real MySQL
+.venv/bin/python -m pytest                        # 520 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -26,6 +26,53 @@ already runs at startup and daily at `SCHEDULER_REFILL_HOUR`.
 schedulers. The claim in `scheduler_service.claim()` makes a double-send
 impossible regardless, but the extra copies are pure waste on a 1 GB droplet.
 
+**Startup hands `processing` rows back to `pending`.** `claim()` commits
+`processing` before the first network call, and `rehydrate()` only ever looks
+at `pending` -- so a process that dies or restarts mid-send leaves a row no
+code path would look at again. For a series head that is worse than one lost
+post: the successor is only inserted once a fire completes, so the schedule
+stops for good, silently. `reclaim_abandoned()` runs at startup only, behind
+the advisory lock below -- the one-worker rule alone was not enough. Do not
+call it from the refill, where a post really could be mid-send.
+
+**Only the process holding the MySQL advisory lock reclaims.** `GET_LOCK` is
+taken in `_acquire_lock()` on a session kept open for the life of the process,
+because the lock lives and dies with that connection -- which is the point: a
+scheduler that is SIGKILLed leaves nothing to clean up. `reclaim_abandoned()`
+runs only behind it. Without the lock, uvicorn runs the whole lifespan *before*
+it binds its socket, so a second instance that cannot even start -- port
+already taken -- still reached the reclaim and handed a post the first process
+was mid-send back to `pending`, and both sent it. Failing to take the lock is
+not fatal: the scheduler runs without reclaiming, which is exactly the
+guarantee that held before the reclaim existed. The lock name carries the
+database name because `GET_LOCK` names are server-wide, not per-database.
+
+**The lock session sets its own `wait_timeout`, and the hold is re-checked.**
+That connection takes the lock and then sits idle for the life of the process,
+which is exactly what `wait_timeout` kills -- 8 hours by default and lower on
+plenty of hosts. Timed out, the lock is released with nothing to say so, and
+the reclaim guard is off while still looking on. `LOCK_SESSION_TIMEOUT_SECONDS`
+raises the timeout on that one session, and because no timeout is a guarantee
+-- a MySQL restart or an admin's `KILL` drop it too -- `_refill_job()` calls
+`_verify_lock()` and re-takes it. The re-take is deliberately *not* conditioned
+on already holding a session: `_verify_lock()` discards the one it just found
+dead, and a startup that lost the race never had one, so `None` is precisely
+the state with something to retake.
+
+**Shutdown pauses, drains, then shuts down -- in that order.**
+`scheduler.shutdown(wait=True)` does *not* wait: `AsyncIOExecutor.shutdown`
+ignores the flag ("no way to honor wait=True without converting this method
+into a coroutine method") and cancels its pending futures either way, so a
+post mid-send is cancelled by a plain `systemctl restart`. `pause()` stops new
+posts starting, `_drain()` waits `SHUTDOWN_DRAIN_SECONDS` for the ones already
+sending, and only then does the scheduler shut down. Anything still going is
+left to `reclaim_abandoned()` at the next startup.
+
+**A skipped series head still materialises its successor.** Only a fire creates
+the next occurrence, and a badly overdue head never fires. Without the branch
+in `rehydrate()`, a droplet down longer than `MISFIRE_GRACE_HOURS` would end
+the series rather than resume it -- the same silent failure by a second route.
+
 **The APScheduler jobstore is in memory, deliberately.** `scheduled_posts` is
 the single source of truth and jobs are rebuilt from it at startup. A
 persistent jobstore would be a second source of truth free to drift.
@@ -42,6 +89,31 @@ exists to prevent exactly that; there is a regression test.
 **Quote and photo counters advance in `posting_service`, not in the renderer.**
 Rendering a card must not consume an author photo's turn, or the Preview button
 would silently rotate the pool.
+
+**Sends are serialised, and each one starts a new transaction first.** A quote
+is chosen by `last_posted`, which the send only writes once a platform has
+accepted the post, so two sends that overlap both read the pool as unused and
+pick the same quote. They do overlap: `register()` gives every overdue post the
+same run time, so a droplet that was down fires its whole backlog inside one
+second. `_send_lock()` orders them -- but that alone fixed nothing, and this is
+the part worth remembering: InnoDB is REPEATABLE READ, so a session's first
+read fixes a view it keeps for the rest of its transaction. `_fire` loads its
+post *before* it waits for the lock, so by the time it runs, its view is older
+than the `last_posted` the previous send just committed. `execute_post` commits
+once inside the lock to drop it. `commit()` and not `rollback()`: both end the
+transaction, but `rollback()` expires every loaded instance and the next read
+of `post.retry_count` would be a lazy load with no greenlet to run it in.
+
+Two sends of the same quote is what this prevents; a lost `times_posted`
+increment is the other half, which is why the counters are `UPDATE ... SET
+times_posted = times_posted + 1` rather than read-modify-write in Python.
+
+**The send lock is one lock per event loop**, not one module-level lock.
+`asyncio.Lock` binds itself to the first loop that has to *wait* on it and
+raises on every other one -- uncontended acquires never touch a loop, so a
+single shared lock works right up until it is contended twice under different
+loops. The app runs one loop for the life of the process, so this resolves to
+one lock there; each test gets its own loop, so it would not.
 
 **Recurrences live in `services/recurrence.py`, not the scheduler.** A
 recurrence is *(which days) × (which times)*: a `DayRule` says whether a date
@@ -74,7 +146,7 @@ when one of its rows *fires*, so `rehydrate()` marking an overdue head
 daily schedule forever. The skip branch now materialises the successor first,
 then nulls the dead head's `recurrence` (retrying a skipped post fires it, and
 a head that kept its recurrence would fork the series). Successor ids go into
-`revived` so the stale-job sweep at the end of `rehydrate` does not cancel the
+`resumed_ids` so the stale-job sweep at the end of `rehydrate` does not cancel the
 job just registered for them.
 
 **`automation_service.reconcile()` runs at startup**, from the lifespan in
@@ -88,6 +160,15 @@ imports `scheduler_service`, so that would be an import cycle.
 flips `config.enabled` for the automation-flagged row. Cancelling only the row
 would leave the configuration saying enabled, and reconcile would then start
 it again on the next restart.
+
+**A schedule has to fit `scheduled_posts.recurrence`.** The column is
+`String(512)` because `MAX_SLOTS` allows 24 times a day, and the longest legal
+pattern -- every day of the month plus the last, at 24 times -- encodes to 251
+characters. It was `String(100)`, so a 16-slot schedule that `validate()`
+approved was rejected by MySQL, as a 500 raised after the settings blob had
+already been committed: the page then showed a schedule the scheduler was not
+running. Raising `MAX_SLOTS` again means checking `MAX_RECURRENCE_LENGTH` and
+widening the column together.
 
 **The Automation page owns exactly one series.** It is marked
 `options.automation = True`, and `automation_service` must never touch a
@@ -142,9 +223,45 @@ directly in production.
 - Adapters raise `PlatformError` with `retryable` / `rate_limited` /
   `invalid_content` set. The retry logic reads those flags; getting them wrong
   means a permanent failure gets retried three times, or a transient one does
-  not.
-- Anything that can fail per-platform gets a `post_log` row. The parent status
-  is derived, never set directly to `posted` when something failed.
+  not. Set them from the HTTP status and the platform's own error code, never
+  by matching on the exception's text -- `str()` on an atproto
+  `RequestErrorBase` is the repr of the whole `Response`, so a substring test
+  matches whatever happens to be in a header. Each adapter has a `_classify`
+  for this; the two must agree on what a rate limit means, and there is a test
+  that says so.
+- Anything that can fail per-platform gets a `post_log` row, committed as it
+  happens rather than at the end of the run -- `already_succeeded()` is what
+  stops a re-attempt double-posting, and rows still in an open transaction do
+  not survive the crash that causes the re-attempt. The parent status is
+  derived, never set directly to `posted` when something failed.
+- An upload is verified as a decodable image before it is kept
+  (`app.uploads._verify_image`). `content_type` is a claim by the client, not
+  a fact. An unusable author photo is worse than a missing one:
+  `select_author_image` orders by `last_used` and the counters only advance
+  after a successful post, so a file that will not render stays at the front
+  of the queue and every card for that author quietly loses its photo.
+- `RenderedCard.author_image_id` says a photo was *selected*;
+  `background_used` says it actually rendered. Only the render knows, so the
+  Preview button reports `photo_status` of `used` / `unusable` / `none`
+  rather than inferring it from the id. A row whose file is missing or corrupt
+  keeps its id on purpose -- that is what spends its turn in the rotation and
+  moves it to the back.
+- A form value that reaches a filename goes through a normaliser first. The
+  card `preset` named the cache file as well as the canvas size, and render
+  writes with `parents=True`, so `preset="../../x"` walked the PNG out of
+  MEDIA_ROOT and returned a url with `..` in it. `normalise_preset()` is the
+  only way a preset should be read.
+- Anything concatenated into `innerHTML` goes through the `esc()` helper in
+  that template. Those strings are built in the browser from JSON, so Jinja's
+  autoescaping never sees them -- and quote text is pasted in from anywhere.
+  There is a test that reads the templates and checks it.
+- Redirects that carry a message go through `app.redirects.see_other`, which
+  encodes it. These messages are built from user input, and interpolated raw a
+  `#` truncates the message and an `&` splits it into a second parameter.
+- `add_header` in Nginx does **not** inherit into a location that sets one of
+  its own. `deploy/nginx.conf` repeats the four security headers in every
+  location that adds a header; forgetting to silently drops all of them for
+  that path, which is how `/media/generated/` was served without `nosniff`.
 - Jinja: do not name a template context key `values`, `items` or `keys` —
   Jinja resolves `obj.values` to the dict method before the key. That cost a
   500 once.
@@ -188,14 +305,37 @@ hardcode a future date either — it expires.
 Code under test commits, so assertions that read back state written by another
 session need `await session.rollback()` first to drop the read snapshot.
 
+**Pin the clock for any assertion about a sequence of occurrences.** Pass
+`after=` to `local_times` / `next_occurrence` rather than reading the real
+`now`. Five tests did not, and were failing on their own schedule: "the next
+four runs of 09:00 and 12:30" started at 12:30 for three and a half hours a
+day, and the ones naming a date were due to fail for good once that date
+passed. A sweep with `now` pinned across the clock and into 2030 is how they
+were found.
+
+**A concurrency test has to stage a pool with no ties.** Both rotations break
+ties with `RAND()`, so overlapping sends against a pool of never-posted quotes
+land on different rows often enough to pass by luck -- the first cut of
+`tests/test_concurrency.py` caught the bug in one run out of three. Give the
+rows distinct `times_posted` / `last_used` and there is exactly one correct
+pick at each step, which fails every run without the fix and passes every run
+with it. Assert on the *delta*, since the staged rows no longer start at zero.
+
+**A tamper in a test has to be a real change.** The session signature is a
+160-bit HMAC in 27 base64 characters, so the final character has 2 bits that
+decode to nothing and four different characters give identical bytes.
+Flipping the last character was a no-op 5.6% of the time, which is exactly
+how often that test failed.
+
 ## Adding a platform
 
 One module in `services/platforms/` subclassing `PlatformAdapter`, then one
 line in `ADAPTERS` in `registry.py`. Secrets map onto the fixed credential
 columns via `_SECRET_COLUMNS` — give each secret its own column or the second
-will overwrite the first. `_check_secret_columns()` enforces that at import,
-so a missing or doubled mapping fails at startup rather than silently storing
-one working credential and losing the other. The Settings form, Compose checkboxes, scheduler and
+will overwrite the first. `_check_secret_columns()` runs at import and
+raises on a secret with no mapping, two secrets sharing a column, or a
+column that does not exist, so that mistake is a startup error rather than a
+credential that mysteriously does not work. The Settings form, Compose checkboxes, scheduler and
 logging all derive from the adapter class.
 
 ## Known gaps

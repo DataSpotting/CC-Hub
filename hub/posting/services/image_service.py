@@ -80,10 +80,23 @@ CENTRE_BIAS = 12.0
 
 
 @dataclass
+class CardRender:
+    """What one render actually did."""
+
+    path: Path
+    #: False when the background photo could not be decoded and the card fell
+    #: back to a plain one. The caller cannot infer this from author_image_id:
+    #: that only says a photo was *selected*.
+    background_used: bool
+
+
+@dataclass
 class RenderedCard:
     path: Path
     author_image_id: int | None
     cached: bool = False
+    #: Whether the selected photo actually made it onto the card.
+    background_used: bool = False
 
     @property
     def url(self) -> str:
@@ -92,6 +105,17 @@ class RenderedCard:
 
 class ImageRenderError(Exception):
     pass
+
+
+class _SourceTooLarge(Exception):
+    """A background photo too big to decode on a 1 GB droplet."""
+
+
+#: Ceiling on a background photo's decoded size. 40 MP is ~120 MB as RGB --
+#: roomier than any real camera photo, and far below Pillow's own 89 MP guard,
+#: which was never chosen with this droplet's memory in mind. A photo over the
+#: limit falls back to a plain background rather than taking the process out.
+MAX_SOURCE_PIXELS = 40_000_000
 
 
 def _find_font(candidates: tuple[str, ...]) -> str | None:
@@ -133,21 +157,30 @@ def _cover_crop(image: Image.Image, width: int, height: int) -> Image.Image:
 
     The spec resized straight to the target, which distorts any photo whose
     aspect ratio differs -- faces end up stretched.
+
+    Crops first, then resizes, which is the same pixels as the other order but
+    never builds the oversized intermediate. Scaling up to cover and cropping
+    afterwards multiplies the overflowing side by the ratio mismatch: a
+    10000x1 PNG -- 114 bytes, and accepted by every upload check -- asked for a
+    12,000,000 x 1200 intermediate, or 43 GB, which is the OOM killer taking
+    uvicorn and the in-process scheduler with it.
     """
     target_ratio = width / height
     source_ratio = image.width / image.height
 
+    # The largest centred box in the source that already has the target shape.
     if source_ratio > target_ratio:
-        new_height = height
-        new_width = max(width, round(height * source_ratio))
+        crop_width = max(1, round(image.height * target_ratio))
+        crop_height = image.height
     else:
-        new_width = width
-        new_height = max(height, round(width / source_ratio))
+        crop_width = image.width
+        crop_height = max(1, round(image.width / target_ratio))
 
-    resized = image.resize((new_width, new_height), Image.Resampling.LANCZOS)
-    left = (new_width - width) // 2
-    top = (new_height - height) // 2
-    return resized.crop((left, top, left + width, top + height))
+    left = (image.width - crop_width) // 2
+    top = (image.height - crop_height) // 2
+    cropped = image.crop((left, top, left + crop_width, top + crop_height))
+
+    return cropped.resize((width, height), Image.Resampling.LANCZOS)
 
 
 def _wrap_to_width(
@@ -298,6 +331,18 @@ def _plain_background(width: int, height: int) -> Image.Image:
     return column.resize((width, height), Image.Resampling.BILINEAR)
 
 
+def normalise_preset(preset: str | None) -> str:
+    """The name of a real preset, whatever was asked for.
+
+    Every caller takes this from a form field, and the name reaches the cache
+    filename as well as the canvas size. Left raw, ``preset="../../x"`` walked
+    the rendered card out of MEDIA_ROOT -- creating directories on the way,
+    because render writes with ``parents=True`` -- and came back in the JSON
+    ``url``, which the Quotes page drops into an ``src="..."`` attribute.
+    """
+    return preset if preset in PRESETS else DEFAULT_PRESET
+
+
 def _cache_key(
     quote_id: int, author_image_id: int | None, preset: str, text: str
 ) -> str:
@@ -314,20 +359,29 @@ def render_card_sync(
     background_path: Path | None,
     output_path: Path,
     preset: str = "square",
-) -> Path:
+) -> CardRender:
     """Render one card. Pure CPU work -- called in a worker thread."""
-    width, height = PRESETS.get(preset, PRESETS[DEFAULT_PRESET])
+    width, height = PRESETS[normalise_preset(preset)]
+    background_used = False
 
-    has_photo = False
     if background_path and Path(background_path).is_file():
         try:
             with Image.open(background_path) as source:
+                # Checked before convert(), which is what decodes the pixels.
+                # Pillow's own bomb guard allows 89 MP -- 268 MB once it is RGB
+                # -- which a 1 GB droplet running MySQL cannot spare.
+                pixels = source.width * source.height
+                if pixels > MAX_SOURCE_PIXELS:
+                    raise _SourceTooLarge(
+                        f"{source.width}x{source.height} is {pixels / 1e6:.0f} MP, "
+                        f"over the {MAX_SOURCE_PIXELS / 1e6:.0f} MP limit"
+                    )
                 canvas = _cover_crop(source.convert("RGB"), width, height)
             # Push the photo back so the text sits clearly in front of it.
             canvas = canvas.filter(ImageFilter.GaussianBlur(radius=2))
             canvas = ImageEnhance.Brightness(canvas).enhance(0.72)
-            has_photo = True
-        except OSError as exc:
+            background_used = True
+        except (OSError, _SourceTooLarge, Image.DecompressionBombError) as exc:
             logger.warning(
                 "Could not use %s as a background (%s); falling back to a plain one.",
                 background_path,
@@ -379,7 +433,7 @@ def render_card_sync(
     # placed -- otherwise the whole composition rides high on the canvas.
     composition_height = total_height + mark_offset
 
-    if has_photo:
+    if background_used:
         # Let the picture decide where the words go.
         composition_top = _calmest_band(
             canvas, composition_height, margin // 2, height - margin // 2
@@ -431,7 +485,7 @@ def render_card_sync(
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     canvas.convert("RGB").save(output_path, "PNG", optimize=True)
-    return output_path
+    return CardRender(path=output_path, background_used=background_used)
 
 
 async def render_quote_card(
@@ -456,10 +510,15 @@ async def render_quote_card(
     if quote.author_id:
         image = await quote_service.select_author_image(session, quote.author_id)
         if image is not None:
+            # The row is the rotation's turn either way. Keeping the id when
+            # the file is gone does two things: the caller can tell "this
+            # author's photo did not work" from "this author has no photos",
+            # and the usage counters still advance, so a dead row moves to the
+            # back of the queue instead of being picked every single time.
+            author_image_id = image.id
             candidate = Path(image.image_path)
             if candidate.is_file():
                 background = candidate
-                author_image_id = image.id
             else:
                 logger.warning(
                     "Author image %s is recorded but missing at %s",
@@ -468,19 +527,35 @@ async def render_quote_card(
                 )
 
     settings.ensure_media_dirs()
+    preset = normalise_preset(preset)
     filename = _cache_key(quote.id, author_image_id, preset, quote.text)
     output_path = settings.generated_dir / filename
 
+    # Belt and braces: the card is written with parents=True, so a filename
+    # that escapes would silently create directories outside MEDIA_ROOT.
+    # media.py makes the same containment check before serving a file.
+    generated = settings.generated_dir.resolve()
+    if not output_path.resolve().is_relative_to(generated):
+        raise ImageRenderError(f"Refusing to write a card outside {generated}")
+
     if output_path.is_file() and not force:
         logger.debug("Reusing cached card %s", filename)
+        # The cache key covers the photo, the text and the preset, so a hit was
+        # rendered from the same inputs -- but whether the photo decoded that
+        # time was not recorded. The only caller that reads background_used
+        # (the Preview button) passes force=True, so this is never the value
+        # anything acts on.
         return RenderedCard(
-            path=output_path, author_image_id=author_image_id, cached=True
+            path=output_path,
+            author_image_id=author_image_id,
+            cached=True,
+            background_used=author_image_id is not None,
         )
 
     try:
         # to_thread keeps the render off the event loop: a card takes long
         # enough on one vCPU to stall other requests if run inline.
-        await asyncio.to_thread(
+        render = await asyncio.to_thread(
             render_card_sync,
             quote_text=quote.text,
             author_name=author_name,
@@ -491,8 +566,21 @@ async def render_quote_card(
     except Exception as exc:
         raise ImageRenderError(f"Could not render the quote card: {exc}") from exc
 
+    if author_image_id is not None and not render.background_used:
+        # The row points at a file Pillow will not open. Say which one: the
+        # operator cannot tell from a card that simply has no photo on it.
+        logger.warning(
+            "Author image %s is in the rotation but could not be rendered; "
+            "the card fell back to a plain background.",
+            author_image_id,
+        )
+
     logger.info("Rendered quote card %s", filename)
-    return RenderedCard(path=output_path, author_image_id=author_image_id)
+    return RenderedCard(
+        path=output_path,
+        author_image_id=author_image_id,
+        background_used=render.background_used,
+    )
 
 
 def prune_generated(older_than_days: int = 30) -> int:

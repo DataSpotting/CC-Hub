@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.models import PostLog, Quote, ScheduledPost
 from app.timeutils import utcnow
@@ -186,6 +186,99 @@ async def test_retry_never_reposts_a_platform_that_already_succeeded(
     assert post.status == "partial"
 
 
+class SpyAdapter(DryRunAdapter):
+    """Reports what a second connection can already see when it is reached."""
+
+    def __init__(self, name: str):
+        super().__init__(None)
+        self.name = name
+        self.display_name = name
+        self.committed_before: int | None = None
+
+    async def post(self, content: PostContent, options=None) -> PostResult:
+        import app.database as database
+
+        async with database.SessionLocal() as other:
+            self.committed_before = (
+                await other.execute(
+                    select(func.count())
+                    .select_from(PostLog)
+                    .where(PostLog.post_id == self.post_id)
+                )
+            ).scalar_one()
+        return await super().post(content, options)
+
+
+async def test_each_platform_outcome_is_durable_before_the_next_is_tried(
+    session, patch_adapters
+):
+    """What makes re-running an abandoned post safe.
+
+    already_succeeded() only protects against a double-send if the rows it
+    reads survived the crash. Held uncommitted until the end of the run, they
+    would be rolled back by exactly the failure that causes the re-attempt.
+    """
+    post = await make_post(session)
+    # Spy on whichever platform goes second. Not a fixed name: MySQL's JSON
+    # type re-orders object keys on the way back out (shorter first), so a
+    # post written as {bluesky, reddit} is read, and fanned out, as
+    # {reddit, bluesky}.
+    first, second = list(posting_service.normalise_platforms(post.platforms))
+    spy = SpyAdapter(second)
+    spy.post_id = post.id
+    patch_adapters({second: spy})
+
+    outcome = await posting_service.execute_post(session, post)
+
+    assert outcome.status == "posted"
+    assert spy.committed_before == 1, (
+        f"{first}'s log row was not committed before {second} was contacted"
+    )
+
+
+async def test_a_reclaimed_post_does_not_repost_where_it_already_succeeded(
+    session, patch_adapters
+):
+    """The end of the abandoned-post path: reclaim, re-run, no double-send."""
+    post = await make_post(session)
+
+    # A first run that reached Bluesky and then died before finishing, exactly
+    # as scheduler.reclaim_abandoned() finds it.
+    session.add(
+        PostLog(
+            post_id=post.id,
+            platform="bluesky",
+            status="success",
+            post_external_id="at://already-sent",
+            attempt_number=1,
+        )
+    )
+    post.status = "processing"
+    await session.commit()
+
+    post.status = "pending"  # what reclaim_abandoned does
+    await session.commit()
+    post.status = "processing"  # what the re-fire's claim() does
+    await session.commit()
+
+    await posting_service.execute_post(session, post)
+
+    bluesky = (
+        (
+            await session.execute(
+                select(PostLog).where(
+                    PostLog.post_id == post.id, PostLog.platform == "bluesky"
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(bluesky) == 1, "Bluesky was sent the post twice"
+    assert bluesky[0].post_external_id == "at://already-sent"
+    assert post.status == "posted"
+
+
 async def test_rate_limited_failures_are_logged_as_such(session, patch_adapters):
     patch_adapters(
         {"reddit": FailingAdapter("reddit", retryable=False, rate_limited=True)}
@@ -343,3 +436,37 @@ async def test_a_mastodon_post_flows_through_the_whole_pipeline(session, monkeyp
     )
     assert [(row.platform, row.status) for row in logs] == [("mastodon", "success")]
     assert logs[0].post_external_id == "9001"
+
+
+# --- headline trimming ---
+
+
+@pytest.mark.parametrize("author_length", [0, 10, 255, 277, 300, 500])
+def test_a_headline_never_exceeds_the_limit(author_length):
+    """A long enough author name drove the budget to zero or below.
+
+    text[:budget - 1] then counts from the end, so instead of trimming it
+    returned nearly the whole quote -- a 480-character title against Reddit's
+    300-character cap, rejected as invalid content. authors.name is 255, which
+    keeps the budget positive today; this does not rely on that.
+    """
+    from services.content_builder import _quote_headline
+
+    author = "A" * author_length if author_length else None
+    headline = _quote_headline("B" * 500, author)
+
+    assert len(headline) <= 280
+
+
+def test_a_headline_still_trims_on_a_word_boundary():
+    from services.content_builder import _quote_headline
+
+    text = "The quick brown fox jumps over the lazy dog. " * 20
+    headline = _quote_headline(text, "Aesop")
+
+    assert headline.endswith("— Aesop")
+    assert "…" in headline
+    # The ellipsis replaces a whole word, not half of one.
+    body = headline.split("…")[0]
+    assert text.startswith(body)
+    assert not body.endswith(" ")

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -94,7 +94,8 @@ class PoolStatus:
 
     total_active: int
     available_now: int
-    next_available_at: object | None = None
+    #: When the pool next has something, if it is empty right now.
+    next_available_at: datetime | None = None
 
     @property
     def exhausted(self) -> bool:

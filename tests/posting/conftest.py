@@ -171,3 +171,21 @@ async def quotes(session, author):
     for row in rows:
         await session.refresh(row)
     return rows
+
+
+@pytest.fixture(autouse=True)
+def fresh_login_throttle(monkeypatch):
+    """A clean throttle per test.
+
+    It is process-wide state by design (one worker), so without this a test
+    that submits a wrong password leaves failures behind for the next one.
+    """
+    from app import security
+    from app.routes import auth
+
+    throttle = security.LoginThrottle()
+    # raising=False so the fixture does not mask the real assertion when the
+    # suite is run against a checkout that predates the throttle.
+    monkeypatch.setattr(security, "login_throttle", throttle, raising=False)
+    monkeypatch.setattr(auth, "login_throttle", throttle, raising=False)
+    return throttle

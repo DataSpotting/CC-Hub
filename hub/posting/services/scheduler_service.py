@@ -20,6 +20,7 @@ drift out of sync with it.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -28,7 +29,8 @@ from apscheduler.jobstores.base import JobLookupError
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import SessionLocal
@@ -41,6 +43,28 @@ logger = logging.getLogger(__name__)
 
 JOB_PREFIX = "post:"
 REFILL_JOB_ID = "horizon-refill"
+
+#: How long shutdown waits for posts that are mid-send. Comfortably inside the
+#: systemd unit's TimeoutStopSec=30, after which systemd sends SIGKILL.
+SHUTDOWN_DRAIN_SECONDS = 20.0
+
+#: Idle timeout for the connection holding the scheduler lock. MySQL's default
+#: wait_timeout is 8 hours, and that connection is used once and then sits
+#: idle -- so the lock was being released by the server while the process that
+#: took it carried on believing it held it. A week is longer than any uptime
+#: between restarts; _verify_lock() covers the rest.
+LOCK_SESSION_TIMEOUT_SECONDS = 604800
+
+
+def scheduler_lock_name() -> str:
+    """Name of the MySQL advisory lock that marks the live scheduler.
+
+    GET_LOCK names are server-wide, not per-database, so the database name is
+    part of it -- otherwise a staging and a production app sharing one MySQL
+    server would lock each other out.
+    """
+    database = settings.database_url.rsplit("/", 1)[-1].split("?", 1)[0]
+    return f"smp-scheduler:{database}"[:64]
 
 
 def job_id_for(post_id: int) -> str:
@@ -67,6 +91,10 @@ class SchedulerService:
     def __init__(self) -> None:
         self.scheduler = AsyncIOScheduler(timezone="UTC")
         self.heartbeat = Heartbeat()
+        #: Posts currently being sent, so shutdown can wait for them.
+        self._in_flight: set[asyncio.Task] = set()
+        #: Held open for the life of the process; see _acquire_lock.
+        self._lock_session: AsyncSession | None = None
 
     # --- Lifecycle ---
 
@@ -89,6 +117,11 @@ class SchedulerService:
             misfire_grace_time=3600,
         )
 
+        # Only the process holding the lock may reclaim: 'processing' means a
+        # previous life of *this* process only if no other one is running.
+        if await self._acquire_lock():
+            await self.reclaim_abandoned()
+
         await self.rehydrate()
         logger.info(
             "Scheduler started: %d post job(s) registered, next wake %s",
@@ -98,9 +131,144 @@ class SchedulerService:
 
     async def stop(self) -> None:
         if self.scheduler.running:
+            # pause() first so no further post starts, then let the ones
+            # already sending finish. Order matters: shutdown() cancels them.
+            self.scheduler.pause()
+            await self._drain()
             self.scheduler.shutdown(wait=False)
+        await self._release_lock()
         self.heartbeat.running = False
         logger.info("Scheduler stopped.")
+
+    async def _acquire_lock(self) -> bool:
+        """Take the scheduler lock, or report that another process holds it.
+
+        Guards ``reclaim_abandoned``, which is only safe while this is the one
+        scheduler running. It is not a theoretical concern: uvicorn runs the
+        whole lifespan *before* it binds its socket, so a second instance that
+        cannot even start -- the port already taken -- still reached the
+        reclaim and handed a mid-send post back to 'pending'.
+
+        A MySQL advisory lock rather than a pidfile because the database
+        already knows when a process dies: the lock is tied to the connection
+        and the server drops it when the socket does, so a SIGKILLed scheduler
+        leaves nothing to clean up. The session is kept open for exactly that
+        reason -- close it and the lock goes with it.
+
+        Not acquiring is not fatal. The scheduler still runs; it just does not
+        reclaim, which leaves the guarantee that held before the reclaim
+        existed: claim() is a conditional UPDATE, so only one process can fire
+        any given post.
+        """
+        session = SessionLocal()
+        try:
+            # Before taking it: the server must not time this connection out
+            # from under us while it sits idle holding the lock.
+            await session.execute(
+                text(f"SET SESSION wait_timeout = {LOCK_SESSION_TIMEOUT_SECONDS}")
+            )
+            held = (
+                await session.execute(
+                    text("SELECT GET_LOCK(:name, 0)"),
+                    {"name": scheduler_lock_name()},
+                )
+            ).scalar_one()
+        except Exception:
+            logger.exception("Could not take the scheduler lock; skipping reclaim")
+            await session.close()
+            return False
+
+        if held != 1:
+            logger.error(
+                "Another process holds %s, so this one will not reclaim posts "
+                "left mid-send. Two schedulers are running; that is not what "
+                "this app is built for -- see the systemd unit.",
+                scheduler_lock_name(),
+            )
+            await session.close()
+            return False
+
+        self._lock_session = session
+        return True
+
+    async def _verify_lock(self) -> bool:
+        """Check the lock is still ours, and say so loudly if it is not.
+
+        A long wait_timeout is not a guarantee: a MySQL restart, a killed
+        connection or an admin's KILL all drop it, and GET_LOCK gives no
+        notification. Without this the process goes on believing it holds a
+        lock it lost, which is worse than never having taken one -- it is the
+        reclaim guard silently switching itself off.
+        """
+        if self._lock_session is None:
+            return False
+
+        try:
+            ours = (
+                await self._lock_session.execute(
+                    text("SELECT IS_USED_LOCK(:name) = CONNECTION_ID()"),
+                    {"name": scheduler_lock_name()},
+                )
+            ).scalar_one()
+        except Exception:
+            logger.exception("Lost the connection holding the scheduler lock")
+            ours = None
+
+        if ours == 1:
+            return True
+
+        logger.error(
+            "The scheduler lock %s is no longer held by this process. Posts "
+            "left mid-send will not be reclaimed until it is taken again.",
+            scheduler_lock_name(),
+        )
+        await self._discard_lock_session()
+        return False
+
+    async def _discard_lock_session(self) -> None:
+        if self._lock_session is None:
+            return
+        try:
+            await self._lock_session.close()
+        except Exception:  # pragma: no cover - the connection may be gone
+            logger.warning("Could not close the lock session cleanly.")
+        finally:
+            self._lock_session = None
+
+    async def _release_lock(self) -> None:
+        if self._lock_session is None:
+            return
+        try:
+            await self._lock_session.execute(
+                text("SELECT RELEASE_LOCK(:name)"), {"name": scheduler_lock_name()}
+            )
+        except Exception:  # pragma: no cover - the connection may already be gone
+            logger.warning("Could not release the scheduler lock cleanly.")
+        finally:
+            await self._discard_lock_session()
+
+    async def _drain(self, timeout: float = SHUTDOWN_DRAIN_SECONDS) -> None:
+        """Let posts that are mid-send finish before the process goes away.
+
+        Not ``scheduler.shutdown(wait=True)``: AsyncIOExecutor.shutdown ignores
+        the flag ("no way to honor wait=True without converting this method
+        into a coroutine method") and cancels its pending futures either way.
+        A cancelled _fire raises inside the CancelledError-blind `except
+        Exception`, so the post stays 'processing' -- recoverable at the next
+        startup, but a restart mid-send should not need recovering from.
+        """
+        if not self._in_flight:
+            return
+
+        logger.info("Waiting for %d post(s) mid-send...", len(self._in_flight))
+        _done, pending = await asyncio.wait(set(self._in_flight), timeout=timeout)
+        if pending:
+            logger.warning(
+                "%d post(s) still sending after %ss. They will be reclaimed at "
+                "the next startup and re-attempted.",
+                len(pending),
+                timeout,
+            )
 
     # --- Registration ---
 
@@ -177,6 +345,42 @@ class SchedulerService:
 
     # --- Rehydration ---
 
+    async def reclaim_abandoned(self) -> int:
+        """Return posts abandoned mid-send to 'pending'. Startup only.
+
+        ``claim()`` commits 'processing' before the first network call, and
+        nothing else ever moves a row out of that state: ``rehydrate`` looks
+        only at 'pending'. So a process that dies -- or is restarted -- between
+        the claim and the final status leaves a row no code path will ever look
+        at again. For a series head that is worse than one lost post: the
+        successor is only inserted once a fire completes, so the series stops
+        for good, silently.
+
+        Safe because the app runs exactly one scheduler process (see the
+        systemd unit and scripts/devserver.sh), which means nothing can be
+        genuinely in flight while this runs at startup -- and because
+        ``already_succeeded()`` skips any platform whose post_log row says it
+        has already gone out. Deliberately *not* called from the daily refill,
+        where a post really could be mid-send.
+        """
+        async with SessionLocal() as session:
+            result = await session.execute(
+                update(ScheduledPost)
+                .where(ScheduledPost.status == "processing")
+                .values(status="pending")
+            )
+            await session.commit()
+
+        count = result.rowcount
+        if count:
+            logger.warning(
+                "Reclaimed %d post(s) left mid-send by a previous run; they "
+                "will be re-attempted, skipping any platform already logged "
+                "as successful.",
+                count,
+            )
+        return count
+
     async def rehydrate(self) -> dict[str, int]:
         """Rebuild the job set from the database.
 
@@ -185,7 +389,7 @@ class SchedulerService:
         was down for a week does not dump a week of posts at once.
         """
         horizon = utcnow() + timedelta(hours=settings.scheduler_horizon_hours)
-        counts = {"scheduled": 0, "fired_late": 0, "skipped": 0, "revived": 0}
+        counts = {"scheduled": 0, "fired_late": 0, "skipped": 0, "resumed": 0}
 
         async with SessionLocal() as session:
             rows = (
@@ -201,10 +405,9 @@ class SchedulerService:
 
             grace = timedelta(hours=settings.misfire_grace_hours)
             now = utcnow()
-            # Successors inserted by the skip branch below. They cannot be in
-            # `rows`, so the stale-job sweep would otherwise immediately cancel
-            # the job that was just registered for them.
-            revived: set[int] = set()
+            # Successors created below. They are live jobs but are not in
+            # `rows`, so the stale-job sweep at the end must know about them.
+            resumed_ids: set[int] = set()
 
             for post in rows:
                 overdue_by = now - post.scheduled_time
@@ -231,8 +434,8 @@ class SchedulerService:
                     if post.recurrence:
                         successor = await self.materialise_next(session, post)
                         if successor is not None:
-                            revived.add(successor.id)
-                            counts["revived"] += 1
+                            resumed_ids.add(successor.id)
+                            counts["resumed"] += 1
                         # Cleared whether or not a successor was made: retrying
                         # a skipped post fires it, and a head that still held a
                         # recurrence would materialise a second successor and
@@ -248,7 +451,7 @@ class SchedulerService:
 
             # Any post that is no longer pending should not still hold a job
             # (it may have been cancelled in another process, or by a sweep).
-            live_ids = {p.id for p in rows} | revived
+            live_ids = {p.id for p in rows} | resumed_ids
             for stale_id in self.registered_post_ids() - live_ids:
                 self.unregister(stale_id)
 
@@ -261,14 +464,26 @@ class SchedulerService:
     async def _refill_job(self) -> None:
         self.heartbeat.last_wake = utcnow()
         self.heartbeat.last_wake_reason = "horizon refill"
+
+        # The one regular wake this process has, so it is where the lock gets
+        # checked. Re-taking it matters: whatever dropped it may be long gone.
+        #
+        # Not conditioned on already holding one. _verify_lock discards the
+        # session it just found dead, and a startup that lost the race never
+        # had one -- both leave _lock_session None, which is precisely when
+        # there is something to retake. _acquire_lock is a no-op that returns
+        # False if another process still holds it.
+        if not await self._verify_lock():
+            await self._acquire_lock()
+
         counts = await self.rehydrate()
         logger.info(
             "Horizon refill: %d scheduled, %d overdue-but-in-grace, %d skipped, "
-            "%d series continued",
+            "%d series resumed",
             counts["scheduled"],
             counts["fired_late"],
             counts["skipped"],
-            counts["revived"],
+            counts["resumed"],
         )
 
     # --- Firing ---
@@ -299,6 +514,10 @@ class SchedulerService:
         self.heartbeat.last_wake = utcnow()
         self.heartbeat.last_wake_reason = f"post {post_id}"
         self._refresh_heartbeat()
+
+        task = asyncio.current_task()
+        if task is not None:
+            self._in_flight.add(task)
 
         try:
             async with SessionLocal() as session:
@@ -335,6 +554,8 @@ class SchedulerService:
         except Exception:
             logger.exception("Unhandled error while firing post %s", post_id)
         finally:
+            if task is not None:
+                self._in_flight.discard(task)
             self._refresh_heartbeat()
 
     async def materialise_next(

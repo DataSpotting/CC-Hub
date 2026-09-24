@@ -401,6 +401,15 @@ document.querySelectorAll('[data-platform-toggle]').forEach(function (box) {
   });
 });
 
+// Quote text and author names are operator-supplied and arrive as JSON, so
+// Jinja's autoescaping never sees them -- this is assembled in the browser.
+// Every interpolation below goes through esc().
+function esc(value) {
+  const box = document.createElement('div');
+  box.textContent = value === null || value === undefined ? '' : String(value);
+  return box.innerHTML;
+}
+
 document.getElementById('preview-btn').addEventListener('click', async function () {
   const out = document.getElementById('preview-out');
   out.innerHTML = '<p class="muted small">Working…</p>';
@@ -413,17 +422,17 @@ document.getElementById('preview-btn').addEventListener('click', async function 
   const data = await response.json().catch(function () { return {}; });
 
   if (!response.ok) {
-    out.innerHTML = '<div class="alert alert-error">' + (data.error || 'Preview failed') + '</div>';
+    out.innerHTML = '<div class="alert alert-error">' + esc(data.error || 'Preview failed') + '</div>';
     return;
   }
 
-  let html = '<p class="small muted">' + data.summary + ' · about ' +
-             data.posts_per_month + ' posts a month · pool: ' +
-             data.pool.available + ' of ' + data.pool.total + ' off cooldown';
+  let html = '<p class="small muted">' + esc(data.summary) + ' · about ' +
+             esc(data.posts_per_month) + ' posts a month · pool: ' +
+             esc(data.pool.available) + ' of ' + esc(data.pool.total) + ' off cooldown';
   if (data.days_of_runway !== null) {
     html += ' · ' + (data.days_of_runway > 730
       ? 'years of runway'
-      : 'about ' + data.days_of_runway + ' days of runway');
+      : 'about ' + esc(data.days_of_runway) + ' days of runway');
   }
   html += '</p><div class="table-wrap"><table><thead><tr>' +
           '<th>When</th><th>Quote</th><th>Author</th></tr></thead><tbody>';
@@ -431,11 +440,11 @@ document.getElementById('preview-btn').addEventListener('click', async function 
   data.rows.forEach(function (row) {
     const when = new Date(row.when + 'Z').toLocaleString();
     if (row.note) {
-      html += '<tr><td class="small">' + when +
-              '</td><td colspan="2" style="color:var(--warn)">' + row.note + '</td></tr>';
+      html += '<tr><td class="small">' + esc(when) +
+              '</td><td colspan="2" style="color:var(--warn)">' + esc(row.note) + '</td></tr>';
     } else {
-      html += '<tr><td class="small">' + when + '</td><td>' + row.quote +
-              '</td><td class="small">' + (row.author || '—') + '</td></tr>';
+      html += '<tr><td class="small">' + esc(when) + '</td><td>' + esc(row.quote) +
+              '</td><td class="small">' + esc(row.author || '—') + '</td></tr>';
     }
   });
 

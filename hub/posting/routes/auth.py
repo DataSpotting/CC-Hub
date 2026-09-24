@@ -12,6 +12,7 @@ from app.security import (
     clear_session_cookie,
     current_user,
     issue_session_token,
+    login_throttle,
     set_session_cookie,
     verify_password,
 )
@@ -59,9 +60,28 @@ async def login_submit(
     next: str = Form("/"),
 ):
     destination = _safe_next(next)
+    client = request.client.host if request.client else "unknown"
+
+    # Checked before the password so a locked-out client cannot keep guessing,
+    # and so it does not cost an Argon2 verification to tell them no.
+    wait = login_throttle.retry_after(client)
+    if wait is not None:
+        logger.warning("Login from %s is locked out for another %ss", client, wait)
+        return templates.TemplateResponse(
+            request,
+            "login.html",
+            {
+                "next_url": destination,
+                "error": (
+                    f"Too many failed attempts. Try again in {wait} seconds."
+                ),
+            },
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            headers={"Retry-After": str(wait)},
+        )
 
     if not verify_password(password):
-        client = request.client.host if request.client else "unknown"
+        login_throttle.record_failure(client)
         logger.warning("Failed login attempt from %s", client)
         return templates.TemplateResponse(
             request,
@@ -70,6 +90,7 @@ async def login_submit(
             status_code=status.HTTP_401_UNAUTHORIZED,
         )
 
+    login_throttle.clear(client)
     response = RedirectResponse(destination, status_code=status.HTTP_303_SEE_OTHER)
     set_session_cookie(response, issue_session_token())
     return response

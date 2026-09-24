@@ -39,6 +39,11 @@ class Settings(BaseSettings):
     session_secret: str = ""
     admin_password_hash: str = ""
     session_max_age_seconds: int = 604800
+    # Failed logins allowed from one address within the lockout window. The
+    # operator has one password and the dashboard holds live posting
+    # credentials, so guessing has to cost something more than Argon2's time.
+    login_max_attempts: int = 8
+    login_lockout_seconds: int = 300
 
     # --- Media ---
     media_root: Path = PROJECT_ROOT / "media"

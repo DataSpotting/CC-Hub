@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile, status
@@ -15,9 +14,11 @@ from sqlalchemy.orm import joinedload
 from app.config import settings
 from app.database import get_db
 from app.models import AUTHOR_FIELDS, Author, AuthorImage, Quote, ScheduledPost
+from app.redirects import see_other
 from app.security import require_login
 from app.templating import templates
 from app.timeutils import utcnow
+from app.uploads import UploadRejected, save_upload
 from services import quote_import, quote_service, settings_service
 from services.scheduler_service import scheduler_service
 
@@ -101,9 +102,7 @@ async def add_quotes(
     try:
         author = await quote_service.get_or_create_author(db, author_name)
     except ValueError as exc:
-        return RedirectResponse(
-            f"/quotes?message={exc}", status_code=status.HTTP_303_SEE_OTHER
-        )
+        return see_other("/quotes", message=str(exc))
 
     lines = (
         [line.strip() for line in text.splitlines() if line.strip()]
@@ -136,9 +135,7 @@ async def add_quotes(
     if skipped:
         message += f" Skipped {skipped} already present."
 
-    return RedirectResponse(
-        f"/quotes?message={message}", status_code=status.HTTP_303_SEE_OTHER
-    )
+    return see_other("/quotes", message=message)
 
 
 @router.post("/quotes/import")
@@ -149,36 +146,32 @@ async def import_quotes_csv(
     _user: str = Depends(require_login),
 ):
     """Load a CSV of quotes, matching its columns by header name."""
-    data = await file.read()
-
     limit = settings.max_upload_mb * 1024 * 1024
+    # Read one byte past the limit rather than the whole thing: checking the
+    # size after an unbounded read would already have held it all in memory.
+    data = await file.read(limit + 1)
+
     if len(data) > limit:
-        return RedirectResponse(
-            f"/quotes?message=That file is over the {settings.max_upload_mb} MB limit.",
-            status_code=status.HTTP_303_SEE_OTHER,
+        return see_other(
+            "/quotes", message=f"That file is over the {settings.max_upload_mb} MB limit."
         )
     if not data:
-        return RedirectResponse(
-            "/quotes?message=That file is empty.",
-            status_code=status.HTTP_303_SEE_OTHER,
-        )
+        return see_other("/quotes", message="That file is empty.")
 
     try:
         report = await quote_import.import_csv(
             db, data, preview_only=(preview == "on")
         )
     except quote_import.ImportProblem as exc:
-        return RedirectResponse(
-            f"/quotes?message={exc}", status_code=status.HTTP_303_SEE_OTHER
-        )
+        # The message quotes the file's own headers back, so it can contain
+        # anything -- a "#" or "&" in a column name would mangle a raw query.
+        return see_other("/quotes", message=str(exc))
 
     message = report.summary()
     if report.problems:
         message += " First problems: " + " ".join(report.problems)
 
-    return RedirectResponse(
-        f"/quotes?message={message}", status_code=status.HTTP_303_SEE_OTHER
-    )
+    return see_other("/quotes", message=message)
 
 
 @router.post("/api/quotes/{quote_id}/status")
@@ -247,12 +240,22 @@ async def preview_card(
     except image_service.ImageRenderError as exc:
         return JSONResponse({"error": str(exc)}, status_code=500)
 
+    # Three states, not two: "a photo was selected but would not decode" is
+    # not the same as "this author has no photos", and the operator cannot
+    # tell them apart from a card that simply has no photo on it.
+    if card.background_used:
+        photo_status = "used"
+    elif card.author_image_id is not None:
+        photo_status = "unusable"
+    else:
+        photo_status = "none"
+
     return JSONResponse(
         {
             "ok": True,
             # Cache-bust so a re-render is actually shown.
             "url": f"{card.url}?v={int(utcnow().timestamp())}",
-            "used_author_photo": card.author_image_id is not None,
+            "photo_status": photo_status,
         }
     )
 
@@ -341,9 +344,7 @@ async def add_author(
     try:
         author = await quote_service.get_or_create_author(db, name)
     except ValueError as exc:
-        return RedirectResponse(
-            f"/authors?message={exc}", status_code=status.HTTP_303_SEE_OTHER
-        )
+        return see_other("/authors", message=str(exc))
 
     if biography.strip():
         author.biography = biography.strip()
@@ -357,9 +358,7 @@ async def add_author(
 
     await db.commit()
 
-    return RedirectResponse(
-        f"/authors?message=Saved {author.name}.", status_code=status.HTTP_303_SEE_OTHER
-    )
+    return see_other("/authors", message=f"Saved {author.name}.")
 
 
 @router.post("/authors/{author_id}/images")
@@ -372,13 +371,10 @@ async def upload_author_images(
     """Add photos to an author's rotation pool."""
     author = await db.get(Author, author_id)
     if author is None:
-        return RedirectResponse(
-            "/authors?message=No such author", status_code=status.HTTP_303_SEE_OTHER
-        )
+        return see_other("/authors", message="No such author")
 
     settings.ensure_media_dirs()
     author_dir = settings.author_images_dir / str(author_id)
-    author_dir.mkdir(parents=True, exist_ok=True)
     limit = settings.max_upload_mb * 1024 * 1024
 
     added = 0
@@ -388,18 +384,17 @@ async def upload_author_images(
         if not upload or not upload.filename:
             continue
 
-        suffix = ALLOWED_IMAGE_TYPES.get(upload.content_type or "")
-        if suffix is None:
-            problems.append(f"{upload.filename}: needs to be JPEG, PNG or WebP")
+        # One bad file in a batch is reported and skipped; the rest still land.
+        try:
+            target = await save_upload(
+                upload,
+                directory=author_dir,
+                allowed_types=ALLOWED_IMAGE_TYPES,
+                max_bytes=limit,
+            )
+        except UploadRejected as exc:
+            problems.append(str(exc))
             continue
-
-        data = await upload.read()
-        if len(data) > limit:
-            problems.append(f"{upload.filename}: over {settings.max_upload_mb} MB")
-            continue
-
-        target = author_dir / f"{uuid.uuid4().hex}{suffix}"
-        target.write_bytes(data)
 
         db.add(
             AuthorImage(
@@ -416,9 +411,7 @@ async def upload_author_images(
     if problems:
         message += " Rejected: " + "; ".join(problems)
 
-    return RedirectResponse(
-        f"/authors?message={message}", status_code=status.HTTP_303_SEE_OTHER
-    )
+    return see_other("/authors", message=message)
 
 
 @router.post("/api/author-images/{image_id}/delete")
@@ -511,6 +504,20 @@ async def stop_series(
     post = await db.get(ScheduledPost, post_id)
     if post is None:
         return JSONResponse({"error": "No such series"}, status_code=404)
+
+    # Only the live head of a series can be stopped. Without this any post id
+    # would do, so one stale button on an open tab could flip a post that went
+    # out last month to 'cancelled' and lose that history.
+    if post.status != "pending" or post.recurrence is None:
+        return JSONResponse(
+            {
+                "error": (
+                    f"Post {post_id} is {post.status} and is not the live head "
+                    "of a series, so there is nothing to stop."
+                )
+            },
+            status_code=400,
+        )
 
     post.status = "cancelled"
     post.recurrence = None

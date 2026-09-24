@@ -8,19 +8,20 @@ source of truth, so a restart rebuilds the same job set.
 from __future__ import annotations
 
 import logging
-import uuid
 
-from fastapi import APIRouter, Depends, Form, Request, UploadFile, status
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi import APIRouter, Depends, Form, Request, UploadFile
+from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import get_db
 from app.models import Author, ScheduledPost
+from app.redirects import see_other
 from app.security import require_login
 from app.templating import templates
 from app.timeutils import parse_local_input, utcnow
+from app.uploads import UploadRejected, discard, save_upload
 from services import automation_service, posting_service, settings_service
 from services.platforms import registry
 from services.recurrence import is_valid_recurrence, next_occurrence
@@ -35,6 +36,21 @@ ALLOWED_IMAGE_TYPES = {
     "image/webp": ".webp",
     "image/gif": ".gif",
 }
+
+#: Values the content_type ENUM accepts. Anything else reaches the INSERT and
+#: comes back as a 500 rather than a message the operator can act on.
+CONTENT_TYPES = ("custom_text", "quote", "quote_image", "news_link", "video")
+
+
+def _optional_int(raw: str | None) -> int | None:
+    """A form field that is either blank or a number. None means neither."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        return None
 
 
 @router.get("/compose", response_class=HTMLResponse)
@@ -79,33 +95,28 @@ async def compose_page(
 
 
 async def _save_uploads(files: list[UploadFile]) -> list[str]:
-    """Store uploaded images under MEDIA_ROOT/uploads and return their paths."""
+    """Store uploaded images under MEDIA_ROOT/uploads and return their paths.
+
+    All or nothing: a rejection part-way through takes the earlier files with
+    it, rather than leaving them on disk with nothing referencing them.
+    """
     settings.ensure_media_dirs()
     saved: list[str] = []
-    limit = settings.max_upload_mb * 1024 * 1024
 
-    for upload in files:
-        if not upload or not upload.filename:
-            continue
-
-        suffix = ALLOWED_IMAGE_TYPES.get(upload.content_type or "")
-        if suffix is None:
-            raise ValueError(
-                f"{upload.filename}: unsupported type {upload.content_type!r}. "
-                "Use JPEG, PNG, WebP or GIF."
+    try:
+        for upload in files:
+            if not upload or not upload.filename:
+                continue
+            target = await save_upload(
+                upload,
+                directory=settings.uploads_dir,
+                allowed_types=ALLOWED_IMAGE_TYPES,
+                max_bytes=settings.max_upload_mb * 1024 * 1024,
             )
-
-        data = await upload.read()
-        if len(data) > limit:
-            raise ValueError(
-                f"{upload.filename} is {len(data) // (1024 * 1024)} MB, over the "
-                f"{settings.max_upload_mb} MB limit."
-            )
-
-        # Generated name: never trust a client-supplied filename on disk.
-        target = settings.uploads_dir / f"{uuid.uuid4().hex}{suffix}"
-        target.write_bytes(data)
-        saved.append(str(target))
+            saved.append(str(target))
+    except BaseException:
+        discard(saved)
+        raise
 
     return saved
 
@@ -146,16 +157,22 @@ async def create_post(
     recurrence = (form.get("recurrence") or "").strip() or None
     force_dry_run = form.get("force_dry_run") == "on"
 
+    image_paths: list[str] = []
+
     def fail(message: str):
-        return RedirectResponse(
-            f"/compose?error={message}", status_code=status.HTTP_303_SEE_OTHER
-        )
+        # Whatever this attempt already wrote has nothing referencing it once
+        # we redirect, and nothing else ever cleans it up.
+        discard(image_paths)
+        return see_other("/compose", error=message)
 
     if not platforms:
         return fail("Select at least one platform.")
 
     if recurrence and not is_valid_recurrence(recurrence):
         return fail(f"{recurrence!r} is not a valid cron expression or pattern.")
+
+    if content_type not in CONTENT_TYPES:
+        return fail(f"{content_type!r} is not a kind of post.")
 
     # --- When ---
     if post_now:
@@ -174,8 +191,8 @@ async def create_post(
 
     # --- What ---
     try:
-        image_paths = await _save_uploads(form.getlist("images"))
-    except ValueError as exc:
+        image_paths.extend(await _save_uploads(form.getlist("images")))
+    except UploadRejected as exc:
         return fail(str(exc))
 
     options: dict = {}
@@ -190,12 +207,14 @@ async def create_post(
     if content_type in ("quote", "quote_image"):
         source = "recurring_quote" if recurrence else "manual"
         options["image_preset"] = form.get("image_preset") or "square"
-        author_raw = (form.get("author_id") or "").strip()
-        if author_raw:
-            options["author_id"] = int(author_raw)
-        quote_raw = (form.get("quote_id") or "").strip()
-        if quote_raw:
-            quote_id = int(quote_raw)
+        author_id = _optional_int(form.get("author_id"))
+        if author_id is None and (form.get("author_id") or "").strip():
+            return fail("That author is not a valid choice.")
+        if author_id is not None:
+            options["author_id"] = author_id
+        quote_id = _optional_int(form.get("quote_id"))
+        if quote_id is None and (form.get("quote_id") or "").strip():
+            return fail("That quote is not a valid choice.")
     elif not custom_text and not image_paths:
         return fail("Write something, or attach an image.")
 
@@ -236,9 +255,7 @@ async def create_post(
     else:
         scheduler_service.register(post.id, post.scheduled_time)
 
-    return RedirectResponse(
-        f"/?created={post.id}", status_code=status.HTTP_303_SEE_OTHER
-    )
+    return see_other("/", created=post.id)
 
 
 @router.post("/api/posts/{post_id}/cancel")

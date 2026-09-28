@@ -52,7 +52,7 @@ def _optional_int(value: str) -> int | None:
 async def quotes_page(
     request: Request,
     q: str = "",
-    author_id: int | None = None,
+    author_id: str = "",
     field: str = "",
     min_chars: str = "",
     max_chars: str = "",
@@ -65,6 +65,7 @@ async def quotes_page(
 ):
     # The length boxes arrive as text: an empty one is "no limit", which an
     # ``int | None`` parameter would turn into a 422 instead.
+    author_filter = _optional_int(author_id) or None
     min_length = _optional_int(min_chars)
     max_length = _optional_int(max_chars)
 
@@ -74,8 +75,8 @@ async def quotes_page(
     needs_author_join = False
     if show != "all":
         filters.append(Quote.status == show)
-    if author_id:
-        filters.append(Quote.author_id == author_id)
+    if author_filter:
+        filters.append(Quote.author_id == author_filter)
     if field == "none":
         filters.append(Author.field.is_(None))
         needs_author_join = True
@@ -148,7 +149,7 @@ async def quotes_page(
             "quotes": quotes,
             "authors": authors,
             "q": q,
-            "author_id": author_id,
+            "author_id": author_filter,
             "field": field,
             "author_fields": AUTHOR_FIELDS,
             "min_chars": min_length if min_length is not None else "",

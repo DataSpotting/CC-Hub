@@ -204,3 +204,24 @@ async def test_the_authors_page_sets_a_field(client, session, author):
     assert "not+a+known+field" in rejected.headers["location"].lower() or "known" in rejected.headers["location"]
     await session.rollback()
     assert (await session.get(Author, author_id)).field is None
+
+
+async def test_the_filter_form_as_a_browser_submits_it(client, session, author):
+    """Untouched selects and boxes arrive as empty strings, not missing
+    parameters. author_id= used to be a 422."""
+    await _make_quotes(session, author, 3)
+
+    blank = await client.get(
+        "/quotes",
+        params={"q": "", "author_id": "", "field": "", "min_chars": "",
+                "max_chars": "", "sort": "", "show": "active"},
+    )
+    assert blank.status_code == 200
+    assert "3 quotes" in blank.text
+
+    junk = await client.get("/quotes", params={"author_id": "abc"})
+    assert junk.status_code == 200
+
+    author_id = author.id
+    picked = await client.get("/quotes", params={"author_id": str(author_id)})
+    assert "3 quotes" in picked.text

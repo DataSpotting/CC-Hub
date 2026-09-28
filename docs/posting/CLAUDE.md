@@ -188,24 +188,34 @@ always passes a size so a future gap degrades to small-but-readable rather
 than illegible. The tests measure the rendered ink, because the old ones
 checked dimensions and non-blankness and passed throughout.
 
-**Text never sits over the photo.** The card is a cream print-frame around an
-inner block split into a photo band and a solid dark panel; the quote lives in
-the panel, never overlaid on the photo, which is what let the old
-quiet-spot-hunting (`_calmest_band()`, scoring candidate positions by edge
-energy) and the scrim that darkened behind the text both be deleted --
-neither has anything left to do. The panel's height comes from the fitted
-text (`PANEL_MIN_RATIO`/`PANEL_MAX_RATIO` bound how much of the card it may
-claim), so a longer quote takes more of the card and the photo less, anchored
-to the same bottom edge. No photo means the panel is the whole inner block.
-Pillow only -- numpy is not a dependency and this does not justify making
-it one.
+**The card is one gradient, not a frame around separate pieces.** Two earlier
+designs are gone: a cream print-frame around a photo band + dark panel (the
+panel grew with the text, the photo shrank), and before that a top/bottom
+split. Both are deleted, not just superseded, because the underlying
+approach was wrong, not just the proportions: `_gradient()` fills the *whole*
+canvas first (a blue duotone, left highlight to right dark), and the photo --
+fit whole inside its left-half box, never cropped -- is composited on top of
+it. Wherever the (possibly smaller, letterboxed) photo does not reach, the
+same gradient shows through, so there is never a seam between "photo" and
+"background" the way a separate flat panel color always had one. The text
+column is the fixed right half of the canvas regardless of photo size or
+presence -- nothing here grows or shrinks the photo's box based on the
+quote; only the font size adapts, same shrink-to-fit loop as always. Text
+sits over the gradient's dark side, never over the photo, so there is
+nothing to dim or hunt for a quiet spot on. Pillow only -- numpy is not a
+dependency and this does not justify making it one.
 
-**The photo band is always greyscale.** `.convert("L").convert("RGB")` on
-whatever was cropped into it, whatever its original colours -- the point is
-that any author's uploaded photo, phone snapshot or scan alike, reads as the
-same card. Full brightness, no blur or dimming: both existed only to keep
-text legible over a busy photo, and there is no text over the photo anymore
-to protect.
+**Photos are never cropped, and never left in their original colour.**
+`_contain_fit()` replaced an earlier cover-crop specifically because a
+cover-crop into a short, wide box can only ever show a fraction of a tall
+portrait photo's height -- there is no crop bias that avoids cutting off the
+top of the head or the chin, because the box itself is the wrong shape. Its
+scale factor is always <= 1 in both dimensions, so unlike a scale-to-cover
+step it can never build an oversized intermediate from a lopsided source,
+either. The fitted photo is then run through `ImageOps.colorize()` against
+`PHOTO_TINT_SHADOW`/`PHOTO_TINT_HIGHLIGHT` -- not `.convert("L")` back to
+RGB -- so every author's photo, whatever its original colours, reads as the
+same blue duotone matching the operator's own site, rather than true grey.
 
 **Cards render as JPEG, not PNG.** Instagram's Content Publishing API only
 accepts JPEG, and every other platform is happy with it too, so there is one

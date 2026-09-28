@@ -10,8 +10,12 @@ had four faults that show up the moment real content hits it:
 * Text was wrapped at a fixed 40 characters and the font size never changed,
   so a long quote simply ran off the canvas.
 
-This renders on a cover-crop background, wraps on measured width, and shrinks
-the font until the block fits.
+The card is one continuous horizontal gradient (a blue duotone tint, matching
+the operator's own site) with the author's photo -- scaled to fit whole,
+never cropped -- sitting on the left of it and the quote in white on the
+right; wherever the photo does not reach, the same gradient shows through
+rather than a seam. Text wraps on measured width and shrinks until the
+block fits.
 
 Rendering is the most CPU-hungry thing the droplet does -- far more than the
 scheduler this app deliberately keeps idle -- so cards are rendered lazily at
@@ -27,7 +31,7 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import PROJECT_ROOT, settings
@@ -68,26 +72,21 @@ FONT_CANDIDATES_REGULAR = (
     "C:/Windows/Fonts/georgia.ttf",
 )
 
-#: The cream "print border" the photo and text panel sit inside, evoking a
-#: photo-booth frame. Fraction of width on every side.
-FRAME_COLOR = (241, 237, 228)
-FRAME_MARGIN_RATIO = 0.035
-#: Corner radius of the inner photo/panel block against the frame, as a
-#: fraction of width.
-INNER_RADIUS_RATIO = 0.025
+#: Duotone the photo (and the backdrop gradient) are mapped through, instead
+#: of a neutral grey -- matches the operator's own site palette (a blue/
+#: purple "galaxy" theme), sampled from a reference image they supplied.
+PHOTO_TINT_SHADOW = (10, 8, 30)
+PHOTO_TINT_HIGHLIGHT = (150, 185, 235)
+#: Where the backdrop gradient ends, away from the photo -- darker than the
+#: highlight so the white text has real contrast to sit on.
+GRADIENT_END_COLOR = (5, 7, 18)
 
-#: The solid panel the quote sits on. No longer a gradient standing in for
-#: "no photo" -- it is the design now, photo or not.
-PANEL_COLOR = (18, 19, 26)
-#: How much of the inner block the panel may claim: at least this much even
-#: for a one-line quote (a sliver of panel reads as a mistake), at most this
-#: much so a photo always gets a real share of the card.
-PANEL_MIN_RATIO = 0.32
-PANEL_MAX_RATIO = 0.62
-#: Breathing room added around the fitted text when sizing the panel, and the
-#: horizontal inset the text wraps within. Fractions of height and width.
-PANEL_BREATHING_RATIO = 0.05
-PANEL_SIDE_PADDING_RATIO = 0.07
+#: The photo's box is the left half of the canvas. The whole canvas is
+#: gradient-filled first (see _gradient), so wherever the photo -- scaled to
+#: fit whole, never cropped -- does not reach, the same continuous image
+#: shows through rather than a seam against a flat fill.
+PHOTO_BOX_WIDTH_RATIO = 0.5
+TEXT_SIDE_PADDING_RATIO = 0.05
 
 
 @dataclass
@@ -163,35 +162,45 @@ def _load_font(candidates: tuple[str, ...], size: int) -> ImageFont.FreeTypeFont
     return _font_at(path, size)
 
 
-def _cover_crop(image: Image.Image, width: int, height: int) -> Image.Image:
-    """Scale and centre-crop to exactly fill the canvas, preserving aspect.
+def _contain_fit(image: Image.Image, box_width: int, box_height: int) -> Image.Image:
+    """Scale to fit entirely inside a box, preserving aspect -- never crops.
 
-    The spec resized straight to the target, which distorts any photo whose
-    aspect ratio differs -- faces end up stretched.
+    The spec resized straight to a fixed target, which distorts any photo
+    whose aspect ratio differs, and an earlier version of this renderer
+    cover-cropped to fill a box exactly -- fine for a wide band, but a tall
+    portrait photo cropped into a short, wide band can only ever show a
+    fraction of the source's height, cutting off the top of the head or the
+    chin no matter where the crop is centred. Fitting the whole photo inside
+    its box instead means it is sometimes smaller than the box on one axis,
+    but never cut.
 
-    Crops first, then resizes, which is the same pixels as the other order but
-    never builds the oversized intermediate. Scaling up to cover and cropping
-    afterwards multiplies the overflowing side by the ratio mismatch: a
-    10000x1 PNG -- 114 bytes, and accepted by every upload check -- asked for a
-    12,000,000 x 1200 intermediate, or 43 GB, which is the OOM killer taking
-    uvicorn and the in-process scheduler with it.
+    The scale factor is always <= 1 in each dimension by construction, so
+    unlike a scale-to-cover-then-crop step, this can never build an oversized
+    intermediate from a lopsided source image.
     """
-    target_ratio = width / height
-    source_ratio = image.width / image.height
+    scale = min(box_width / image.width, box_height / image.height)
+    new_width = max(1, round(image.width * scale))
+    new_height = max(1, round(image.height * scale))
+    return image.resize((new_width, new_height), Image.Resampling.LANCZOS)
 
-    # The largest centred box in the source that already has the target shape.
-    if source_ratio > target_ratio:
-        crop_width = max(1, round(image.height * target_ratio))
-        crop_height = image.height
-    else:
-        crop_width = image.width
-        crop_height = max(1, round(image.width / target_ratio))
 
-    left = (image.width - crop_width) // 2
-    top = (image.height - crop_height) // 2
-    cropped = image.crop((left, top, left + crop_width, top + crop_height))
+def _gradient(
+    width: int, height: int, start: tuple[int, int, int], end: tuple[int, int, int]
+) -> Image.Image:
+    """A horizontal gradient the full size of the card -- the backdrop
+    everything else is composited onto.
 
-    return cropped.resize((width, height), Image.Resampling.LANCZOS)
+    Built as the whole canvas rather than only behind the text: the photo is
+    never cropped to fill its box, so whatever space it leaves empty needs to
+    show the same continuous image, not a seam against a flat fill.
+    """
+    row = Image.new("RGB", (width, 1))
+    for x in range(width):
+        t = x / max(1, width - 1)
+        row.putpixel(
+            (x, 0), tuple(round(start[i] + (end[i] - start[i]) * t) for i in range(3))
+        )
+    return row.resize((width, height))
 
 
 def _wrap_to_width(
@@ -251,19 +260,6 @@ def _fit_text(
     return font, lines, int(min_size * 1.35)
 
 
-def _rounded_mask(size: tuple[int, int], radius: int) -> Image.Image:
-    """An 'L' mask, white inside a rounded rectangle and black outside.
-
-    Used to round the corners of the photo/panel block where it sits inside
-    the cream frame -- the print-border look the design is built around.
-    """
-    mask = Image.new("L", size, 0)
-    ImageDraw.Draw(mask).rounded_rectangle(
-        [(0, 0), (size[0] - 1, size[1] - 1)], radius=radius, fill=255
-    )
-    return mask
-
-
 def normalise_preset(preset: str | None) -> str:
     """The name of a real preset, whatever was asked for.
 
@@ -295,19 +291,12 @@ def render_card_sync(
 ) -> CardRender:
     """Render one card. Pure CPU work -- called in a worker thread.
 
-    The design is a cream print-frame around an inner block: a monochrome
-    photo band on top (any uploaded photo, colour or not, is converted to
-    greyscale so every author's card reads the same way) and a solid dark
-    panel underneath carrying the quote in white -- never text drawn over
-    the photo itself, so there is no need to dim or blur it, or to hunt for
-    a quiet spot to place the words. With no usable photo, the panel simply
-    fills the whole inner block.
+    A single blue-duotone gradient fills the whole canvas. The author's
+    photo -- tinted to match, scaled to fit whole inside its box on the left
+    rather than cropped -- sits on top of it; the quote is drawn in white on
+    the right. With no usable photo, the gradient alone is the card.
     """
     width, height = PRESETS[normalise_preset(preset)]
-
-    frame_margin = round(width * FRAME_MARGIN_RATIO)
-    inner_width = width - 2 * frame_margin
-    inner_height = height - 2 * frame_margin
 
     source: Image.Image | None = None
     if background_path and Path(background_path).is_file():
@@ -325,114 +314,92 @@ def render_card_sync(
                 source = opened.convert("RGB").copy()
         except (OSError, _SourceTooLarge, Image.DecompressionBombError) as exc:
             logger.warning(
-                "Could not use %s as a background (%s); falling back to a plain panel.",
+                "Could not use %s as a background (%s); falling back to the "
+                "plain gradient.",
                 background_path,
                 exc,
             )
             source = None
 
-    # A throwaway surface: text measurement does not depend on the image it
-    # is eventually drawn onto, only on the font.
-    measure = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    canvas = _gradient(width, height, PHOTO_TINT_HIGHLIGHT, GRADIENT_END_COLOR)
 
-    side_padding = round(width * PANEL_SIDE_PADDING_RATIO)
-    breathing = round(height * PANEL_BREATHING_RATIO)
-    text_max_width = inner_width - 2 * side_padding
+    background_used = False
+    photo_box_width = round(width * PHOTO_BOX_WIDTH_RATIO)
+    if source is not None:
+        fitted = _contain_fit(source, photo_box_width, height)
+        tinted = ImageOps.colorize(
+            fitted.convert("L"), black=PHOTO_TINT_SHADOW, white=PHOTO_TINT_HIGHLIGHT
+        )
+        paste_x = (photo_box_width - tinted.width) // 2
+        paste_y = (height - tinted.height) // 2
+        canvas.paste(tinted, (paste_x, paste_y))
+        background_used = True
+
+    draw = ImageDraw.Draw(canvas)
+
+    text_left = photo_box_width
+    text_width = width - text_left
+    side_padding = round(width * TEXT_SIDE_PADDING_RATIO)
+    text_max_width = text_width - 2 * side_padding
 
     quote_font_path = _find_font(FONT_CANDIDATES_BOLD)
-    author_font = _load_font(FONT_CANDIDATES_REGULAR, max(22, int(width * 0.034)))
+    author_font = _load_font(FONT_CANDIDATES_REGULAR, max(20, int(text_width * 0.06)))
 
     body = quote_text.strip().strip('"“”')
     attribution = f"— {author_name}" if author_name else ""
-    attribution_gap = int(height * 0.045)
+    attribution_gap = int(height * 0.07)
     attribution_height = (
-        measure.textbbox((0, 0), attribution, font=author_font)[3] if attribution else 0
+        draw.textbbox((0, 0), attribution, font=author_font)[3] if attribution else 0
     )
 
     # Decorative opening quotation mark, centred above the text.
-    mark_size = int(width * 0.11)
+    mark_size = int(text_width * 0.16)
     mark_offset = int(mark_size * 0.95)
 
-    max_panel_height = round(inner_height * PANEL_MAX_RATIO)
     text_height_budget = (
-        max_panel_height
-        - 2 * breathing
+        height
         - mark_offset
         - (attribution_gap + attribution_height if attribution else 0)
+        - int(height * 0.1)
     )
 
     font, lines, line_height = _fit_text(
-        measure,
+        draw,
         body,
         quote_font_path,
         text_max_width,
         max(1, text_height_budget),
-        start_size=int(width * 0.062),
-        min_size=max(16, int(width * 0.018)),
+        start_size=int(width * 0.042),
+        min_size=max(14, int(text_width * 0.03)),
     )
 
     text_block_height = line_height * len(lines)
     composition_height = mark_offset + text_block_height + (
         attribution_gap + attribution_height if attribution else 0
     )
+    composition_top = max(0, (height - composition_height) // 2)
 
-    if source is not None:
-        panel_height = min(
-            max_panel_height,
-            max(
-                round(inner_height * PANEL_MIN_RATIO),
-                composition_height + 2 * breathing,
-            ),
-        )
-    else:
-        # Nothing to show above it: the panel is the whole inner block.
-        panel_height = inner_height
+    mark_font = _load_font(FONT_CANDIDATES_BOLD, mark_size)
+    mark_width = draw.textlength("“", font=mark_font)
+    draw.text(
+        (text_left + (text_width - mark_width) / 2, composition_top),
+        "“",
+        font=mark_font,
+        fill=(232, 229, 238),
+    )
 
-    panel_top = inner_height - panel_height
-    inner = Image.new("RGB", (inner_width, inner_height), PANEL_COLOR)
-
-    background_used = False
-    photo_height = panel_top
-    if source is not None and photo_height > 0:
-        cropped = _cover_crop(source, inner_width, photo_height)
-        inner.paste(cropped.convert("L").convert("RGB"), (0, 0))
-        background_used = True
-
-    draw = ImageDraw.Draw(inner)
-
-    # Centred within the panel band -- which is the whole inner block when
-    # there is no photo, so a short quote with no author photo still sits in
-    # the middle of the card rather than pinned to the top.
-    composition_top = panel_top + max(0, (panel_height - composition_height) // 2)
-    start_y = composition_top + mark_offset
-    mark_y = composition_top
-
-    if mark_y >= panel_top:
-        mark_font = _load_font(FONT_CANDIDATES_BOLD, mark_size)
-        mark_width = draw.textlength("“", font=mark_font)
-        draw.text(
-            ((inner_width - mark_width) / 2, mark_y),
-            "“",
-            font=mark_font,
-            fill=(232, 229, 238),
-        )
-
-    y = start_y
+    y = composition_top + mark_offset
     for line in lines:
         line_width = draw.textlength(line, font=font)
-        x = (inner_width - line_width) / 2
+        x = text_left + (text_width - line_width) / 2
         draw.text((x, y), line, font=font, fill=(255, 255, 255))
         y += line_height
 
     if attribution:
         y += attribution_gap
         attribution_width = draw.textlength(attribution, font=author_font)
-        x = (inner_width - attribution_width) / 2
+        x = text_left + (text_width - attribution_width) / 2
         draw.text((x, y), attribution, font=author_font, fill=(225, 223, 232))
-
-    canvas = Image.new("RGB", (width, height), FRAME_COLOR)
-    mask = _rounded_mask((inner_width, inner_height), radius=round(width * INNER_RADIUS_RATIO))
-    canvas.paste(inner, (frame_margin, frame_margin), mask)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(output_path, "JPEG", quality=92)

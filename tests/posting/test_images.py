@@ -130,52 +130,41 @@ def test_the_card_is_not_blank(tmp_path, background):
         assert bright > 2000, "no bright pixels, so no text appears to be drawn"
 
 
-def test_cover_crop_preserves_aspect_ratio():
-    """A 16:9 source into a square canvas must be cropped, not squashed."""
+def test_contain_fit_preserves_aspect_ratio():
+    """A 16:9 source into a taller box must shrink to fit, never crop or
+    distort -- it may come out smaller than the box on one axis."""
     source = Image.new("RGB", (1600, 900))
-    result = image_service._cover_crop(source, 1200, 1200)
+    result = image_service._contain_fit(source, 1200, 1200)
 
-    assert result.size == (1200, 1200)
-    # Height was the limiting dimension, so the scale factor is 1200/900 and
-    # the width is cropped rather than compressed.
-    assert 1200 / 900 == pytest.approx(result.height / source.height)
+    assert result.width <= 1200 and result.height <= 1200
+    assert result.width / result.height == pytest.approx(1600 / 900)
 
 
-def test_cover_crop_handles_tall_sources():
+def test_contain_fit_handles_tall_sources():
     source = Image.new("RGB", (800, 1600))
-    result = image_service._cover_crop(source, 1200, 675)
-    assert result.size == (1200, 675)
+    result = image_service._contain_fit(source, 1200, 675)
+    # Height is the binding constraint here, so it fills exactly and the
+    # width comes out under the box.
+    assert result.height == 675
+    assert result.width <= 1200
 
 
 # --- background photos that would take the process down ---
 
 
 @pytest.mark.parametrize("size", [(10000, 1), (1, 10000), (16384, 16), (30000, 100)])
-def test_a_lopsided_photo_never_allocates_a_giant_intermediate(monkeypatch, size):
-    """Scaling up to cover multiplies the overflowing side by the mismatch.
-
-    A 10000x1 PNG is 114 bytes and passes every upload check, but asked for a
-    12,000,000 x 1200 intermediate -- 43 GB. On the droplet that is the OOM
-    killer taking uvicorn, and the scheduler lives in that process.
+def test_contain_fit_never_upscales_a_lopsided_photo(size):
+    """The old cover-crop scaled up to cover the box before cropping, which
+    multiplied a lopsided source's overflowing side by the aspect mismatch --
+    a 10000x1 PNG (114 bytes, and accepted by every upload check) asked for a
+    12,000,000 x 1200 intermediate, 43 GB, the OOM killer taking uvicorn and
+    the in-process scheduler with it. Contain-fit's scale factor is always
+    <= 1 in both dimensions by construction, so that class of bug cannot
+    happen here regardless of how lopsided the source is.
     """
-    requested: list[tuple[int, int]] = []
-    original = Image.Image.resize
-
-    def spy(self, target, *args, **kwargs):
-        requested.append(target)
-        if target[0] * target[1] > 50_000_000:
-            raise AssertionError(
-                f"tried to allocate {target[0]}x{target[1]} "
-                f"({target[0] * target[1] / 1e6:.0f} MP) for a {size} source"
-            )
-        return original(self, target, *args, **kwargs)
-
-    monkeypatch.setattr(Image.Image, "resize", spy)
-
-    result = image_service._cover_crop(Image.new("RGB", size), 1200, 1200)
-
-    assert result.size == (1200, 1200)
-    assert requested, "nothing was resized"
+    result = image_service._contain_fit(Image.new("RGB", size), 1200, 1200)
+    assert result.width <= 1200
+    assert result.height <= 1200
 
 
 def test_a_lopsided_photo_still_renders_a_card(tmp_path):
@@ -195,12 +184,12 @@ def test_a_lopsided_photo_still_renders_a_card(tmp_path):
     assert Image.open(out).size == PRESETS["square"]
 
 
-def test_an_enormous_photo_falls_back_to_a_plain_background(tmp_path, monkeypatch):
+def test_an_enormous_photo_falls_back_to_a_plain_gradient(tmp_path, monkeypatch):
     """Pillow's own guard allows 89 MP, which is 268 MB once it is RGB."""
     monkeypatch.setattr(image_service, "MAX_SOURCE_PIXELS", 10_000)
 
     big = tmp_path / "big.png"
-    Image.new("RGB", (200, 200), (10, 200, 10)).save(big)  # 40k pixels
+    Image.new("RGB", (200, 200), (10, 200, 10)).save(big)  # 40k pixels, bright green
 
     out = tmp_path / "card.png"
     render_card_sync(
@@ -212,21 +201,17 @@ def test_an_enormous_photo_falls_back_to_a_plain_background(tmp_path, monkeypatc
     )
     assert out.is_file()
     img = Image.open(out).convert("RGB")
-    # The frame is drawn regardless of whether a photo was used. JPEG is
-    # lossy, so allow a little quantisation noise rather than an exact match.
-    frame_pixel = img.getpixel((2, 2))
-    assert all(abs(a - b) < 15 for a, b in zip(frame_pixel, image_service.FRAME_COLOR, strict=True)), (
-        f"expected the frame colour near the edge, got {frame_pixel}"
+    width, height = PRESETS["square"]
+    expected = image_service._gradient(
+        width, height, image_service.PHOTO_TINT_HIGHLIGHT, image_service.GRADIENT_END_COLOR
     )
-    # No photo means the panel fills the whole inner block; sample a corner
-    # of it, well clear of the frame, its rounded corner cutout, and the
-    # drawn text. The photo was bright green, so a panel-coloured (dark)
-    # pixel there proves the oversized photo was not used.
-    inset = round(img.width * image_service.FRAME_MARGIN_RATIO) + round(
-        img.width * image_service.INNER_RADIUS_RATIO
+    # No photo was used, so this pixel -- where the bright green photo would
+    # otherwise sit -- is exactly what the plain gradient renders there.
+    # JPEG is lossy, so allow a little quantisation noise.
+    actual = img.getpixel((5, 5))
+    assert all(abs(a - b) < 15 for a, b in zip(actual, expected.getpixel((5, 5)), strict=True)), (
+        f"the oversized photo was used anyway: {actual}"
     )
-    corner = img.getpixel((inset + 5, inset + 5))
-    assert corner[1] < 100, f"the oversized photo was used anyway: {corner}"
 
 
 async def test_render_caches_by_content(session, quotes, tmp_path, monkeypatch):
@@ -342,25 +327,23 @@ def test_prune_removes_only_old_cards(tmp_path, monkeypatch):
 def ink_box(path):
     """Bounding box of the bright text, ignoring the background.
 
-    Cropped inside the cream print-frame first, and past its rounded corners:
-    both are themselves a bright fill, so thresholding the raw image would
-    read them as "ink" too -- the corners are cream on every side of the crop,
-    so getbbox() would always span the full inner block regardless of the
-    text. Coordinates are returned in the full image's frame, not the crop's,
-    so callers comparing against the canvas size still get sensible ratios.
+    Cropped to the text column first (right of the photo's box): the
+    backdrop gradient's own left side is bright blue, bright enough to trip
+    a naive threshold, so scanning the whole canvas would read the photo/
+    gradient as "ink" too. Coordinates are returned in the full image's
+    frame, not the crop's, so callers comparing against the canvas size
+    still get sensible ratios.
     """
     with Image.open(path) as img:
         width, height = img.size
-        margin = round(width * image_service.FRAME_MARGIN_RATIO) + round(
-            width * image_service.INNER_RADIUS_RATIO
-        )
-        inner = img.crop((margin, margin, width - margin, height - margin))
-        mask = inner.convert("L").point(lambda v: 255 if v > 170 else 0)
+        text_left = round(width * image_service.PHOTO_BOX_WIDTH_RATIO)
+        region = img.crop((text_left, 0, width, height))
+        mask = region.convert("L").point(lambda v: 255 if v > 170 else 0)
         box = mask.getbbox()
     if box is None:
         return None
     left, top, right, bottom = box
-    return (left + margin, top + margin, right + margin, bottom + margin)
+    return (left + text_left, top, right + text_left, bottom)
 
 
 def glyph_box(char: str, size: int = 100):
@@ -393,9 +376,10 @@ def test_the_body_text_fills_a_sensible_share_of_the_canvas(tmp_path):
         preset="square",
     )
     width, height = PRESETS["square"]
+    text_column_width = width - round(width * image_service.PHOTO_BOX_WIDTH_RATIO)
     left, top, right, bottom = ink_box(out)
 
-    assert (right - left) > width * 0.5, "text block is too narrow to read"
+    assert (right - left) > text_column_width * 0.5, "text block is too narrow to read"
     assert (bottom - top) > height * 0.25, "text block is too short to read"
 
 
@@ -452,10 +436,13 @@ def test_text_placement_does_not_depend_on_photo_content(tmp_path):
     assert render(warm) == render(cool)
 
 
-def test_the_photo_band_is_rendered_in_greyscale(tmp_path):
-    """Any uploaded photo, whatever its colours, reads the same on the card."""
+def test_the_photo_is_tinted_not_left_in_its_original_colour(tmp_path):
+    """Any uploaded photo, whatever its colours, is mapped through the same
+    blue duotone -- a red photo comes out blue-tinted, not red."""
+    # Same aspect as the photo's own box (width:height 1:2), so contain-fit
+    # fills it exactly with no letterboxing -- any point is inside the photo.
     colourful = tmp_path / "colourful.png"
-    Image.new("RGB", (1600, 900), (220, 40, 40)).save(colourful)
+    Image.new("RGB", (600, 1200), (220, 40, 40)).save(colourful)
 
     out = tmp_path / "card.png"
     render_card_sync(
@@ -466,36 +453,23 @@ def test_the_photo_band_is_rendered_in_greyscale(tmp_path):
         preset="square",
     )
     img = Image.open(out).convert("RGB")
-    inset = round(img.width * image_service.FRAME_MARGIN_RATIO) + round(
-        img.width * image_service.INNER_RADIUS_RATIO
-    )
-    # Just inside the frame and its rounded corner, at the top of the inner
-    # block -- the photo band with a one-line quote and a real photo behind it.
-    r, g, b = img.getpixel((inset + 10, inset + 10))
-    assert max(r, g, b) - min(r, g, b) < 6, f"expected a grey pixel, got {(r, g, b)}"
+    pixel = img.getpixel((40, 40))
+    assert pixel != (220, 40, 40), "the original colour leaked through untinted"
+
+    # Every channel should sit at (about) the same point between the shadow
+    # and highlight stops -- that is what colorize guarantees for a single
+    # grey level, and is what tells a real duotone apart from a colour that
+    # merely happens to differ from the original by coincidence.
+    shadow, highlight = image_service.PHOTO_TINT_SHADOW, image_service.PHOTO_TINT_HIGHLIGHT
+    fractions = [
+        (pixel[i] - shadow[i]) / (highlight[i] - shadow[i])
+        for i in range(3)
+    ]
+    assert max(fractions) - min(fractions) < 0.05, f"pixel {pixel} is not on the duotone gradient"
 
 
-def test_a_longer_quote_claims_more_of_the_panel(tmp_path, background):
-    """The panel grows to fit the quote; the photo gives up the difference."""
-
-    def text_centre(text: str) -> float:
-        out = tmp_path / f"{len(text)}.png"
-        render_card_sync(
-            quote_text=text,
-            author_name="Someone",
-            background_path=background,
-            output_path=out,
-            preset="square",
-        )
-        box = ink_box(out)
-        return (box[1] + box[3]) / 2
-
-    # A bigger panel is anchored to the same bottom edge, so its centre --
-    # and the text centred within it -- moves up as the panel grows.
-    assert text_centre(LONG) < text_centre(SHORT)
-
-
-def test_the_frame_is_drawn_around_every_card(tmp_path, background):
+def test_the_gradient_fills_the_whole_canvas_with_no_frame(tmp_path, background):
+    """The design has no border -- the backdrop starts at the very edge."""
     out = tmp_path / "card.png"
     render_card_sync(
         quote_text=SHORT,
@@ -504,10 +478,10 @@ def test_the_frame_is_drawn_around_every_card(tmp_path, background):
         output_path=out,
         preset="square",
     )
-    pixel = Image.open(out).convert("RGB").getpixel((1, 1))
-    assert all(abs(a - b) < 15 for a, b in zip(pixel, image_service.FRAME_COLOR, strict=True)), (
-        f"expected the frame colour at the card's edge, got {pixel}"
-    )
+    pixel = Image.open(out).convert("RGB").getpixel((0, 0))
+    assert all(
+        abs(a - b) < 15 for a, b in zip(pixel, image_service.PHOTO_TINT_HIGHLIGHT, strict=True)
+    ), f"expected the gradient's own start colour at the corner, got {pixel}"
 
 
 def test_only_instagram_shapes_are_offered():

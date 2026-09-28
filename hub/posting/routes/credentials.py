@@ -2,29 +2,40 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.database import get_db
-from app.models import ApiCredential
+from app.models import ApiCredential, AuthorImage
 from app.redirects import see_other
 from app.security import encrypt_secret, require_login
 from app.templating import templates
-from services import token_refresh
+from services import settings_service, token_refresh
 from services.platforms import registry
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["credentials"])
+
+#: Stand-ins for the Settings page's live theme preview -- it renders one
+#: sample card, not a real quote, so nothing here needs to exist in the
+#: database.
+_PREVIEW_QUOTE = "The way to get started is to quit talking and begin doing."
+_PREVIEW_AUTHOR = "Walt Disney"
 
 
 @router.get("/settings", response_class=HTMLResponse)
 async def settings_page(
     request: Request,
     saved: str | None = None,
+    theme_saved: bool = False,
+    theme_error: str | None = None,
     db: AsyncSession = Depends(get_db),
     _user: str = Depends(require_login),
 ):
@@ -36,8 +47,85 @@ async def settings_page(
             "tokens": await token_refresh.statuses(db),
             "planned": registry.PLANNED_PLATFORMS,
             "saved": saved,
+            "card_theme": await settings_service.get_card_theme(db),
+            "theme_saved": theme_saved,
+            "theme_error": theme_error,
         },
     )
+
+
+@router.post("/settings/card-theme")
+async def save_card_theme(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    form = await request.form()
+    shadow_hex = (form.get("shadow_hex") or "").strip()
+    highlight_hex = (form.get("highlight_hex") or "").strip()
+
+    from services.image_service import hex_to_rgb
+
+    try:
+        hex_to_rgb(shadow_hex)
+        hex_to_rgb(highlight_hex)
+    except ValueError as exc:
+        return see_other("/settings", theme_error=str(exc))
+
+    theme = settings_service.CardTheme(shadow_hex=shadow_hex, highlight_hex=highlight_hex)
+    await settings_service.save_card_theme(db, theme)
+    logger.info("Saved card theme")
+
+    return see_other("/settings", theme_saved=True)
+
+
+@router.post("/api/settings/card-theme/preview")
+async def preview_card_theme(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    """Render one sample card in the colors currently typed in, unsaved.
+
+    Overwrites a fixed filename rather than one keyed by the colors -- this
+    is a scratch preview, not a card that needs to survive for anyone else
+    to see, and a fixed name means nothing here ever needs pruning.
+    """
+    from services import image_service
+
+    form = await request.form()
+    try:
+        shadow = image_service.hex_to_rgb((form.get("shadow_hex") or "").strip())
+        highlight = image_service.hex_to_rgb((form.get("highlight_hex") or "").strip())
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    sample = (
+        await db.execute(select(AuthorImage).order_by(AuthorImage.id).limit(1))
+    ).scalar_one_or_none()
+    background = None
+    if sample is not None and Path(sample.image_path).is_file():
+        background = sample.image_path
+
+    settings.ensure_media_dirs()
+    output_path = settings.generated_dir / "theme-preview.jpg"
+
+    try:
+        await asyncio.to_thread(
+            image_service.render_card_sync,
+            quote_text=_PREVIEW_QUOTE,
+            author_name=_PREVIEW_AUTHOR,
+            background_path=background,
+            output_path=output_path,
+            preset="square",
+            tint_shadow=shadow,
+            tint_highlight=highlight,
+        )
+    except Exception as exc:
+        logger.exception("Card theme preview render failed")
+        return JSONResponse({"error": str(exc)}, status_code=500)
+
+    return JSONResponse({"ok": True, "url": f"/media/generated/{output_path.name}"})
 
 
 @router.post("/settings/{platform}")

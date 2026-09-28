@@ -222,6 +222,28 @@ The fitted photo is run through `ImageOps.colorize()` against
 RGB -- so every author's photo, whatever its original colours, reads as the
 same blue duotone matching the operator's own site, rather than true grey.
 
+**The tint is operator-configurable, stored as hex.**
+`PHOTO_TINT_SHADOW`/`PHOTO_TINT_HIGHLIGHT` are still the defaults, but
+`render_card_sync` now takes `tint_shadow`/`tint_highlight` as parameters --
+every existing caller that omits them gets the exact old behaviour, since
+the defaults *are* the module constants. `settings_service.CardTheme` stores
+the two colours as `#rrggbb` strings (the form a color-picker input speaks)
+and exposes `shadow_rgb`/`highlight_rgb` for the one place that actually
+needs tuples. `image_service.hex_to_rgb`/`rgb_to_hex` do the conversion and
+are the only parser -- Settings validates through the same function before
+saving, so a bad value is a rejected form, not a healed one; a value already
+in the database that fails to parse (hand-edited, or from a future version)
+falls back to the default instead of crashing the render. `_cache_key()`
+now folds the two hex strings in too, or changing the theme would keep
+serving the old cached JPEG for every quote already rendered once.
+
+**The Settings page previews the theme by rendering a real card, not a CSS
+swatch.** `/api/settings/card-theme/preview` takes the colours currently
+typed into the form -- unsaved -- and renders one sample card through the
+exact same `render_card_sync` a real post uses, overwriting a fixed
+`theme-preview.jpg` each time rather than one keyed by the colours: it is a
+scratch preview nobody else needs to see, so there is nothing to prune.
+
 **Cards render as JPEG, not PNG.** Instagram's Content Publishing API only
 accepts JPEG, and every other platform is happy with it too, so there is one
 output format rather than a per-platform branch. `_cache_key()` and
@@ -452,4 +474,3 @@ logging all derive from the adapter class.
 - Video is unbuilt on purpose: Whisper and FFmpeg belong on a local machine,
   not the droplet. `content_builder` returns a clear `ContentUnavailable`.
 - Single operator, one password. No multi-user model.
-- No pagination on Quotes; it caps at 200 rows.

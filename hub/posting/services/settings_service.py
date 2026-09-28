@@ -20,7 +20,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AppSetting
 from app.timeutils import to_local, utcnow
-from services.image_service import DEFAULT_PRESET, PRESETS
+from services.image_service import (
+    DEFAULT_PRESET,
+    PHOTO_TINT_HIGHLIGHT,
+    PHOTO_TINT_SHADOW,
+    PRESETS,
+    hex_to_rgb,
+    rgb_to_hex,
+)
 from services.recurrence import (
     LAST,
     MAX_INTERVAL_DAYS,
@@ -39,6 +46,7 @@ from services.recurrence import (
 logger = logging.getLogger(__name__)
 
 QUOTE_AUTOMATION_KEY = "quote_automation"
+CARD_THEME_KEY = "card_theme"
 
 #: The spec's worked example: four quotes a day.
 DEFAULT_SLOTS = ["09:00", "12:00", "15:00", "18:00"]
@@ -310,3 +318,58 @@ async def save_quote_automation(
 async def default_cooldown_days(session: AsyncSession) -> int:
     """The configured cooldown, for pages that need a sensible default."""
     return (await get_quote_automation(session)).cooldown_days
+
+
+@dataclass
+class CardTheme:
+    """The duotone tint quote cards are rendered in.
+
+    Stored as hex, the form a color-picker input speaks, rather than the RGB
+    tuples ``image_service`` renders with -- ``shadow_rgb``/``highlight_rgb``
+    do that conversion at the one place it is actually needed.
+    """
+
+    shadow_hex: str = rgb_to_hex(PHOTO_TINT_SHADOW)
+    highlight_hex: str = rgb_to_hex(PHOTO_TINT_HIGHLIGHT)
+
+    @property
+    def shadow_rgb(self) -> tuple[int, int, int]:
+        return hex_to_rgb(self.shadow_hex)
+
+    @property
+    def highlight_rgb(self) -> tuple[int, int, int]:
+        return hex_to_rgb(self.highlight_hex)
+
+
+async def get_card_theme(session: AsyncSession) -> CardTheme:
+    """Current card tint, healing an unparseable stored value rather than
+    raising -- the loader forgives old data, saving still rejects bad input.
+    """
+    stored = await _read(session, CARD_THEME_KEY)
+    if not stored:
+        return CardTheme()
+
+    allowed = set(CardTheme.__dataclass_fields__)
+    theme = CardTheme(**{k: v for k, v in stored.items() if k in allowed})
+
+    for name in ("shadow_hex", "highlight_hex"):
+        try:
+            hex_to_rgb(getattr(theme, name))
+        except ValueError:
+            fallback = getattr(CardTheme(), name)
+            logger.warning(
+                "Stored card theme %s %r is not a valid hex color; using %s.",
+                name,
+                getattr(theme, name),
+                fallback,
+            )
+            setattr(theme, name, fallback)
+
+    return theme
+
+
+async def save_card_theme(session: AsyncSession, theme: CardTheme) -> None:
+    await _write(session, CARD_THEME_KEY, asdict(theme))
+    logger.info(
+        "Card theme saved: shadow=%s highlight=%s", theme.shadow_hex, theme.highlight_hex
+    )

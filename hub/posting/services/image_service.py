@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -90,6 +91,21 @@ TEXT_SIDE_PADDING_RATIO = 0.05
 #: its shorter side -- how it dissolves into the gradient instead of ending
 #: in a hard rectangle.
 PHOTO_FEATHER_RATIO = 0.10
+
+_HEX_COLOR_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
+
+
+def hex_to_rgb(value: str) -> tuple[int, int, int]:
+    """Parse a 6-digit hex color (``#rrggbb`` or ``rrggbb``) to an RGB tuple."""
+    match = _HEX_COLOR_RE.match((value or "").strip())
+    if not match:
+        raise ValueError(f"{value!r} is not a 6-digit hex color")
+    digits = match.group(1)
+    return tuple(int(digits[i : i + 2], 16) for i in range(0, 6, 2))
+
+
+def rgb_to_hex(value: tuple[int, int, int]) -> str:
+    return "#{:02x}{:02x}{:02x}".format(*value)
 
 
 @dataclass
@@ -301,10 +317,14 @@ def normalise_preset(preset: str | None) -> str:
 
 
 def _cache_key(
-    quote_id: int, author_image_id: int | None, preset: str, text: str
+    quote_id: int,
+    author_image_id: int | None,
+    preset: str,
+    text: str,
+    theme_key: str = "",
 ) -> str:
     digest = hashlib.sha256(
-        f"{quote_id}|{author_image_id}|{preset}|{text}".encode()
+        f"{quote_id}|{author_image_id}|{preset}|{text}|{theme_key}".encode()
     ).hexdigest()[:16]
     return f"quote-{quote_id}-{preset}-{digest}.jpg"
 
@@ -316,6 +336,8 @@ def render_card_sync(
     background_path: Path | None,
     output_path: Path,
     preset: str = "square",
+    tint_shadow: tuple[int, int, int] = PHOTO_TINT_SHADOW,
+    tint_highlight: tuple[int, int, int] = PHOTO_TINT_HIGHLIGHT,
 ) -> CardRender:
     """Render one card. Pure CPU work -- called in a worker thread.
 
@@ -349,14 +371,14 @@ def render_card_sync(
             )
             source = None
 
-    canvas = _gradient(width, height, PHOTO_TINT_HIGHLIGHT, GRADIENT_END_COLOR)
+    canvas = _gradient(width, height, tint_highlight, GRADIENT_END_COLOR)
 
     background_used = False
     photo_box_width = round(width * PHOTO_BOX_WIDTH_RATIO)
     if source is not None:
         filled = _cover_crop(source, photo_box_width, height)
         tinted = ImageOps.colorize(
-            filled.convert("L"), black=PHOTO_TINT_SHADOW, white=PHOTO_TINT_HIGHLIGHT
+            filled.convert("L"), black=tint_shadow, white=tint_highlight
         ).convert("RGBA")
         feather = round(min(tinted.size) * PHOTO_FEATHER_RATIO)
         tinted.putalpha(_feathered_mask(tinted.size, feather))
@@ -447,8 +469,9 @@ async def render_quote_card(
     is *not* marked used here -- the caller does that only once the post has
     actually gone out, so a failed send does not rotate the pool.
     """
-    from services import quote_service
+    from services import quote_service, settings_service
 
+    theme = await settings_service.get_card_theme(session)
     author_name = quote.author.name if quote.author else None
 
     background: Path | None = None
@@ -474,7 +497,8 @@ async def render_quote_card(
 
     settings.ensure_media_dirs()
     preset = normalise_preset(preset)
-    filename = _cache_key(quote.id, author_image_id, preset, quote.text)
+    theme_key = f"{theme.shadow_hex}|{theme.highlight_hex}"
+    filename = _cache_key(quote.id, author_image_id, preset, quote.text, theme_key)
     output_path = settings.generated_dir / filename
 
     # Belt and braces: the card is written with parents=True, so a filename
@@ -508,6 +532,8 @@ async def render_quote_card(
             background_path=background,
             output_path=output_path,
             preset=preset,
+            tint_shadow=theme.shadow_rgb,
+            tint_highlight=theme.highlight_rgb,
         )
     except Exception as exc:
         raise ImageRenderError(f"Could not render the quote card: {exc}") from exc

@@ -12,6 +12,59 @@
 {% if saved %}
 <div class="alert alert-success">Saved credentials for <strong>{{ saved }}</strong>.</div>
 {% endif %}
+{% if theme_saved %}
+<div class="alert alert-success">Saved card appearance.</div>
+{% endif %}
+{% if theme_error %}
+<div class="alert alert-error">{{ theme_error }}</div>
+{% endif %}
+
+<div class="card">
+  <h2>Card appearance</h2>
+  <p class="subtitle small">
+    The duotone tint quote cards are rendered in -- the author's photo and the
+    background gradient both map through these two colors. Changing them
+    re-renders every card the next time it is posted or previewed.
+  </p>
+
+  <form method="post" action="/settings/card-theme" id="theme-form">
+    <div class="field-row">
+      <div class="field">
+        <label for="highlight_hex">Highlight</label>
+        <div style="display:flex;align-items:center;gap:.5rem">
+          <input type="color" id="highlight_hex_picker" value="{{ card_theme.highlight_hex }}"
+                 style="width:2.5rem;height:2.5rem;padding:0;border:1px solid var(--border);border-radius:6px">
+          <input type="text" id="highlight_hex" name="highlight_hex"
+                 value="{{ card_theme.highlight_hex }}" pattern="^#?[0-9a-fA-F]{6}$"
+                 maxlength="7" style="max-width:9rem" required>
+        </div>
+        <p class="hint">The bright side of the gradient, nearest the photo.</p>
+      </div>
+      <div class="field">
+        <label for="shadow_hex">Shadow</label>
+        <div style="display:flex;align-items:center;gap:.5rem">
+          <input type="color" id="shadow_hex_picker" value="{{ card_theme.shadow_hex }}"
+                 style="width:2.5rem;height:2.5rem;padding:0;border:1px solid var(--border);border-radius:6px">
+          <input type="text" id="shadow_hex" name="shadow_hex"
+                 value="{{ card_theme.shadow_hex }}" pattern="^#?[0-9a-fA-F]{6}$"
+                 maxlength="7" style="max-width:9rem" required>
+        </div>
+        <p class="hint">The dark side, behind the quote text.</p>
+      </div>
+    </div>
+
+    <div class="field">
+      <button type="button" id="theme-preview-btn" class="btn btn-sm">Preview</button>
+      <div id="theme-preview-box" style="margin-top:.75rem" hidden>
+        <img id="theme-preview-img" src="" alt="Sample quote card in the chosen colors"
+             style="max-width:320px;border-radius:8px;display:block">
+      </div>
+      <div id="theme-preview-error" class="alert alert-error small" style="margin-top:.5rem" hidden></div>
+    </div>
+
+    <button type="submit" class="btn btn-primary">Save card appearance</button>
+  </form>
+</div>
 
 {% for key, p in platforms.items() %}
 <div class="card">
@@ -104,6 +157,61 @@
 
 {% block scripts %}
 <script>
+// Keep each color's picker and hex text field in sync, whichever one changes.
+[['highlight_hex_picker', 'highlight_hex'], ['shadow_hex_picker', 'shadow_hex']].forEach(
+  function (pair) {
+    const picker = document.getElementById(pair[0]);
+    const text = document.getElementById(pair[1]);
+    if (!picker || !text) return;
+    picker.addEventListener('input', function () { text.value = picker.value; });
+    text.addEventListener('input', function () {
+      if (/^#[0-9a-fA-F]{6}$/.test(text.value)) picker.value = text.value;
+    });
+  }
+);
+
+const themePreviewBtn = document.getElementById('theme-preview-btn');
+if (themePreviewBtn) {
+  themePreviewBtn.addEventListener('click', async function () {
+    const box = document.getElementById('theme-preview-box');
+    const img = document.getElementById('theme-preview-img');
+    const errorBox = document.getElementById('theme-preview-error');
+    const original = themePreviewBtn.textContent;
+
+    themePreviewBtn.disabled = true;
+    themePreviewBtn.textContent = 'Rendering…';
+    errorBox.hidden = true;
+
+    try {
+      const body = new URLSearchParams({
+        shadow_hex: document.getElementById('shadow_hex').value,
+        highlight_hex: document.getElementById('highlight_hex').value,
+      });
+      const response = await fetch('/api/settings/card-theme/preview', {
+        method: 'POST',
+        headers: { 'Accept': 'application/json' },
+        body: body,
+      });
+      const data = await response.json();
+      if (!response.ok || data.error) {
+        errorBox.textContent = data.error || 'Could not render a preview.';
+        errorBox.hidden = false;
+        box.hidden = true;
+        return;
+      }
+      img.src = data.url + '?t=' + Date.now();
+      box.hidden = false;
+    } catch (err) {
+      errorBox.textContent = 'Request failed: ' + err.message;
+      errorBox.hidden = false;
+      box.hidden = true;
+    } finally {
+      themePreviewBtn.disabled = false;
+      themePreviewBtn.textContent = original;
+    }
+  });
+}
+
 document.querySelectorAll('[data-test-platform]').forEach(function (button) {
   button.addEventListener('click', async function () {
     const platform = button.dataset.testPlatform;

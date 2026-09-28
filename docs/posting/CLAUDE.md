@@ -188,12 +188,30 @@ always passes a size so a future gap degrades to small-but-readable rather
 than illegible. The tests measure the rendered ink, because the old ones
 checked dimensions and non-blankness and passed throughout.
 
-**Card text is placed where the photo is quiet.** `_calmest_band()` scores
-candidate positions on edge energy and luminance spread and takes the lowest,
-with a gentle pull toward the centre so a flat background still centres.
-Centring unconditionally put the quote across the subject's face. The scrim
-follows the text rather than always darkening the middle. Pillow only --
-numpy is not a dependency and this does not justify making it one.
+**Text never sits over the photo.** The card is a cream print-frame around an
+inner block split into a photo band and a solid dark panel; the quote lives in
+the panel, never overlaid on the photo, which is what let the old
+quiet-spot-hunting (`_calmest_band()`, scoring candidate positions by edge
+energy) and the scrim that darkened behind the text both be deleted --
+neither has anything left to do. The panel's height comes from the fitted
+text (`PANEL_MIN_RATIO`/`PANEL_MAX_RATIO` bound how much of the card it may
+claim), so a longer quote takes more of the card and the photo less, anchored
+to the same bottom edge. No photo means the panel is the whole inner block.
+Pillow only -- numpy is not a dependency and this does not justify making
+it one.
+
+**The photo band is always greyscale.** `.convert("L").convert("RGB")` on
+whatever was cropped into it, whatever its original colours -- the point is
+that any author's uploaded photo, phone snapshot or scan alike, reads as the
+same card. Full brightness, no blur or dimming: both existed only to keep
+text legible over a busy photo, and there is no text over the photo anymore
+to protect.
+
+**Cards render as JPEG, not PNG.** Instagram's Content Publishing API only
+accepts JPEG, and every other platform is happy with it too, so there is one
+output format rather than a per-platform branch. `_cache_key()` and
+`prune_generated()`'s glob both look for `.jpg`; changing the format back
+means changing both.
 
 **Presets are Instagram's two shapes only**, square 1080 and portrait
 1080x1350. A stored `landscape` heals to square when the config loads
@@ -332,8 +350,10 @@ how often that test failed.
 **Meta adapters share `services/platforms/meta_graph.py`.** Graph reports
 failures by numeric `code`, and that code -- not the HTTP status -- is what
 decides the retry flags: 190 and the 200s are dead tokens, 4/17/32/613 rate
-limits, 100/506 the content's fault. Instagram should reuse it, not copy it.
-`GRAPH_VERSION` is pinned; moving it is a deliberate change.
+limits, 100/506 the content's fault. Facebook, Threads and Instagram all
+reuse it rather than each having their own copy. `GRAPH_VERSION` is pinned;
+moving it is a deliberate change. `public_url_for()` also lives here rather
+than on either adapter, since Threads and Instagram need the identical check.
 
 **Threads images need `settings.media_is_public`.** Meta fetches the image
 rather than taking bytes, so `ThreadsAdapter.validate()` refuses an image post
@@ -348,6 +368,24 @@ subcode 4279009 ("does not exist") for a container made moments earlier.
 one, which could post twice -- and `graph_error` marks it retryable so the
 scheduler's backoff picks it up if the in-adapter attempts run out. Code 24
 without that subcode is a genuinely missing object and is not retried.
+
+**Instagram hits `graph.facebook.com`, not `graph.threads.net`.** Its
+Content Publishing API is versioned and hosted with Facebook's, even though
+its container-then-publish flow is shaped like Threads', not Facebook's own
+direct-bytes upload. `InstagramAdapter.validate()` refuses a text-only post
+outright -- Instagram has no such post type -- and refuses anything that is
+not a JPEG, which today means anything the renderer did not produce, since
+cards are JPEG-only. The container status field is assumed to be
+`status_code` (Instagram's documented name) rather than Threads' `status`;
+this, like the rest of the Meta work, has not been checked against a real
+account -- `graph.facebook.com` and `graph.threads.net` are both unreachable
+from every environment this was built in, so nothing Meta has only run
+against `httpx.MockTransport`. Verify against a real account before relying
+on it. The 100-posts-per-rolling-24h cap is `meta_graph.INSTAGRAM_POST_CAP`
+(code 4, subcode 2207042 -- also unconfirmed), checked ahead of the generic
+rate-limit branch the same way `CONTAINER_NOT_READY` is, and marked
+non-retryable: unlike an ordinary rate limit, waiting out the scheduler's
+retry backoff cannot clear a 24-hour window.
 
 **Expiring tokens are renewed by `services/token_refresh.py`**, called from
 the scheduler's daily refill -- not a loop of its own. An adapter opts in by

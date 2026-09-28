@@ -27,7 +27,7 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageStat
+from PIL import Image, ImageDraw, ImageFont
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import PROJECT_ROOT, settings
@@ -68,15 +68,26 @@ FONT_CANDIDATES_REGULAR = (
     "C:/Windows/Fonts/georgia.ttf",
 )
 
-#: Width the background is scanned at when looking for a quiet band. The scan
-#: only needs the broad shape of the picture; doing it full size would cost
-#: more than the render it is helping.
-SCAN_WIDTH = 160
-#: How many candidate positions to score.
-BAND_STEPS = 16
-#: Weight of the pull toward the middle. Enough to settle a flat background on
-#: the centre, not enough to drag text back onto a face.
-CENTRE_BIAS = 12.0
+#: The cream "print border" the photo and text panel sit inside, evoking a
+#: photo-booth frame. Fraction of width on every side.
+FRAME_COLOR = (241, 237, 228)
+FRAME_MARGIN_RATIO = 0.035
+#: Corner radius of the inner photo/panel block against the frame, as a
+#: fraction of width.
+INNER_RADIUS_RATIO = 0.025
+
+#: The solid panel the quote sits on. No longer a gradient standing in for
+#: "no photo" -- it is the design now, photo or not.
+PANEL_COLOR = (18, 19, 26)
+#: How much of the inner block the panel may claim: at least this much even
+#: for a one-line quote (a sliver of panel reads as a mistake), at most this
+#: much so a photo always gets a real share of the card.
+PANEL_MIN_RATIO = 0.32
+PANEL_MAX_RATIO = 0.62
+#: Breathing room added around the fitted text when sizing the panel, and the
+#: horizontal inset the text wraps within. Fractions of height and width.
+PANEL_BREATHING_RATIO = 0.05
+PANEL_SIDE_PADDING_RATIO = 0.07
 
 
 @dataclass
@@ -240,95 +251,17 @@ def _fit_text(
     return font, lines, int(min_size * 1.35)
 
 
-def _calmest_band(
-    background: Image.Image, block_height: int, top_limit: int, bottom_limit: int
-) -> int:
-    """Where to put the text so it lands on the quietest part of the picture.
+def _rounded_mask(size: tuple[int, int], radius: int) -> Image.Image:
+    """An 'L' mask, white inside a rounded rectangle and black outside.
 
-    The text used to be centred unconditionally, which on a portrait photo
-    means straight across the subject's face. This scores candidate positions
-    by how much is going on behind them and takes the calmest.
+    Used to round the corners of the photo/panel block where it sits inside
+    the cream frame -- the print-border look the design is built around.
     """
-    span = bottom_limit - block_height - top_limit
-    if span <= 0:
-        return top_limit
-
-    scale = SCAN_WIDTH / background.width
-    small = background.convert("L").resize(
-        (SCAN_WIDTH, max(1, round(background.height * scale))),
-        Image.Resampling.BILINEAR,
+    mask = Image.new("L", size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle(
+        [(0, 0), (size[0] - 1, size[1] - 1)], radius=radius, fill=255
     )
-    edges = small.filter(ImageFilter.FIND_EDGES)
-
-    middle = top_limit + span / 2
-    best_y = top_limit
-    best_score: float | None = None
-
-    for step in range(BAND_STEPS + 1):
-        y = top_limit + round(span * step / BAND_STEPS)
-        top = round(y * scale)
-        bottom = min(small.height, round((y + block_height) * scale))
-        if bottom - top < 1:
-            continue
-
-        box = (0, top, small.width, bottom)
-        # Edge energy catches detail; the spread catches a strong light-to-dark
-        # transition that would swallow half a line even where it is smooth.
-        detail = ImageStat.Stat(edges.crop(box)).mean[0]
-        spread = ImageStat.Stat(small.crop(box)).stddev[0]
-        drift = abs(y - middle) / max(1.0, span) * CENTRE_BIAS
-
-        score = detail + spread + drift
-        if best_score is None or score < best_score:
-            best_y, best_score = y, score
-
-    return best_y
-
-
-def _scrim(
-    width: int,
-    height: int,
-    *,
-    focus_top: int,
-    focus_height: int,
-    strength: int = 150,
-) -> Image.Image:
-    """A soft darkening behind wherever the text actually ended up.
-
-    Anchored to the text block rather than to the middle of the canvas: once
-    the text can move to a quiet band, a fixed centre darkening would be
-    shading the wrong part of the photo.
-    """
-    gradient = Image.new("L", (1, height))
-    centre = focus_top + focus_height / 2
-    half = focus_height / 2
-    falloff = max(1.0, focus_height * 0.75)
-
-    for y in range(height):
-        beyond = max(0.0, abs(y - centre) - half)
-        gradient.putpixel((0, y), int(strength * max(0.0, 1.0 - beyond / falloff)))
-
-    alpha = gradient.resize((width, height))
-    layer = Image.new("RGBA", (width, height), (0, 0, 0, 255))
-    layer.putalpha(alpha)
-    return layer
-
-
-def _plain_background(width: int, height: int) -> Image.Image:
-    """The no-photo fallback: a soft vertical gradient.
-
-    A flat fill read as a rendering failure, which matters because an author
-    with no photo uploaded is the normal case, not the exception.
-    """
-    top, bottom = (34, 39, 54), (16, 18, 27)
-    column = Image.new("RGB", (1, height))
-    for y in range(height):
-        position = y / max(1, height - 1)
-        column.putpixel(
-            (0, y),
-            tuple(round(top[i] + (bottom[i] - top[i]) * position) for i in range(3)),
-        )
-    return column.resize((width, height), Image.Resampling.BILINEAR)
+    return mask
 
 
 def normalise_preset(preset: str | None) -> str:
@@ -349,7 +282,7 @@ def _cache_key(
     digest = hashlib.sha256(
         f"{quote_id}|{author_image_id}|{preset}|{text}".encode()
     ).hexdigest()[:16]
-    return f"quote-{quote_id}-{preset}-{digest}.png"
+    return f"quote-{quote_id}-{preset}-{digest}.jpg"
 
 
 def render_card_sync(
@@ -360,131 +293,149 @@ def render_card_sync(
     output_path: Path,
     preset: str = "square",
 ) -> CardRender:
-    """Render one card. Pure CPU work -- called in a worker thread."""
-    width, height = PRESETS[normalise_preset(preset)]
-    background_used = False
+    """Render one card. Pure CPU work -- called in a worker thread.
 
+    The design is a cream print-frame around an inner block: a monochrome
+    photo band on top (any uploaded photo, colour or not, is converted to
+    greyscale so every author's card reads the same way) and a solid dark
+    panel underneath carrying the quote in white -- never text drawn over
+    the photo itself, so there is no need to dim or blur it, or to hunt for
+    a quiet spot to place the words. With no usable photo, the panel simply
+    fills the whole inner block.
+    """
+    width, height = PRESETS[normalise_preset(preset)]
+
+    frame_margin = round(width * FRAME_MARGIN_RATIO)
+    inner_width = width - 2 * frame_margin
+    inner_height = height - 2 * frame_margin
+
+    source: Image.Image | None = None
     if background_path and Path(background_path).is_file():
         try:
-            with Image.open(background_path) as source:
+            with Image.open(background_path) as opened:
                 # Checked before convert(), which is what decodes the pixels.
                 # Pillow's own bomb guard allows 89 MP -- 268 MB once it is RGB
                 # -- which a 1 GB droplet running MySQL cannot spare.
-                pixels = source.width * source.height
+                pixels = opened.width * opened.height
                 if pixels > MAX_SOURCE_PIXELS:
                     raise _SourceTooLarge(
-                        f"{source.width}x{source.height} is {pixels / 1e6:.0f} MP, "
+                        f"{opened.width}x{opened.height} is {pixels / 1e6:.0f} MP, "
                         f"over the {MAX_SOURCE_PIXELS / 1e6:.0f} MP limit"
                     )
-                canvas = _cover_crop(source.convert("RGB"), width, height)
-            # Push the photo back so the text sits clearly in front of it.
-            canvas = canvas.filter(ImageFilter.GaussianBlur(radius=2))
-            canvas = ImageEnhance.Brightness(canvas).enhance(0.72)
-            background_used = True
+                source = opened.convert("RGB").copy()
         except (OSError, _SourceTooLarge, Image.DecompressionBombError) as exc:
             logger.warning(
-                "Could not use %s as a background (%s); falling back to a plain one.",
+                "Could not use %s as a background (%s); falling back to a plain panel.",
                 background_path,
                 exc,
             )
-            canvas = _plain_background(width, height)
-    else:
-        canvas = _plain_background(width, height)
+            source = None
 
-    canvas = canvas.convert("RGBA")
-    draw = ImageDraw.Draw(canvas)
+    # A throwaway surface: text measurement does not depend on the image it
+    # is eventually drawn onto, only on the font.
+    measure = ImageDraw.Draw(Image.new("RGB", (1, 1)))
 
-    margin = int(width * 0.09)
-    max_text_width = width - (margin * 2)
-    # Reserve room for the attribution line and the decorative quote mark.
-    max_text_height = int(height * 0.62)
+    side_padding = round(width * PANEL_SIDE_PADDING_RATIO)
+    breathing = round(height * PANEL_BREATHING_RATIO)
+    text_max_width = inner_width - 2 * side_padding
 
     quote_font_path = _find_font(FONT_CANDIDATES_BOLD)
     author_font = _load_font(FONT_CANDIDATES_REGULAR, max(22, int(width * 0.034)))
 
     body = quote_text.strip().strip('"“”')
+    attribution = f"— {author_name}" if author_name else ""
+    attribution_gap = int(height * 0.045)
+    attribution_height = (
+        measure.textbbox((0, 0), attribution, font=author_font)[3] if attribution else 0
+    )
+
+    # Decorative opening quotation mark, centred above the text.
+    mark_size = int(width * 0.11)
+    mark_offset = int(mark_size * 0.95)
+
+    max_panel_height = round(inner_height * PANEL_MAX_RATIO)
+    text_height_budget = (
+        max_panel_height
+        - 2 * breathing
+        - mark_offset
+        - (attribution_gap + attribution_height if attribution else 0)
+    )
+
     font, lines, line_height = _fit_text(
-        draw,
+        measure,
         body,
         quote_font_path,
-        max_text_width,
-        max_text_height,
+        text_max_width,
+        max(1, text_height_budget),
         start_size=int(width * 0.062),
         min_size=max(16, int(width * 0.018)),
     )
 
     text_block_height = line_height * len(lines)
-    attribution = f"— {author_name}" if author_name else ""
-    attribution_gap = int(height * 0.045)
-    attribution_height = (
-        draw.textbbox((0, 0), attribution, font=author_font)[3] if attribution else 0
-    )
-
-    # Decorative opening quotation mark, centred above the text. Centred
-    # rather than left-aligned: everything else on the card is centred, and a
-    # lone mark off to one side reads as a mistake.
-    mark_size = int(width * 0.11)
-    mark_offset = int(mark_size * 0.95)
-
-    total_height = text_block_height + (
+    composition_height = mark_offset + text_block_height + (
         attribution_gap + attribution_height if attribution else 0
     )
-    # The mark sits above the text, so its height has to be part of what gets
-    # placed -- otherwise the whole composition rides high on the canvas.
-    composition_height = total_height + mark_offset
 
-    if background_used:
-        # Let the picture decide where the words go.
-        composition_top = _calmest_band(
-            canvas, composition_height, margin // 2, height - margin // 2
+    if source is not None:
+        panel_height = min(
+            max_panel_height,
+            max(
+                round(inner_height * PANEL_MIN_RATIO),
+                composition_height + 2 * breathing,
+            ),
         )
     else:
-        composition_top = (height - composition_height) // 2
+        # Nothing to show above it: the panel is the whole inner block.
+        panel_height = inner_height
 
+    panel_top = inner_height - panel_height
+    inner = Image.new("RGB", (inner_width, inner_height), PANEL_COLOR)
+
+    background_used = False
+    photo_height = panel_top
+    if source is not None and photo_height > 0:
+        cropped = _cover_crop(source, inner_width, photo_height)
+        inner.paste(cropped.convert("L").convert("RGB"), (0, 0))
+        background_used = True
+
+    draw = ImageDraw.Draw(inner)
+
+    # Centred within the panel band -- which is the whole inner block when
+    # there is no photo, so a short quote with no author photo still sits in
+    # the middle of the card rather than pinned to the top.
+    composition_top = panel_top + max(0, (panel_height - composition_height) // 2)
     start_y = composition_top + mark_offset
+    mark_y = composition_top
 
-    # Only now is it known which part of the photo needs holding back.
-    canvas.alpha_composite(
-        _scrim(
-            width,
-            height,
-            focus_top=composition_top,
-            focus_height=composition_height,
-        )
-    )
-    draw = ImageDraw.Draw(canvas)
-
-    mark_y = start_y - mark_offset
-    # >=, not >: the band search is allowed to place the composition flush
-    # against its top limit, and a strict test would drop the mark there.
-    if mark_y >= margin // 2:
+    if mark_y >= panel_top:
         mark_font = _load_font(FONT_CANDIDATES_BOLD, mark_size)
         mark_width = draw.textlength("“", font=mark_font)
         draw.text(
-            ((width - mark_width) / 2, mark_y),
+            ((inner_width - mark_width) / 2, mark_y),
             "“",
             font=mark_font,
-            fill=(255, 255, 255, 105),
+            fill=(232, 229, 238),
         )
 
     y = start_y
     for line in lines:
         line_width = draw.textlength(line, font=font)
-        x = (width - line_width) / 2
-        # A soft shadow keeps the text legible over a busy photo.
-        draw.text((x + 2, y + 2), line, font=font, fill=(0, 0, 0, 130))
-        draw.text((x, y), line, font=font, fill=(255, 255, 255, 255))
+        x = (inner_width - line_width) / 2
+        draw.text((x, y), line, font=font, fill=(255, 255, 255))
         y += line_height
 
     if attribution:
         y += attribution_gap
         attribution_width = draw.textlength(attribution, font=author_font)
-        x = (width - attribution_width) / 2
-        draw.text((x + 1, y + 1), attribution, font=author_font, fill=(0, 0, 0, 120))
-        draw.text((x, y), attribution, font=author_font, fill=(235, 235, 240, 255))
+        x = (inner_width - attribution_width) / 2
+        draw.text((x, y), attribution, font=author_font, fill=(225, 223, 232))
+
+    canvas = Image.new("RGB", (width, height), FRAME_COLOR)
+    mask = _rounded_mask((inner_width, inner_height), radius=round(width * INNER_RADIUS_RATIO))
+    canvas.paste(inner, (frame_margin, frame_margin), mask)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    canvas.convert("RGB").save(output_path, "PNG", optimize=True)
+    canvas.save(output_path, "JPEG", quality=92)
     return CardRender(path=output_path, background_used=background_used)
 
 
@@ -593,7 +544,7 @@ def prune_generated(older_than_days: int = 30) -> int:
     if not settings.generated_dir.is_dir():
         return 0
 
-    for path in settings.generated_dir.glob("quote-*.png"):
+    for path in settings.generated_dir.glob("quote-*.jpg"):
         try:
             if path.stat().st_mtime < cutoff:
                 path.unlink()

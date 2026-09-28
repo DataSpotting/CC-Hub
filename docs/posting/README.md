@@ -6,11 +6,15 @@ running on a single small droplet.
 
 **Working now:** manual scheduled posts, the quote poster with cooldown
 rotation configured from an **Automation** page, and the Pillow card generator,
-posting to **Bluesky**, **Mastodon**, **Reddit**, a **Facebook Page** and
-**Threads**.
+posting to **Bluesky**, **Mastodon**, **Reddit**, a **Facebook Page**,
+**Threads** and **Instagram**. The Meta adapters (Facebook, Threads,
+Instagram) are built and unit-tested against a mocked Graph API, but
+`graph.facebook.com`/`graph.threads.net` have not been reachable from any
+environment this was built in, so none of the three has been exercised
+against a real account yet.
 
 **Not built yet:** video upload with Whisper transcription and FFmpeg caption
-burning, Instagram, X, TikTok and YouTube. See [Roadmap](#roadmap).
+burning, X, TikTok and YouTube. See [Roadmap](#roadmap).
 
 ---
 
@@ -53,7 +57,7 @@ Browser ──► FastAPI ──► MySQL
                │
                ├─ APScheduler   one job per post, at its exact time
                ├─ Pillow        quote cards, rendered in a worker thread
-               └─ Adapters      Bluesky · Mastodon · Reddit · Facebook · Threads · (dry run)
+               └─ Adapters      Bluesky · Mastodon · Reddit · Facebook · Threads · Instagram · (dry run)
 ```
 
 ### The scheduler does not poll
@@ -271,6 +275,14 @@ fetches the image from `PUBLIC_BASE_URL` rather than taking the bytes. Tokens
 last 60 days and are renewed weekly by the daily job; Settings shows when, and
 the dashboard warns if a renewal fails.
 
+**Instagram** — free, same Meta app as Facebook and Threads: an Instagram
+Business Account linked to the Page, and the same kind of Page access token.
+No text-only post exists, so every post needs an image; cards render as
+**JPEG** for exactly this reason. Meta fetches the image from
+`PUBLIC_BASE_URL` like Threads, so **image posts need the droplet**. Capped at
+100 posts per rolling 24 hours; the app treats that error as final rather than
+retrying it. Unverified against a real account — see the caveat above.
+
 Full Meta setup, from creating the developer app: [deploy/DEPLOY.md](deploy/DEPLOY.md).
 
 **Reddit** — free. Needs a script app (client ID, secret, username, password)
@@ -287,15 +299,13 @@ Ordered by what it costs to get working, not by preference.
    already exists.
 2. **X/Twitter.** API v2. Writes work on the free tier but are capped at a few
    hundred a month, so the "$0 API cost" assumption only half holds.
-3. **Instagram.** The same Meta app as Facebook and Threads, and
-   `meta_graph.py` already has the error handling. What is left: cards must be
-   **JPEG** (they render as PNG today), Meta fetches them from a public HTTPS
-   URL — which is why `/media/generated/` is public and served directly by
-   Nginx — there is no text-only post, and the cap is 100 posts in a rolling
-   24 hours, whose error (subcode 2207042) must not be retried.
-4. **TikTok.** The Content Posting API needs an app audit before it can post
+3. **TikTok.** The Content Posting API needs an app audit before it can post
    anything publicly; unaudited apps are limited to private posts.
-5. **YouTube Shorts.** OAuth plus a quota that works out to roughly six uploads
+4. **YouTube Shorts.** OAuth plus a quota that works out to roughly six uploads
    a day.
-6. **News curator integration.** `source='news_curator'` and
+5. **News curator integration.** `source='news_curator'` and
    `content_type='news_link'` are already in the schema.
+
+Instagram is built (see Platform notes above) but still needs verifying
+against a real account, since Meta's endpoints have not been reachable from
+any environment this was built in.

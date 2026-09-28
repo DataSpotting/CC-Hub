@@ -49,7 +49,7 @@ def main() -> int:
     kept = 0
     freed = 0
 
-    for path in sorted(directory.glob("quote-*.png")):
+    for path in sorted(directory.glob("quote-*.jpg")):
         try:
             stat = path.stat()
         except OSError:

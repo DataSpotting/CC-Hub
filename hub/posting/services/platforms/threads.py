@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from pathlib import Path
 from typing import Any
 
 import httpx
@@ -38,6 +37,7 @@ from services.platforms.meta_graph import (
     graph_error,
     is_container_not_ready,
     network_error,
+    public_url_for,
 )
 
 logger = logging.getLogger(__name__)
@@ -62,21 +62,6 @@ PUBLISH_RETRY_SECONDS = 2.0
 def build_client() -> httpx.AsyncClient:
     """The one place a client is made, so tests can swap the transport."""
     return httpx.AsyncClient(base_url=HOST, timeout=TIMEOUT)
-
-
-def public_url_for(path: Path) -> str | None:
-    """The address Meta can fetch an image from, or None if it has none.
-
-    Only generated cards are public -- Nginx serves /media/generated/ without
-    a login, because this is exactly what it is for. Uploads and author photos
-    are deliberately not, so they cannot be sent to Threads at all.
-    """
-    try:
-        resolved = Path(path).resolve()
-        resolved.relative_to(settings.generated_dir.resolve())
-    except (OSError, ValueError):
-        return None
-    return f"{settings.public_base_url}/media/generated/{resolved.name}"
 
 
 class ThreadsAdapter(PlatformAdapter):

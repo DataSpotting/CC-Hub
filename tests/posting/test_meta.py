@@ -99,6 +99,23 @@ def test_the_container_race_is_retryable_but_a_missing_object_is_not():
     assert not meta_graph.is_container_not_ready(missing_error)
 
 
+def test_the_instagram_post_cap_is_never_retried():
+    """A 24h rolling cap will not clear inside the existing retry backoff, so
+    unlike a generic rate limit (which shares its bare code, 4) this must not
+    be retryable."""
+    capped = httpx.Response(
+        400,
+        json={"error": {"message": "limit reached", "code": 4, "error_subcode": 2207042}},
+    )
+    error = meta_graph.graph_error(capped, platform="Instagram", action="post")
+    assert not error.retryable
+    assert not error.rate_limited
+
+    # Code 4 alone, without that subcode, is still the ordinary rate limit.
+    ordinary = httpx.Response(400, json={"error": {"message": "slow down", "code": 4}})
+    assert meta_graph.graph_error(ordinary, platform="Instagram", action="post").rate_limited
+
+
 def test_graph_honours_its_own_is_transient_flag():
     response = httpx.Response(
         400, json={"error": {"message": "try later", "code": 9999, "is_transient": True}}
@@ -389,7 +406,7 @@ def public(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "public_base_url", "https://posts.example.com")
     monkeypatch.setattr(settings, "media_root", tmp_path)
     settings.ensure_media_dirs()
-    card = settings.generated_dir / "quote-1-square-abc.png"
+    card = settings.generated_dir / "quote-1-square-abc.jpg"
     Image.new("RGB", (1080, 1080)).save(card)
     return card
 
@@ -489,7 +506,7 @@ def test_an_image_that_is_not_a_generated_card_is_refused(public, tmp_path):
 
 def test_a_generated_card_maps_to_its_public_url(public):
     assert threads.public_url_for(public) == (
-        "https://posts.example.com/media/generated/quote-1-square-abc.png"
+        "https://posts.example.com/media/generated/quote-1-square-abc.jpg"
     )
 
 
@@ -781,3 +798,173 @@ def test_a_token_close_to_expiry_warns():
 
 def test_platforms_whose_tokens_do_not_expire_have_no_status():
     assert token_refresh.token_status("facebook", {}) is None
+
+
+# --- Instagram ---
+
+from services.platforms import instagram  # noqa: E402
+from services.platforms.instagram import InstagramAdapter  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def no_instagram_waiting(monkeypatch):
+    monkeypatch.setattr(instagram, "CONTAINER_POLL_SECONDS", 0)
+    monkeypatch.setattr(instagram, "PUBLISH_RETRY_SECONDS", 0)
+
+
+def instagram_client(monkeypatch, handler):
+    monkeypatch.setattr(
+        instagram,
+        "build_client",
+        lambda: httpx.AsyncClient(
+            base_url=instagram.API_BASE, transport=httpx.MockTransport(handler)
+        ),
+    )
+
+
+def ig_account(**overrides):
+    credentials = {"ig_user_id": "17841400", "access_token": "ig-token"}
+    credentials.update(overrides)
+    return InstagramAdapter(credentials)
+
+
+def ig_container_check(request) -> bool:
+    """The status poll every image post makes before publishing."""
+    return request.method == "GET" and "status_code" in request.url.params.get("fields", "")
+
+
+def test_instagram_has_no_text_only_post():
+    with pytest.raises(PlatformError) as caught:
+        ig_account().validate(PostContent(text="Just words."))
+    assert caught.value.invalid_content
+    assert "text-only" in caught.value.message
+
+
+def test_instagram_refuses_more_than_one_image(public, tmp_path):
+    second = tmp_path / "second.jpg"
+    Image.new("RGB", (60, 60)).save(second)
+    with pytest.raises(PlatformError) as caught:
+        ig_account().validate(PostContent(text="x", image_paths=[public, second]))
+    assert caught.value.invalid_content
+
+
+def test_instagram_refuses_a_non_jpeg_image(public):
+    non_jpeg = public.parent / "quote-2-square-def.png"
+    Image.new("RGB", (1080, 1080)).save(non_jpeg)
+    with pytest.raises(PlatformError) as caught:
+        ig_account().validate(PostContent(text="x", image_paths=[non_jpeg]))
+    assert caught.value.invalid_content
+    assert "JPEG" in caught.value.message
+
+
+def test_instagram_refuses_an_image_when_meta_cannot_reach_it(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "public_base_url", "http://127.0.0.1:8080")
+    card = tmp_path / "card.jpg"
+    Image.new("RGB", (60, 60)).save(card)
+    with pytest.raises(PlatformError) as caught:
+        ig_account().validate(PostContent(text="x", image_paths=[card]))
+    assert caught.value.invalid_content
+    assert "PUBLIC_BASE_URL" in caught.value.message
+
+
+def test_instagram_refuses_an_image_that_is_not_a_generated_card(public, tmp_path):
+    upload = tmp_path / "private.jpg"
+    Image.new("RGB", (60, 60)).save(upload)
+    with pytest.raises(PlatformError) as caught:
+        ig_account().validate(PostContent(text="x", image_paths=[upload]))
+    assert "generated quote card" in caught.value.message
+
+
+async def test_an_instagram_post_is_created_polled_then_published(monkeypatch, public):
+    calls = []
+
+    def handler(request):
+        path, params = request.url.path, dict(request.url.params)
+        calls.append((request.method, path, params))
+        if path.endswith("/media") and request.method == "POST":
+            return httpx.Response(200, json={"id": "container-1"})
+        if ig_container_check(request):
+            return httpx.Response(200, json={"status_code": "FINISHED"})
+        if path.endswith("/media_publish"):
+            return httpx.Response(200, json={"id": "post-9"})
+        return httpx.Response(200, json={"permalink": "https://www.instagram.com/p/xyz/"})
+
+    instagram_client(monkeypatch, handler)
+    result = await ig_account().post(PostContent(text="A quote.", image_paths=[public]))
+
+    create, check, publish = calls[0], calls[1], calls[2]
+    assert check[1] == f"/{meta_graph.GRAPH_VERSION}/container-1", (
+        "an image post was published unchecked"
+    )
+    assert create[1] == f"/{meta_graph.GRAPH_VERSION}/17841400/media"
+    assert create[2]["image_url"].startswith("https://posts.example.com/media/generated/")
+    assert create[2]["caption"] == "A quote."
+    assert publish[1] == f"/{meta_graph.GRAPH_VERSION}/17841400/media_publish"
+    assert publish[2]["creation_id"] == "container-1"
+    assert result.external_id == "post-9"
+    assert result.url == "https://www.instagram.com/p/xyz/"
+
+
+async def test_an_instagram_container_that_errors_is_not_retried(monkeypatch, public):
+    def handler(request):
+        if request.url.path.endswith("/media") and request.method == "POST":
+            return httpx.Response(200, json={"id": "c1"})
+        return httpx.Response(200, json={"status_code": "ERROR"})
+
+    instagram_client(monkeypatch, handler)
+    with pytest.raises(PlatformError) as caught:
+        await ig_account().post(PostContent(text="x", image_paths=[public]))
+    assert caught.value.invalid_content and not caught.value.retryable
+
+
+async def test_an_instagram_container_stuck_processing_is_retryable(monkeypatch, public):
+    monkeypatch.setattr(instagram, "CONTAINER_POLL_ATTEMPTS", 2)
+
+    def handler(request):
+        if request.url.path.endswith("/media") and request.method == "POST":
+            return httpx.Response(200, json={"id": "c1"})
+        return httpx.Response(200, json={"status_code": "IN_PROGRESS"})
+
+    instagram_client(monkeypatch, handler)
+    with pytest.raises(PlatformError) as caught:
+        await ig_account().post(PostContent(text="x", image_paths=[public]))
+    assert caught.value.retryable
+
+
+async def test_an_instagram_publish_that_beats_its_container_is_retried(monkeypatch, public):
+    """Same race Threads has: the publish endpoint can lag behind container
+    creation. Retrying the same container works; a new one risks two posts."""
+    created, published = [], []
+
+    def handler(request):
+        if request.url.path.endswith("/media") and request.method == "POST":
+            created.append(1)
+            return httpx.Response(200, json={"id": "c1"})
+        if ig_container_check(request):
+            return httpx.Response(200, json={"status_code": "FINISHED"})
+        if request.url.path.endswith("/media_publish"):
+            published.append(request.url.params["creation_id"])
+            if len(published) == 1:
+                return httpx.Response(400, json=NOT_READY)
+            return httpx.Response(200, json={"id": "post-1"})
+        return httpx.Response(200, json={})
+
+    instagram_client(monkeypatch, handler)
+    result = await ig_account().post(PostContent(text="x", image_paths=[public]))
+
+    assert result.external_id == "post-1"
+    assert published == ["c1", "c1"], "retried with a different container"
+    assert len(created) == 1, "made a second container"
+
+
+async def test_instagram_verify_reports_the_handle(monkeypatch):
+    instagram_client(
+        monkeypatch,
+        lambda request: httpx.Response(200, json={"id": "17841400", "username": "quotehub"}),
+    )
+    result = await ig_account().verify()
+    assert result.ok and result.account == "quotehub"
+
+
+async def test_instagram_verify_without_credentials_does_not_raise():
+    assert not (await InstagramAdapter({}).verify()).ok

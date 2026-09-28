@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+from pathlib import Path
 
 import httpx
 
+from app.config import settings
 from services.platforms.base import PlatformError
 
 #: Pinned rather than left to float: Meta changes behaviour between versions,
@@ -37,12 +39,33 @@ _TRANSIENT_CODES = {1, 2}
 #: Threads' publish endpoint can lag behind container creation. Scoped to the
 #: subcode: code 24 alone also means an object that really is missing.
 CONTAINER_NOT_READY = (24, 4279009)
+#: Instagram's rolling 100-posts-per-24h cap. Code/subcode per the handoff
+#: notes this adapter was built from -- not yet confirmed against a live
+#: account or Meta's current docs, same caveat as the rest of the Meta work.
+#: Unlike a rate limit, waiting out the existing retry backoff
+#: (RETRY_BACKOFF_MINUTES in posting_service, minutes not hours) cannot help.
+INSTAGRAM_POST_CAP = (4, 2207042)
 
 
 def is_container_not_ready(error: PlatformError) -> bool:
     """Whether a Graph error is the publish-before-the-container-exists race."""
     body = error.response if isinstance(error.response, dict) else {}
     return (body.get("code"), body.get("error_subcode")) == CONTAINER_NOT_READY
+
+
+def public_url_for(path: Path) -> str | None:
+    """The address Meta can fetch an image from, or None if it has none.
+
+    Only generated cards are public -- Nginx serves /media/generated/ without
+    a login, because this is exactly what it is for. Uploads and author photos
+    are deliberately not, so they cannot be sent to Threads or Instagram at all.
+    """
+    try:
+        resolved = Path(path).resolve()
+        resolved.relative_to(settings.generated_dir.resolve())
+    except (OSError, ValueError):
+        return None
+    return f"{settings.public_base_url}/media/generated/{resolved.name}"
 
 
 def appsecret_proof(app_secret: str, access_token: str) -> str:
@@ -76,6 +99,14 @@ def graph_error(response: httpx.Response, *, platform: str, action: str) -> Plat
             f"{platform} rejected the token for this {action}: {detail}. The token "
             "has expired, been revoked, or is missing a permission -- generate a "
             "new one and save it in Settings.",
+            retryable=False,
+            **common,
+        )
+
+    if (code, subcode) == INSTAGRAM_POST_CAP:
+        return PlatformError(
+            f"{platform} has reached its rolling 100-posts-per-24h cap: {detail}. "
+            "Retrying will not help until the window rolls forward.",
             retryable=False,
             **common,
         )

@@ -1,0 +1,339 @@
+"""Instagram adapter (Graph API, Content Publishing).
+
+Instagram's publishing API lives under graph.facebook.com -- the same host
+and pinned version Facebook uses, not graph.threads.net -- but the flow it
+takes is Threads' shape, not Facebook's: create a media container from an
+image URL, wait for Meta to finish fetching and processing it, then publish
+the container. Meta fetches the image itself rather than accepting bytes, so
+this only works when PUBLIC_BASE_URL is a public HTTPS address serving
+/media/generated/, exactly like Threads.
+
+Two things Threads does not have to deal with: Instagram has no text-only
+post type at all (``validate`` refuses one outright), and only ever accepts
+a JPEG -- true today because the renderer's only output format is JPEG, but
+worth keeping as an explicit check here rather than an assumption borrowed
+from another module.
+
+Credentials are the Instagram Business Account id and the same kind of
+long-lived Page access token Facebook uses (they are typically the same
+Facebook app and Page, so scripts/meta_token.py's token works here too).
+
+Unverified against a real account or Meta's current docs, same caveat as the
+rest of the Meta work in this app: the container's status field is assumed
+to be ``status_code`` (Instagram's documented name), not ``status`` as
+Threads uses -- confirm this before relying on it in production.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+import httpx
+
+from app.config import settings
+from services.platforms.base import (
+    CredentialsMissing,
+    PlatformAdapter,
+    PlatformError,
+    PlatformField,
+    PostContent,
+    PostResult,
+    VerifyResult,
+)
+from services.platforms.meta_graph import (
+    GRAPH_VERSION,
+    TIMEOUT,
+    appsecret_proof,
+    graph_error,
+    is_container_not_ready,
+    network_error,
+    public_url_for,
+)
+
+logger = logging.getLogger(__name__)
+
+API_BASE = f"https://graph.facebook.com/{GRAPH_VERSION}"
+#: Instagram's caption cap.
+MAX_CHARACTERS = 2200
+
+#: Same reasoning as Threads: Meta suggests waiting for a container to finish
+#: processing before publishing it.
+CONTAINER_POLL_ATTEMPTS = 10
+CONTAINER_POLL_SECONDS = 3.0
+
+#: Publishing a container Meta has only just created can come back as "does
+#: not exist" -- the publish endpoint lags behind creation, the same race
+#: Threads has. Retrying the same container a moment later works, and cannot
+#: double-post: that answer means it was not published.
+PUBLISH_ATTEMPTS = 3
+PUBLISH_RETRY_SECONDS = 2.0
+
+
+def build_client() -> httpx.AsyncClient:
+    """The one place a client is made, so tests can swap the transport."""
+    return httpx.AsyncClient(base_url=API_BASE, timeout=TIMEOUT)
+
+
+class InstagramAdapter(PlatformAdapter):
+    name = "instagram"
+    display_name = "Instagram"
+    max_text_length = MAX_CHARACTERS
+    supports_images = True
+    requires_headline = False
+
+    credential_fields = (
+        PlatformField(
+            key="ig_user_id",
+            label="Instagram Business Account ID",
+            help_text=(
+                "Not your @handle. Printed by scripts/meta_token.py alongside "
+                "the Page id, if the Page has an Instagram account linked."
+            ),
+        ),
+        PlatformField(
+            key="access_token",
+            label="Access token",
+            secret=True,
+            help_text=(
+                "The same kind of Page access token Facebook uses -- run "
+                "scripts/meta_token.py to get one that does not expire."
+            ),
+        ),
+        PlatformField(
+            key="app_secret",
+            label="App secret",
+            secret=True,
+            required=False,
+            help_text=(
+                "Only needed if the app has 'Require App Secret' switched on "
+                "(App settings -> Advanced)."
+            ),
+        ),
+    )
+
+    notes = (
+        "One image required -- Instagram has no text-only post. JPEG only, "
+        "fetched from a public HTTPS address (the droplet); a caption over "
+        "2200 characters is rejected. Capped at 100 posts per rolling 24h."
+    )
+
+    # --- Internals ---
+
+    def _token(self) -> str:
+        token = self.credentials.get("access_token")
+        if not token:
+            raise CredentialsMissing(self.display_name)
+        return str(token)
+
+    def _user(self) -> str:
+        user_id = self.credentials.get("ig_user_id")
+        if not user_id:
+            raise CredentialsMissing(self.display_name)
+        return str(user_id)
+
+    def _auth(self) -> dict[str, str]:
+        token = self._token()
+        params = {"access_token": token}
+        secret = self.credentials.get("app_secret")
+        if secret:
+            params["appsecret_proof"] = appsecret_proof(str(secret), token)
+        return params
+
+    def _compose_caption(self, content: PostContent) -> str:
+        text = (content.text or "").strip()
+        if content.link and content.link not in text:
+            text = f"{text}\n\n{content.link}".strip()
+        return text
+
+    def validate(
+        self, content: PostContent, options: dict[str, Any] | None = None
+    ) -> None:
+        super().validate(content, options)
+
+        if not content.has_images():
+            raise PlatformError(
+                "Instagram has no text-only post; this one needs an image.",
+                invalid_content=True,
+            )
+        if len(content.image_paths) > 1:
+            raise PlatformError(
+                "Instagram posts here carry one image.", invalid_content=True
+            )
+
+        path = content.image_paths[0]
+        if path.suffix.lower() not in (".jpg", ".jpeg"):
+            raise PlatformError(
+                f"Instagram only accepts JPEG images; {path.name} is not one.",
+                invalid_content=True,
+            )
+
+        if not settings.media_is_public:
+            raise PlatformError(
+                "Instagram fetches images from a public HTTPS address, and "
+                f"PUBLIC_BASE_URL ({settings.public_base_url}) is not one Meta can "
+                "reach. Posting to Instagram only works from the droplet.",
+                invalid_content=True,
+            )
+        if public_url_for(path) is None:
+            raise PlatformError(
+                "Instagram can only post a generated quote card -- other images "
+                "are not served publicly, so Meta could not fetch them.",
+                invalid_content=True,
+            )
+
+    async def _call(
+        self,
+        client: httpx.AsyncClient,
+        method: str,
+        path: str,
+        *,
+        action: str,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        try:
+            response = await client.request(method, path, params=params)
+        except httpx.RequestError as exc:
+            raise network_error(exc, platform=self.display_name, action=action) from exc
+        if response.status_code != 200:
+            raise graph_error(response, platform=self.display_name, action=action)
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise PlatformError(
+                f"{self.display_name} returned something that is not JSON.",
+                retryable=True,
+                response=response.text[:300],
+            ) from exc
+
+    async def _await_container(self, client: httpx.AsyncClient, container: str) -> None:
+        for _ in range(CONTAINER_POLL_ATTEMPTS):
+            state = await self._call(
+                client,
+                "GET",
+                f"/{container}",
+                action="media check",
+                params={"fields": "status_code", **self._auth()},
+            )
+            status = state.get("status_code")
+            if status == "FINISHED":
+                return
+            if status in ("ERROR", "EXPIRED"):
+                raise PlatformError(
+                    f"Instagram could not process the image: {status}",
+                    # Usually Meta failing to fetch or accept the file, which a
+                    # second attempt will not change.
+                    invalid_content=True,
+                    response=state,
+                )
+            await asyncio.sleep(CONTAINER_POLL_SECONDS)
+
+        raise PlatformError(
+            "Instagram was still processing the image after "
+            f"{CONTAINER_POLL_ATTEMPTS * CONTAINER_POLL_SECONDS:.0f}s.",
+            retryable=True,
+        )
+
+    async def _publish(
+        self, client: httpx.AsyncClient, user: str, container: str
+    ) -> dict[str, Any]:
+        """Publish a container, riding out Meta's lag behind its own creation."""
+        for attempt in range(1, PUBLISH_ATTEMPTS + 1):
+            try:
+                return await self._call(
+                    client,
+                    "POST",
+                    f"/{user}/media_publish",
+                    action="publish",
+                    params={"creation_id": container, **self._auth()},
+                )
+            except PlatformError as exc:
+                if not is_container_not_ready(exc) or attempt == PUBLISH_ATTEMPTS:
+                    raise
+                logger.info(
+                    "Instagram has not caught up with container %s yet; retrying "
+                    "the publish (attempt %d of %d)",
+                    container,
+                    attempt + 1,
+                    PUBLISH_ATTEMPTS,
+                )
+                await asyncio.sleep(PUBLISH_RETRY_SECONDS * attempt)
+        raise AssertionError("unreachable")  # the loop returns or raises
+
+    # --- Interface ---
+
+    async def verify(self) -> VerifyResult:
+        try:
+            auth = self._auth()
+            user = self._user()
+        except CredentialsMissing as exc:
+            return VerifyResult(ok=False, detail=str(exc))
+
+        async with build_client() as client:
+            try:
+                me = await self._call(
+                    client,
+                    "GET",
+                    f"/{user}",
+                    action="verification",
+                    params={"fields": "id,username", **auth},
+                )
+            except PlatformError as exc:
+                return VerifyResult(ok=False, detail=exc.message)
+
+        handle = me.get("username") or me.get("id") or "?"
+        detail = f"Connected as @{handle}"
+        if not settings.media_is_public:
+            detail += ". PUBLIC_BASE_URL needs to be a public HTTPS address to post"
+        return VerifyResult(ok=True, detail=detail, account=handle)
+
+    async def post(
+        self, content: PostContent, options: dict[str, Any] | None = None
+    ) -> PostResult:
+        self.validate(content, options)
+        user = self._user()
+
+        params: dict[str, Any] = {
+            "image_url": public_url_for(content.image_paths[0]),
+            "caption": self._compose_caption(content),
+            **self._auth(),
+        }
+
+        async with build_client() as client:
+            created = await self._call(
+                client, "POST", f"/{user}/media", action="post", params=params
+            )
+            container = created.get("id")
+            if not container:
+                raise PlatformError(
+                    "Instagram accepted the post but returned no container id.",
+                    retryable=True,
+                    response=created,
+                )
+
+            await self._await_container(client, container)
+            published = await self._publish(client, user, container)
+
+            post_id = published.get("id")
+            permalink = None
+            if post_id:
+                try:
+                    details = await self._call(
+                        client,
+                        "GET",
+                        f"/{post_id}",
+                        action="permalink lookup",
+                        params={"fields": "permalink", **self._auth()},
+                    )
+                    permalink = details.get("permalink")
+                except PlatformError:
+                    # It is published; a missing link is not a failed post.
+                    logger.info("Instagram post %s published; permalink unavailable", post_id)
+
+        return PostResult(
+            external_id=str(post_id) if post_id else None,
+            url=permalink,
+            http_status=200,
+            response={"id": post_id, "container": container},
+        )

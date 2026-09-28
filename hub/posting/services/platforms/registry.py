@@ -20,6 +20,7 @@ from services.platforms.base import PlatformAdapter, PlatformField
 from services.platforms.bluesky import BlueskyAdapter
 from services.platforms.dryrun import DryRunAdapter
 from services.platforms.facebook import FacebookAdapter
+from services.platforms.instagram import InstagramAdapter
 from services.platforms.mastodon import MastodonAdapter
 from services.platforms.reddit import RedditAdapter
 from services.platforms.threads import ThreadsAdapter
@@ -30,6 +31,7 @@ logger = logging.getLogger(__name__)
 ADAPTERS: dict[str, type[PlatformAdapter]] = {
     BlueskyAdapter.name: BlueskyAdapter,
     FacebookAdapter.name: FacebookAdapter,
+    InstagramAdapter.name: InstagramAdapter,
     MastodonAdapter.name: MastodonAdapter,
     RedditAdapter.name: RedditAdapter,
     ThreadsAdapter.name: ThreadsAdapter,
@@ -39,10 +41,6 @@ ADAPTERS: dict[str, type[PlatformAdapter]] = {
 #: Shown in Settings so the roadmap is visible rather than silently missing.
 PLANNED_PLATFORMS: dict[str, str] = {
     "twitter": "X API v2. Free tier allows writes but caps them at a few hundred a month.",
-    "instagram": (
-        "Meta Graph API. JPEG only, fetched by Meta from a public HTTPS URL, "
-        "so it needs the droplet; 100 posts per rolling 24 hours."
-    ),
     "tiktok": "Content Posting API. Unaudited apps can only post privately.",
     "youtube": "YouTube Data API. OAuth plus a quota of roughly 6 uploads a day.",
 }
@@ -161,6 +159,7 @@ SECRET_COLUMNS = frozenset(
 _SECRET_COLUMNS: dict[str, dict[str, str]] = {
     "bluesky": {"app_password": "access_token"},
     "facebook": {"page_access_token": "access_token", "app_secret": "api_secret"},
+    "instagram": {"access_token": "access_token", "app_secret": "api_secret"},
     "mastodon": {"access_token": "access_token"},
     "reddit": {"client_secret": "api_secret", "password": "access_token"},
     "threads": {"access_token": "access_token"},

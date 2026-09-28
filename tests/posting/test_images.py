@@ -211,8 +211,21 @@ def test_an_enormous_photo_falls_back_to_a_plain_background(tmp_path, monkeypatc
         preset="square",
     )
     assert out.is_file()
-    # The plain background is (24, 28, 38); the photo was bright green.
-    corner = Image.open(out).convert("RGB").getpixel((5, 5))
+    img = Image.open(out).convert("RGB")
+    # The frame is drawn regardless of whether a photo was used. JPEG is
+    # lossy, so allow a little quantisation noise rather than an exact match.
+    frame_pixel = img.getpixel((2, 2))
+    assert all(abs(a - b) < 15 for a, b in zip(frame_pixel, image_service.FRAME_COLOR, strict=True)), (
+        f"expected the frame colour near the edge, got {frame_pixel}"
+    )
+    # No photo means the panel fills the whole inner block; sample a corner
+    # of it, well clear of the frame, its rounded corner cutout, and the
+    # drawn text. The photo was bright green, so a panel-coloured (dark)
+    # pixel there proves the oversized photo was not used.
+    inset = round(img.width * image_service.FRAME_MARGIN_RATIO) + round(
+        img.width * image_service.INNER_RADIUS_RATIO
+    )
+    corner = img.getpixel((inset + 5, inset + 5))
     assert corner[1] < 100, f"the oversized photo was used anyway: {corner}"
 
 
@@ -306,8 +319,8 @@ def test_prune_removes_only_old_cards(tmp_path, monkeypatch):
     generated = tmp_path / "generated"
     generated.mkdir(parents=True)
 
-    fresh = generated / "quote-1-square-aaaa.png"
-    stale = generated / "quote-2-square-bbbb.png"
+    fresh = generated / "quote-1-square-aaaa.jpg"
+    stale = generated / "quote-2-square-bbbb.jpg"
     fresh.write_bytes(b"x")
     stale.write_bytes(b"x")
 
@@ -327,10 +340,27 @@ def test_prune_removes_only_old_cards(tmp_path, monkeypatch):
 
 
 def ink_box(path):
-    """Bounding box of the bright text, ignoring the background."""
+    """Bounding box of the bright text, ignoring the background.
+
+    Cropped inside the cream print-frame first, and past its rounded corners:
+    both are themselves a bright fill, so thresholding the raw image would
+    read them as "ink" too -- the corners are cream on every side of the crop,
+    so getbbox() would always span the full inner block regardless of the
+    text. Coordinates are returned in the full image's frame, not the crop's,
+    so callers comparing against the canvas size still get sensible ratios.
+    """
     with Image.open(path) as img:
-        mask = img.convert("L").point(lambda v: 255 if v > 170 else 0)
-        return mask.getbbox()
+        width, height = img.size
+        margin = round(width * image_service.FRAME_MARGIN_RATIO) + round(
+            width * image_service.INNER_RADIUS_RATIO
+        )
+        inner = img.crop((margin, margin, width - margin, height - margin))
+        mask = inner.convert("L").point(lambda v: 255 if v > 170 else 0)
+        box = mask.getbbox()
+    if box is None:
+        return None
+    left, top, right, bottom = box
+    return (left + margin, top + margin, right + margin, bottom + margin)
 
 
 def glyph_box(char: str, size: int = 100):
@@ -397,54 +427,87 @@ def test_the_characters_the_cards_need_are_real_glyphs(char):
     assert glyph_box(char) != notdef, f"{char!r} renders as the missing-glyph box"
 
 
-def test_text_moves_off_the_busy_part_of_a_photo(tmp_path):
-    """Centring unconditionally put the quote across the subject's face."""
-    from PIL import ImageDraw
+def test_text_placement_does_not_depend_on_photo_content(tmp_path):
+    """Text used to hunt for the photo's quietest spot; now it always sits in
+    its own panel, so two different photos place it identically. Both stay
+    dark enough after the greyscale conversion not to trip the ink threshold
+    themselves -- this is about geometry, not about picking out text from a
+    bright photo."""
+    warm = tmp_path / "warm.png"
+    cool = tmp_path / "cool.png"
+    Image.new("RGB", (1200, 1200), (140, 90, 40)).save(warm)
+    Image.new("RGB", (1200, 1200), (40, 90, 140)).save(cool)
 
-    def background(busy_top: bool):
-        path = tmp_path / f"bg-{busy_top}.png"
-        img = Image.new("RGB", (1200, 1200), (70, 80, 110))
-        draw = ImageDraw.Draw(img)
-        low, high = (0, 600) if busy_top else (600, 1200)
-        for i in range(400):
-            x = (i * 37) % 1200
-            y = low + (i * 53) % (high - low)
-            draw.ellipse([x - 25, y - 25, x + 25, y + 25], fill=(i % 255, 255 - i % 255, 90))
-        img.save(path)
-        return path
-
-    def centre(busy_top: bool) -> float:
-        out = tmp_path / f"card-{busy_top}.png"
+    def render(path):
+        out = tmp_path / f"card-{path.stem}.png"
         render_card_sync(
             quote_text=MEDIUM,
             author_name="Someone",
-            background_path=background(busy_top),
+            background_path=path,
+            output_path=out,
+            preset="square",
+        )
+        return ink_box(out)
+
+    assert render(warm) == render(cool)
+
+
+def test_the_photo_band_is_rendered_in_greyscale(tmp_path):
+    """Any uploaded photo, whatever its colours, reads the same on the card."""
+    colourful = tmp_path / "colourful.png"
+    Image.new("RGB", (1600, 900), (220, 40, 40)).save(colourful)
+
+    out = tmp_path / "card.png"
+    render_card_sync(
+        quote_text=SHORT,
+        author_name="Someone",
+        background_path=colourful,
+        output_path=out,
+        preset="square",
+    )
+    img = Image.open(out).convert("RGB")
+    inset = round(img.width * image_service.FRAME_MARGIN_RATIO) + round(
+        img.width * image_service.INNER_RADIUS_RATIO
+    )
+    # Just inside the frame and its rounded corner, at the top of the inner
+    # block -- the photo band with a one-line quote and a real photo behind it.
+    r, g, b = img.getpixel((inset + 10, inset + 10))
+    assert max(r, g, b) - min(r, g, b) < 6, f"expected a grey pixel, got {(r, g, b)}"
+
+
+def test_a_longer_quote_claims_more_of_the_panel(tmp_path, background):
+    """The panel grows to fit the quote; the photo gives up the difference."""
+
+    def text_centre(text: str) -> float:
+        out = tmp_path / f"{len(text)}.png"
+        render_card_sync(
+            quote_text=text,
+            author_name="Someone",
+            background_path=background,
             output_path=out,
             preset="square",
         )
         box = ink_box(out)
-        return ((box[1] + box[3]) / 2) / PRESETS["square"][1]
+        return (box[1] + box[3]) / 2
 
-    assert centre(busy_top=True) > 0.55, "text stayed on the busy top half"
-    assert centre(busy_top=False) < 0.45, "text stayed on the busy bottom half"
+    # A bigger panel is anchored to the same bottom edge, so its centre --
+    # and the text centred within it -- moves up as the panel grows.
+    assert text_centre(LONG) < text_centre(SHORT)
 
 
-def test_a_flat_photo_keeps_the_text_centred(tmp_path):
-    """With nothing to avoid, drifting to an edge would look like a bug."""
-    path = tmp_path / "flat.png"
-    Image.new("RGB", (1200, 1200), (60, 70, 95)).save(path)
-
+def test_the_frame_is_drawn_around_every_card(tmp_path, background):
     out = tmp_path / "card.png"
     render_card_sync(
-        quote_text=MEDIUM,
+        quote_text=SHORT,
         author_name="Someone",
-        background_path=path,
+        background_path=background,
         output_path=out,
         preset="square",
     )
-    box = ink_box(out)
-    centre = ((box[1] + box[3]) / 2) / PRESETS["square"][1]
-    assert 0.42 < centre < 0.58
+    pixel = Image.open(out).convert("RGB").getpixel((1, 1))
+    assert all(abs(a - b) < 15 for a, b in zip(pixel, image_service.FRAME_COLOR, strict=True)), (
+        f"expected the frame colour at the card's edge, got {pixel}"
+    )
 
 
 def test_only_instagram_shapes_are_offered():

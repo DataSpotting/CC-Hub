@@ -384,6 +384,13 @@ one, which could post twice -- and `graph_error` marks it retryable so the
 scheduler's backoff picks it up if the in-adapter attempts run out. Code 24
 without that subcode is a genuinely missing object and is not retried.
 
+**A Threads post's topic tag is a per-post option, not a credential.**
+`post_option_fields` puts it on the Compose form the same way Reddit's
+subreddit is, and `post()` only adds `topic_tag` to the container-create
+call when one was actually typed in -- an empty param sent regardless would
+be one more thing to guess whether Meta treats as "no tag" or a validation
+error. Unverified against a real account, like the rest of this adapter.
+
 **Instagram hits `graph.facebook.com`, not `graph.threads.net`.** Its
 Content Publishing API is versioned and hosted with Facebook's, even though
 its container-then-publish flow is shaped like Threads', not Facebook's own

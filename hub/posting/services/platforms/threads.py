@@ -90,10 +90,23 @@ class ThreadsAdapter(PlatformAdapter):
         ),
     )
 
+    post_option_fields = (
+        PlatformField(
+            key="topic_tag",
+            label="Topic",
+            required=False,
+            placeholder="Motivation",
+            help_text=(
+                "One topic Threads can use to surface this post to people "
+                "browsing it, e.g. Motivation or Books. Leave blank for none."
+            ),
+        ),
+    )
+
     notes = (
         "500 characters, with emoji counting as several. Images need the app on "
         "a public HTTPS address (the droplet); text works anywhere. Token renews "
-        "itself weekly."
+        "itself weekly. An optional topic tag helps the post be found by topic."
     )
 
     # --- Counting ---
@@ -272,6 +285,10 @@ class ThreadsAdapter(PlatformAdapter):
             params["image_url"] = public_url_for(content.image_paths[0])
         else:
             params["media_type"] = "TEXT"
+
+        topic_tag = ((options or {}).get("topic_tag") or "").strip()
+        if topic_tag:
+            params["topic_tag"] = topic_tag
 
         async with build_client() as client:
             created = await self._call(

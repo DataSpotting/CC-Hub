@@ -452,6 +452,44 @@ async def test_a_text_post_is_created_then_published(monkeypatch):
     assert result.url == "https://www.threads.net/@me/post/x"
 
 
+async def test_a_topic_tag_is_sent_when_given(monkeypatch):
+    seen = {}
+
+    def handler(request):
+        if request.url.path.endswith("/threads"):
+            seen.update(dict(request.url.params))
+            return httpx.Response(200, json={"id": "container-1"})
+        if container_check(request):
+            return httpx.Response(200, json={"status": "FINISHED"})
+        if request.url.path.endswith("/threads_publish"):
+            return httpx.Response(200, json={"id": "post-9"})
+        return httpx.Response(200, json={})
+
+    threads_client(monkeypatch, handler)
+    await account().post(PostContent(text="A thought."), {"topic_tag": "Motivation"})
+
+    assert seen["topic_tag"] == "Motivation"
+
+
+async def test_no_topic_tag_param_is_sent_when_none_is_given(monkeypatch):
+    seen = {}
+
+    def handler(request):
+        if request.url.path.endswith("/threads"):
+            seen.update(dict(request.url.params))
+            return httpx.Response(200, json={"id": "container-1"})
+        if container_check(request):
+            return httpx.Response(200, json={"status": "FINISHED"})
+        if request.url.path.endswith("/threads_publish"):
+            return httpx.Response(200, json={"id": "post-9"})
+        return httpx.Response(200, json={})
+
+    threads_client(monkeypatch, handler)
+    await account().post(PostContent(text="A thought."))
+
+    assert "topic_tag" not in seen
+
+
 async def test_an_explicit_user_id_is_used(monkeypatch):
     paths = []
 

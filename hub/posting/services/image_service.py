@@ -11,10 +11,10 @@ had four faults that show up the moment real content hits it:
   so a long quote simply ran off the canvas.
 
 The card is one continuous horizontal gradient (a blue duotone tint, matching
-the operator's own site) with the author's photo -- scaled to fit whole,
-never cropped -- sitting on the left of it and the quote in white on the
-right; wherever the photo does not reach, the same gradient shows through
-rather than a seam. Text wraps on measured width and shrinks until the
+the operator's own site) with the author's photo -- cover-cropped to fill
+its box, feathered at the edges so it dissolves into the gradient rather
+than ending in a hard rectangle -- sitting on the left of it and the quote
+in white on the right. Text wraps on measured width and shrinks until the
 block fits.
 
 Rendering is the most CPU-hungry thing the droplet does -- far more than the
@@ -31,7 +31,7 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import PROJECT_ROOT, settings
@@ -81,12 +81,15 @@ PHOTO_TINT_HIGHLIGHT = (150, 185, 235)
 #: highlight so the white text has real contrast to sit on.
 GRADIENT_END_COLOR = (5, 7, 18)
 
-#: The photo's box is the left half of the canvas. The whole canvas is
-#: gradient-filled first (see _gradient), so wherever the photo -- scaled to
-#: fit whole, never cropped -- does not reach, the same continuous image
-#: shows through rather than a seam against a flat fill.
+#: The photo's box is the left half of the canvas, cover-cropped to fill it
+#: exactly -- the magazine-style look the operator asked to match, closer to
+#: the reference images than a letterboxed, never-cropped photo was.
 PHOTO_BOX_WIDTH_RATIO = 0.5
 TEXT_SIDE_PADDING_RATIO = 0.05
+#: How far the photo's feather extends in from each edge, as a fraction of
+#: its shorter side -- how it dissolves into the gradient instead of ending
+#: in a hard rectangle.
+PHOTO_FEATHER_RATIO = 0.10
 
 
 @dataclass
@@ -162,26 +165,51 @@ def _load_font(candidates: tuple[str, ...], size: int) -> ImageFont.FreeTypeFont
     return _font_at(path, size)
 
 
-def _contain_fit(image: Image.Image, box_width: int, box_height: int) -> Image.Image:
-    """Scale to fit entirely inside a box, preserving aspect -- never crops.
+def _cover_crop(image: Image.Image, width: int, height: int) -> Image.Image:
+    """Scale and centre-crop to exactly fill the box, preserving aspect.
 
     The spec resized straight to a fixed target, which distorts any photo
-    whose aspect ratio differs, and an earlier version of this renderer
-    cover-cropped to fill a box exactly -- fine for a wide band, but a tall
-    portrait photo cropped into a short, wide band can only ever show a
-    fraction of the source's height, cutting off the top of the head or the
-    chin no matter where the crop is centred. Fitting the whole photo inside
-    its box instead means it is sometimes smaller than the box on one axis,
-    but never cut.
+    whose aspect ratio differs -- faces end up stretched.
 
-    The scale factor is always <= 1 in each dimension by construction, so
-    unlike a scale-to-cover-then-crop step, this can never build an oversized
-    intermediate from a lopsided source image.
+    Crops first, then resizes, which is the same pixels as the other order but
+    never builds an oversized intermediate. Scaling up to cover and cropping
+    afterwards would multiply the overflowing side by the ratio mismatch: a
+    10000x1 PNG -- 114 bytes, and accepted by every upload check -- asked for
+    a 12,000,000 x 1200 intermediate that way, 43 GB, the OOM killer taking
+    uvicorn and the in-process scheduler with it. Cropping down from the
+    source's own resolution first avoids that regardless of how lopsided it
+    is; the box's edges are what the feather in render_card_sync then hides,
+    so a badly-fitted crop is a soft fade instead of a hard, awkward line.
     """
-    scale = min(box_width / image.width, box_height / image.height)
-    new_width = max(1, round(image.width * scale))
-    new_height = max(1, round(image.height * scale))
-    return image.resize((new_width, new_height), Image.Resampling.LANCZOS)
+    target_ratio = width / height
+    source_ratio = image.width / image.height
+
+    # The largest centred box in the source that already has the target shape.
+    if source_ratio > target_ratio:
+        crop_width = max(1, round(image.height * target_ratio))
+        crop_height = image.height
+    else:
+        crop_width = image.width
+        crop_height = max(1, round(image.width / target_ratio))
+
+    left = (image.width - crop_width) // 2
+    top = (image.height - crop_height) // 2
+    cropped = image.crop((left, top, left + crop_width, top + crop_height))
+
+    return cropped.resize((width, height), Image.Resampling.LANCZOS)
+
+
+def _feathered_mask(size: tuple[int, int], feather: int) -> Image.Image:
+    """An 'L' mask, opaque in the middle and fading to transparent over
+    ``feather`` pixels at every edge -- how the photo dissolves into the
+    gradient instead of ending in a hard rectangle.
+    """
+    width, height = size
+    mask = Image.new("L", size, 0)
+    ImageDraw.Draw(mask).rectangle(
+        [feather, feather, width - 1 - feather, height - 1 - feather], fill=255
+    )
+    return mask.filter(ImageFilter.GaussianBlur(radius=max(1, feather / 2)))
 
 
 def _gradient(
@@ -326,13 +354,13 @@ def render_card_sync(
     background_used = False
     photo_box_width = round(width * PHOTO_BOX_WIDTH_RATIO)
     if source is not None:
-        fitted = _contain_fit(source, photo_box_width, height)
+        filled = _cover_crop(source, photo_box_width, height)
         tinted = ImageOps.colorize(
-            fitted.convert("L"), black=PHOTO_TINT_SHADOW, white=PHOTO_TINT_HIGHLIGHT
-        )
-        paste_x = (photo_box_width - tinted.width) // 2
-        paste_y = (height - tinted.height) // 2
-        canvas.paste(tinted, (paste_x, paste_y))
+            filled.convert("L"), black=PHOTO_TINT_SHADOW, white=PHOTO_TINT_HIGHLIGHT
+        ).convert("RGBA")
+        feather = round(min(tinted.size) * PHOTO_FEATHER_RATIO)
+        tinted.putalpha(_feathered_mask(tinted.size, feather))
+        canvas.paste(tinted, (0, 0), tinted)
         background_used = True
 
     draw = ImageDraw.Draw(canvas)

@@ -193,26 +193,31 @@ designs are gone: a cream print-frame around a photo band + dark panel (the
 panel grew with the text, the photo shrank), and before that a top/bottom
 split. Both are deleted, not just superseded, because the underlying
 approach was wrong, not just the proportions: `_gradient()` fills the *whole*
-canvas first (a blue duotone, left highlight to right dark), and the photo --
-fit whole inside its left-half box, never cropped -- is composited on top of
-it. Wherever the (possibly smaller, letterboxed) photo does not reach, the
-same gradient shows through, so there is never a seam between "photo" and
-"background" the way a separate flat panel color always had one. The text
-column is the fixed right half of the canvas regardless of photo size or
-presence -- nothing here grows or shrinks the photo's box based on the
-quote; only the font size adapts, same shrink-to-fit loop as always. Text
-sits over the gradient's dark side, never over the photo, so there is
+canvas first (a blue duotone, left highlight to right dark), and the photo
+is composited on top of it, cover-cropped to fill its left-half box exactly.
+The text column is the fixed right half of the canvas regardless of photo
+size or presence -- nothing here grows or shrinks the photo's box based on
+the quote; only the font size adapts, same shrink-to-fit loop as always.
+Text sits over the gradient's dark side, never over the photo, so there is
 nothing to dim or hunt for a quiet spot on. Pillow only -- numpy is not a
 dependency and this does not justify making it one.
 
-**Photos are never cropped, and never left in their original colour.**
-`_contain_fit()` replaced an earlier cover-crop specifically because a
-cover-crop into a short, wide box can only ever show a fraction of a tall
-portrait photo's height -- there is no crop bias that avoids cutting off the
-top of the head or the chin, because the box itself is the wrong shape. Its
-scale factor is always <= 1 in both dimensions, so unlike a scale-to-cover
-step it can never build an oversized intermediate from a lopsided source,
-either. The fitted photo is then run through `ImageOps.colorize()` against
+**The photo is feathered into the gradient, not pasted as a hard rectangle.**
+A version that fit the whole photo inside its box without cropping
+(`_contain_fit`, since deleted) was tried first, specifically to avoid
+cutting off part of a portrait photo -- but with no crop, a photo whose
+aspect ratio does not match the box leaves flat gradient showing on some
+sides and not others, which reads as a background behind a sticker, not a
+fade. `_feathered_mask()` softens that: the photo is cover-cropped to fill
+its box exactly (same OOM reasoning as the old `_cover_crop` this restores --
+crop from the source's own resolution first, never scale up to cover, so a
+lopsided source can never demand an oversized intermediate), then composited
+through an alpha mask that is opaque in the middle and fades to transparent
+over `PHOTO_FEATHER_RATIO` of its shorter side at every edge -- so it
+dissolves into the gradient underneath instead of ending in a hard line.
+Cropping a portrait photo's face is an accepted tradeoff of this design,
+not an oversight -- pick photos whose framing already suits a tall box.
+The fitted photo is run through `ImageOps.colorize()` against
 `PHOTO_TINT_SHADOW`/`PHOTO_TINT_HIGHLIGHT` -- not `.convert("L")` back to
 RGB -- so every author's photo, whatever its original colours, reads as the
 same blue duotone matching the operator's own site, rather than true grey.

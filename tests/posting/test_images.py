@@ -130,41 +130,61 @@ def test_the_card_is_not_blank(tmp_path, background):
         assert bright > 2000, "no bright pixels, so no text appears to be drawn"
 
 
-def test_contain_fit_preserves_aspect_ratio():
-    """A 16:9 source into a taller box must shrink to fit, never crop or
-    distort -- it may come out smaller than the box on one axis."""
+def test_cover_crop_preserves_aspect_ratio():
+    """A 16:9 source into a square canvas must be cropped, not squashed."""
     source = Image.new("RGB", (1600, 900))
-    result = image_service._contain_fit(source, 1200, 1200)
+    result = image_service._cover_crop(source, 1200, 1200)
 
-    assert result.width <= 1200 and result.height <= 1200
-    assert result.width / result.height == pytest.approx(1600 / 900)
+    assert result.size == (1200, 1200)
+    # Height was the limiting dimension, so the scale factor is 1200/900 and
+    # the width is cropped rather than compressed.
+    assert 1200 / 900 == pytest.approx(result.height / source.height)
 
 
-def test_contain_fit_handles_tall_sources():
+def test_cover_crop_handles_tall_sources():
     source = Image.new("RGB", (800, 1600))
-    result = image_service._contain_fit(source, 1200, 675)
-    # Height is the binding constraint here, so it fills exactly and the
-    # width comes out under the box.
-    assert result.height == 675
-    assert result.width <= 1200
+    result = image_service._cover_crop(source, 1200, 675)
+    assert result.size == (1200, 675)
 
 
 # --- background photos that would take the process down ---
 
 
 @pytest.mark.parametrize("size", [(10000, 1), (1, 10000), (16384, 16), (30000, 100)])
-def test_contain_fit_never_upscales_a_lopsided_photo(size):
-    """The old cover-crop scaled up to cover the box before cropping, which
-    multiplied a lopsided source's overflowing side by the aspect mismatch --
-    a 10000x1 PNG (114 bytes, and accepted by every upload check) asked for a
-    12,000,000 x 1200 intermediate, 43 GB, the OOM killer taking uvicorn and
-    the in-process scheduler with it. Contain-fit's scale factor is always
-    <= 1 in both dimensions by construction, so that class of bug cannot
-    happen here regardless of how lopsided the source is.
+def test_a_lopsided_photo_never_allocates_a_giant_intermediate(monkeypatch, size):
+    """Scaling up to cover multiplies the overflowing side by the mismatch.
+
+    A 10000x1 PNG is 114 bytes and passes every upload check, but asked for a
+    12,000,000 x 1200 intermediate -- 43 GB. On the droplet that is the OOM
+    killer taking uvicorn, and the scheduler lives in that process.
     """
-    result = image_service._contain_fit(Image.new("RGB", size), 1200, 1200)
-    assert result.width <= 1200
-    assert result.height <= 1200
+    requested: list[tuple[int, int]] = []
+    original = Image.Image.resize
+
+    def spy(self, target, *args, **kwargs):
+        requested.append(target)
+        if target[0] * target[1] > 50_000_000:
+            raise AssertionError(
+                f"tried to allocate {target[0]}x{target[1]} "
+                f"({target[0] * target[1] / 1e6:.0f} MP) for a {size} source"
+            )
+        return original(self, target, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "resize", spy)
+
+    result = image_service._cover_crop(Image.new("RGB", size), 1200, 1200)
+
+    assert result.size == (1200, 1200)
+    assert requested, "nothing was resized"
+
+
+def test_feathered_mask_is_opaque_in_the_middle_and_transparent_at_the_edges():
+    """This is what lets the photo dissolve into the gradient instead of
+    ending in a hard rectangle."""
+    mask = image_service._feathered_mask((200, 100), feather=20)
+    assert mask.getpixel((100, 50)) > 250
+    assert mask.getpixel((0, 50)) < 10
+    assert mask.getpixel((199, 50)) < 10
 
 
 def test_a_lopsided_photo_still_renders_a_card(tmp_path):

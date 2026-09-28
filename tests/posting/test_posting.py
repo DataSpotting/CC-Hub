@@ -372,6 +372,25 @@ async def test_exhausted_quote_pool_skips_rather_than_fails(session, quotes):
     assert "no quote is available" in (outcome.message or "").lower()
 
 
+async def test_plain_quote_post_carries_an_attached_photo(session, quotes, tmp_path):
+    """A plain quote (no generated card) can still carry an uploaded photo."""
+    from services.content_builder import build_content
+
+    image = tmp_path / "author.jpg"
+    image.write_bytes(b"not a real jpeg, just needs to exist on disk")
+
+    post = await make_post(
+        session,
+        content_type="quote",
+        custom_text=None,
+        platforms={"bluesky": {}},
+        options={"image_paths": [str(image)]},
+    )
+
+    content, _side_effects = await build_content(session, post)
+    assert content.image_paths == [image]
+
+
 async def test_video_posts_report_that_the_pipeline_is_not_built(session):
     post = await make_post(
         session, content_type="video", custom_text=None, platforms={"bluesky": {}}

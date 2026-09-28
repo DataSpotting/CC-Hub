@@ -239,6 +239,15 @@ the length of the *posted* form -- text plus the wrapper and the author's name
 gives the cap from the platforms a post targets. Without it the rotation hands
 a 700-character quote to Bluesky and the adapter rejects it at send time.
 
+**A plain `quote` post can carry an uploaded photo; `quote_image` cannot.**
+`_build_quote_content` only pulled `image_paths` from the rendered card, so
+Compose's own upload field -- already wired for `custom_text`/`news_link` --
+silently did nothing for a quote post, because the images input was hidden
+by `data-when-type` whenever `content_type` was `quote` in the first place.
+`quote_image` still ignores an attached photo: it always has a generated
+card, and there is nowhere on a duotone gradient card for a second image to
+go.
+
 **`AUTHOR_FIELDS` is a fixed tuple in `app/models.py`, not an ENUM.** Fixed
 because free text means "draw from Self-Help" silently missing a typo'd
 "Self Help"; not an ENUM because adding a category should not need a

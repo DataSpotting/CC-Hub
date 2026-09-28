@@ -148,6 +148,10 @@ async def _build_quote_content(
         side_effects["generated_image_path"] = str(card.path)
         if card.author_image_id is not None:
             side_effects["author_image_id"] = card.author_image_id
+    else:
+        # A plain quote post has no generated card, but the operator can
+        # still attach their own photo the same way custom_text/news_link do.
+        image_paths = _attached_images(post)
 
     return (
         PostContent(

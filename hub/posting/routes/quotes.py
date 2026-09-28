@@ -35,32 +35,64 @@ ALLOWED_IMAGE_TYPES = {
 # --- Quotes -----------------------------------------------------------------
 
 
+QUOTES_PAGE_SIZE = 50
+
+
 @router.get("/quotes", response_class=HTMLResponse)
 async def quotes_page(
     request: Request,
     q: str = "",
     author_id: int | None = None,
     show: str = "active",
+    page: int = 1,
     message: str | None = None,
     db: AsyncSession = Depends(get_db),
     _user: str = Depends(require_login),
 ):
-    query = select(Quote).options(joinedload(Quote.author))
-
+    # Built once and applied to both the count and the page itself, so the
+    # two can never drift out of step with each other.
+    filters = []
+    needs_author_join = False
     if show != "all":
-        query = query.where(Quote.status == show)
+        filters.append(Quote.status == show)
     if author_id:
-        query = query.where(Quote.author_id == author_id)
+        filters.append(Quote.author_id == author_id)
     if q.strip():
         # LIKE rather than MATCH: the FULLTEXT index needs whole words and a
         # minimum token length, which makes partial typing feel broken.
         term = f"%{q.strip()}%"
-        query = query.where(or_(Quote.text.like(term), Author.name.like(term))).join(
-            Author, Quote.author_id == Author.id
-        )
+        filters.append(or_(Quote.text.like(term), Author.name.like(term)))
+        needs_author_join = True
+
+    count_query = select(func.count(Quote.id))
+    list_query = select(Quote).options(joinedload(Quote.author))
+    if needs_author_join:
+        # A quote has at most one author, so this join can never fan a row
+        # out into more than one -- COUNT(Quote.id) stays accurate without
+        # needing DISTINCT.
+        count_query = count_query.join(Author, Quote.author_id == Author.id)
+        list_query = list_query.join(Author, Quote.author_id == Author.id)
+    for condition in filters:
+        count_query = count_query.where(condition)
+        list_query = list_query.where(condition)
+
+    # Counted before the page is sliced off, on the same filters -- this is
+    # what tells the operator "there are more than what's on screen" and
+    # drives how many pages the pager offers.
+    total = (await db.execute(count_query)).scalar_one()
+
+    page = max(1, page)
+    total_pages = max(1, -(-total // QUOTES_PAGE_SIZE))  # ceiling division
+    page = min(page, total_pages)
 
     quotes = (
-        (await db.execute(query.order_by(Quote.id.desc()).limit(200)))
+        (
+            await db.execute(
+                list_query.order_by(Quote.id.desc())
+                .limit(QUOTES_PAGE_SIZE)
+                .offset((page - 1) * QUOTES_PAGE_SIZE)
+            )
+        )
         .unique()
         .scalars()
         .all()
@@ -79,6 +111,9 @@ async def quotes_page(
             "q": q,
             "author_id": author_id,
             "show": show,
+            "page": page,
+            "total_pages": total_pages,
+            "total": total,
             "pool": pool,
             "message": message,
             "now": utcnow(),

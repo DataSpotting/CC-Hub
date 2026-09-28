@@ -102,7 +102,7 @@
 </div>
 
 <div class="card">
-  <h2>{{ quotes|length }} quote{{ '' if quotes|length == 1 else 's' }}</h2>
+  <h2>{{ total }} quote{{ '' if total == 1 else 's' }}</h2>
   {% if quotes %}
   <div class="table-wrap">
     <table>
@@ -153,6 +153,24 @@
       </tbody>
     </table>
   </div>
+  {% if total_pages > 1 %}
+  {% macro page_href(target) -%}
+    /quotes?show={{ show|urlencode }}{% if q %}&q={{ q|urlencode }}{% endif %}{% if author_id %}&author_id={{ author_id }}{% endif %}&page={{ target }}
+  {%- endmacro %}
+  <div class="actions" style="justify-content:center;margin-top:1rem">
+    {% if page > 1 %}
+    <a class="btn btn-sm" href="{{ page_href(page - 1) }}">Previous</a>
+    {% else %}
+    <span class="btn btn-sm" aria-disabled="true" style="opacity:.5">Previous</span>
+    {% endif %}
+    <span class="muted small">Page {{ page }} of {{ total_pages }}</span>
+    {% if page < total_pages %}
+    <a class="btn btn-sm" href="{{ page_href(page + 1) }}">Next</a>
+    {% else %}
+    <span class="btn btn-sm" aria-disabled="true" style="opacity:.5">Next</span>
+    {% endif %}
+  </div>
+  {% endif %}
   {% else %}
   <div class="empty">No quotes match.</div>
   {% endif %}

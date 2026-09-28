@@ -55,6 +55,11 @@ from services.platforms.meta_graph import (
 logger = logging.getLogger(__name__)
 
 API_BASE = f"https://graph.facebook.com/{GRAPH_VERSION}"
+#: "Instagram API with Instagram Login" tokens (they start with ``IG``) are only
+#: understood by this host; graph.facebook.com answers them with code 190,
+#: "Cannot parse access token", however valid they are.
+INSTAGRAM_LOGIN_API_BASE = f"https://graph.instagram.com/{GRAPH_VERSION}"
+INSTAGRAM_LOGIN_TOKEN_PREFIX = "IG"
 #: Instagram's caption cap.
 MAX_CHARACTERS = 2200
 #: Instagram's documented cap on alt_text (the "Photo description" field).
@@ -73,9 +78,13 @@ PUBLISH_ATTEMPTS = 3
 PUBLISH_RETRY_SECONDS = 2.0
 
 
-def build_client() -> httpx.AsyncClient:
+def build_client(base_url: str = API_BASE) -> httpx.AsyncClient:
     """The one place a client is made, so tests can swap the transport."""
-    return httpx.AsyncClient(base_url=API_BASE, timeout=TIMEOUT)
+    return httpx.AsyncClient(base_url=base_url, timeout=TIMEOUT)
+
+
+def is_instagram_login_token(token: str) -> bool:
+    return token.startswith(INSTAGRAM_LOGIN_TOKEN_PREFIX)
 
 
 class InstagramAdapter(PlatformAdapter):
@@ -149,11 +158,18 @@ class InstagramAdapter(PlatformAdapter):
             raise CredentialsMissing(self.display_name)
         return str(user_id)
 
+    def _client(self) -> httpx.AsyncClient:
+        """A client for the host this token belongs to."""
+        if is_instagram_login_token(self._token()):
+            return build_client(INSTAGRAM_LOGIN_API_BASE)
+        return build_client()
+
     def _auth(self) -> dict[str, str]:
         token = self._token()
         params = {"access_token": token}
         secret = self.credentials.get("app_secret")
-        if secret:
+        # appsecret_proof belongs to the Facebook-login flow only.
+        if secret and not is_instagram_login_token(token):
             params["appsecret_proof"] = appsecret_proof(str(secret), token)
         return params
 
@@ -286,7 +302,7 @@ class InstagramAdapter(PlatformAdapter):
         except CredentialsMissing as exc:
             return VerifyResult(ok=False, detail=str(exc))
 
-        async with build_client() as client:
+        async with self._client() as client:
             try:
                 me = await self._call(
                     client,
@@ -323,7 +339,7 @@ class InstagramAdapter(PlatformAdapter):
             # back to content_builder's image_alt, which quote posts already fill.
             params["alt_text"] = description[:MAX_ALT_TEXT_CHARACTERS]
 
-        async with build_client() as client:
+        async with self._client() as client:
             created = await self._call(
                 client, "POST", f"/{user}/media", action="post", params=params
             )

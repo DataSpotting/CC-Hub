@@ -1057,3 +1057,14 @@ async def test_instagram_verify_reports_the_handle(monkeypatch):
 
 async def test_instagram_verify_without_credentials_does_not_raise():
     assert not (await InstagramAdapter({}).verify()).ok
+
+
+def test_instagram_login_token_uses_the_instagram_host():
+    """An IGAA token is rejected with code 190 by graph.facebook.com."""
+    adapter = InstagramAdapter({"ig_user_id": "1", "access_token": "IGAAxyz", "app_secret": "s"})
+    assert str(adapter._client().base_url).startswith("https://graph.instagram.com/")
+    assert "appsecret_proof" not in adapter._auth()
+
+    page = InstagramAdapter({"ig_user_id": "1", "access_token": "EAAxyz", "app_secret": "s"})
+    assert str(page._client().base_url).startswith("https://graph.facebook.com/")
+    assert "appsecret_proof" in page._auth()

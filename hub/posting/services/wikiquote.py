@@ -60,6 +60,44 @@ _EXTLINK_BARE = re.compile(r"\[https?://\S+\]")
 _WHITESPACE = re.compile(r"\s+")
 
 
+#: Common English function words. Wikiquote's English pages quote some people in
+#: their original language (German, Latin, Greek) alongside or instead of the
+#: translation, and the parser cannot tell a bullet's language from its markup.
+_ENGLISH_WORDS = frozenset(
+    "the of and to a in is that it you i he she we they was for on with as be "
+    "are this not but have his her by at from or an my your our all what who "
+    "will can if no so there their when which do one has had been were would "
+    "more than them about into me us him its how any only out up "
+    "without ever never nothing every each must should could very just like "
+    "than then these those because while where why does did being".split()
+)
+_WORD = re.compile(r"[A-Za-z']+")
+#: A quote needs this share of its words to be English function words. Real
+#: English prose sits around 30-50%; German, French or Latin quotes rarely reach 5%.
+_MIN_ENGLISH_RATIO = 0.12
+
+
+def looks_english(text: str) -> bool:
+    """Whether a quote reads as English, judged without a language library.
+
+    Timid on purpose, like the rest of the parser: an occasional English quote
+    thrown away costs nothing in a pool of thousands, a German one posted under
+    an English author does.
+    """
+    letters = [c for c in text if c.isalpha()]
+    if not letters:
+        return False
+    # Cyrillic, Greek, CJK, Arabic... Accented Latin (a naive, "cafe") is left
+    # to the word test rather than rejected here.
+    if sum(c.isascii() for c in letters) / len(letters) < 0.9:
+        return False
+    words = [w.lower() for w in _WORD.findall(text)]
+    if not words:
+        return False
+    hits = sum(w in _ENGLISH_WORDS for w in words)
+    return hits / len(words) >= _MIN_ENGLISH_RATIO
+
+
 @dataclass(frozen=True)
 class ParsedQuote:
     text: str
@@ -120,7 +158,7 @@ def parse_quotes(wikitext: str) -> list[ParsedQuote]:
             continue
 
         text = strip_markup(line.lstrip("*").strip())
-        if MIN_CHARS <= len(text) <= MAX_CHARS:
+        if MIN_CHARS <= len(text) <= MAX_CHARS and looks_english(text):
             found.append(ParsedQuote(text))
 
     return found

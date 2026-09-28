@@ -223,3 +223,14 @@ def test_the_curated_list_covers_the_areas_that_were_asked_for():
 def test_parsed_quotes_are_comparable():
     """The importer dedupes on them, so value equality matters."""
     assert ParsedQuote("a", "b") == ParsedQuote("a", "b")
+
+
+def test_looks_english_keeps_english_and_drops_other_languages():
+    from services.wikiquote import looks_english
+
+    assert looks_english("The only thing we have to fear is fear itself.")
+    assert looks_english("Whatever the mind can conceive and believe, it can achieve.")
+    assert not looks_english("Wer ein Warum zum Leben hat, erträgt fast jedes Wie.")
+    assert not looks_english("Carpe diem, quam minimum credula postero.")
+    assert not looks_english("Ce n'est pas parce que les choses sont difficiles que nous n'osons pas.")
+    assert not looks_english("Человек, у которого есть зачем жить, вынесет любое как.")

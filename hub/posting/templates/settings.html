@@ -15,6 +15,12 @@
 {% if theme_saved %}
 <div class="alert alert-success">Saved card appearance.</div>
 {% endif %}
+{% if preset_saved %}
+<div class="alert alert-success">Saved preset <strong>{{ preset_saved }}</strong>.</div>
+{% endif %}
+{% if preset_deleted %}
+<div class="alert alert-success">Deleted preset.</div>
+{% endif %}
 {% if theme_error %}
 <div class="alert alert-error">{{ theme_error }}</div>
 {% endif %}
@@ -26,6 +32,29 @@
     background gradient both map through these two colors. Changing them
     re-renders every card the next time it is posted or previewed.
   </p>
+
+  <div class="field">
+    <label>Presets</label>
+    <div class="actions" id="preset-list">
+      {% for preset in card_presets %}
+      <span class="preset-chip" style="display:inline-flex;align-items:center;gap:.25rem">
+        <button type="button" class="btn btn-sm" data-preset
+                data-shadow="{{ preset.shadow_hex }}" data-highlight="{{ preset.highlight_hex }}"
+                title="{{ preset.shadow_hex }} to {{ preset.highlight_hex }}">
+          <span aria-hidden="true" style="display:inline-block;width:.9rem;height:.9rem;border-radius:3px;margin-right:.35rem;vertical-align:-.15rem;border:1px solid var(--border);background:linear-gradient(90deg,{{ preset.highlight_hex }},{{ preset.shadow_hex }})"></span>{{ preset.name }}
+        </button>
+        {% if not preset.builtin %}
+        <form method="post" action="/settings/card-theme/presets/delete" style="display:inline"
+              onsubmit="return confirm('Delete this preset?')">
+          <input type="hidden" name="preset_name" value="{{ preset.name }}">
+          <button type="submit" class="btn btn-sm btn-danger" aria-label="Delete preset {{ preset.name }}">&times;</button>
+        </form>
+        {% endif %}
+      </span>
+      {% endfor %}
+    </div>
+    <p class="hint">Click a preset to fill in the colors below, then Preview or Save.</p>
+  </div>
 
   <form method="post" action="/settings/card-theme" id="theme-form">
     <div class="field-row">
@@ -62,7 +91,13 @@
       <div id="theme-preview-error" class="alert alert-error small" style="margin-top:.5rem" hidden></div>
     </div>
 
-    <button type="submit" class="btn btn-primary">Save card appearance</button>
+    <div class="actions">
+      <button type="submit" class="btn btn-primary">Save card appearance</button>
+      <input type="text" id="preset_name" name="preset_name" maxlength="40"
+             placeholder="Preset name" style="max-width:12rem" aria-label="Preset name">
+      <button type="submit" class="btn" formaction="/settings/card-theme/presets"
+              formnovalidate>Save as preset</button>
+    </div>
   </form>
 </div>
 
@@ -169,6 +204,19 @@
     });
   }
 );
+
+document.querySelectorAll('[data-preset]').forEach(function (button) {
+  button.addEventListener('click', function () {
+    [['shadow_hex', button.dataset.shadow], ['highlight_hex', button.dataset.highlight]].forEach(
+      function (pair) {
+        document.getElementById(pair[0]).value = pair[1];
+        document.getElementById(pair[0] + '_picker').value = pair[1];
+      }
+    );
+    const preview = document.getElementById('theme-preview-btn');
+    if (preview) preview.click();
+  });
+});
 
 const themePreviewBtn = document.getElementById('theme-preview-btn');
 if (themePreviewBtn) {

@@ -47,13 +47,23 @@
     <div>
       <h2 style="margin:0">{{ author.name }}</h2>
       <p class="subtitle small">
-        {% if author.field %}<span class="badge badge-neutral">{{ author.field }}</span> · {% endif %}
         {{ quote_counts.get(author.id, 0) }} active quote(s) ·
         {{ author.images|length }} photo(s)
         {% if author.biography %} · {{ author.biography }}{% endif %}
       </p>
     </div>
-    <button class="btn btn-sm btn-danger" data-delete-author="{{ author.id }}">Delete</button>
+    <div class="actions">
+      <form method="post" action="/authors/{{ author.id }}/field" style="display:flex;gap:.4rem;align-items:center">
+        <label for="field-{{ author.id }}" class="muted small">Field</label>
+        <select id="field-{{ author.id }}" name="field" data-autosubmit style="width:auto">
+          <option value="">Not known</option>
+          {% for value in author_fields %}
+          <option value="{{ value }}" {{ 'selected' if author.field == value }}>{{ value }}</option>
+          {% endfor %}
+        </select>
+      </form>
+      <button class="btn btn-sm btn-danger" data-delete-author="{{ author.id }}">Delete</button>
+    </div>
   </div>
 
   {% if author.images %}
@@ -66,6 +76,8 @@
       <figcaption class="small muted" style="margin-top:.3rem">
         used {{ image.times_used }}×<br>
         {% if image.last_used %}{{ image.last_used|relative }}{% else %}never used{% endif %}
+        {% if image.license %}<br>{{ image.license }}{% endif %}
+        {% if image.credit %}<br><span title="{{ image.credit }}">by {{ image.credit[:40] }}{{ '…' if image.credit|length > 40 }}</span>{% endif %}
         <br>
         <button class="btn btn-sm btn-danger" data-delete-image="{{ image.id }}"
                 style="margin-top:.25rem">Remove</button>
@@ -85,7 +97,11 @@
       <input type="file" id="images-{{ author.id }}" name="images" accept="image/jpeg,image/png,image/webp" multiple required>
       <p class="hint">JPEG, PNG or WebP. Landscape or square works best for cards.</p>
     </div>
-    <button type="submit" class="btn">Upload</button>
+    <div class="actions">
+      <button type="submit" class="btn">Upload</button>
+      <button type="button" class="btn" data-wikipedia-image="{{ author.id }}">Import photo from Wikipedia</button>
+    </div>
+    <p class="hint" data-wikipedia-result="{{ author.id }}" hidden></p>
   </form>
 </div>
 {% else %}
@@ -102,6 +118,36 @@ async function remove(url, confirmText) {
   if (!response.ok) { alert(data.error || 'Request failed'); return; }
   location.reload();
 }
+
+document.querySelectorAll('[data-autosubmit]').forEach(function (select) {
+  select.addEventListener('change', function () { select.form.submit(); });
+});
+
+document.querySelectorAll('[data-wikipedia-image]').forEach(function (button) {
+  button.addEventListener('click', async function () {
+    const id = button.dataset.wikipediaImage;
+    const note = document.querySelector('[data-wikipedia-result="' + id + '"]');
+    const original = button.textContent;
+    button.disabled = true;
+    button.textContent = 'Fetching…';
+    note.hidden = true;
+    try {
+      const response = await fetch('/api/authors/' + id + '/wikipedia-image', {
+        method: 'POST', headers: { 'Accept': 'application/json' },
+      });
+      const data = await response.json().catch(function () { return {}; });
+      if (response.ok) { location.reload(); return; }
+      note.textContent = data.error || 'Request failed';
+      note.hidden = false;
+    } catch (err) {
+      note.textContent = 'Request failed: ' + err.message;
+      note.hidden = false;
+    } finally {
+      button.disabled = false;
+      button.textContent = original;
+    }
+  });
+});
 
 document.querySelectorAll('[data-delete-image]').forEach(function (b) {
   b.addEventListener('click', function () {

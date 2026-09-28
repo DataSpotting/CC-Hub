@@ -88,6 +88,35 @@
       </select>
     </div>
     <div class="field">
+      <label for="field">Field</label>
+      <select id="field" name="field">
+        <option value="">All</option>
+        {% for value in author_fields %}
+        <option value="{{ value }}" {{ 'selected' if field == value }}>{{ value }}</option>
+        {% endfor %}
+        <option value="none" {{ 'selected' if field == 'none' }}>Not set</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="min_chars">Min chars</label>
+      <input type="number" id="min_chars" name="min_chars" min="0" value="{{ min_chars }}"
+             style="max-width:6rem">
+    </div>
+    <div class="field">
+      <label for="max_chars">Max chars</label>
+      <input type="number" id="max_chars" name="max_chars" min="0" value="{{ max_chars }}"
+             style="max-width:6rem"
+             {% if text_limit %}placeholder="{{ text_limit }}"{% endif %}>
+    </div>
+    <div class="field">
+      <label for="sort">Sort</label>
+      <select id="sort" name="sort">
+        <option value="" {{ 'selected' if not sort }}>Newest</option>
+        <option value="longest" {{ 'selected' if sort == 'longest' }}>Longest</option>
+        <option value="shortest" {{ 'selected' if sort == 'shortest' }}>Shortest</option>
+      </select>
+    </div>
+    <div class="field">
       <label for="show">Status</label>
       <select id="show" name="show">
         {% for s in ['active', 'archived', 'inactive', 'all'] %}
@@ -107,7 +136,7 @@
   <div class="table-wrap">
     <table>
       <thead>
-        <tr><th>Quote</th><th>Author</th><th>Last posted</th><th>Used</th><th>Status</th><th></th></tr>
+        <tr><th>Quote</th><th>Author</th><th>Field</th><th title="Characters in the quote text">Chars</th><th>Last posted</th><th>Used</th><th>Status</th><th></th></tr>
       </thead>
       <tbody>
         {% for quote in quotes %}
@@ -120,8 +149,14 @@
           </td>
           <td class="small">
             {{ quote.author.name if quote.author else '—' }}
-            {% if quote.author and quote.author.field %}
-            <div class="muted">{{ quote.author.field }}</div>
+          </td>
+          <td class="small">
+            {% if quote.author and quote.author.field %}{{ quote.author.field }}{% else %}<span class="muted">—</span>{% endif %}
+          </td>
+          <td class="small">
+            {{ quote.char_count }}
+            {% if text_limit and quote.char_count > text_limit %}
+            <div class="muted" title="Over the tightest platform limit ({{ text_limit }})">over {{ text_limit }}</div>
             {% endif %}
           </td>
           <td class="small">
@@ -155,7 +190,7 @@
   </div>
   {% if total_pages > 1 %}
   {% macro page_href(target) -%}
-    /quotes?show={{ show|urlencode }}{% if q %}&q={{ q|urlencode }}{% endif %}{% if author_id %}&author_id={{ author_id }}{% endif %}&page={{ target }}
+    /quotes?show={{ show|urlencode }}{% if q %}&q={{ q|urlencode }}{% endif %}{% if author_id %}&author_id={{ author_id }}{% endif %}{% if field %}&field={{ field|urlencode }}{% endif %}{% if min_chars != '' %}&min_chars={{ min_chars }}{% endif %}{% if max_chars != '' %}&max_chars={{ max_chars }}{% endif %}{% if sort %}&sort={{ sort|urlencode }}{% endif %}&page={{ target }}
   {%- endmacro %}
   <div class="actions" style="justify-content:center;margin-top:1rem">
     {% if page > 1 %}

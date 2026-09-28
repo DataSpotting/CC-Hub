@@ -41,7 +41,7 @@ from sqlalchemy import (
     func,
 )
 from sqlalchemy.dialects.mysql import JSON, LONGTEXT
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from app.database import Base
 
@@ -169,6 +169,10 @@ class AuthorImage(Base):
     )
     image_path: Mapped[str] = mapped_column(String(500), nullable=False)
     file_name: Mapped[str | None] = mapped_column(String(255))
+    #: Set for photos imported from Wikipedia/Commons, where the licence asks
+    #: for attribution. NULL for photos the operator uploaded.
+    credit: Mapped[str | None] = mapped_column(String(500))
+    license: Mapped[str | None] = mapped_column(String(100))
     # Rotation state: pick least-recently-used, then least-used.
     last_used: Mapped[datetime | None] = mapped_column(DateTime)
     times_used: Mapped[int] = mapped_column(
@@ -198,6 +202,12 @@ class Quote(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     text: Mapped[str] = mapped_column(LONGTEXT, nullable=False)
+    #: Length of ``text``, stored so the Quotes page can filter on it with an
+    #: index and a bulk prune of overlong quotes is a plain WHERE. Never set it
+    #: directly: ``_sync_char_count`` keeps it in step with every write.
+    char_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
     author_id: Mapped[int] = mapped_column(ForeignKey("authors.id"), nullable=False)
     #: The book, speech or essay it came from, when the import knew. Kept to
     #: answer "where is this from"; deliberately never rendered on the card.
@@ -216,10 +226,18 @@ class Quote(Base):
 
     author: Mapped["Author"] = relationship(back_populates="quotes", lazy="joined")
 
+    @validates("text")
+    def _sync_char_count(self, _key: str, value: str) -> str:
+        # One place for every writer -- Compose, CSV import, the Wikiquote
+        # script -- rather than each remembering to set the count.
+        self.char_count = len(value or "")
+        return value
+
     __table_args__ = (
         Index("ix_quotes_last_posted", "last_posted"),
         Index("ix_quotes_times_posted", "times_posted"),
         Index("ix_quotes_status", "status"),
+        Index("ix_quotes_char_count", "char_count"),
         # Composite index matching the rotation query's ORDER BY.
         Index("ix_quotes_rotation", "status", "last_posted", "times_posted"),
         Index("ft_quotes_text", "text", mysql_prefix="FULLTEXT"),

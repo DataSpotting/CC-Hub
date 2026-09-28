@@ -91,3 +91,116 @@ async def test_an_archived_filter_only_counts_archived_quotes(client, session, a
     response = await client.get("/quotes", params={"show": "archived"})
     assert response.status_code == 200
     assert "2 quotes" in response.text
+
+
+# --- char_count, field and length filters ---
+
+
+async def test_char_count_follows_the_text_on_create_and_edit(session, author):
+    from app.models import Quote
+
+    quote = Quote(text="Twelve chars", author_id=author.id)
+    session.add(quote)
+    await session.commit()
+    assert quote.char_count == 12
+
+    quote.text = "Now a longer sentence."
+    await session.commit()
+    assert quote.char_count == len("Now a longer sentence.")
+
+
+async def test_the_add_route_stores_a_char_count(client, session):
+    from sqlalchemy import select
+
+    from app.models import Quote
+
+    await client.post(
+        "/quotes/add",
+        data={"author_name": "Counter Author", "text": "Exactly this text."},
+    )
+    await session.rollback()
+    quote = (await session.execute(select(Quote))).scalars().one()
+    assert quote.char_count == len("Exactly this text.")
+
+
+async def _two_authors_with_lengths(session):
+    from app.models import Author, Quote
+
+    stoic = Author(name="Field Stoic", field="Philosophy")
+    plain = Author(name="Field Nobody")
+    session.add_all([stoic, plain])
+    await session.commit()
+    session.add_all(
+        [
+            Quote(text="short one here", author_id=stoic.id, status="active"),
+            Quote(text="x" * 200, author_id=stoic.id, status="active"),
+            Quote(text="y" * 400, author_id=plain.id, status="active"),
+        ]
+    )
+    await session.commit()
+
+
+async def test_filtering_by_field_and_by_not_set(client, session):
+    await _two_authors_with_lengths(session)
+
+    philosophy = await client.get("/quotes", params={"field": "Philosophy"})
+    assert "2 quotes" in philosophy.text
+
+    unset = await client.get("/quotes", params={"field": "none"})
+    assert "1 quote<" in unset.text or "1 quote\n" in unset.text or ">1 quote" in unset.text
+
+    junk = await client.get("/quotes", params={"field": "Not A Field"})
+    assert "3 quotes" in junk.text  # an unknown value filters nothing
+
+
+async def test_filtering_by_length(client, session):
+    await _two_authors_with_lengths(session)
+
+    over = await client.get("/quotes", params={"min_chars": 100})
+    assert "2 quotes" in over.text
+
+    window = await client.get("/quotes", params={"min_chars": 100, "max_chars": 300})
+    assert ">1 quote" in window.text
+
+    # Blank boxes, as a browser submits them, mean no limit rather than a 422.
+    blank = await client.get("/quotes", params={"min_chars": "", "max_chars": ""})
+    assert blank.status_code == 200
+    assert "3 quotes" in blank.text
+
+
+async def test_length_and_field_filters_combine_and_survive_paging(client, session):
+    await _two_authors_with_lengths(session)
+
+    response = await client.get(
+        "/quotes", params={"field": "Philosophy", "min_chars": 100, "sort": "longest"}
+    )
+    assert ">1 quote" in response.text
+
+
+async def test_sorting_by_length(client, session):
+    await _two_authors_with_lengths(session)
+
+    longest = await client.get("/quotes", params={"sort": "longest"})
+    assert longest.text.index("y" * 400) < longest.text.index("short one here")
+
+    shortest = await client.get("/quotes", params={"sort": "shortest"})
+    assert shortest.text.index("short one here") < shortest.text.index("y" * 400)
+
+
+async def test_the_authors_page_sets_a_field(client, session, author):
+    from app.models import Author
+
+    author_id = author.id  # read before any rollback expires the instance
+    response = await client.post(f"/authors/{author_id}/field", data={"field": "Economics"})
+    assert response.status_code == 303
+    await session.rollback()
+    assert (await session.get(Author, author_id)).field == "Economics"
+
+    await client.post(f"/authors/{author_id}/field", data={"field": ""})
+    await session.rollback()
+    assert (await session.get(Author, author_id)).field is None
+
+    rejected = await client.post(f"/authors/{author_id}/field", data={"field": "Made Up"})
+    assert "not+a+known+field" in rejected.headers["location"].lower() or "known" in rejected.headers["location"]
+    await session.rollback()
+    assert (await session.get(Author, author_id)).field is None

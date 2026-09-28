@@ -19,7 +19,8 @@ from app.security import require_login
 from app.templating import templates
 from app.timeutils import utcnow
 from app.uploads import UploadRejected, save_upload
-from services import quote_import, quote_service, settings_service
+from services import quote_import, quote_service, settings_service, wikipedia_images
+from services.platforms import registry
 from services.scheduler_service import scheduler_service
 
 logger = logging.getLogger(__name__)
@@ -38,17 +39,35 @@ ALLOWED_IMAGE_TYPES = {
 QUOTES_PAGE_SIZE = 50
 
 
+def _optional_int(value: str) -> int | None:
+    """A form's number box: blank or junk means no limit, never an error."""
+    try:
+        number = int(value.strip())
+    except (ValueError, AttributeError):
+        return None
+    return max(0, number)
+
+
 @router.get("/quotes", response_class=HTMLResponse)
 async def quotes_page(
     request: Request,
     q: str = "",
     author_id: int | None = None,
+    field: str = "",
+    min_chars: str = "",
+    max_chars: str = "",
+    sort: str = "",
     show: str = "active",
     page: int = 1,
     message: str | None = None,
     db: AsyncSession = Depends(get_db),
     _user: str = Depends(require_login),
 ):
+    # The length boxes arrive as text: an empty one is "no limit", which an
+    # ``int | None`` parameter would turn into a 422 instead.
+    min_length = _optional_int(min_chars)
+    max_length = _optional_int(max_chars)
+
     # Built once and applied to both the count and the page itself, so the
     # two can never drift out of step with each other.
     filters = []
@@ -57,6 +76,18 @@ async def quotes_page(
         filters.append(Quote.status == show)
     if author_id:
         filters.append(Quote.author_id == author_id)
+    if field == "none":
+        filters.append(Author.field.is_(None))
+        needs_author_join = True
+    elif field in AUTHOR_FIELDS:
+        filters.append(Author.field == field)
+        needs_author_join = True
+    else:
+        field = ""
+    if min_length is not None:
+        filters.append(Quote.char_count >= min_length)
+    if max_length is not None:
+        filters.append(Quote.char_count <= max_length)
     if q.strip():
         # LIKE rather than MATCH: the FULLTEXT index needs whole words and a
         # minimum token length, which makes partial typing feel broken.
@@ -85,10 +116,18 @@ async def quotes_page(
     total_pages = max(1, -(-total // QUOTES_PAGE_SIZE))  # ceiling division
     page = min(page, total_pages)
 
+    order = (
+        (Quote.char_count.desc(), Quote.id.desc())
+        if sort == "longest"
+        else (Quote.char_count.asc(), Quote.id.desc())
+        if sort == "shortest"
+        else (Quote.id.desc(),)
+    )
+
     quotes = (
         (
             await db.execute(
-                list_query.order_by(Quote.id.desc())
+                list_query.order_by(*order)
                 .limit(QUOTES_PAGE_SIZE)
                 .offset((page - 1) * QUOTES_PAGE_SIZE)
             )
@@ -110,6 +149,12 @@ async def quotes_page(
             "authors": authors,
             "q": q,
             "author_id": author_id,
+            "field": field,
+            "author_fields": AUTHOR_FIELDS,
+            "min_chars": min_length if min_length is not None else "",
+            "max_chars": max_length if max_length is not None else "",
+            "sort": sort,
+            "text_limit": registry.tightest_text_limit(list(registry.ADAPTERS)),
             "show": show,
             "page": page,
             "total_pages": total_pages,
@@ -394,6 +439,75 @@ async def add_author(
     await db.commit()
 
     return see_other("/authors", message=f"Saved {author.name}.")
+
+
+@router.post("/authors/{author_id}/field")
+async def set_author_field(
+    author_id: int,
+    field: str = Form(""),
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    """Change what an author is known for, from the Authors page."""
+    author = await db.get(Author, author_id)
+    if author is None:
+        return see_other("/authors", message="No such author")
+
+    chosen = field.strip()
+    if chosen and chosen not in AUTHOR_FIELDS:
+        # The loader forgives old data; a submitted value must be a known one.
+        return see_other("/authors", message=f"{chosen!r} is not a known field.")
+
+    author.field = chosen or None
+    await db.commit()
+    return see_other("/authors", message=f"Saved {author.name}.")
+
+
+@router.post("/api/authors/{author_id}/wikipedia-image")
+async def import_wikipedia_image(
+    author_id: int,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    """Add the author's Wikipedia lead photo to their pool, if freely licensed."""
+    author = await db.get(Author, author_id)
+    if author is None:
+        return JSONResponse({"error": "No such author"}, status_code=404)
+
+    settings.ensure_media_dirs()
+    author_dir = settings.author_images_dir / str(author_id)
+
+    try:
+        async with wikipedia_images.build_client() as client:
+            photo = await wikipedia_images.fetch_lead_image(
+                client,
+                author.name,
+                directory=author_dir,
+                max_bytes=settings.max_upload_mb * 1024 * 1024,
+            )
+    except wikipedia_images.NoFreeImage as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
+
+    # The same file twice would trip uq_author_image_path; the name is unique
+    # per download, so instead refuse a photo the pool already has.
+    existing = {image.file_name for image in author.images}
+    if photo.source_name in existing:
+        photo.path.unlink(missing_ok=True)
+        return JSONResponse(
+            {"error": f"{author.name} already has {photo.source_name}."}, status_code=409
+        )
+
+    db.add(
+        AuthorImage(
+            author_id=author_id,
+            image_path=str(photo.path),
+            file_name=photo.source_name[:255],
+            credit=photo.credit[:500] if photo.credit else None,
+            license=photo.license[:100],
+        )
+    )
+    await db.commit()
+    return JSONResponse({"ok": True, "license": photo.license})
 
 
 @router.post("/authors/{author_id}/images")

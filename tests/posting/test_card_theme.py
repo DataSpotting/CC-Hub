@@ -197,3 +197,84 @@ async def test_the_preview_endpoint_rejects_bad_hex(client):
     )
     assert response.status_code == 400
     assert "error" in response.json()
+
+
+# --- Presets ---
+
+
+async def test_the_three_built_in_presets_are_always_listed(session):
+    presets = await settings_service.list_card_presets(session)
+    names = [p.name for p in presets]
+    assert names[:3] == ["Blue", "Black & White", "Earth tone"]
+    assert all(p.builtin for p in presets[:3])
+    # Blue is exactly what cards rendered in before themes were configurable.
+    assert presets[0].shadow_hex == settings_service.CardTheme().shadow_hex
+    assert presets[0].highlight_hex == settings_service.CardTheme().highlight_hex
+
+
+async def test_a_custom_preset_saves_replaces_and_deletes(session):
+    await settings_service.save_card_preset(session, "  Sunset ", "#101010", "#FFAA00")
+    listed = await settings_service.list_card_presets(session)
+    assert [p.name for p in listed if not p.builtin] == ["Sunset"]
+    assert listed[-1].highlight_hex == "#ffaa00"  # stored canonically
+
+    await settings_service.save_card_preset(session, "sunset", "#000000", "#ffffff")
+    custom = [p for p in await settings_service.list_card_presets(session) if not p.builtin]
+    assert len(custom) == 1 and custom[0].shadow_hex == "#000000"
+
+    assert await settings_service.delete_card_preset(session, custom[0].name) is True
+    assert await settings_service.delete_card_preset(session, "Sunset") is False
+    assert [p for p in await settings_service.list_card_presets(session) if not p.builtin] == []
+
+
+@pytest.mark.parametrize(
+    ("name", "shadow", "highlight"),
+    [
+        ("", "#000000", "#ffffff"),
+        ("x" * 41, "#000000", "#ffffff"),
+        ("blue", "#000000", "#ffffff"),  # clashes with a built-in, any case
+        ("Fine", "nope", "#ffffff"),
+    ],
+)
+async def test_bad_presets_are_refused(session, name, shadow, highlight):
+    with pytest.raises(settings_service.PresetError):
+        await settings_service.save_card_preset(session, name, shadow, highlight)
+
+
+async def test_built_in_presets_cannot_be_deleted(session):
+    with pytest.raises(settings_service.PresetError):
+        await settings_service.delete_card_preset(session, "Blue")
+
+
+async def test_a_hand_edited_preset_row_is_skipped_not_fatal(session):
+    await settings_service._write(
+        session,
+        settings_service.CARD_PRESETS_KEY,
+        {"presets": [{"name": "Bad", "shadow_hex": "zzz", "highlight_hex": "#fff000"}, "junk"]},
+    )
+    listed = await settings_service.list_card_presets(session)
+    assert [p.name for p in listed] == ["Blue", "Black & White", "Earth tone"]
+
+
+async def test_the_preset_routes_and_settings_page(client, session):
+    response = await client.post(
+        "/settings/card-theme/presets",
+        data={"preset_name": "Mine <b>", "shadow_hex": "#111111", "highlight_hex": "#eeeeee"},
+    )
+    assert response.status_code == 303 and "preset_saved" in response.headers["location"]
+
+    page = await client.get("/settings")
+    assert "Black &amp; White" in page.text
+    assert "Mine &lt;b&gt;" in page.text  # autoescaped, never raw
+    assert "Mine <b>" not in page.text
+
+    bad = await client.post(
+        "/settings/card-theme/presets",
+        data={"preset_name": "Blue", "shadow_hex": "#111111", "highlight_hex": "#eeeeee"},
+    )
+    assert "theme_error" in bad.headers["location"]
+
+    gone = await client.post("/settings/card-theme/presets/delete", data={"preset_name": "Mine <b>"})
+    assert "preset_deleted" in gone.headers["location"]
+    await session.rollback()
+    assert [p for p in await settings_service.list_card_presets(session) if not p.builtin] == []

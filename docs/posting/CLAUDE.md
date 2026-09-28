@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 581 tests, real MySQL
+.venv/bin/python -m pytest                        # 670 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -279,6 +279,32 @@ migration. Importers only accept a value already in the tuple.
 publishing API fetches media from a URL rather than accepting bytes, so
 `/media/generated/` has to be reachable without a cookie. Nginx serves it
 directly in production.
+
+**`quotes.char_count` is stored, kept correct by `@validates("text")`.** It
+exists so the Quotes page can filter on length with an index and a bulk prune of
+overlong quotes is a plain `WHERE char_count > N`. The validator on `Quote.text`
+is the single place that sets it, so Compose, CSV import, the Wikiquote script
+and any future edit stay in step -- never assign `char_count` by hand, and a
+raw `UPDATE quotes SET text = ...` will bypass it. The migration backfills
+existing rows in place with `CHAR_LENGTH(text)`. It counts the stored text
+only, not the posted form with the author wrapper.
+
+**Card theme presets: three built-ins in code, custom ones in `app_settings`.**
+`BUILTIN_CARD_PRESETS` (Blue is exactly the pre-theme colours) are never stored,
+so they cannot be deleted or drift. Custom ones live under `card_theme_presets`;
+a malformed stored entry is skipped on load rather than breaking Settings, while
+saving still rejects bad names and colours. Names are compared case-insensitively.
+
+**Author photos from Wikipedia keep free licences only** (`services/wikipedia_images.py`):
+public domain, CC0, CC BY, CC BY-SA -- never NC or ND. Wikiquote itself has almost
+no images, so this reads the Wikipedia lead image and Commons' licence metadata.
+Cards do not print a photo credit, so CC BY / BY-SA images still owe attribution
+somewhere (the caption); `author_images.credit` / `license` hold what is needed.
+Narrow `ACCEPTED` to public domain and CC0 to make the question go away.
+
+**Wikiquote imports skip non-English text** (`looks_english`, a stopword-ratio
+test with no language library): English pages quote some people in the original
+language, and a German bullet under an English author is worse than a lost quote.
 
 ## House style
 

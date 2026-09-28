@@ -47,6 +47,8 @@ logger = logging.getLogger(__name__)
 
 QUOTE_AUTOMATION_KEY = "quote_automation"
 CARD_THEME_KEY = "card_theme"
+CARD_PRESETS_KEY = "card_theme_presets"
+MAX_PRESET_NAME = 40
 
 #: The spec's worked example: four quotes a day.
 DEFAULT_SLOTS = ["09:00", "12:00", "15:00", "18:00"]
@@ -373,3 +375,115 @@ async def save_card_theme(session: AsyncSession, theme: CardTheme) -> None:
     logger.info(
         "Card theme saved: shadow=%s highlight=%s", theme.shadow_hex, theme.highlight_hex
     )
+
+
+# --- Card theme presets -----------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CardPreset:
+    name: str
+    shadow_hex: str
+    highlight_hex: str
+    builtin: bool = False
+
+
+#: Always offered, never stored, so they cannot be deleted or drift. The first
+#: is exactly the colours cards rendered in before themes were configurable.
+BUILTIN_CARD_PRESETS: tuple[CardPreset, ...] = (
+    CardPreset("Blue", rgb_to_hex(PHOTO_TINT_SHADOW), rgb_to_hex(PHOTO_TINT_HIGHLIGHT), True),
+    CardPreset("Black & White", "#0a0a0a", "#f2f2f2", True),
+    CardPreset("Earth tone", "#2b1d12", "#d9b98a", True),
+)
+
+
+class PresetError(ValueError):
+    """A preset the operator submitted cannot be saved; the message says why."""
+
+
+def _valid_custom(entry: Any) -> CardPreset | None:
+    """One stored preset, or None if it is not usable -- a hand-edited row
+    must not take the whole Settings page down."""
+    if not isinstance(entry, dict):
+        return None
+    try:
+        name = str(entry["name"]).strip()
+        shadow = rgb_to_hex(hex_to_rgb(entry["shadow_hex"]))
+        highlight = rgb_to_hex(hex_to_rgb(entry["highlight_hex"]))
+    except (KeyError, ValueError, TypeError):
+        return None
+    if not name:
+        return None
+    return CardPreset(name, shadow, highlight)
+
+
+async def list_card_presets(session: AsyncSession) -> list[CardPreset]:
+    """Built-ins first, then the operator's own in the order they were saved."""
+    stored = await _read(session, CARD_PRESETS_KEY) or {}
+    custom = [
+        preset
+        for preset in map(_valid_custom, stored.get("presets", []))
+        if preset is not None
+    ]
+    return [*BUILTIN_CARD_PRESETS, *custom]
+
+
+async def _write_custom(session: AsyncSession, presets: list[CardPreset]) -> None:
+    await _write(
+        session,
+        CARD_PRESETS_KEY,
+        {
+            "presets": [
+                {"name": p.name, "shadow_hex": p.shadow_hex, "highlight_hex": p.highlight_hex}
+                for p in presets
+            ]
+        },
+    )
+
+
+async def save_card_preset(
+    session: AsyncSession, name: str, shadow_hex: str, highlight_hex: str
+) -> CardPreset:
+    """Save colours under a name, replacing an earlier preset of the same name.
+
+    Raises :class:`PresetError` for a bad name or colour -- saving rejects bad
+    input even though loading forgives old data.
+    """
+    name = " ".join(name.split())
+    if not name:
+        raise PresetError("Give the preset a name.")
+    if len(name) > MAX_PRESET_NAME:
+        raise PresetError(f"Preset names are at most {MAX_PRESET_NAME} characters.")
+    if name.casefold() in {p.name.casefold() for p in BUILTIN_CARD_PRESETS}:
+        raise PresetError(f"{name!r} is a built-in preset; choose another name.")
+    try:
+        shadow = rgb_to_hex(hex_to_rgb(shadow_hex))
+        highlight = rgb_to_hex(hex_to_rgb(highlight_hex))
+    except ValueError as exc:
+        raise PresetError(str(exc)) from exc
+
+    preset = CardPreset(name, shadow, highlight)
+    custom = [p for p in await list_card_presets(session) if not p.builtin]
+    for index, existing in enumerate(custom):
+        if existing.name.casefold() == name.casefold():
+            custom[index] = preset
+            break
+    else:
+        custom.append(preset)
+
+    await _write_custom(session, custom)
+    logger.info("Card preset saved: %s", name)
+    return preset
+
+
+async def delete_card_preset(session: AsyncSession, name: str) -> bool:
+    """Remove one of the operator's presets. Built-ins are refused."""
+    if name.casefold() in {p.name.casefold() for p in BUILTIN_CARD_PRESETS}:
+        raise PresetError("Built-in presets cannot be deleted.")
+    custom = [p for p in await list_card_presets(session) if not p.builtin]
+    kept = [p for p in custom if p.name != name]
+    if len(kept) == len(custom):
+        return False
+    await _write_custom(session, kept)
+    logger.info("Card preset deleted: %s", name)
+    return True

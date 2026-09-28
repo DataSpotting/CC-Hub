@@ -36,6 +36,8 @@ async def settings_page(
     saved: str | None = None,
     theme_saved: bool = False,
     theme_error: str | None = None,
+    preset_saved: str | None = None,
+    preset_deleted: bool = False,
     db: AsyncSession = Depends(get_db),
     _user: str = Depends(require_login),
 ):
@@ -48,8 +50,11 @@ async def settings_page(
             "planned": registry.PLANNED_PLATFORMS,
             "saved": saved,
             "card_theme": await settings_service.get_card_theme(db),
+            "card_presets": await settings_service.list_card_presets(db),
             "theme_saved": theme_saved,
             "theme_error": theme_error,
+            "preset_saved": preset_saved,
+            "preset_deleted": preset_deleted,
         },
     )
 
@@ -77,6 +82,39 @@ async def save_card_theme(
     logger.info("Saved card theme")
 
     return see_other("/settings", theme_saved=True)
+
+
+@router.post("/settings/card-theme/presets")
+async def save_card_preset(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    form = await request.form()
+    try:
+        preset = await settings_service.save_card_preset(
+            db,
+            str(form.get("preset_name") or ""),
+            str(form.get("shadow_hex") or "").strip(),
+            str(form.get("highlight_hex") or "").strip(),
+        )
+    except settings_service.PresetError as exc:
+        return see_other("/settings", theme_error=str(exc))
+    return see_other("/settings", preset_saved=preset.name)
+
+
+@router.post("/settings/card-theme/presets/delete")
+async def delete_card_preset(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    form = await request.form()
+    try:
+        await settings_service.delete_card_preset(db, str(form.get("preset_name") or ""))
+    except settings_service.PresetError as exc:
+        return see_other("/settings", theme_error=str(exc))
+    return see_other("/settings", preset_deleted=True)
 
 
 @router.post("/api/settings/card-theme/preview")

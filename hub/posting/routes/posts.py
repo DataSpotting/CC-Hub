@@ -39,7 +39,7 @@ ALLOWED_IMAGE_TYPES = {
 
 #: Values the content_type ENUM accepts. Anything else reaches the INSERT and
 #: comes back as a 500 rather than a message the operator can act on.
-CONTENT_TYPES = ("custom_text", "quote", "quote_image", "news_link", "video")
+CONTENT_TYPES = ("custom_text", "quote", "quote_image", "news_link", "video", "image")
 
 
 def _optional_int(raw: str | None) -> int | None:
@@ -174,6 +174,11 @@ async def create_post(
     if content_type not in CONTENT_TYPES:
         return fail(f"{content_type!r} is not a kind of post.")
 
+    if content_type == "image" and recurrence:
+        # The photo is deleted once the post goes out, so a second run would
+        # have nothing to send.
+        return fail("An image post goes out once; it cannot repeat on a schedule.")
+
     # --- When ---
     if post_now:
         scheduled_time = utcnow()
@@ -195,9 +200,18 @@ async def create_post(
     except UploadRejected as exc:
         return fail(str(exc))
 
+    if content_type == "image":
+        if not image_paths:
+            return fail("Attach the image to post.")
+        if len(image_paths) > 1:
+            return fail("An image post takes one image.")
+
     options: dict = {}
     if image_paths:
         options["image_paths"] = image_paths
+    image_alt = (form.get("image_alt") or "").strip()
+    if content_type == "image" and image_alt:
+        options["image_alt"] = image_alt[:1000]
 
     custom_text = (form.get("custom_text") or "").strip() or None
     headline = (form.get("custom_headline") or "").strip() or None
@@ -288,9 +302,12 @@ async def cancel_post(
             {"ok": True, "status": "cancelled", "automation_disabled": True}
         )
 
+    leftovers = posting_service.image_post_files(post)
     post.status = "cancelled"
     await db.commit()
     scheduler_service.unregister(post_id)
+    # Nothing will send it now, and nothing else ever removes the photo.
+    discard([str(path) for path in leftovers])
 
     logger.info("Post %s cancelled", post_id)
     return JSONResponse({"ok": True, "status": "cancelled"})

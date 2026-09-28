@@ -28,11 +28,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from pathlib import Path
 from typing import Any
 
 import httpx
 
 from app.config import settings
+from services.image_service import crop_to_ratio
 from services.platforms.base import (
     CredentialsMissing,
     PlatformAdapter,
@@ -326,8 +328,18 @@ class InstagramAdapter(PlatformAdapter):
         self.validate(content, options)
         user = self._user()
 
+        # Instagram alone refuses a photo that is too tall or too wide, so the
+        # crop lives here rather than in the shared image copy: Bluesky,
+        # Mastodon and Facebook get the whole photo. Beside the original, so
+        # it is under generated/ and fetchable, and named so it can be found
+        # again to delete.
+        source = Path(content.image_paths[0])
+        image = await asyncio.to_thread(
+            crop_to_ratio, source, source.with_name(f"{source.stem}-ig.jpg")
+        )
+
         params: dict[str, Any] = {
-            "image_url": public_url_for(content.image_paths[0]),
+            "image_url": public_url_for(image),
             "caption": self._compose_caption(content),
             **self._auth(),
         }

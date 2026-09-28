@@ -73,6 +73,9 @@ async def build_content(
             side_effects,
         )
 
+    if content_type == "image":
+        return await _build_image_content(post, side_effects)
+
     if content_type == "video":
         raise ContentUnavailable(
             "Video posting is not built yet. Whisper transcription and FFmpeg "
@@ -94,6 +97,53 @@ def _attached_images(post: ScheduledPost) -> list[Path]:
         else:
             logger.warning("Post %s references a missing image: %s", post.id, raw)
     return paths
+
+
+def public_image_path(post_id: int) -> Path:
+    """Where an image post's sendable copy lives.
+
+    Under ``generated/`` because that is the only folder Meta can fetch from.
+    A fixed name per post, so a retry reuses the file rather than making
+    another, and so the file can be found again to delete it after posting.
+    """
+    from app.config import settings
+
+    return settings.generated_dir / f"post-{post_id}.jpg"
+
+
+async def _build_image_content(
+    post: ScheduledPost, side_effects: dict
+) -> tuple[PostContent, dict]:
+    """A photo with an optional caption, sent from one normalised JPEG copy."""
+    import asyncio
+
+    from services import image_service
+
+    target = public_image_path(post.id)
+    # Rebuilt only when absent, so a retry reuses the copy it already made.
+    if not target.is_file():
+        originals = _attached_images(post)
+        if not originals:
+            raise ContentUnavailable(
+                "The photo for this post is missing from disk, so there is "
+                "nothing to send. Compose it again."
+            )
+        try:
+            await asyncio.to_thread(image_service.make_public_jpeg, originals[0], target)
+        except (OSError, ValueError) as exc:
+            raise ContentUnavailable(f"The photo could not be read: {exc}") from exc
+
+    side_effects["generated_image_path"] = str(target)
+    options = post.options or {}
+    return (
+        PostContent(
+            text=post.custom_text or "",
+            headline=post.custom_headline,
+            image_paths=[target],
+            image_alt=(options.get("image_alt") or None),
+        ),
+        side_effects,
+    )
 
 
 async def _build_quote_content(

@@ -215,6 +215,87 @@ def _cover_crop(image: Image.Image, width: int, height: int) -> Image.Image:
     return cropped.resize((width, height), Image.Resampling.LANCZOS)
 
 
+#: Longest side of the copy an image post is sent from. Every platform
+#: recompresses or caps anything bigger, and Instagram/Threads fetch this file
+#: over the network, so there is nothing to gain from a 6000px original.
+POST_IMAGE_MAX_SIDE = 2048
+POST_IMAGE_QUALITY = 90
+#: Instagram rejects a feed image outside 4:5 (portrait) to 1.91:1 (landscape).
+INSTAGRAM_MIN_RATIO = 4 / 5
+INSTAGRAM_MAX_RATIO = 1.91
+
+
+def _flatten_to_rgb(image: Image.Image) -> Image.Image:
+    """RGB with transparency laid over white, which is what a JPEG can hold."""
+    if image.mode in ("RGBA", "LA") or (
+        image.mode == "P" and "transparency" in image.info
+    ):
+        rgba = image.convert("RGBA")
+        canvas = Image.new("RGB", rgba.size, (255, 255, 255))
+        canvas.paste(rgba, mask=rgba.getchannel("A"))
+        return canvas
+    return image.convert("RGB")
+
+
+def make_public_jpeg(source: Path, destination: Path) -> Path:
+    """Write the JPEG an image post is actually sent from.
+
+    Instagram only takes JPEG and Threads/Instagram fetch by URL, so one
+    normalised copy under ``generated/`` (the only public folder) serves every
+    platform. Phone photos are rotated by an EXIF flag rather than in their
+    pixels; that is applied here, or they would post sideways.
+    """
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with Image.open(source) as opened:
+        # For a JPEG this makes the decoder scale down while reading, so a
+        # very large photo is never held at full size.
+        opened.draft("RGB", (POST_IMAGE_MAX_SIDE, POST_IMAGE_MAX_SIDE))
+        image = ImageOps.exif_transpose(opened)
+        image = _flatten_to_rgb(image)
+        image.thumbnail(
+            (POST_IMAGE_MAX_SIDE, POST_IMAGE_MAX_SIDE), Image.Resampling.LANCZOS
+        )
+        # Written beside the destination and renamed, so a fetch that lands
+        # mid-write never sees half a file.
+        partial = destination.with_suffix(".part")
+        image.save(partial, "JPEG", quality=POST_IMAGE_QUALITY, optimize=True)
+    partial.replace(destination)
+    return destination
+
+
+def crop_to_ratio(
+    source: Path,
+    destination: Path,
+    *,
+    min_ratio: float = INSTAGRAM_MIN_RATIO,
+    max_ratio: float = INSTAGRAM_MAX_RATIO,
+) -> Path:
+    """Centre-crop to the nearest allowed aspect ratio, if it is outside it.
+
+    Returns ``source`` untouched when it already fits, so nothing is written
+    for the common case. Crops from the source's own pixels and never scales,
+    for the same reason ``_cover_crop`` does.
+    """
+    with Image.open(source) as image:
+        width, height = image.size
+        ratio = width / height
+        if min_ratio <= ratio <= max_ratio:
+            return source
+
+        if ratio > max_ratio:
+            crop_width, crop_height = max(1, round(height * max_ratio)), height
+        else:
+            crop_width, crop_height = width, max(1, round(width / min_ratio))
+
+        left = (width - crop_width) // 2
+        top = (height - crop_height) // 2
+        cropped = image.crop((left, top, left + crop_width, top + crop_height))
+        cropped.convert("RGB").save(
+            destination, "JPEG", quality=POST_IMAGE_QUALITY, optimize=True
+        )
+    return destination
+
+
 def _feathered_mask(size: tuple[int, int], feather: int) -> Image.Image:
     """An 'L' mask, opaque in the middle and fading to transparent over
     ``feather`` pixels at every edge -- how the photo dissolves into the

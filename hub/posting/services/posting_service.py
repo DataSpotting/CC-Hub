@@ -16,6 +16,7 @@ import logging
 import weakref
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select, update
@@ -23,7 +24,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AuthorImage, PostLog, Quote, ScheduledPost
 from app.timeutils import utcnow
-from services.content_builder import ContentUnavailable, build_content
+from app.uploads import discard
+from services.content_builder import ContentUnavailable, build_content, public_image_path
 from services.platforms import registry
 from services.platforms.base import PlatformError
 
@@ -414,10 +416,32 @@ async def _finish(
     if status in ("posted", "partial"):
         post.posted_at = utcnow()
 
+    # Captured before the commit expires the instance -- the cleanup needs the
+    # paths, and reading them afterwards would be a lazy load with no greenlet.
+    leftovers = image_post_files(post) if status == "posted" else []
+
     await session.commit()
+
+    # Only once it has fully posted: a partial or failed post is retried, and a
+    # retry needs the photo. Deleted after the commit so a crash in between
+    # leaves a file behind rather than a post that lost its photo.
+    if leftovers:
+        discard([str(path) for path in leftovers])
 
     logger.info("Post %s finished: %s", post.id, status)
     return PostOutcome(status=status, results=results or [], message=message)
+
+
+def image_post_files(post: ScheduledPost) -> list[Path]:
+    """Every file an image post put on disk: the upload, the sendable copy and
+    Instagram's cropped variant. Empty for any other kind of post."""
+    if post.content_type != "image":
+        return []
+
+    copy = public_image_path(post.id)
+    files = [Path(raw) for raw in (post.options or {}).get("image_paths", []) or []]
+    files += [copy, copy.with_name(f"{copy.stem}-ig.jpg")]
+    return files
 
 
 def _as_json(value: Any) -> str | None:

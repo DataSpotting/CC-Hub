@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 670 tests, real MySQL
+.venv/bin/python -m pytest                        # 691 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -269,6 +269,20 @@ by `data-when-type` whenever `content_type` was `quote` in the first place.
 `quote_image` still ignores an attached photo: it always has a generated
 card, and there is nowhere on a duotone gradient card for a second image to
 go.
+
+**An `image` post sends one normalised JPEG copy, not the upload.** Instagram and
+Threads fetch by URL and `public_url_for()` only accepts files under
+`generated/`, while uploads are private on purpose -- so `content_builder` makes
+`generated/post-<id>.jpg` (EXIF rotation applied, transparency flattened onto
+white, long side capped) and every platform is sent that one file. The name is
+fixed per post so a retry reuses it and so it can be found again to delete.
+The Instagram aspect-ratio crop (4:5 to 1.91:1) lives in `InstagramAdapter.post`
+and writes `post-<id>-ig.jpg`, because no other platform has that rule and they
+should get the whole photo. Files are removed by `_finish` only when the post is
+`posted` -- never on `partial`/`failed`, where a retry needs them -- and when a
+pending post is cancelled. An image post cannot recur, since its photo is gone
+after the first send. Failed posts that are never retried or cancelled still
+leave their upload in `uploads/`; nothing prunes those yet.
 
 **`AUTHOR_FIELDS` is a fixed tuple in `app/models.py`, not an ENUM.** Fixed
 because free text means "draw from Self-Help" silently missing a typo'd

@@ -101,6 +101,53 @@ def test_plain_text_needs_no_facets():
     assert isinstance(adapter._build_text(PostContent(text="no links")), str)
 
 
+def test_hashtags_get_a_tag_facet():
+    """A bare '#word' is just four characters to Bluesky until a tag facet
+    is attached to that span -- without one it posts but is not a real,
+    searchable hashtag."""
+    adapter = BlueskyAdapter({"handle": "a", "app_password": "b"})
+    builder = adapter._build_text(PostContent(text="big news #announcement today"))
+    facets = builder.build_facets()
+    assert len(facets) == 1
+    assert facets[0].features[0].tag == "announcement"
+
+
+def test_a_word_containing_a_hash_is_not_a_tag():
+    adapter = BlueskyAdapter({"handle": "a", "app_password": "b"})
+    builder = adapter._build_text(PostContent(text="the price is c#sharp today"))
+    assert isinstance(builder, str)
+
+
+def test_several_hashtags_each_get_their_own_facet():
+    adapter = BlueskyAdapter({"handle": "a", "app_password": "b"})
+    builder = adapter._build_text(PostContent(text="#one #two #three"))
+    tags = [f.features[0].tag for f in builder.build_facets()]
+    assert tags == ["one", "two", "three"]
+
+
+def test_a_link_and_a_hashtag_both_get_facets_in_one_post():
+    adapter = BlueskyAdapter({"handle": "a", "app_password": "b"})
+    builder = adapter._build_text(
+        PostContent(text="see https://example.com #announcement")
+    )
+    facets = builder.build_facets()
+    assert len(facets) == 2
+    assert facets[0].features[0].uri == "https://example.com"
+    assert facets[1].features[0].tag == "announcement"
+
+
+def test_a_url_fragment_is_not_mistaken_for_a_hashtag():
+    """.../page#section has a '#' not preceded by a word character, exactly
+    what the tag pattern looks for -- the link's own span has to win."""
+    adapter = BlueskyAdapter({"handle": "a", "app_password": "b"})
+    builder = adapter._build_text(
+        PostContent(text="see https://example.com/page#section now")
+    )
+    facets = builder.build_facets()
+    assert len(facets) == 1
+    assert facets[0].features[0].uri == "https://example.com/page#section"
+
+
 # --- Reddit validation ---
 
 

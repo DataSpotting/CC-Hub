@@ -34,6 +34,9 @@ MAX_BLOB_BYTES = 950_000
 MAX_IMAGES = 4
 
 _URL_RE = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
+#: Not preceded by a word character, so "foo#bar" is not a tag -- matches
+#: Bluesky's own reading of where a hashtag starts.
+_TAG_RE = re.compile(r"(?<!\w)#(\w+)")
 
 #: XRPC error names that mean the credentials are the problem, not the content.
 #: A fresh login happens per post, so none of these get better on a retry.
@@ -126,7 +129,10 @@ class BlueskyAdapter(PlatformAdapter):
         ),
     )
 
-    notes = "300 characters. Up to 4 images. Links are made clickable automatically."
+    notes = (
+        "300 characters. Up to 4 images. Links and #hashtags are made "
+        "clickable/searchable automatically."
+    )
 
     def text_length(self, text: str) -> int:
         return count_graphemes(text)
@@ -229,9 +235,11 @@ class BlueskyAdapter(PlatformAdapter):
         return client, profile
 
     def _build_text(self, content: PostContent):
-        """Return text for the API, with link facets where URLs appear.
+        """Return text for the API, with link and hashtag facets.
 
-        Without facets a URL posts as plain text and is not clickable.
+        Without a facet a URL posts as plain text and is not clickable, and a
+        "#word" is just four characters -- Bluesky only treats it as a real,
+        searchable hashtag when a tag facet is attached to that span.
         """
         from atproto import client_utils
 
@@ -239,26 +247,42 @@ class BlueskyAdapter(PlatformAdapter):
         if content.link and content.link not in text:
             text = f"{text}\n\n{content.link}".strip()
 
-        matches = list(_URL_RE.finditer(text))
-        if not matches:
+        # Merged and sorted by position so the two kinds interleave correctly
+        # in one left-to-right pass.
+        spans = sorted(
+            [(m.start(), m.end(), "link", m) for m in _URL_RE.finditer(text)]
+            + [(m.start(), m.end(), "tag", m) for m in _TAG_RE.finditer(text)],
+            key=lambda span: span[0],
+        )
+        if not spans:
             return text
 
         builder = client_utils.TextBuilder()
         cursor = 0
-        for match in matches:
-            if match.start() > cursor:
-                builder.text(text[cursor : match.start()])
-            url = match.group(0)
-            # Trailing punctuation is almost always sentence punctuation,
-            # not part of the link.
-            trailing = ""
-            while url and url[-1] in ".,;:!?":
-                trailing = url[-1] + trailing
-                url = url[:-1]
-            builder.link(url, url)
-            if trailing:
-                builder.text(trailing)
-            cursor = match.end()
+        for start, end, kind, match in spans:
+            if start < cursor:
+                # A "#" inside a URL's own fragment (.../page#section) also
+                # matches _TAG_RE; the URL, which starts earlier, already
+                # claimed this span, so skip the nested false match.
+                continue
+            if start > cursor:
+                builder.text(text[cursor:start])
+
+            if kind == "link":
+                url = match.group(0)
+                # Trailing punctuation is almost always sentence punctuation,
+                # not part of the link.
+                trailing = ""
+                while url and url[-1] in ".,;:!?":
+                    trailing = url[-1] + trailing
+                    url = url[:-1]
+                builder.link(url, url)
+                if trailing:
+                    builder.text(trailing)
+            else:
+                builder.tag(match.group(0), match.group(1))
+
+            cursor = end
 
         if cursor < len(text):
             builder.text(text[cursor:])

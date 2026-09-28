@@ -57,6 +57,8 @@ logger = logging.getLogger(__name__)
 API_BASE = f"https://graph.facebook.com/{GRAPH_VERSION}"
 #: Instagram's caption cap.
 MAX_CHARACTERS = 2200
+#: Instagram's documented cap on alt_text (the "Photo description" field).
+MAX_ALT_TEXT_CHARACTERS = 1000
 
 #: Same reasoning as Threads: Meta suggests waiting for a container to finish
 #: processing before publishing it.
@@ -109,6 +111,20 @@ class InstagramAdapter(PlatformAdapter):
             help_text=(
                 "Only needed if the app has 'Require App Secret' switched on "
                 "(App settings -> Advanced)."
+            ),
+        ),
+    )
+
+    post_option_fields = (
+        PlatformField(
+            key="description",
+            label="Photo description",
+            required=False,
+            placeholder="A person reading a book by a window",
+            help_text=(
+                "Read by screen readers -- Instagram's own accessibility "
+                "field, separate from the caption. Leave blank to fall back "
+                "to the quote text."
             ),
         ),
     )
@@ -299,6 +315,13 @@ class InstagramAdapter(PlatformAdapter):
             "caption": self._compose_caption(content),
             **self._auth(),
         }
+        description = ((options or {}).get("description") or "").strip() or content.image_alt
+        if description:
+            # Instagram's own composer calls this "Photo description" -- an
+            # accessibility field read by screen readers, distinct from the
+            # caption. The per-post option wins when set; otherwise this falls
+            # back to content_builder's image_alt, which quote posts already fill.
+            params["alt_text"] = description[:MAX_ALT_TEXT_CHARACTERS]
 
         async with build_client() as client:
             created = await self._call(

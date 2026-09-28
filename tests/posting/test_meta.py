@@ -943,6 +943,57 @@ async def test_an_instagram_post_is_created_polled_then_published(monkeypatch, p
     assert result.url == "https://www.instagram.com/p/xyz/"
 
 
+async def test_an_instagram_post_sends_the_description_option_as_alt_text(
+    monkeypatch, public
+):
+    calls = []
+
+    def handler(request):
+        path = request.url.path
+        calls.append((request.method, path, dict(request.url.params)))
+        if path.endswith("/media") and request.method == "POST":
+            return httpx.Response(200, json={"id": "container-1"})
+        if ig_container_check(request):
+            return httpx.Response(200, json={"status_code": "FINISHED"})
+        if path.endswith("/media_publish"):
+            return httpx.Response(200, json={"id": "post-9"})
+        return httpx.Response(200, json={"permalink": None})
+
+    instagram_client(monkeypatch, handler)
+    await ig_account().post(
+        PostContent(text="A quote.", image_paths=[public], image_alt="Fallback text"),
+        options={"description": "  A person reading by a window  "},
+    )
+
+    create = calls[0]
+    assert create[2]["alt_text"] == "A person reading by a window"
+
+
+async def test_an_instagram_post_falls_back_to_image_alt_with_no_description(
+    monkeypatch, public
+):
+    calls = []
+
+    def handler(request):
+        path = request.url.path
+        calls.append((request.method, path, dict(request.url.params)))
+        if path.endswith("/media") and request.method == "POST":
+            return httpx.Response(200, json={"id": "container-1"})
+        if ig_container_check(request):
+            return httpx.Response(200, json={"status_code": "FINISHED"})
+        if path.endswith("/media_publish"):
+            return httpx.Response(200, json={"id": "post-9"})
+        return httpx.Response(200, json={"permalink": None})
+
+    instagram_client(monkeypatch, handler)
+    await ig_account().post(
+        PostContent(text="A quote.", image_paths=[public], image_alt="Fallback text")
+    )
+
+    create = calls[0]
+    assert create[2]["alt_text"] == "Fallback text"
+
+
 async def test_an_instagram_container_that_errors_is_not_retried(monkeypatch, public):
     def handler(request):
         if request.url.path.endswith("/media") and request.method == "POST":

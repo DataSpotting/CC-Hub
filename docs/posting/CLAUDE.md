@@ -418,6 +418,15 @@ rate-limit branch the same way `CONTAINER_NOT_READY` is, and marked
 non-retryable: unlike an ordinary rate limit, waiting out the scheduler's
 retry backoff cannot clear a 24-hour window.
 
+**Instagram's "description" is `alt_text`, not the caption.** The caption
+was already `content.text`; there was no way to set the separate
+accessibility field Instagram's own composer calls "Photo description".
+`description` is a `post_option_fields` entry, same mechanism as Threads'
+`topic_tag`, and wins over `content.image_alt` when set -- `image_alt`
+still supplies the fallback content_builder already fills in for quote
+posts, so a post made without touching the new field keeps behaving as it
+did before it existed.
+
 **Expiring tokens are renewed by `services/token_refresh.py`**, called from
 the scheduler's daily refill -- not a loop of its own. An adapter opts in by
 implementing `refresh_credentials()`. Bookkeeping lives in

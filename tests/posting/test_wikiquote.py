@@ -234,3 +234,44 @@ def test_looks_english_keeps_english_and_drops_other_languages():
     assert not looks_english("Carpe diem, quam minimum credula postero.")
     assert not looks_english("Ce n'est pas parce que les choses sont difficiles que nous n'osons pas.")
     assert not looks_english("Человек, у которого есть зачем жить, вынесет любое как.")
+
+
+def test_subsections_of_a_skipped_section_stay_skipped():
+    """Other people's words about the author sat under subheadings, and the
+    first subheading used to end the skip -- so a poem *about* Lincoln was
+    filed as Lincoln's."""
+    wikitext = "\n".join(
+        [
+            "== Sourced ==",
+            "* The ballot is stronger than the bullet in every honest contest here.",
+            "== Quotes about Lincoln ==",
+            "=== Poems ===",
+            "* No Caesar he whom we lament, a man without a precedent, sent to do his work.",
+            "** Richard Henry Stoddard, The Man We Mourn Today",
+            "==== 1865 ====",
+            "* Now he belongs to the ages, said the man standing at the bedside there.",
+            "== Disputed ==",
+            "=== Attributed elsewhere ===",
+            "* You can fool all of the people some of the time, or so it is said.",
+            "== External links ==",
+        ]
+    )
+    texts = [q.text for q in parse_quotes(wikitext)]
+    assert texts == ["The ballot is stronger than the bullet in every honest contest here."]
+
+
+def test_a_quotes_section_after_a_skipped_one_counts_again():
+    wikitext = "\n".join(
+        [
+            "== Quotes about Lincoln ==",
+            "=== Poems ===",
+            "* Somebody else wrote this line about him, and it is not his own.",
+            "== Speeches ==",
+            "=== 1863 ===",
+            "* Government of the people, by the people, for the people, shall not perish.",
+        ]
+    )
+    texts = [q.text for q in parse_quotes(wikitext)]
+    assert texts == [
+        "Government of the people, by the people, for the people, shall not perish."
+    ]

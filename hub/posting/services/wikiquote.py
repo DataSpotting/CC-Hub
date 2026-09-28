@@ -136,17 +136,25 @@ def parse_quotes(wikitext: str) -> list[ParsedQuote]:
     source rather than being mistaken for another quote.
     """
     found: list[ParsedQuote] = []
-    skipping = False
+    #: Depth (number of "=") of the skipped section we are inside, or None.
+    #: A skipped section runs until a heading at the same depth or shallower:
+    #: its own subheadings ("=== Poems ===" under "== Quotes about Lincoln ==")
+    #: are still other people's words, and used to switch skipping off.
+    skip_depth: int | None = None
 
     for raw in wikitext.splitlines():
         line = raw.rstrip()
 
         heading = _HEADING.match(line)
         if heading:
-            skipping = bool(_SKIP_SECTION.match(heading.group(2)))
+            depth = len(heading.group(1))
+            if skip_depth is not None and depth <= skip_depth:
+                skip_depth = None
+            if skip_depth is None and _SKIP_SECTION.match(heading.group(2)):
+                skip_depth = depth
             continue
 
-        if skipping or not line.startswith("*"):
+        if skip_depth is not None or not line.startswith("*"):
             continue
 
         # "**" and deeper: context for the bullet above it.

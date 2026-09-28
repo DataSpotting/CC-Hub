@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 577 tests, real MySQL
+.venv/bin/python -m pytest                        # 581 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -340,6 +340,14 @@ rather than taking bytes, so `ThreadsAdapter.validate()` refuses an image post
 when `PUBLIC_BASE_URL` is not public HTTPS, and refuses anything that is not a
 generated card. Uploads and author photos are deliberately never public.
 Facebook takes bytes and has no such restriction.
+
+**Every Threads container is polled before it is published, text included.**
+Meta's publish endpoint lags behind container creation and answers code 24,
+subcode 4279009 ("does not exist") for a container made moments earlier.
+`_publish()` retries that one answer with the *same* container -- never a new
+one, which could post twice -- and `graph_error` marks it retryable so the
+scheduler's backoff picks it up if the in-adapter attempts run out. Code 24
+without that subcode is a genuinely missing object and is not retried.
 
 **Expiring tokens are renewed by `services/token_refresh.py`**, called from
 the scheduler's daily refill -- not a loop of its own. An adapter opts in by

@@ -33,7 +33,12 @@ from services.platforms.base import (
     PostResult,
     VerifyResult,
 )
-from services.platforms.meta_graph import TIMEOUT, graph_error, network_error
+from services.platforms.meta_graph import (
+    TIMEOUT,
+    graph_error,
+    is_container_not_ready,
+    network_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +50,13 @@ MAX_CHARACTERS = 500
 #: publishing it; publishing early fails. Bounded, like Mastodon's media poll.
 CONTAINER_POLL_ATTEMPTS = 10
 CONTAINER_POLL_SECONDS = 3.0
+
+#: Publishing a container Meta has only just created can come back as "does
+#: not exist" (code 24, subcode 4279009) -- the publish endpoint lags behind
+#: creation. Retrying the same container a moment later works, and cannot
+#: double-post: that answer means it was not published.
+PUBLISH_ATTEMPTS = 3
+PUBLISH_RETRY_SECONDS = 2.0
 
 
 def build_client() -> httpx.AsyncClient:
@@ -207,6 +219,32 @@ class ThreadsAdapter(PlatformAdapter):
             retryable=True,
         )
 
+    async def _publish(
+        self, client: httpx.AsyncClient, user: str, container: str, token: str
+    ) -> dict[str, Any]:
+        """Publish a container, riding out Meta's lag behind its own creation."""
+        for attempt in range(1, PUBLISH_ATTEMPTS + 1):
+            try:
+                return await self._call(
+                    client,
+                    "POST",
+                    f"/v1.0/{user}/threads_publish",
+                    action="publish",
+                    params={"creation_id": container, "access_token": token},
+                )
+            except PlatformError as exc:
+                if not is_container_not_ready(exc) or attempt == PUBLISH_ATTEMPTS:
+                    raise
+                logger.info(
+                    "Threads has not caught up with container %s yet; retrying "
+                    "the publish (attempt %d of %d)",
+                    container,
+                    attempt + 1,
+                    PUBLISH_ATTEMPTS,
+                )
+                await asyncio.sleep(PUBLISH_RETRY_SECONDS * attempt)
+        raise AssertionError("unreachable")  # the loop returns or raises
+
     # --- Interface ---
 
     async def verify(self) -> VerifyResult:
@@ -262,16 +300,11 @@ class ThreadsAdapter(PlatformAdapter):
                     response=created,
                 )
 
-            if content.has_images():
-                await self._await_container(client, container)
+            # Text too, not only images: publishing the instant a container is
+            # created is exactly where the "does not exist" race lives.
+            await self._await_container(client, container)
 
-            published = await self._call(
-                client,
-                "POST",
-                f"/v1.0/{user}/threads_publish",
-                action="publish",
-                params={"creation_id": container, "access_token": token},
-            )
+            published = await self._publish(client, user, container, token)
 
             post_id = published.get("id")
             permalink = None

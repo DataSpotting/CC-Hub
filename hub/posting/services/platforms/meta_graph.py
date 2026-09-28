@@ -33,6 +33,16 @@ _CONTENT_CODES = {100, 506}
 _POLICY_CODES = {368}
 #: Meta's own "unknown" and "service unavailable".
 _TRANSIENT_CODES = {1, 2}
+#: (code, subcode) for "the container you just created does not exist yet".
+#: Threads' publish endpoint can lag behind container creation. Scoped to the
+#: subcode: code 24 alone also means an object that really is missing.
+CONTAINER_NOT_READY = (24, 4279009)
+
+
+def is_container_not_ready(error: PlatformError) -> bool:
+    """Whether a Graph error is the publish-before-the-container-exists race."""
+    body = error.response if isinstance(error.response, dict) else {}
+    return (body.get("code"), body.get("error_subcode")) == CONTAINER_NOT_READY
 
 
 def appsecret_proof(app_secret: str, access_token: str) -> str:
@@ -94,7 +104,10 @@ def graph_error(response: httpx.Response, *, platform: str, action: str) -> Plat
         )
 
     transient = (
-        code in _TRANSIENT_CODES or body.get("is_transient") is True or status >= 500
+        code in _TRANSIENT_CODES
+        or (code, subcode) == CONTAINER_NOT_READY
+        or body.get("is_transient") is True
+        or status >= 500
     )
     return PlatformError(
         f"{platform} {action} failed with HTTP {status}: {detail}",

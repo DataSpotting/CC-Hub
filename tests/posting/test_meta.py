@@ -82,6 +82,23 @@ def test_graph_errors_map_onto_the_retry_flags(status, code, expected):
         assert getattr(error, flag) is (flag in expected), flag
 
 
+def test_the_container_race_is_retryable_but_a_missing_object_is_not():
+    """24/4279009 is Meta lagging behind its own container creation; code 24
+    alone is something that really is not there."""
+    race = httpx.Response(
+        400, json={"error": {"message": "does not exist", "code": 24, "error_subcode": 4279009}}
+    )
+    missing = httpx.Response(400, json={"error": {"message": "does not exist", "code": 24}})
+
+    race_error = meta_graph.graph_error(race, platform="Threads", action="publish")
+    assert race_error.retryable
+    assert meta_graph.is_container_not_ready(race_error)
+
+    missing_error = meta_graph.graph_error(missing, platform="Threads", action="publish")
+    assert not missing_error.retryable
+    assert not meta_graph.is_container_not_ready(missing_error)
+
+
 def test_graph_honours_its_own_is_transient_flag():
     response = httpx.Response(
         400, json={"error": {"message": "try later", "code": 9999, "is_transient": True}}
@@ -341,6 +358,17 @@ from services.platforms import threads  # noqa: E402
 from services.platforms.threads import ThreadsAdapter  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def no_threads_waiting(monkeypatch):
+    monkeypatch.setattr(threads, "CONTAINER_POLL_SECONDS", 0)
+    monkeypatch.setattr(threads, "PUBLISH_RETRY_SECONDS", 0)
+
+
+def container_check(request) -> bool:
+    """The status poll every post now makes before publishing."""
+    return request.method == "GET" and "status" in request.url.params.get("fields", "")
+
+
 def threads_client(monkeypatch, handler):
     monkeypatch.setattr(
         threads,
@@ -387,6 +415,8 @@ async def test_a_text_post_is_created_then_published(monkeypatch):
         calls.append((request.method, request.url.path, params))
         if request.url.path.endswith("/threads"):
             return httpx.Response(200, json={"id": "container-1"})
+        if container_check(request):
+            return httpx.Response(200, json={"status": "FINISHED"})
         if request.url.path.endswith("/threads_publish"):
             return httpx.Response(200, json={"id": "post-9"})
         return httpx.Response(200, json={"permalink": "https://www.threads.net/@me/post/x"})
@@ -394,7 +424,8 @@ async def test_a_text_post_is_created_then_published(monkeypatch):
     threads_client(monkeypatch, handler)
     result = await account().post(PostContent(text="A thought."))
 
-    create, publish = calls[0], calls[1]
+    create, check, publish = calls[0], calls[1], calls[2]
+    assert check[1] == "/v1.0/container-1", "a text post was published unchecked"
     assert create[1] == "/v1.0/me/threads"
     assert create[2]["media_type"] == "TEXT"
     assert create[2]["text"] == "A thought."
@@ -409,6 +440,8 @@ async def test_an_explicit_user_id_is_used(monkeypatch):
 
     def handler(request):
         paths.append(request.url.path)
+        if container_check(request):
+            return httpx.Response(200, json={"status": "FINISHED"})
         return httpx.Response(200, json={"id": "x"})
 
     threads_client(monkeypatch, handler)
@@ -420,6 +453,8 @@ async def test_a_missing_permalink_does_not_fail_a_published_post(monkeypatch):
     def handler(request):
         if request.url.path.endswith("/threads"):
             return httpx.Response(200, json={"id": "c"})
+        if container_check(request):
+            return httpx.Response(200, json={"status": "FINISHED"})
         if request.url.path.endswith("/threads_publish"):
             return httpx.Response(200, json={"id": "post-9"})
         return httpx.Response(500, json={"error": {"code": 2, "message": "later"}})
@@ -512,6 +547,83 @@ async def test_a_container_stuck_processing_is_retryable(monkeypatch, public):
     with pytest.raises(PlatformError) as caught:
         await account().post(PostContent(text="Card.", image_paths=[public]))
     assert caught.value.retryable
+
+
+NOT_READY = {
+    "error": {
+        "message": "The requested resource does not exist",
+        "code": 24,
+        "error_subcode": 4279009,
+    }
+}
+
+
+async def test_a_publish_that_beats_its_container_is_retried_once_it_exists(monkeypatch):
+    """Meta's publish endpoint can lag behind container creation and call a
+    container made moments earlier missing. Retrying the same container works;
+    creating a new one would risk two posts."""
+    created, published = [], []
+
+    def handler(request):
+        if request.url.path.endswith("/threads"):
+            created.append(1)
+            return httpx.Response(200, json={"id": "c1"})
+        if container_check(request):
+            return httpx.Response(200, json={"status": "FINISHED"})
+        if request.url.path.endswith("/threads_publish"):
+            published.append(request.url.params["creation_id"])
+            if len(published) == 1:
+                return httpx.Response(400, json=NOT_READY)
+            return httpx.Response(200, json={"id": "post-1"})
+        return httpx.Response(200, json={})
+
+    threads_client(monkeypatch, handler)
+    result = await account().post(PostContent(text="Hello."))
+
+    assert result.external_id == "post-1"
+    assert published == ["c1", "c1"], "retried with a different container"
+    assert len(created) == 1, "made a second container"
+
+
+async def test_a_container_that_never_appears_is_left_to_the_scheduler(monkeypatch):
+    """Out of in-adapter attempts, it must be retryable -- so the scheduler's
+    own backoff tries again instead of the post sitting failed."""
+    published = []
+
+    def handler(request):
+        if request.url.path.endswith("/threads"):
+            return httpx.Response(200, json={"id": "c1"})
+        if container_check(request):
+            return httpx.Response(200, json={"status": "FINISHED"})
+        published.append(1)
+        return httpx.Response(400, json=NOT_READY)
+
+    threads_client(monkeypatch, handler)
+    with pytest.raises(PlatformError) as caught:
+        await account().post(PostContent(text="Hello."))
+
+    assert caught.value.retryable
+    assert len(published) == threads.PUBLISH_ATTEMPTS
+
+
+async def test_other_publish_errors_are_not_retried_in_the_adapter(monkeypatch):
+    """Code 24 without that subcode can mean an object that really is gone."""
+    published = []
+
+    def handler(request):
+        if request.url.path.endswith("/threads"):
+            return httpx.Response(200, json={"id": "c1"})
+        if container_check(request):
+            return httpx.Response(200, json={"status": "FINISHED"})
+        published.append(1)
+        return httpx.Response(400, json={"error": {"message": "gone", "code": 24}})
+
+    threads_client(monkeypatch, handler)
+    with pytest.raises(PlatformError) as caught:
+        await account().post(PostContent(text="Hello."))
+
+    assert len(published) == 1
+    assert not caught.value.retryable
 
 
 async def test_threads_verify_reports_the_handle_and_the_image_caveat(monkeypatch):

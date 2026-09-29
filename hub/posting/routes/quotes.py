@@ -476,39 +476,18 @@ async def import_wikipedia_image(
         return JSONResponse({"error": "No such author"}, status_code=404)
 
     settings.ensure_media_dirs()
-    author_dir = settings.author_images_dir / str(author_id)
 
     try:
         async with wikipedia_images.build_client() as client:
-            photo = await wikipedia_images.fetch_lead_image(
-                client,
-                author.name,
-                directory=author_dir,
-                max_bytes=settings.max_upload_mb * 1024 * 1024,
+            image = await wikipedia_images.import_author_photo(
+                db, client, author, max_bytes=settings.max_upload_mb * 1024 * 1024
             )
+    except wikipedia_images.AlreadyHavePhoto as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
     except wikipedia_images.NoFreeImage as exc:
         return JSONResponse({"error": str(exc)}, status_code=422)
 
-    # The same file twice would trip uq_author_image_path; the name is unique
-    # per download, so instead refuse a photo the pool already has.
-    existing = {image.file_name for image in author.images}
-    if photo.source_name in existing:
-        photo.path.unlink(missing_ok=True)
-        return JSONResponse(
-            {"error": f"{author.name} already has {photo.source_name}."}, status_code=409
-        )
-
-    db.add(
-        AuthorImage(
-            author_id=author_id,
-            image_path=str(photo.path),
-            file_name=photo.source_name[:255],
-            credit=photo.credit[:500] if photo.credit else None,
-            license=photo.license[:100],
-        )
-    )
-    await db.commit()
-    return JSONResponse({"ok": True, "license": photo.license})
+    return JSONResponse({"ok": True, "license": image.license})
 
 
 @router.post("/authors/{author_id}/images")

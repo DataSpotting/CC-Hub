@@ -144,6 +144,18 @@ data format, so the parser is deliberately timid — it takes top-level bullets,
 treats the sub-bullet beneath one as the source, skips the "Quotes about"
 sections that hold other people's words, and drops anything it is unsure of.
 
+**Fetch author photos from Wikipedia** for every author who has none. Only
+freely licensed images are kept (public domain, CC0, CC BY, CC BY-SA), and the
+credit is stored with each photo:
+
+```bash
+.venv/bin/python scripts/fetch_author_photos.py --dry-run     # look first
+.venv/bin/python scripts/fetch_author_photos.py
+```
+
+The lead image is Wikipedia's choice, so skim the Authors page afterwards; the
+Remove button on a photo undoes a bad one.
+
 ### Quote rotation
 
 Selection is least-recently-used, then least-used, among quotes whose cooldown
@@ -202,7 +214,7 @@ services/
                          · reddit · threads · dryrun
   token_refresh.py       renews expiring platform tokens from the daily job
 templates/ static/       Jinja2, one hand-written stylesheet, the card font
-scripts/                 init_db · seed_demo · fetch_wikiquote · meta_token · gen_secrets · cleanup · devserver
+scripts/                 init_db · seed_demo · fetch_wikiquote · fetch_author_photos · meta_token · gen_secrets · cleanup · devserver
 deploy/                  systemd unit, Nginx config, DEPLOY.md
 tests/                   581 tests against a real MySQL
 ```

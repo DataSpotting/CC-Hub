@@ -24,7 +24,10 @@ from html import unescape
 from pathlib import Path
 
 import httpx
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
+from app.models import Author, AuthorImage
 from app.uploads import UploadRejected, _verify_image
 
 logger = logging.getLogger(__name__)
@@ -56,6 +59,10 @@ _WHITESPACE = re.compile(r"\s+")
 
 class NoFreeImage(Exception):
     """There is no photo to take, and the message says why."""
+
+
+class AlreadyHavePhoto(NoFreeImage):
+    """The author's pool already holds this exact Commons file."""
 
 
 @dataclass(frozen=True)
@@ -216,3 +223,44 @@ async def fetch_lead_image(
     return WikipediaPhoto(
         path=target, source_name=file_name, license=licence, credit=details["credit"]
     )
+
+
+async def import_author_photo(
+    session: AsyncSession,
+    client: httpx.AsyncClient,
+    author: Author,
+    *,
+    max_bytes: int,
+) -> AuthorImage:
+    """Fetch an author's Wikipedia photo and add it to their pool.
+
+    The one place this is done, shared by the Authors page button and the bulk
+    script. Raises :class:`NoFreeImage` when there is nothing usable, and its
+    subclass :class:`AlreadyHavePhoto` when the pool already holds that file.
+    """
+    author_id = author.id
+    held = {image.file_name for image in author.images}
+
+    photo = await fetch_lead_image(
+        client,
+        author.name,
+        directory=settings.author_images_dir / str(author_id),
+        max_bytes=max_bytes,
+    )
+
+    # A second download of the same file would get a fresh name on disk and
+    # slip past uq_author_image_path, so compare the Commons file name instead.
+    if photo.source_name in held:
+        photo.path.unlink(missing_ok=True)
+        raise AlreadyHavePhoto(f"{author.name} already has {photo.source_name}.")
+
+    image = AuthorImage(
+        author_id=author_id,
+        image_path=str(photo.path),
+        file_name=photo.source_name[:255],
+        credit=photo.credit[:500] if photo.credit else None,
+        license=photo.license[:100],
+    )
+    session.add(image)
+    await session.commit()
+    return image

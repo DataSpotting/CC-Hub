@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 691 tests, real MySQL
+.venv/bin/python -m pytest                        # 700 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -315,6 +315,10 @@ no images, so this reads the Wikipedia lead image and Commons' licence metadata.
 Cards do not print a photo credit, so CC BY / BY-SA images still owe attribution
 somewhere (the caption); `author_images.credit` / `license` hold what is needed.
 Narrow `ACCEPTED` to public domain and CC0 to make the question go away.
+`import_author_photo()` is the one place a photo is fetched and stored: the
+Authors page button and `scripts/fetch_author_photos.py` both call it. The script
+only touches authors with no photo at all, so it never adds a second face to
+someone whose pool you curated by hand; `--author` overrides that for one name.
 
 **Wikiquote imports skip non-English text** (`looks_english`, a stopword-ratio
 test with no language library): English pages quote some people in the original

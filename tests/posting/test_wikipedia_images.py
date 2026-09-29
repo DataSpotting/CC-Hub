@@ -182,3 +182,59 @@ async def test_the_route_reports_a_non_free_photo(client, author, tmp_path, monk
 
     missing = await client.post("/api/authors/999999/wikipedia-image")
     assert missing.status_code == 404
+
+
+# --- import_author_photo ---
+
+
+async def test_import_author_photo_stores_the_licence_and_credit(
+    session, author, tmp_path, monkeypatch
+):
+    from app.models import AuthorImage
+
+    monkeypatch.setattr(wikipedia_images.settings, "media_root", tmp_path)
+
+    author_id = author.id
+    async with _client(_wikipedia(), _commons("CC BY 4.0")) as client:
+        image = await wikipedia_images.import_author_photo(
+            session, client, author, max_bytes=1_000_000
+        )
+    assert image.license == "CC BY 4.0" and image.credit == "A. Photographer"
+
+    await session.rollback()
+    rows = (await session.execute(select_images(author_id))).scalars().all()
+    assert len(rows) == 1 and isinstance(rows[0], AuthorImage)
+
+
+def select_images(author_id):
+    from sqlalchemy import select
+
+    from app.models import AuthorImage
+
+    return select(AuthorImage).where(AuthorImage.author_id == author_id)
+
+
+async def test_a_repeat_import_leaves_no_second_file(session, author, tmp_path, monkeypatch):
+    monkeypatch.setattr(wikipedia_images.settings, "media_root", tmp_path)
+    author_id = author.id
+    async with _client(_wikipedia(), _commons("CC0")) as client:
+        await wikipedia_images.import_author_photo(session, client, author, max_bytes=1_000_000)
+        await session.refresh(author, ["images"])
+        with pytest.raises(wikipedia_images.AlreadyHavePhoto):
+            await wikipedia_images.import_author_photo(
+                session, client, author, max_bytes=1_000_000
+            )
+    files = list((tmp_path / "authors" / str(author_id)).glob("*"))
+    assert len(files) == 1
+
+
+async def test_a_non_free_photo_is_not_stored(session, author, tmp_path, monkeypatch):
+    monkeypatch.setattr(wikipedia_images.settings, "media_root", tmp_path)
+    author_id = author.id
+    async with _client(_wikipedia(), _commons("CC BY-NC 4.0")) as client:
+        with pytest.raises(NoFreeImage, match="not freely licensed"):
+            await wikipedia_images.import_author_photo(
+                session, client, author, max_bytes=1_000_000
+            )
+    await session.rollback()
+    assert (await session.execute(select_images(author_id))).scalars().all() == []

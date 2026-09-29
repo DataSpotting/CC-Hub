@@ -296,6 +296,39 @@ def crop_to_ratio(
     return destination
 
 
+#: Licences that oblige the card to name the photographer: CC BY and CC BY-SA.
+#: Public domain and CC0 ask for nothing, and neither does a photo the
+#: operator uploaded (no licence is stored for it).
+_ATTRIBUTION_LICENCE = re.compile(r"^\s*CC[ -]BY\b", re.IGNORECASE)
+#: Commons' "Artist" field can be a whole paragraph; a credit line is a name.
+CREDIT_MAX_CHARS = 40
+
+
+def needs_attribution(licence: str | None) -> bool:
+    return bool(licence and _ATTRIBUTION_LICENCE.match(licence))
+
+
+def attribution_line(credit: str | None, licence: str | None) -> str | None:
+    """The small credit printed on a card, or None when none is owed."""
+    if not needs_attribution(licence):
+        return None
+    name = " ".join((credit or "").split())
+    if len(name) > CREDIT_MAX_CHARS:
+        name = name[: CREDIT_MAX_CHARS - 1].rstrip() + "\u2026"
+    return f"Photo: {name}, {licence.strip()}" if name else f"Photo: {licence.strip()}"
+
+
+def _ellipsise(
+    draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont, max_width: int
+) -> str:
+    """Shorten to fit, keeping the licence end which is the part that matters."""
+    if draw.textlength(text, font=font) <= max_width:
+        return text
+    while len(text) > 1 and draw.textlength(text + "\u2026", font=font) > max_width:
+        text = text[:-1]
+    return text.rstrip() + "\u2026"
+
+
 def _feathered_mask(size: tuple[int, int], feather: int) -> Image.Image:
     """An 'L' mask, opaque in the middle and fading to transparent over
     ``feather`` pixels at every edge -- how the photo dissolves into the
@@ -403,9 +436,13 @@ def _cache_key(
     preset: str,
     text: str,
     theme_key: str = "",
+    photo_credit: str = "",
 ) -> str:
+    # Only folded in when there is one, so every card without a credit keeps
+    # the key -- and the cached file -- it already had.
+    credit_part = f"|{photo_credit}" if photo_credit else ""
     digest = hashlib.sha256(
-        f"{quote_id}|{author_image_id}|{preset}|{text}|{theme_key}".encode()
+        f"{quote_id}|{author_image_id}|{preset}|{text}|{theme_key}{credit_part}".encode()
     ).hexdigest()[:16]
     return f"quote-{quote_id}-{preset}-{digest}.jpg"
 
@@ -419,6 +456,7 @@ def render_card_sync(
     preset: str = "square",
     tint_shadow: tuple[int, int, int] = PHOTO_TINT_SHADOW,
     tint_highlight: tuple[int, int, int] = PHOTO_TINT_HIGHLIGHT,
+    photo_credit: str | None = None,
 ) -> CardRender:
     """Render one card. Pure CPU work -- called in a worker thread.
 
@@ -532,6 +570,19 @@ def render_card_sync(
         x = text_left + (text_width - attribution_width) / 2
         draw.text((x, y), attribution, font=author_font, fill=(225, 223, 232))
 
+    # Last, so nothing covers it. Only when the photo actually made it onto
+    # the card: a credit under a plain gradient would name a photo nobody sees.
+    if photo_credit and background_used:
+        credit_font = _load_font(FONT_CANDIDATES_REGULAR, max(12, round(width * 0.019)))
+        margin = round(width * 0.025)
+        line = _ellipsise(draw, photo_credit, credit_font, photo_box_width - 2 * margin)
+        bottom = draw.textbbox((0, 0), line, font=credit_font)[3]
+        position = (margin, height - margin - bottom)
+        # A 1px shadow keeps it readable over both the light and dark parts of
+        # the feathered photo.
+        draw.text((position[0] + 1, position[1] + 1), line, font=credit_font, fill=(0, 0, 0))
+        draw.text(position, line, font=credit_font, fill=(240, 238, 246))
+
     output_path.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(output_path, "JPEG", quality=92)
     return CardRender(path=output_path, background_used=background_used)
@@ -557,6 +608,7 @@ async def render_quote_card(
 
     background: Path | None = None
     author_image_id: int | None = None
+    photo_credit: str | None = None
     if quote.author_id:
         image = await quote_service.select_author_image(session, quote.author_id)
         if image is not None:
@@ -569,6 +621,7 @@ async def render_quote_card(
             candidate = Path(image.image_path)
             if candidate.is_file():
                 background = candidate
+                photo_credit = attribution_line(image.credit, image.license)
             else:
                 logger.warning(
                     "Author image %s is recorded but missing at %s",
@@ -579,7 +632,9 @@ async def render_quote_card(
     settings.ensure_media_dirs()
     preset = normalise_preset(preset)
     theme_key = f"{theme.shadow_hex}|{theme.highlight_hex}"
-    filename = _cache_key(quote.id, author_image_id, preset, quote.text, theme_key)
+    filename = _cache_key(
+        quote.id, author_image_id, preset, quote.text, theme_key, photo_credit or ""
+    )
     output_path = settings.generated_dir / filename
 
     # Belt and braces: the card is written with parents=True, so a filename
@@ -615,6 +670,7 @@ async def render_quote_card(
             preset=preset,
             tint_shadow=theme.shadow_rgb,
             tint_highlight=theme.highlight_rgb,
+            photo_credit=photo_credit,
         )
     except Exception as exc:
         raise ImageRenderError(f"Could not render the quote card: {exc}") from exc

@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 724 tests, real MySQL
+.venv/bin/python -m pytest                        # 744 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -326,9 +326,13 @@ saving still rejects bad names and colours. Names are compared case-insensitivel
 **Author photos from Wikipedia keep free licences only** (`services/wikipedia_images.py`):
 public domain, CC0, CC BY, CC BY-SA -- never NC or ND. Wikiquote itself has almost
 no images, so this reads the Wikipedia lead image and Commons' licence metadata.
-Cards do not print a photo credit, so CC BY / BY-SA images still owe attribution
-somewhere (the caption); `author_images.credit` / `license` hold what is needed.
-Narrow `ACCEPTED` to public domain and CC0 to make the question go away.
+`author_images.credit` / `license` hold the attribution, and a quote card prints
+it (`attribution_line`, small, bottom-left of the photo half) for CC BY and
+CC BY-SA photos only -- never for public domain, CC0 or an uploaded photo, and
+only when the photo actually rendered. It is folded into `_cache_key()` only
+when present, so cards that owe nothing keep their cached files. Image posts and
+plain quote posts carry no card, so they print no credit. Narrow `ACCEPTED` to
+public domain and CC0 to stop owing any.
 `import_author_photo()` is the one place a photo is fetched and stored: the
 Authors page button and `scripts/fetch_author_photos.py` both call it. The script
 only touches authors with no photo at all, so it never adds a second face to

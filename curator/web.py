@@ -1,0 +1,382 @@
+"""The curator's web page: browse ranked articles, rate them, manage sources.
+
+Served on localhost only, with no login in Phase 1. Being on localhost is not
+the same as being private, though -- any web page open in the same browser
+can submit a form to http://127.0.0.1:8001, and a DNS-rebinding page can even
+read the answers. ``_local_only`` refuses both: requests must name a local
+Host, and a POST that says where it came from must have come from here.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from curator import articles as article_service
+from curator import database
+from curator.collection import NEWSAPI_USAGE_KEY, TRENDS_STATUS_KEY, get_state
+from curator.config import get_settings
+from curator.ingest import normalise_url
+from curator.jobs import CuratorScheduler
+from curator.models import Article, Source, Topic
+from curator.timeutils import format_local, utcnow
+
+logger = logging.getLogger(__name__)
+
+HERE = Path(__file__).resolve().parent
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
+RUN_STAGES = {
+    "collect": ("collect",),
+    "trends": ("trends",),
+    "score": ("score",),
+    "all": ("collect", "trends", "score"),
+}
+
+templates = Jinja2Templates(directory=str(HERE / "templates"))
+templates.env.filters["local"] = format_local
+
+
+def _score_class(score: float | None) -> str:
+    if score is None:
+        return "score-none"
+    if score >= 65:
+        return "score-high"
+    if score >= 40:
+        return "score-mid"
+    return "score-low"
+
+
+templates.env.filters["score_class"] = _score_class
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = get_settings()
+    await database.init_db()
+    scheduler = CuratorScheduler(settings)
+    app.state.scheduler = scheduler
+    if settings.run_jobs_in_server:
+        scheduler.start()
+    yield
+    scheduler.shutdown()
+    await database.dispose()
+
+
+app = FastAPI(title="News Curator", lifespan=lifespan, docs_url=None, redoc_url=None)
+app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
+
+
+def _host_of(value: str | None) -> str | None:
+    if not value:
+        return None
+    try:
+        return urlsplit(value if "//" in value else f"//{value}").hostname
+    except ValueError:
+        return None
+
+
+@app.middleware("http")
+async def _local_only(request: Request, call_next):
+    host = _host_of(request.headers.get("host"))
+    if host not in LOCAL_HOSTS:
+        return PlainTextResponse("This page only answers on localhost.", status_code=403)
+    if request.method == "POST":
+        # Browsers send Origin on every cross-site POST; Referer as a fallback.
+        # Compared host *and port*: another dev server on localhost:3000 is a
+        # different site too. "null" is what a sandboxed or file:// page sends.
+        claimed = request.headers.get("origin") or request.headers.get("referer")
+        if claimed is not None:
+            try:
+                same = urlsplit(claimed).netloc == request.headers.get("host")
+            except ValueError:
+                same = False
+            if not same:
+                return PlainTextResponse("Cross-site request refused.", status_code=403)
+    return await call_next(request)
+
+
+# --- Helpers -----------------------------------------------------------------
+
+
+def _safe_next(raw: str | None, default: str = "/") -> str:
+    """A same-site path to go back to. Anything else becomes the default."""
+    if not raw or not raw.startswith("/") or raw.startswith("//") or "\\" in raw:
+        return default
+    return raw
+
+
+def _redirect(target: str, *, msg: str | None = None, error: str | None = None,
+              anchor: str | None = None) -> RedirectResponse:
+    """Redirect with a message, encoded -- it is built from user input."""
+    parts = urlsplit(target)
+    query = [(k, v) for k, v in parse_qsl(parts.query) if k not in ("msg", "error")]
+    if msg:
+        query.append(("msg", msg))
+    if error:
+        query.append(("error", error))
+    url = urlunsplit(("", "", parts.path, urlencode(query), anchor or ""))
+    return RedirectResponse(url, status_code=303)
+
+
+def _int_or_none(raw) -> int | None:
+    try:
+        return int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _float_or_none(raw) -> float | None:
+    try:
+        return float(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _credibility(raw) -> float | None:
+    value = _float_or_none(raw)
+    if value is None or not 0.0 <= value <= 1.0:
+        return None
+    return value
+
+
+def _keywords(raw: str | None) -> list[str]:
+    return [k.strip() for k in (raw or "").split(",") if k.strip()][:50]
+
+
+# --- Articles ----------------------------------------------------------------
+
+
+@app.get("/", response_class=HTMLResponse)
+async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
+    q = request.query_params
+    days = _int_or_none(q.get("days"))
+    filters = article_service.ArticleFilters(
+        topic_id=_int_or_none(q.get("topic")),
+        min_score=_float_or_none(q.get("min_score")),
+        rated=q.get("rated") if q.get("rated") in ("yes", "no") else None,
+        scored=q.get("scored") if q.get("scored") in ("yes", "no") else None,
+        days=7 if days is None else max(days, 0),
+        show_duplicates=q.get("dupes") == "1",
+        page=max(_int_or_none(q.get("page")) or 1, 1),
+    )
+    rows, total = await article_service.list_articles(db, filters)
+    topics = (await db.scalars(select(Topic).order_by(Topic.name))).all()
+    scheduler: CuratorScheduler = request.app.state.scheduler
+    here = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+
+    return templates.TemplateResponse(
+        request,
+        "index.html",
+        {
+            "articles": rows,
+            "total": total,
+            "filters": filters,
+            "page_size": article_service.PAGE_SIZE,
+            "topics": topics,
+            "trends": await article_service.trending_now(db),
+            "trends_status": await get_state(db, TRENDS_STATUS_KEY),
+            "stats": await article_service.counts(db),
+            "scheduler": scheduler,
+            "here": _safe_next(here),
+            "query_without_page": urlencode(
+                [(k, v) for k, v in q.multi_items() if k not in ("page", "msg", "error")]
+            ),
+            "msg": q.get("msg"),
+            "error": q.get("error"),
+        },
+    )
+
+
+@app.post("/articles/{article_id}/rate")
+async def rate(article_id: int, request: Request, db: AsyncSession = Depends(database.get_db)):
+    form = await request.form()
+    back = _safe_next(form.get("next"))
+    try:
+        await article_service.rate_article(
+            db, article_id, form.get("interest"), form.get("factuality"), form.get("feedback")
+        )
+    except article_service.RatingRejected as exc:
+        return _redirect(back, error=str(exc), anchor=f"a{article_id}")
+    return _redirect(back, msg="Rating saved.", anchor=f"a{article_id}")
+
+
+@app.post("/run/{stage}")
+async def run_now(stage: str, request: Request):
+    stages = RUN_STAGES.get(stage)
+    if stages is None:
+        return _redirect("/", error=f"Unknown step {stage!r}.")
+    scheduler: CuratorScheduler = request.app.state.scheduler
+    if scheduler.busy:
+        return _redirect("/", error="A run is already in progress.")
+    # Not awaited: scoring a batch takes minutes, and the page should come
+    # back now. The task is kept on the app so it is not garbage-collected.
+    task = asyncio.create_task(scheduler.cycle(stages))
+    request.app.state.run_task = task
+    return _redirect("/", msg=f"Started: {' → '.join(stages)}. Refresh in a minute.")
+
+
+# --- Sources and topics ------------------------------------------------------
+
+
+@app.get("/sources", response_class=HTMLResponse)
+async def sources_page(request: Request, db: AsyncSession = Depends(database.get_db)):
+    sources = (
+        await db.scalars(select(Source).order_by(Source.source_type, Source.name))
+    ).all()
+    counts = dict(
+        (await db.execute(select(Article.source_id, func.count()).group_by(Article.source_id))).all()
+    )
+    topics = (await db.scalars(select(Topic).order_by(Topic.name))).all()
+    settings = get_settings()
+    usage = await get_state(db, NEWSAPI_USAGE_KEY)
+    return templates.TemplateResponse(
+        request,
+        "sources.html",
+        {
+            "sources": sources,
+            "article_counts": counts,
+            "topics": topics,
+            "newsapi_configured": bool(settings.newsapi_key),
+            "newsapi_used": usage.get("count", 0)
+            if usage.get("date") == utcnow().date().isoformat()
+            else 0,
+            "newsapi_budget": settings.newsapi_daily_budget,
+            "msg": request.query_params.get("msg"),
+            "error": request.query_params.get("error"),
+        },
+    )
+
+
+@app.post("/sources/add")
+async def add_source(request: Request, db: AsyncSession = Depends(database.get_db)):
+    form = await request.form()
+    name = (form.get("name") or "").strip()[:255]
+    source_type = form.get("source_type")
+    target = (form.get("target") or "").strip()
+    credibility = _credibility(form.get("credibility") or "0.5")
+
+    if not name:
+        return _redirect("/sources", error="Give the source a name.")
+    if source_type not in ("rss", "newsapi"):
+        return _redirect("/sources", error="Choose RSS or NewsAPI.")
+    if credibility is None:
+        return _redirect("/sources", error="Credibility is a number from 0 to 1.")
+    if await db.scalar(select(Source.id).where(Source.name == name)):
+        return _redirect("/sources", error=f"There is already a source called {name!r}.")
+
+    if source_type == "rss":
+        url = normalise_url(target)
+        if url is None:
+            return _redirect("/sources", error="The feed URL must start with http:// or https://.")
+        config = {"url": target}
+    else:
+        if not target:
+            return _redirect("/sources", error="A NewsAPI source needs a search query.")
+        config = {"query": target[:500]}
+
+    db.add(Source(name=name, source_type=source_type, config=config,
+                  credibility=credibility, is_active=True))
+    await db.commit()
+    return _redirect("/sources", msg=f"Added {name}.")
+
+
+@app.post("/sources/{source_id}/update")
+async def update_source(source_id: int, request: Request,
+                        db: AsyncSession = Depends(database.get_db)):
+    source = await db.get(Source, source_id)
+    if source is None:
+        return _redirect("/sources", error="That source no longer exists.")
+    form = await request.form()
+
+    credibility = _credibility(form.get("credibility"))
+    if credibility is None:
+        return _redirect("/sources", error="Credibility is a number from 0 to 1.")
+    source.credibility = credibility
+    source.is_active = form.get("is_active") == "on"
+
+    target = (form.get("target") or "").strip()
+    if source.source_type == "rss" and target:
+        if normalise_url(target) is None:
+            return _redirect("/sources", error="The feed URL must start with http:// or https://.")
+        source.config = {"url": target}
+    elif source.source_type == "newsapi" and target:
+        source.config = {"query": target[:500]}
+
+    await db.commit()
+    return _redirect("/sources", msg=f"Saved {source.name}.")
+
+
+@app.post("/sources/{source_id}/delete")
+async def delete_source(source_id: int, db: AsyncSession = Depends(database.get_db)):
+    source = await db.get(Source, source_id)
+    if source is None:
+        return _redirect("/sources", error="That source no longer exists.")
+    in_use = await db.scalar(select(func.count()).where(Article.source_id == source_id))
+    if in_use:
+        # Its articles, and any ratings of them, would go too. Turning it off
+        # keeps the history.
+        return _redirect(
+            "/sources",
+            error=f"{source.name} has {in_use} articles; turn it off instead of deleting it.",
+        )
+    await db.delete(source)
+    await db.commit()
+    return _redirect("/sources", msg=f"Deleted {source.name}.")
+
+
+@app.post("/topics/add")
+async def add_topic(request: Request, db: AsyncSession = Depends(database.get_db)):
+    form = await request.form()
+    name = (form.get("name") or "").strip()[:255]
+    if not name:
+        return _redirect("/sources", error="Give the topic a name.")
+    if await db.scalar(select(Topic.id).where(Topic.name == name)):
+        return _redirect("/sources", error=f"There is already a topic called {name!r}.")
+    db.add(
+        Topic(
+            name=name,
+            category=(form.get("category") or "").strip()[:100] or None,
+            description=(form.get("description") or "").strip()[:2000] or None,
+            keywords=_keywords(form.get("keywords")),
+            weight=_float_or_none(form.get("weight")) or 1.0,
+            is_active=True,
+        )
+    )
+    await db.commit()
+    return _redirect("/sources", msg=f"Added topic {name}.")
+
+
+@app.post("/topics/{topic_id}/update")
+async def update_topic(topic_id: int, request: Request,
+                       db: AsyncSession = Depends(database.get_db)):
+    topic = await db.get(Topic, topic_id)
+    if topic is None:
+        return _redirect("/sources", error="That topic no longer exists.")
+    form = await request.form()
+    topic.category = (form.get("category") or "").strip()[:100] or None
+    topic.description = (form.get("description") or "").strip()[:2000] or None
+    topic.keywords = _keywords(form.get("keywords"))
+    topic.is_active = form.get("is_active") == "on"
+    await db.commit()
+    return _redirect("/sources", msg=f"Saved topic {topic.name}.")
+
+
+@app.post("/topics/{topic_id}/delete")
+async def delete_topic(topic_id: int, db: AsyncSession = Depends(database.get_db)):
+    topic = await db.get(Topic, topic_id)
+    if topic is None:
+        return _redirect("/sources", error="That topic no longer exists.")
+    # Articles filed under it keep their scores and lose the label.
+    await db.delete(topic)
+    await db.commit()
+    return _redirect("/sources", msg=f"Deleted topic {topic.name}.")

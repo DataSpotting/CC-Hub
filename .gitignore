@@ -17,3 +17,6 @@ media/
 *.log
 .devserver.pid
 .devserver.log
+
+# News curator: local database and config
+curator/data/

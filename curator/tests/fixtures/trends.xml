@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss xmlns:ht="https://trends.google.com/trending/rss" version="2.0">
+  <channel>
+    <title>Daily Search Trends</title>
+    <item>
+      <title>jerome powell</title>
+      <ht:approx_traffic>200,000+</ht:approx_traffic>
+      <ht:news_item><ht:news_item_title>Powell speaks</ht:news_item_title></ht:news_item>
+    </item>
+    <item>
+      <title>texans</title>
+      <ht:approx_traffic>50K+</ht:approx_traffic>
+    </item>
+    <item>
+      <title>nba</title>
+      <ht:approx_traffic>2000+</ht:approx_traffic>
+    </item>
+    <item>
+      <title>no traffic figure</title>
+    </item>
+  </channel>
+</rss>

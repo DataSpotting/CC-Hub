@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Articles{% endblock %} · News Curator</title>
+  <link rel="stylesheet" href="/static/curator.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📰</text></svg>">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">📰 News Curator</a>
+    <nav class="nav">
+      {% set current = request.url.path %}
+      <a href="/" class="{{ 'active' if current == '/' }}">Articles</a>
+      <a href="/sources" class="{{ 'active' if current.startswith('/sources') }}">Sources &amp; topics</a>
+    </nav>
+  </header>
+
+  <main class="container">
+    {% if msg %}<div class="flash flash-ok" role="status">{{ msg }}</div>{% endif %}
+    {% if error %}<div class="flash flash-err" role="alert">{{ error }}</div>{% endif %}
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

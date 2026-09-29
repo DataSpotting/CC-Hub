@@ -1,0 +1,33 @@
+# The news curator, for the operator's own machine (Windows, macOS or Linux).
+# Deliberately separate from the posting app's requirements.txt: no MySQL
+# driver, no Pillow, no platform SDKs.
+#
+#   python -m venv .venv-curator
+#   .venv-curator\Scripts\pip install -r curator\requirements.txt   (Windows)
+
+# --- Web page ---
+fastapi==0.115.6
+uvicorn==0.34.0
+jinja2==3.1.5
+python-multipart==0.0.20
+
+# --- Config ---
+pydantic==2.10.5
+pydantic-settings==2.7.1
+
+# --- Storage ---
+sqlalchemy[asyncio]==2.0.36
+aiosqlite==0.22.1
+
+# --- Scheduling ---
+apscheduler==3.11.0
+# Windows has no IANA timezone database of its own.
+tzdata==2024.2
+
+# --- Collecting and Ollama ---
+httpx==0.28.1
+feedparser==6.0.14
+
+# --- Testing ---
+pytest==8.3.4
+pytest-asyncio==0.25.2

@@ -8,7 +8,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
 .venv/bin/python -m pytest                        # 744 tests, real MySQL
-.venv/bin/ruff check app services scripts curator
+.venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
 
@@ -520,69 +520,13 @@ sighting of a token only records a timestamp, because Meta refuses to refresh
 a token less than a day old. A failed renewal must leave the old token in
 place.
 
-## News curator (`curator/`)
+## News curator
 
-**It runs on the operator's PC, not the droplet, and is its own program.**
-The droplet has 1 GB; Ollama with even a 3B model needs more than twice that,
-and the operator has a 4070 Ti at home. So collecting, scoring and rating all
-happen locally, and the droplet will only ever receive finished posts
-(Phase 2) -- it stays the one thing that holds platform keys and posts.
-Engagement numbers (Phase 3) are read by the droplet, which has the keys and
-`post_log.post_external_id`, and pulled back into the curator's database,
-which is where training data lives for good. `published_posts` already exists,
-empty, so neither phase needs a schema change.
-
-**Nothing in `curator/` imports `app` or `services`.** It installs on Windows
-from `curator/requirements.txt` with no MySQL driver, Pillow or platform SDKs.
-Its tests are `python -m pytest curator/tests` and are outside `testpaths`, so
-the MySQL suite neither runs nor needs them. `ruff check curator` alongside the
-rest.
-
-**SQLite is right there, although the posting app forbids it.** The posting
-app's rule exists because of `RAND()`, native ENUM/JSON and the UPDATE claim.
-The curator uses none of them and is single-user; a database server on a
-Windows desktop would be pure setup cost. WAL mode is on so the page can read
-while a scoring run writes. Tables come from `create_all`; there are no
-migrations yet, so a column added later needs one or a manual `ALTER`.
-
-**`combined_score()` in `curator/scoring.py` is the only place a score is
-computed.** 0-100: relevance and factuality 40 each (1-5 mapped onto 0-1 so a
-1 is worth nothing), trends 20. The spec's formula maxed at 42 against a
-threshold of 65. The trend boost is computed by word matching against recent
-Google trends rather than asked of the model, so rescoring is repeatable.
-
-**A bad model reply leaves the article unscored; it is never repaired.**
-Ollama is asked for a JSON schema, but not every model honours it, so
-`parse_reply` checks again: an int 1-5 (a bool is not), a known topic or none.
-An invented score would be trained on later.
-
-**Ratings shape scoring through few-shot examples, not fine-tuning (yet).**
-`rating_examples` puts the operator's recent high- and low-interest ratings,
-with their written reasons, into every prompt. Ratings are append-only -- the
-history is the training set -- and rated or posted articles are never pruned.
-
-**Duplicates are matched on a title hash, not title + URL.** The spec's hash
-differed whenever the source did, the one case a duplicate check is for.
-`title_hash` strips a trailing " - Publisher" (NewsAPI appends it) *before*
-folding to ASCII, which would otherwise delete the dash it looks for. Only
-within 72 hours: "Fed holds rates steady" next month is a new story.
-
-**NewsAPI articles are credited to the outlet, not the query.** Credibility is
-a property of a publisher, so `ingest.publisher_source` creates a `publisher`
-source per outlet (never fetched itself). The day's request count lives in
-`app_state`, not memory, because collection runs from the CLI, Task Scheduler
-and the server as separate processes.
-
-**The page has no login, so `web._local_only` guards it.** It binds to
-127.0.0.1, but any page open in the operator's browser can still POST to
-localhost, and a DNS-rebinding page can read the answers. Requests must carry
-a local Host, and a POST with an Origin or Referer must match Host exactly --
-port included, so another local dev server is another site. Article URLs are
-restricted to http(s) at ingest because they are rendered as `href`, which
-Jinja's escaping does not make safe.
-
-**Time formatting avoids `%-I`.** It is glibc-only and raises on Windows;
-`curator.timeutils.format_local` builds the hour by hand.
+Lives in its own repository, **DataSpotting/CC-news-curator**, and runs on the
+operator's PC -- the droplet cannot run Ollama. It shares no code with this app.
+Phase 2 will add a token-guarded `POST /api/curator/posts` here that creates a
+`news_link` post with `source='news_curator'` (both already in the schema), so
+this app stays the only thing that holds platform keys and posts.
 
 ## Adding a platform
 

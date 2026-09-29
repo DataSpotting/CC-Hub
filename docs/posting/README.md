@@ -216,7 +216,6 @@ services/
 templates/ static/       Jinja2, one hand-written stylesheet, the card font
 scripts/                 init_db · seed_demo · fetch_wikiquote · fetch_author_photos · meta_token · gen_secrets · cleanup · devserver
 deploy/                  systemd unit, Nginx config, DEPLOY.md
-curator/                 the news curator -- runs on your PC, not here; own README
 tests/                   581 tests against a real MySQL
 ```
 
@@ -241,7 +240,7 @@ the schema uses native `ENUM` and `JSON`, and the scheduler's claim depends on
 MySQL's `UPDATE` semantics.
 
 ```bash
-.venv/bin/ruff check app services scripts curator
+.venv/bin/ruff check app services scripts
 ```
 
 ## Configuration
@@ -316,10 +315,11 @@ Ordered by what it costs to get working, not by preference.
    anything publicly; unaudited apps are limited to private posts.
 4. **YouTube Shorts.** OAuth plus a quota that works out to roughly six uploads
    a day.
-5. **News curator.** Phase 1 is built in [`curator/`](curator/README.md): a
-   separate program for your own PC that collects RSS, NewsAPI and Google
-   Trends, scores articles with a local Ollama model and learns from your
-   ratings. Next: approved stories handed to this app as `news_link` posts
+5. **News curator.** Phase 1 is built in its own repository,
+   [CC-news-curator](https://github.com/DataSpotting/CC-news-curator): a
+   program for your own PC that collects RSS, NewsAPI and Google Trends,
+   scores articles with a local Ollama model and learns from your ratings.
+   Next: approved stories handed to this app as `news_link` posts
    (`source='news_curator'` is already in the schema), then engagement
    metrics flowing back to the curator as training data.
 

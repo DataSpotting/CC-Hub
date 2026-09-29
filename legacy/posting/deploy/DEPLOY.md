@@ -312,7 +312,9 @@ platform and check it landed before setting up recurring schedules.
 
 ## 9. Housekeeping
 
-Prune old quote cards weekly:
+Prune old quote cards, finished posts' uploaded photos and image-post copies
+weekly. It reads the database to know which posts still need their files, so it
+runs as `www-data` (a dry run without `--apply` shows what would go):
 
 ```bash
 sudo crontab -u www-data -e

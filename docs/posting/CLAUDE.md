@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 700 tests, real MySQL
+.venv/bin/python -m pytest                        # 714 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -281,8 +281,10 @@ and writes `post-<id>-ig.jpg`, because no other platform has that rule and they
 should get the whole photo. Files are removed by `_finish` only when the post is
 `posted` -- never on `partial`/`failed`, where a retry needs them -- and when a
 pending post is cancelled. An image post cannot recur, since its photo is gone
-after the first send. Failed posts that are never retried or cancelled still
-leave their upload in `uploads/`; nothing prunes those yet.
+after the first send. Failed posts that are never retried or cancelled leave their
+upload behind; `scripts/cleanup.py` (`services/housekeeping.py`) prunes those by
+age, but never a file that a `pending` or `processing` post still refers to, and
+failed/partial posts only past the age cutoff because `/retry` can revive them.
 
 **`AUTHOR_FIELDS` is a fixed tuple in `app/models.py`, not an ENUM.** Fixed
 because free text means "draw from Self-Help" silently missing a typo'd

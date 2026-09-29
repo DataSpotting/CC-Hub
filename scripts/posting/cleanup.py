@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 """Housekeeping for the droplet's disk.
 
-Generated quote cards accumulate: one per quote per background per preset.
-Left alone they will eventually fill a small droplet, so prune the old ones.
-Cards are regenerated on demand, so deleting them loses nothing.
+Three things accumulate under MEDIA_ROOT and are pruned here:
 
-Run from cron, e.g. weekly:
+* rendered quote cards (regenerated on demand, so deleting them loses nothing),
+* uploaded photos whose post has finished, been cancelled or skipped, failed
+  long ago, or that no post refers to at all,
+* the sendable copies an image post makes.
+
+A photo belonging to a pending or processing post is never touched.
+
+It reads the database to know which posts still need their files, so run it as
+the user the app runs as (www-data). From that user's crontab, e.g. weekly:
     0 4 * * 0 /home/social-media-posting/venv/bin/python \
-        /home/social-media-posting/scripts/cleanup.py --days 30
+        /home/social-media-posting/scripts/cleanup.py --days 30 --apply
 
 Usage:
     python scripts/cleanup.py                 # dry run, shows what would go
@@ -18,19 +24,49 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import sys
-import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.config import settings
+from app.database import SessionLocal, dispose_engine
+from services import housekeeping
+
+
+async def run(args: argparse.Namespace) -> int:
+    async with SessionLocal() as session:
+        plan = await housekeeping.plan_cleanup(session, days=args.days)
+
+    if not plan.total:
+        print(f"Nothing older than {args.days} days to remove.", end="")
+        print(f" {plan.protected} kept for posts still to send." if plan.protected else "")
+        return 0
+
+    print(f"Older than {args.days} days:")
+    for label, group in plan.groups.items():
+        size = sum(c.size for c in group)
+        print(f"  {len(group):5} {label:18} {size / 1024 / 1024:8.1f} MB")
+    print(f"  {plan.total:5} total{'':13} {plan.bytes / 1024 / 1024:8.1f} MB")
+    if plan.protected:
+        print(f"  {plan.protected} more kept because a pending post still needs them.")
+
+    if not args.apply:
+        for group in plan.groups.values():
+            for candidate in group[:5]:
+                print(f"  would delete {candidate.path.name}")
+        print("\nRe-run with --apply to delete.")
+        return 0
+
+    removed, freed = housekeeping.apply_cleanup(plan)
+    print(f"\nDeleted {removed} file(s), freeing {freed / 1024 / 1024:.1f} MB.")
+    return 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--days", type=int, default=30, help="Delete cards older than this (default 30)"
+        "--days", type=int, default=30, help="Delete files older than this (default 30)"
     )
     parser.add_argument(
         "--apply",
@@ -39,54 +75,10 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    directory = settings.generated_dir
-    if not directory.is_dir():
-        print(f"Nothing to do: {directory} does not exist.")
-        return 0
-
-    cutoff = time.time() - (args.days * 86400)
-    stale: list[Path] = []
-    kept = 0
-    freed = 0
-
-    for path in sorted(directory.glob("quote-*.jpg")):
-        try:
-            stat = path.stat()
-        except OSError:
-            continue
-        if stat.st_mtime < cutoff:
-            stale.append(path)
-            freed += stat.st_size
-        else:
-            kept += 1
-
-    if not stale:
-        print(f"No cards older than {args.days} days. {kept} kept.")
-        return 0
-
-    print(
-        f"{len(stale)} card(s) older than {args.days} days, "
-        f"{freed / 1024 / 1024:.1f} MB. {kept} newer card(s) kept."
-    )
-
-    if not args.apply:
-        for path in stale[:10]:
-            print(f"  would delete {path.name}")
-        if len(stale) > 10:
-            print(f"  ... and {len(stale) - 10} more")
-        print("\nRe-run with --apply to delete.")
-        return 0
-
-    removed = 0
-    for path in stale:
-        try:
-            path.unlink()
-            removed += 1
-        except OSError as exc:
-            print(f"  could not remove {path.name}: {exc}", file=sys.stderr)
-
-    print(f"Deleted {removed} card(s), freeing {freed / 1024 / 1024:.1f} MB.")
-    return 0
+    try:
+        return asyncio.run(run(args))
+    finally:
+        asyncio.run(dispose_engine())
 
 
 if __name__ == "__main__":

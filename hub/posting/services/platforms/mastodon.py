@@ -73,6 +73,7 @@ class MastodonAdapter(PlatformAdapter):
     display_name = "Mastodon"
     max_text_length = DEFAULT_MAX_CHARACTERS
     supports_images = True
+    max_images = DEFAULT_MAX_IMAGES
     requires_headline = False
 
     credential_fields = (

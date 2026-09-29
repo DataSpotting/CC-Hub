@@ -48,6 +48,7 @@ class DryRunAdapter(PlatformAdapter):
             self.display_name = f"{wrapped.display_name} (dry run)"
             self.max_text_length = wrapped.max_text_length
             self.supports_images = wrapped.supports_images
+            self.max_images = wrapped.max_images
             self.supports_video = wrapped.supports_video
             self.requires_headline = wrapped.requires_headline
             self.credential_fields = wrapped.credential_fields

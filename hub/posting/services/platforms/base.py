@@ -119,6 +119,9 @@ class PlatformAdapter(ABC):
     #: Hard character cap, or None if the platform has no meaningful one.
     max_text_length: int | None = None
     supports_images: bool = False
+    #: Most images one post can carry here; None where nothing caps it. The
+    #: poster trims a longer list to this rather than failing the platform.
+    max_images: int | None = None
     supports_video: bool = False
     #: True when a post must carry a title (Reddit).
     requires_headline: bool = False

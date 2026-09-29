@@ -14,7 +14,7 @@ import asyncio
 import json
 import logging
 import weakref
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -27,7 +27,7 @@ from app.timeutils import utcnow
 from app.uploads import discard
 from services.content_builder import ContentUnavailable, build_content, public_image_path
 from services.platforms import registry
-from services.platforms.base import PlatformError
+from services.platforms.base import PlatformError, PostContent
 
 logger = logging.getLogger(__name__)
 
@@ -237,8 +237,10 @@ async def _execute_post(
             )
             continue
 
+        sent, trim_note = _fit_images(content, adapter)
+
         try:
-            result = await adapter.post(content, options)
+            result = await adapter.post(sent, options)
         except PlatformError as exc:
             logger.warning("Post %s -> %s failed: %s", post.id, platform, exc.message)
             await _record(
@@ -300,7 +302,7 @@ async def _execute_post(
                 post_external_id=result.external_id,
                 status="success",
                 http_status_code=result.http_status,
-                response_json=_as_json(result.response),
+                response_json=_as_json(_with_note(result.response, trim_note)),
                 attempt_number=attempt,
             )
         )
@@ -432,15 +434,44 @@ async def _finish(
     return PostOutcome(status=status, results=results or [], message=message)
 
 
+def _fit_images(content: PostContent, adapter: Any) -> tuple[PostContent, str | None]:
+    """The content as one platform can take it, plus a note if it was trimmed.
+
+    A post with more photos than a platform allows still goes out: that
+    platform gets the first few and the log says so, rather than the whole
+    platform failing over a count. A copy, so the others see the full list.
+    """
+    cap = getattr(adapter, "max_images", None)
+    total = len(content.image_paths)
+    if cap is None or total <= cap:
+        return content, None
+
+    note = f"{cap} of {total} images"
+    logger.info("%s takes at most %d images; sending the first %d of %d", adapter.name, cap, cap, total)
+    return replace(content, image_paths=content.image_paths[:cap]), note
+
+
+def _with_note(response: Any, note: str | None) -> Any:
+    """Add the trim note to whatever the adapter returned, for the log row."""
+    if not note:
+        return response
+    if isinstance(response, dict):
+        return {**response, "images_sent": note}
+    return {"response": response, "images_sent": note}
+
+
 def image_post_files(post: ScheduledPost) -> list[Path]:
     """Every file an image post put on disk: the upload, the sendable copy and
     Instagram's cropped variant. Empty for any other kind of post."""
     if post.content_type != "image":
         return []
 
-    copy = public_image_path(post.id)
     files = [Path(raw) for raw in (post.options or {}).get("image_paths", []) or []]
-    files += [copy, copy.with_name(f"{copy.stem}-ig.jpg")]
+    # One copy per photo, and Instagram's cropped variant of each. Named by
+    # position rather than globbed, so post-1 can never pick up post-12.
+    for index in range(max(1, len(files))):
+        copy = public_image_path(post.id, index)
+        files += [copy, copy.with_name(f"{copy.stem}-ig.jpg")]
     return files
 
 

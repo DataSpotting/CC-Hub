@@ -58,6 +58,7 @@ class FacebookAdapter(PlatformAdapter):
     display_name = "Facebook Page"
     max_text_length = MAX_CHARACTERS
     supports_images = True
+    max_images = MAX_IMAGES
     requires_headline = False
 
     credential_fields = (

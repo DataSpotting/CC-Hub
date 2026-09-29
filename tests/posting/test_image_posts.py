@@ -282,11 +282,14 @@ async def test_compose_accepts_an_image_post_without_a_caption(client, session, 
     [
         ({}, "none", "Attach"),
         ({"recurrence": "0 9 * * *"}, "one", "cannot repeat"),
-        ({}, "two", "one image"),
+        ({}, "eleven", "at most 10"),
     ],
 )
 async def test_compose_refuses_a_bad_image_post(client, tmp_path, extra, files, message):
-    upload = {"one": [_upload(tmp_path)], "two": [_upload(tmp_path, "a.jpg"), _upload(tmp_path, "b.jpg")]}.get(files)
+    upload = {
+        "one": [_upload(tmp_path)],
+        "eleven": [_upload(tmp_path, f"p{n}.jpg") for n in range(11)],
+    }.get(files)
     response = await client.post(
         "/compose",
         data={"content_type": "image", "platforms": "bluesky",
@@ -307,3 +310,226 @@ async def test_cancelling_an_image_post_removes_its_photo(client, session, tmp_p
 
     response = await client.post(f"/api/posts/{post_id}/cancel")
     assert response.status_code == 200 and not source.exists()
+
+
+# --- several photos ---
+
+
+async def test_compose_keeps_several_photos_in_the_order_given(client, session, tmp_path):
+    response = await client.post(
+        "/compose",
+        data={"content_type": "image", "platforms": "bluesky",
+              "scheduled_time": "2099-01-01T09:00"},
+        files=[_upload(tmp_path, "first.jpg"), _upload(tmp_path, "second.jpg"),
+               _upload(tmp_path, "third.jpg")],
+    )
+    assert response.status_code == 303 and "created" in response.headers["location"]
+
+    await session.rollback()
+    post = (await session.execute(select(ScheduledPost))).scalars().one()
+    assert len(post.options["image_paths"]) == 3
+    assert len(set(post.options["image_paths"])) == 3
+
+
+async def test_each_photo_gets_its_own_public_copy(session, tmp_path):
+    photos = [_photo(tmp_path / f"u{n}.jpg", (400 + n, 300)) for n in range(3)]
+    post = await _image_post(
+        session, photos[0], options={"image_paths": [str(p) for p in photos]}
+    )
+
+    content, _ = await build_content(session, post)
+
+    expected = [public_image_path(post.id, n) for n in range(3)]
+    assert content.image_paths == expected
+    assert [p.name for p in expected] == [
+        f"post-{post.id}.jpg", f"post-{post.id}-2.jpg", f"post-{post.id}-3.jpg"]
+    assert all(p.is_file() for p in expected)
+
+
+async def test_every_copy_and_upload_is_deleted_after_a_multi_photo_post(session, tmp_path):
+    photos = [_photo(tmp_path / f"u{n}.jpg") for n in range(3)]
+    post = await _image_post(
+        session, photos[0], options={"image_paths": [str(p) for p in photos]}
+    )
+    post_id = post.id
+    (settings.generated_dir / f"post-{post_id}-2-ig.jpg").write_bytes(b"x")  # a crop
+
+    outcome = await posting_service.execute_post(session, post)
+
+    assert outcome.status == "posted"
+    assert not any(p.exists() for p in photos)
+    assert list(settings.generated_dir.glob(f"post-{post_id}*")) == []
+
+
+async def test_deleting_one_posts_files_never_touches_another_with_a_longer_id(session, tmp_path):
+    other = settings.generated_dir / "post-12345.jpg"
+    other.write_bytes(b"x")
+    source = _photo(tmp_path / "u.jpg")
+    post = await _image_post(session, source)
+    assert other not in posting_service.image_post_files(post)
+
+
+# --- trimming to what a platform accepts ---
+
+
+class _Recorder:
+    """An adapter that only remembers what it was asked to post."""
+
+    def __init__(self, name, max_images):
+        from services.platforms.dryrun import DryRunAdapter
+
+        self.inner = DryRunAdapter(None)
+        self.name = name
+        self.max_images = max_images
+        self.sent = None
+
+    async def post(self, content, options=None):
+        from services.platforms.base import PostResult
+
+        self.sent = list(content.image_paths)
+        return PostResult(external_id=f"{self.name}-1", response={"ok": True})
+
+
+async def test_a_platform_gets_only_as_many_images_as_it_takes(session, tmp_path, monkeypatch):
+    from app.models import PostLog
+
+    photos = [_photo(tmp_path / f"u{n}.jpg") for n in range(6)]
+    post = await _image_post(
+        session, photos[0],
+        platforms={"small": {}, "big": {}, "unlimited": {}},
+        options={"image_paths": [str(p) for p in photos]},
+    )
+    post_id = post.id
+    adapters = {"small": _Recorder("small", 4), "big": _Recorder("big", 10),
+                "unlimited": _Recorder("unlimited", None)}
+
+    async def fake(session, platform, *, force_dry_run=False):
+        return adapters[platform]
+
+    monkeypatch.setattr(posting_service.registry, "get_adapter", fake)
+    outcome = await posting_service.execute_post(session, post)
+
+    assert outcome.status == "posted"
+    assert len(adapters["small"].sent) == 4
+    assert adapters["small"].sent == adapters["big"].sent[:4]  # the first four, in order
+    assert len(adapters["big"].sent) == 6 and len(adapters["unlimited"].sent) == 6
+
+    await session.rollback()
+    logs = {
+        row.platform: row.response_json
+        for row in (await session.execute(
+            select(PostLog).where(PostLog.post_id == post_id))).scalars()
+    }
+    assert "4 of 6 images" in logs["small"]
+    assert "images_sent" not in logs["big"] and "images_sent" not in logs["unlimited"]
+
+
+def test_each_platforms_image_cap():
+    from services.platforms.bluesky import BlueskyAdapter
+    from services.platforms.facebook import FacebookAdapter
+    from services.platforms.mastodon import MastodonAdapter
+    from services.platforms.reddit import RedditAdapter
+    from services.platforms.threads import ThreadsAdapter
+
+    assert BlueskyAdapter.max_images == 4
+    assert MastodonAdapter.max_images == 4
+    assert FacebookAdapter.max_images == 10
+    assert InstagramAdapter.max_images == 10
+    assert ThreadsAdapter.max_images == 20
+    assert RedditAdapter.max_images == 1
+
+
+# --- carousels ---
+
+
+def _meta_handler(seen, *, host_paths=("/media", "/threads")):
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = dict(request.url.params)
+        if request.method == "POST" and request.url.path.endswith(("/media", "/threads")):
+            seen.append(params)
+            return httpx.Response(200, json={"id": f"c{len(seen)}"})
+        if request.url.path.endswith(("/media_publish", "/threads_publish")):
+            seen.append({"publish": params["creation_id"]})
+            return httpx.Response(200, json={"id": "final"})
+        if request.method == "GET" and "status" in params.get("fields", ""):
+            return httpx.Response(200, json={"status_code": "FINISHED", "status": "FINISHED"})
+        return httpx.Response(200, json={"permalink": "https://x.test/p/1"})
+
+    return handler
+
+
+async def test_instagram_posts_several_photos_as_a_carousel(monkeypatch):
+    seen: list[dict] = []
+    _instagram(monkeypatch, _meta_handler(seen))
+    photos = [_photo(settings.generated_dir / f"post-9{n}.jpg", (1000, 4000 if n == 1 else 1000))
+              for n in range(3)]
+
+    adapter = InstagramAdapter({"ig_user_id": "1", "access_token": "tok"})
+    result = await adapter.post(
+        PostContent(text="three photos", image_paths=photos, image_alt="a scene")
+    )
+
+    children = [p for p in seen if p.get("is_carousel_item") == "true"]
+    parent = next(p for p in seen if p.get("media_type") == "CAROUSEL")
+    assert len(children) == 3
+    assert all(c["alt_text"] == "a scene" for c in children)
+    assert parent["children"] == "c1,c2,c3" and parent["caption"] == "three photos"
+    assert seen[-1] == {"publish": "c4"}  # the parent, not a child
+    assert children[1]["image_url"].endswith("post-91-ig.jpg")  # the tall one was cropped
+    assert result.response["images"] == 3
+
+
+async def test_a_single_photo_is_still_not_a_carousel(monkeypatch):
+    seen: list[dict] = []
+    _instagram(monkeypatch, _meta_handler(seen))
+    photo = _photo(settings.generated_dir / "post-5.jpg", (1000, 1000))
+
+    await InstagramAdapter({"ig_user_id": "1", "access_token": "tok"}).post(
+        PostContent(text="one", image_paths=[photo])
+    )
+
+    assert "is_carousel_item" not in seen[0] and "media_type" not in seen[0]
+    assert seen[0]["image_url"].endswith("post-5.jpg")
+
+
+def test_instagram_validates_every_photo_not_just_the_first(monkeypatch):
+    monkeypatch.setattr(settings, "public_base_url", "https://posts.example.com")
+    good = settings.generated_dir / "post-1.jpg"
+    bad = settings.generated_dir / "post-2.png"
+    _photo(good)
+    Image.new("RGB", (10, 10)).save(bad, "PNG")
+    adapter = InstagramAdapter({"ig_user_id": "1", "access_token": "tok"})
+
+    with pytest.raises(Exception, match="JPEG"):
+        adapter.validate(PostContent(text="x", image_paths=[good, bad]))
+    with pytest.raises(Exception, match="at most 10"):
+        adapter.validate(PostContent(text="x", image_paths=[good] * 11))
+
+
+async def test_threads_posts_several_photos_as_a_carousel(monkeypatch):
+    from services.platforms import threads
+    from services.platforms.threads import ThreadsAdapter
+
+    seen: list[dict] = []
+    monkeypatch.setattr(threads, "CONTAINER_POLL_SECONDS", 0)
+    monkeypatch.setattr(
+        threads,
+        "build_client",
+        lambda: httpx.AsyncClient(
+            base_url=threads.HOST, transport=httpx.MockTransport(_meta_handler(seen))
+        ),
+    )
+    monkeypatch.setattr(settings, "public_base_url", "https://posts.example.com")
+    photos = [_photo(settings.generated_dir / f"post-8{n}.jpg") for n in range(2)]
+
+    await ThreadsAdapter({"access_token": "tok"}).post(
+        PostContent(text="two on threads", image_paths=photos),
+        {"topic_tag": "books"},
+    )
+
+    children = [p for p in seen if p.get("is_carousel_item") == "true"]
+    parent = next(p for p in seen if p.get("media_type") == "CAROUSEL")
+    assert len(children) == 2 and all(c["media_type"] == "IMAGE" for c in children)
+    assert parent["children"] == "c1,c2"
+    assert parent["text"] == "two on threads" and parent["topic_tag"] == "books"
+    assert seen[-1] == {"publish": "c3"}

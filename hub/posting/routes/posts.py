@@ -39,6 +39,9 @@ ALLOWED_IMAGE_TYPES = {
 
 #: Values the content_type ENUM accepts. Anything else reaches the INSERT and
 #: comes back as a 500 rather than a message the operator can act on.
+#: Instagram and Facebook both stop at ten; nothing here sends more.
+MAX_POST_IMAGES = 10
+
 CONTENT_TYPES = ("custom_text", "quote", "quote_image", "news_link", "video", "image")
 
 
@@ -203,8 +206,11 @@ async def create_post(
     if content_type == "image":
         if not image_paths:
             return fail("Attach the image to post.")
-        if len(image_paths) > 1:
-            return fail("An image post takes one image.")
+        if len(image_paths) > MAX_POST_IMAGES:
+            return fail(
+                f"An image post takes at most {MAX_POST_IMAGES} images; "
+                f"this one has {len(image_paths)}."
+            )
 
     options: dict = {}
     if image_paths:

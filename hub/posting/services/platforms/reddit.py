@@ -38,6 +38,8 @@ class RedditAdapter(PlatformAdapter):
     display_name = "Reddit"
     max_text_length = MAX_BODY_LENGTH
     supports_images = True
+    #: One image per submission; a gallery only works in subreddits that allow it.
+    max_images = 1
     requires_headline = True
 
     credential_fields = (

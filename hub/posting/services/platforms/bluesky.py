@@ -99,6 +99,7 @@ class BlueskyAdapter(PlatformAdapter):
     display_name = "Bluesky"
     max_text_length = 300
     supports_images = True
+    max_images = MAX_IMAGES
     requires_headline = False
 
     credential_fields = (

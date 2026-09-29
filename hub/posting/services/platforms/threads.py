@@ -64,11 +64,17 @@ def build_client() -> httpx.AsyncClient:
     return httpx.AsyncClient(base_url=HOST, timeout=TIMEOUT)
 
 
+#: A carousel holds 2 to 20 items (Meta's documented limits, not yet checked
+#: against a real account like the rest of this adapter).
+MAX_CAROUSEL_ITEMS = 20
+
+
 class ThreadsAdapter(PlatformAdapter):
     name = "threads"
     display_name = "Threads"
     max_text_length = MAX_CHARACTERS
     supports_images = True
+    max_images = MAX_CAROUSEL_ITEMS
     requires_headline = False
 
     credential_fields = (
@@ -128,9 +134,11 @@ class ThreadsAdapter(PlatformAdapter):
         if not content.has_images():
             return
 
-        if len(content.image_paths) > 1:
+        if len(content.image_paths) > MAX_CAROUSEL_ITEMS:
             raise PlatformError(
-                "Threads posts here carry one image.", invalid_content=True
+                f"Threads carousels hold at most {MAX_CAROUSEL_ITEMS} images; "
+                f"this post has {len(content.image_paths)}.",
+                invalid_content=True,
             )
         if not settings.media_is_public:
             raise PlatformError(
@@ -140,12 +148,14 @@ class ThreadsAdapter(PlatformAdapter):
                 "work anywhere.",
                 invalid_content=True,
             )
-        if public_url_for(content.image_paths[0]) is None:
-            raise PlatformError(
-                "Threads can only post a generated quote card -- other images are "
-                "not served publicly, so Meta could not fetch them.",
-                invalid_content=True,
-            )
+        for path in content.image_paths:
+            if public_url_for(path) is None:
+                raise PlatformError(
+                    "Threads can only post a generated quote card or an image "
+                    "post's public copy -- other images are not served publicly, "
+                    "so Meta could not fetch them.",
+                    invalid_content=True,
+                )
 
     # --- Internals ---
 
@@ -217,6 +227,17 @@ class ThreadsAdapter(PlatformAdapter):
             retryable=True,
         )
 
+    @staticmethod
+    def _container_id(created: dict[str, Any]) -> str:
+        container = created.get("id")
+        if not container:
+            raise PlatformError(
+                "Threads accepted the post but returned no container id.",
+                retryable=True,
+                response=created,
+            )
+        return str(container)
+
     async def _publish(
         self, client: httpx.AsyncClient, user: str, container: str, token: str
     ) -> dict[str, Any]:
@@ -280,9 +301,12 @@ class ThreadsAdapter(PlatformAdapter):
         user = self._user()
 
         params: dict[str, Any] = {"text": self._compose_text(content), "access_token": token}
-        if content.has_images():
+        images = list(content.image_paths)
+        if len(images) == 1:
             params["media_type"] = "IMAGE"
-            params["image_url"] = public_url_for(content.image_paths[0])
+            params["image_url"] = public_url_for(images[0])
+        elif images:
+            params["media_type"] = "CAROUSEL"
         else:
             params["media_type"] = "TEXT"
 
@@ -291,16 +315,32 @@ class ThreadsAdapter(PlatformAdapter):
             params["topic_tag"] = topic_tag
 
         async with build_client() as client:
+            if len(images) > 1:
+                # One container per image first; the carousel then names them.
+                # Each is polled before the parent can refer to it.
+                children = []
+                for image in images:
+                    child = await self._call(
+                        client,
+                        "POST",
+                        f"/v1.0/{user}/threads",
+                        action="carousel item",
+                        params={
+                            "media_type": "IMAGE",
+                            "image_url": public_url_for(image),
+                            "is_carousel_item": "true",
+                            "access_token": token,
+                        },
+                    )
+                    children.append(self._container_id(child))
+                for child_id in children:
+                    await self._await_container(client, child_id)
+                params["children"] = ",".join(children)
+
             created = await self._call(
                 client, "POST", f"/v1.0/{user}/threads", action="post", params=params
             )
-            container = created.get("id")
-            if not container:
-                raise PlatformError(
-                    "Threads accepted the post but returned no container id.",
-                    retryable=True,
-                    response=created,
-                )
+            container = self._container_id(created)
 
             # Text too, not only images: publishing the instant a container is
             # created is exactly where the "does not exist" race lives.

@@ -64,6 +64,9 @@ INSTAGRAM_LOGIN_API_BASE = f"https://graph.instagram.com/{GRAPH_VERSION}"
 INSTAGRAM_LOGIN_TOKEN_PREFIX = "IG"
 #: Instagram's caption cap.
 MAX_CHARACTERS = 2200
+#: A carousel holds 2 to 10 items (Meta's documented limits, not yet checked
+#: against a real account like the rest of this adapter).
+MAX_CAROUSEL_ITEMS = 10
 #: Instagram's documented cap on alt_text (the "Photo description" field).
 MAX_ALT_TEXT_CHARACTERS = 1000
 
@@ -94,6 +97,7 @@ class InstagramAdapter(PlatformAdapter):
     display_name = "Instagram"
     max_text_length = MAX_CHARACTERS
     supports_images = True
+    max_images = MAX_CAROUSEL_ITEMS
     requires_headline = False
 
     credential_fields = (
@@ -191,17 +195,19 @@ class InstagramAdapter(PlatformAdapter):
                 "Instagram has no text-only post; this one needs an image.",
                 invalid_content=True,
             )
-        if len(content.image_paths) > 1:
+        if len(content.image_paths) > MAX_CAROUSEL_ITEMS:
             raise PlatformError(
-                "Instagram posts here carry one image.", invalid_content=True
-            )
-
-        path = content.image_paths[0]
-        if path.suffix.lower() not in (".jpg", ".jpeg"):
-            raise PlatformError(
-                f"Instagram only accepts JPEG images; {path.name} is not one.",
+                f"Instagram carousels hold at most {MAX_CAROUSEL_ITEMS} images; "
+                f"this post has {len(content.image_paths)}.",
                 invalid_content=True,
             )
+
+        for path in content.image_paths:
+            if path.suffix.lower() not in (".jpg", ".jpeg"):
+                raise PlatformError(
+                    f"Instagram only accepts JPEG images; {path.name} is not one.",
+                    invalid_content=True,
+                )
 
         if not settings.media_is_public:
             raise PlatformError(
@@ -210,12 +216,14 @@ class InstagramAdapter(PlatformAdapter):
                 "reach. Posting to Instagram only works from the droplet.",
                 invalid_content=True,
             )
-        if public_url_for(path) is None:
-            raise PlatformError(
-                "Instagram can only post a generated quote card -- other images "
-                "are not served publicly, so Meta could not fetch them.",
-                invalid_content=True,
-            )
+        for path in content.image_paths:
+            if public_url_for(path) is None:
+                raise PlatformError(
+                    "Instagram can only post a generated quote card or an image "
+                    "post's public copy -- other images are not served publicly, "
+                    "so Meta could not fetch them.",
+                    invalid_content=True,
+                )
 
     async def _call(
         self,
@@ -268,6 +276,62 @@ class InstagramAdapter(PlatformAdapter):
             f"{CONTAINER_POLL_ATTEMPTS * CONTAINER_POLL_SECONDS:.0f}s.",
             retryable=True,
         )
+
+    @staticmethod
+    def _container_id(created: dict[str, Any]) -> str:
+        container = created.get("id")
+        if not container:
+            raise PlatformError(
+                "Instagram accepted the post but returned no container id.",
+                retryable=True,
+                response=created,
+            )
+        return str(container)
+
+    async def _create_carousel(
+        self,
+        client: httpx.AsyncClient,
+        user: str,
+        images: list[Path],
+        caption: str,
+        description: str | None,
+    ) -> str:
+        """A carousel is one container per image, then one that holds them.
+
+        Each child must be processed before the parent can name it, so they
+        are all polled first. The parent is returned unpolled; the caller waits
+        on it the same way it does for a single image.
+        """
+        children: list[str] = []
+        for image in images:
+            params: dict[str, Any] = {
+                "image_url": public_url_for(image),
+                "is_carousel_item": "true",
+                **self._auth(),
+            }
+            if description:
+                params["alt_text"] = description
+            created = await self._call(
+                client, "POST", f"/{user}/media", action="carousel item", params=params
+            )
+            children.append(self._container_id(created))
+
+        for child in children:
+            await self._await_container(client, child)
+
+        parent = await self._call(
+            client,
+            "POST",
+            f"/{user}/media",
+            action="carousel",
+            params={
+                "media_type": "CAROUSEL",
+                "children": ",".join(children),
+                "caption": caption,
+                **self._auth(),
+            },
+        )
+        return self._container_id(parent)
 
     async def _publish(
         self, client: httpx.AsyncClient, user: str, container: str
@@ -333,34 +397,41 @@ class InstagramAdapter(PlatformAdapter):
         # Mastodon and Facebook get the whole photo. Beside the original, so
         # it is under generated/ and fetchable, and named so it can be found
         # again to delete.
-        source = Path(content.image_paths[0])
-        image = await asyncio.to_thread(
-            crop_to_ratio, source, source.with_name(f"{source.stem}-ig.jpg")
-        )
+        images = []
+        for original in content.image_paths:
+            source = Path(original)
+            images.append(
+                await asyncio.to_thread(
+                    crop_to_ratio, source, source.with_name(f"{source.stem}-ig.jpg")
+                )
+            )
 
-        params: dict[str, Any] = {
-            "image_url": public_url_for(image),
-            "caption": self._compose_caption(content),
-            **self._auth(),
-        }
         description = ((options or {}).get("description") or "").strip() or content.image_alt
         if description:
             # Instagram's own composer calls this "Photo description" -- an
             # accessibility field read by screen readers, distinct from the
             # caption. The per-post option wins when set; otherwise this falls
             # back to content_builder's image_alt, which quote posts already fill.
-            params["alt_text"] = description[:MAX_ALT_TEXT_CHARACTERS]
+            description = description[:MAX_ALT_TEXT_CHARACTERS]
+
+        caption = self._compose_caption(content)
 
         async with self._client() as client:
-            created = await self._call(
-                client, "POST", f"/{user}/media", action="post", params=params
-            )
-            container = created.get("id")
-            if not container:
-                raise PlatformError(
-                    "Instagram accepted the post but returned no container id.",
-                    retryable=True,
-                    response=created,
+            if len(images) == 1:
+                params: dict[str, Any] = {
+                    "image_url": public_url_for(images[0]),
+                    "caption": caption,
+                    **self._auth(),
+                }
+                if description:
+                    params["alt_text"] = description
+                created = await self._call(
+                    client, "POST", f"/{user}/media", action="post", params=params
+                )
+                container = self._container_id(created)
+            else:
+                container = await self._create_carousel(
+                    client, user, images, caption, description
                 )
 
             await self._await_container(client, container)
@@ -386,5 +457,5 @@ class InstagramAdapter(PlatformAdapter):
             external_id=str(post_id) if post_id else None,
             url=permalink,
             http_status=200,
-            response={"id": post_id, "container": container},
+            response={"id": post_id, "container": container, "images": len(images)},
         )

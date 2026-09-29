@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 714 tests, real MySQL
+.venv/bin/python -m pytest                        # 724 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -270,18 +270,30 @@ by `data-when-type` whenever `content_type` was `quote` in the first place.
 card, and there is nowhere on a duotone gradient card for a second image to
 go.
 
-**An `image` post sends one normalised JPEG copy, not the upload.** Instagram and
+**An `image` post sends normalised JPEG copies, not the uploads.** Instagram and
 Threads fetch by URL and `public_url_for()` only accepts files under
 `generated/`, while uploads are private on purpose -- so `content_builder` makes
 `generated/post-<id>.jpg` (EXIF rotation applied, transparency flattened onto
-white, long side capped) and every platform is sent that one file. The name is
-fixed per post so a retry reuses it and so it can be found again to delete.
+white, long side capped) -- and `post-<id>-2.jpg`, `-3` ... for further photos --
+and every platform is sent those files. The names are fixed per post and position
+so a retry reuses them and so they can be found again to delete (built by name,
+never globbed, so `post-1` cannot match `post-12`).
 The Instagram aspect-ratio crop (4:5 to 1.91:1) lives in `InstagramAdapter.post`
-and writes `post-<id>-ig.jpg`, because no other platform has that rule and they
+and writes `post-<id>[-n]-ig.jpg`, because no other platform has that rule and they
 should get the whole photo. Files are removed by `_finish` only when the post is
 `posted` -- never on `partial`/`failed`, where a retry needs them -- and when a
-pending post is cancelled. An image post cannot recur, since its photo is gone
-after the first send. Failed posts that are never retried or cancelled leave their
+pending post is cancelled. An image post cannot recur, since its photos are gone
+after the first send.
+
+**A post with more images than a platform takes is trimmed, not failed.**
+`PlatformAdapter.max_images` (Bluesky and Mastodon 4, Facebook and Instagram 10,
+Threads 20, Reddit 1) is applied in `posting_service._fit_images` to a *copy* of
+the content, so the other platforms still get the full list; the success log row's
+`response_json` gets `"images_sent": "4 of 6 images"`. The adapters' own
+`validate()` refusals stay as a backstop. Instagram and Threads post more than one
+image as a carousel (a child container per image, each polled, then a parent that
+names them). Both carousel flows follow Meta's documentation but have only run
+against `httpx.MockTransport` -- verify on a real account, like the rest of Meta. Failed posts that are never retried or cancelled leave their
 upload behind; `scripts/cleanup.py` (`services/housekeeping.py`) prunes those by
 age, but never a file that a `pending` or `processing` post still refers to, and
 failed/partial posts only past the age cutoff because `/retry` can revive them.

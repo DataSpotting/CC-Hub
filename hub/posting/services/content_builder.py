@@ -99,47 +99,59 @@ def _attached_images(post: ScheduledPost) -> list[Path]:
     return paths
 
 
-def public_image_path(post_id: int) -> Path:
-    """Where an image post's sendable copy lives.
+def public_image_path(post_id: int, index: int = 0) -> Path:
+    """Where one of an image post's sendable copies lives.
 
     Under ``generated/`` because that is the only folder Meta can fetch from.
-    A fixed name per post, so a retry reuses the file rather than making
-    another, and so the file can be found again to delete it after posting.
+    A fixed name per post and position, so a retry reuses the file rather than
+    making another, and so the files can be found again to delete. The first
+    keeps the plain ``post-<id>.jpg`` a single-photo post always had.
     """
     from app.config import settings
 
-    return settings.generated_dir / f"post-{post_id}.jpg"
+    suffix = "" if index == 0 else f"-{index + 1}"
+    return settings.generated_dir / f"post-{post_id}{suffix}.jpg"
 
 
 async def _build_image_content(
     post: ScheduledPost, side_effects: dict
 ) -> tuple[PostContent, dict]:
-    """A photo with an optional caption, sent from one normalised JPEG copy."""
+    """Photos with an optional caption, each sent from a normalised JPEG copy."""
     import asyncio
 
     from services import image_service
 
-    target = public_image_path(post.id)
-    # Rebuilt only when absent, so a retry reuses the copy it already made.
-    if not target.is_file():
-        originals = _attached_images(post)
-        if not originals:
-            raise ContentUnavailable(
-                "The photo for this post is missing from disk, so there is "
-                "nothing to send. Compose it again."
-            )
-        try:
-            await asyncio.to_thread(image_service.make_public_jpeg, originals[0], target)
-        except (OSError, ValueError) as exc:
-            raise ContentUnavailable(f"The photo could not be read: {exc}") from exc
+    raw_paths = [Path(p) for p in (post.options or {}).get("image_paths", []) or []]
+    if not raw_paths:
+        raise ContentUnavailable(
+            "This image post has no photos attached, so there is nothing to send."
+        )
 
-    side_effects["generated_image_path"] = str(target)
+    copies: list[Path] = []
+    for index, original in enumerate(raw_paths):
+        target = public_image_path(post.id, index)
+        # Rebuilt only when absent, so a retry reuses the copy it already made.
+        if not target.is_file():
+            if not original.is_file():
+                raise ContentUnavailable(
+                    f"Photo {index + 1} of this post is missing from disk, so "
+                    "there is nothing to send. Compose it again."
+                )
+            try:
+                await asyncio.to_thread(image_service.make_public_jpeg, original, target)
+            except (OSError, ValueError) as exc:
+                raise ContentUnavailable(
+                    f"Photo {index + 1} could not be read: {exc}"
+                ) from exc
+        copies.append(target)
+
+    side_effects["generated_image_path"] = str(copies[0])
     options = post.options or {}
     return (
         PostContent(
             text=post.custom_text or "",
             headline=post.custom_headline,
-            image_paths=[target],
+            image_paths=copies,
             image_alt=(options.get("image_alt") or None),
         ),
         side_effects,

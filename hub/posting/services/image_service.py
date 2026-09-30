@@ -117,6 +117,9 @@ class CardRender:
     #: back to a plain one. The caller cannot infer this from author_image_id:
     #: that only says a photo was *selected*.
     background_used: bool
+    #: False when the text did not fit even at the smallest font size. The
+    #: card is still drawn; callers that show a preview report it.
+    fits: bool = True
 
 
 @dataclass
@@ -423,6 +426,23 @@ def _fit_text(
     return font, lines, int(min_size * 1.35)
 
 
+def _lines_fit(
+    draw: ImageDraw.ImageDraw,
+    font: ImageFont.FreeTypeFont,
+    lines: list[str],
+    line_height: int,
+    max_width: int,
+    max_height: int,
+) -> bool:
+    """Whether wrapped text really sits inside its box.
+
+    ``_fit_text`` shrinks the font until the *height* fits, but a single word
+    wider than the box cannot be wrapped, so it can still spill sideways.
+    """
+    widest = max((draw.textlength(line, font=font) for line in lines), default=0)
+    return line_height * len(lines) <= max(1, max_height) and widest <= max_width + 1
+
+
 def normalise_preset(preset: str | None) -> str:
     """The name of a real preset, whatever was asked for.
 
@@ -462,6 +482,8 @@ def render_card_sync(
     tint_shadow: tuple[int, int, int] = PHOTO_TINT_SHADOW,
     tint_highlight: tuple[int, int, int] = PHOTO_TINT_HIGHLIGHT,
     photo_credit: str | None = None,
+    duotone: bool = True,
+    upright: bool = False,
 ) -> CardRender:
     """Render one card. Pure CPU work -- called in a worker thread.
 
@@ -485,6 +507,11 @@ def render_card_sync(
                         f"{opened.width}x{opened.height} is {pixels / 1e6:.0f} MP, "
                         f"over the {MAX_SOURCE_PIXELS / 1e6:.0f} MP limit"
                     )
+                if upright:
+                    # A phone photo is stored sideways with a flag saying so.
+                    # Author photos never needed this; a photo the operator
+                    # picked from a phone does.
+                    opened = ImageOps.exif_transpose(opened)
                 source = opened.convert("RGB").copy()
         except (OSError, _SourceTooLarge, Image.DecompressionBombError) as exc:
             logger.warning(
@@ -501,9 +528,12 @@ def render_card_sync(
     photo_box_width = round(width * PHOTO_BOX_WIDTH_RATIO)
     if source is not None:
         filled = _cover_crop(source, photo_box_width, height)
-        tinted = ImageOps.colorize(
-            filled.convert("L"), black=tint_shadow, white=tint_highlight
-        ).convert("RGBA")
+        if duotone:
+            tinted = ImageOps.colorize(
+                filled.convert("L"), black=tint_shadow, white=tint_highlight
+            ).convert("RGBA")
+        else:
+            tinted = filled.convert("RGBA")
         feather = round(min(tinted.size) * PHOTO_FEATHER_RATIO)
         tinted.putalpha(_feathered_mask(tinted.size, feather))
         canvas.paste(tinted, (0, 0), tinted)
@@ -590,7 +620,227 @@ def render_card_sync(
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(output_path, "JPEG", quality=92)
-    return CardRender(path=output_path, background_used=background_used)
+    return CardRender(
+        path=output_path,
+        background_used=background_used,
+        fits=_lines_fit(
+            draw, font, lines, line_height, text_max_width, text_height_budget
+        ),
+    )
+
+
+# --- A card from the operator's own image -----------------------------------
+
+CARD_LAYOUTS = ("overlay", "split")
+CARD_POSITIONS = ("top", "center", "bottom")
+DEFAULT_CARD_LAYOUT = "overlay"
+DEFAULT_CARD_POSITION = "center"
+MAX_CARD_TEXT = 600
+MAX_CARD_ATTRIBUTION = 120
+#: Off / light / medium / strong. A photo can be anything -- pale sky, busy
+#: crowd -- so the operator chooses how much to darken it under the words.
+CARD_DARKNESS_ALPHA = (0.0, 0.25, 0.45, 0.65)
+DEFAULT_CARD_DARKNESS = 2
+
+
+def normalise_card_options(raw: dict | None, *, strict: bool = False) -> dict:
+    """The one reader of a custom card's options.
+
+    The values reach a renderer and, via ``shape``, a canvas size, so they are
+    whitelisted and clamped here and nowhere else (same rule as
+    ``normalise_preset``). ``strict`` is for input a person just submitted: a
+    bad colour or an empty quote raises ValueError with a message for the form.
+    Without it -- options already stored -- odd values heal to defaults, so an
+    old row can never crash a send.
+    """
+    raw = raw or {}
+
+    # Line breaks are kept: a quote typed as verse should stay verse.
+    text = str(raw.get("text") or "").replace("\r", "").strip()
+    if strict:
+        if not text:
+            raise ValueError("Type the quote to put on the image.")
+        if len(text) > MAX_CARD_TEXT:
+            raise ValueError(f"The quote is over {MAX_CARD_TEXT} characters.")
+    text = text[:MAX_CARD_TEXT]
+
+    attribution = " ".join(str(raw.get("attribution") or "").split())
+    if strict and len(attribution) > MAX_CARD_ATTRIBUTION:
+        raise ValueError(f"The attribution is over {MAX_CARD_ATTRIBUTION} characters.")
+    attribution = attribution[:MAX_CARD_ATTRIBUTION]
+
+    layout = raw.get("layout")
+    if strict and layout not in CARD_LAYOUTS:
+        raise ValueError("Choose a layout.")
+    layout = layout if layout in CARD_LAYOUTS else DEFAULT_CARD_LAYOUT
+
+    position = raw.get("position")
+    position = position if position in CARD_POSITIONS else DEFAULT_CARD_POSITION
+
+    try:
+        darkness = int(raw.get("darkness", DEFAULT_CARD_DARKNESS))
+    except (TypeError, ValueError):
+        darkness = DEFAULT_CARD_DARKNESS
+    darkness = min(max(darkness, 0), len(CARD_DARKNESS_ALPHA) - 1)
+
+    colours = {}
+    for key, default in (("shadow", PHOTO_TINT_SHADOW), ("highlight", PHOTO_TINT_HIGHLIGHT)):
+        try:
+            colours[key] = rgb_to_hex(hex_to_rgb(str(raw.get(key) or "")))
+        except ValueError:
+            if strict and raw.get(key):
+                raise ValueError(f"{raw.get(key)!r} is not a colour like #1a2b3c.") from None
+            colours[key] = rgb_to_hex(default)
+
+    return {
+        "text": text,
+        "attribution": attribution,
+        "layout": layout,
+        "shape": normalise_preset(raw.get("shape")),
+        "duotone": _truthy(raw.get("duotone")),
+        "shadow": colours["shadow"],
+        "highlight": colours["highlight"],
+        "darkness": darkness,
+        "position": position,
+        "add_hashtags": _truthy(raw.get("add_hashtags")),
+    }
+
+
+def _truthy(value: object) -> bool:
+    return value is True or str(value).lower() in ("1", "true", "on", "yes")
+
+
+def _open_upright(path: Path) -> Image.Image:
+    """The photo as a card should see it: rotated as its EXIF says, RGB, and
+    refused rather than substituted if it cannot be read."""
+    try:
+        with Image.open(path) as opened:
+            pixels = opened.width * opened.height
+            if pixels > MAX_SOURCE_PIXELS:
+                raise ImageRenderError(
+                    f"The photo is {pixels / 1e6:.0f} megapixels, over the "
+                    f"{MAX_SOURCE_PIXELS / 1e6:.0f} MP limit."
+                )
+            return ImageOps.exif_transpose(opened).convert("RGB").copy()
+    except (OSError, Image.DecompressionBombError) as exc:
+        raise ImageRenderError(f"The photo could not be read: {exc}") from exc
+
+
+def _draw_shadowed(
+    canvas: Image.Image,
+    position: tuple[float, float],
+    text: str,
+    font: ImageFont.FreeTypeFont,
+    fill: tuple[int, int, int],
+) -> None:
+    """Text with a soft dark halo, so it reads over a light patch of a photo."""
+    halo = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    ImageDraw.Draw(halo).text(
+        (position[0] + 2, position[1] + 3), text, font=font, fill=(0, 0, 0, 200)
+    )
+    halo = halo.filter(ImageFilter.GaussianBlur(radius=max(3, canvas.width // 180)))
+    canvas.alpha_composite(halo)
+    ImageDraw.Draw(canvas).text(position, text, font=font, fill=fill)
+
+
+def _render_overlay_sync(
+    source_path: Path, options: dict, output_path: Path
+) -> CardRender:
+    """The photo fills the card and the quote sits on top of it."""
+    width, height = PRESETS[options["shape"]]
+    photo = _cover_crop(_open_upright(source_path), width, height)
+
+    if options["duotone"]:
+        photo = ImageOps.colorize(
+            photo.convert("L"),
+            black=hex_to_rgb(options["shadow"]),
+            white=hex_to_rgb(options["highlight"]),
+        )
+    alpha = CARD_DARKNESS_ALPHA[options["darkness"]]
+    if alpha:
+        photo = Image.blend(photo, Image.new("RGB", photo.size, (0, 0, 0)), alpha)
+
+    canvas = photo.convert("RGBA")
+    measure = ImageDraw.Draw(canvas)
+
+    margin = round(width * 0.08)
+    box_width = width - 2 * margin
+    body = options["text"].strip().strip('"\u201c\u201d')
+    attribution = f"\u2014 {options['attribution']}" if options["attribution"] else ""
+
+    author_font = _load_font(FONT_CANDIDATES_REGULAR, max(18, int(width * 0.034)))
+    author_height = measure.textbbox((0, 0), attribution, font=author_font)[3] if attribution else 0
+    author_gap = int(height * 0.035) if attribution else 0
+    mark_size = int(width * 0.11)
+
+    budget = int(height * 0.82) - mark_size - author_height - author_gap
+    font, lines, line_height = _fit_text(
+        measure,
+        body,
+        _find_font(FONT_CANDIDATES_BOLD),
+        box_width,
+        max(1, budget),
+        start_size=int(width * 0.062),
+        min_size=max(16, int(width * 0.028)),
+    )
+    block = line_height * len(lines)
+    fits = _lines_fit(measure, font, lines, line_height, box_width, budget)
+
+    total = mark_size + block + author_gap + author_height
+    top = {
+        "top": margin,
+        "center": (height - total) // 2,
+        "bottom": height - margin - total,
+    }[options["position"]]
+    top = max(0, top)
+
+    mark_font = _load_font(FONT_CANDIDATES_BOLD, mark_size)
+    _draw_shadowed(
+        canvas, ((width - measure.textlength("\u201c", font=mark_font)) / 2, top - mark_size * 0.15),
+        "\u201c", mark_font, (235, 232, 242),
+    )
+    y = top + mark_size
+    for line in lines:
+        x = (width - measure.textlength(line, font=font)) / 2
+        _draw_shadowed(canvas, (x, y), line, font, (255, 255, 255))
+        y += line_height
+    if attribution:
+        y += author_gap
+        x = (width - measure.textlength(attribution, font=author_font)) / 2
+        _draw_shadowed(canvas, (x, y), attribution, author_font, (232, 230, 238))
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    canvas.convert("RGB").save(output_path, "JPEG", quality=92)
+    return CardRender(path=output_path, background_used=True, fits=fits)
+
+
+def render_custom_card_sync(source_path: Path, options: dict, output_path: Path) -> CardRender:
+    """A card from the operator's own photo and a quote they typed.
+
+    Deterministic: the same photo and options give the same bytes, which is
+    what lets the preview promise "this is what will be posted". Raises
+    :class:`ImageRenderError` if the photo cannot be used -- unlike a database
+    card there is no plain-gradient fallback, because the photo is the point.
+    """
+    options = normalise_card_options(options)
+    if options["layout"] == "overlay":
+        return _render_overlay_sync(Path(source_path), options, output_path)
+
+    render = render_card_sync(
+        quote_text=options["text"],
+        author_name=options["attribution"] or None,
+        background_path=Path(source_path),
+        output_path=output_path,
+        preset=options["shape"],
+        tint_shadow=hex_to_rgb(options["shadow"]),
+        tint_highlight=hex_to_rgb(options["highlight"]),
+        duotone=options["duotone"],
+        upright=True,
+    )
+    if not render.background_used:
+        output_path.unlink(missing_ok=True)
+        raise ImageRenderError("The photo could not be read.")
+    return render
 
 
 async def render_quote_card(

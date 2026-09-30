@@ -77,6 +77,7 @@ ContentType = Enum(
     "quote_image",
     "news_link",
     "image",
+    "custom_card",
     name="content_type",
     native_enum=True,
 )

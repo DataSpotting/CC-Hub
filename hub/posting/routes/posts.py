@@ -7,7 +7,13 @@ source of truth, so a restart rebuilds the same job set.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
+import shutil
+import uuid
+import weakref
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -22,7 +28,7 @@ from app.security import require_login
 from app.templating import templates
 from app.timeutils import parse_local_input, utcnow
 from app.uploads import UploadRejected, discard, save_upload
-from services import automation_service, posting_service, settings_service
+from services import automation_service, image_service, posting_service, settings_service
 from services.platforms import registry
 from services.recurrence import is_valid_recurrence, next_occurrence
 from services.scheduler_service import scheduler_service
@@ -42,7 +48,156 @@ ALLOWED_IMAGE_TYPES = {
 #: Instagram and Facebook both stop at ten; nothing here sends more.
 MAX_POST_IMAGES = 10
 
-CONTENT_TYPES = ("custom_text", "quote", "quote_image", "news_link", "video", "image")
+CONTENT_TYPES = (
+    "custom_text",
+    "quote",
+    "quote_image",
+    "news_link",
+    "video",
+    "image",
+    "custom_card",
+)
+
+#: A preview's photo is kept under this token in uploads/previews. Anything that
+#: is not exactly 32 lowercase hex characters never reaches a path.
+_PREVIEW_TOKEN = re.compile(r"^[0-9a-f]{32}$")
+
+#: One preview render at a time per event loop. Typing in the Compose form fires
+#: a render per pause; on a droplet with one CPU they would otherwise pile up
+#: behind each other and behind real sends. Per loop for the same reason as
+#: posting_service._send_lock.
+_render_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _render_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _render_locks.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _render_locks[loop] = lock
+    return lock
+
+
+def _previews_dir() -> Path:
+    return settings.uploads_dir / "previews"
+
+
+def _preview_source(token: str) -> Path | None:
+    """The scratch photo behind a preview token, or None."""
+    token = (token or "").strip()
+    if not _PREVIEW_TOKEN.match(token):
+        return None
+    for candidate in _previews_dir().glob(f"{token}.*"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+async def _card_options(db: AsyncSession, form) -> dict:
+    """The custom card's options as submitted, validated and resolved.
+
+    Raises ValueError with a message meant for the form. The colours are
+    resolved to hex *now*, from the chosen theme or preset, and stored with the
+    post: a later change in Settings must not restyle a card already scheduled.
+    """
+    palette = str(form.get("card_palette") or "theme")
+    theme = await settings_service.get_card_theme(db)
+    shadow, highlight = theme.shadow_hex, theme.highlight_hex
+    if palette.startswith("preset:"):
+        wanted = palette[len("preset:") :]
+        match = next(
+            (p for p in await settings_service.list_card_presets(db) if p.name == wanted),
+            None,
+        )
+        if match is None:
+            raise ValueError("That colour preset no longer exists.")
+        shadow, highlight = match.shadow_hex, match.highlight_hex
+
+    return image_service.normalise_card_options(
+        {
+            "text": form.get("card_text"),
+            "attribution": form.get("card_attribution"),
+            "layout": form.get("card_layout") or image_service.DEFAULT_CARD_LAYOUT,
+            "shape": form.get("card_shape"),
+            "duotone": form.get("card_duotone") == "on",
+            "shadow": shadow,
+            "highlight": highlight,
+            "darkness": form.get("card_darkness"),
+            "position": form.get("card_position"),
+            "add_hashtags": form.get("card_hashtags") == "on",
+        },
+        strict=True,
+    )
+
+
+async def _render_card(source: Path, options: dict, output: Path) -> image_service.CardRender:
+    async with _render_lock():
+        return await asyncio.to_thread(
+            image_service.render_custom_card_sync, source, options, output
+        )
+
+
+@router.post("/api/compose/card-preview")
+async def card_preview(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    """Render a custom card exactly as it would be posted, without posting it.
+
+    The first call carries the photo; it is kept under a random token so the
+    tweaks that follow send the token instead of the file. Same renderer, same
+    options and same source as the send, so the preview is the post. Nothing is
+    written to the database.
+    """
+    form = await request.form()
+    try:
+        options = await _card_options(db, form)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    settings.ensure_media_dirs()
+    source: Path | None = None
+    upload = next((u for u in form.getlist("images") if u and getattr(u, "filename", "")), None)
+    if upload is not None:
+        try:
+            source = await save_upload(
+                upload,
+                directory=_previews_dir(),
+                allowed_types=ALLOWED_IMAGE_TYPES,
+                max_bytes=settings.max_upload_mb * 1024 * 1024,
+            )
+        except UploadRejected as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+    else:
+        source = _preview_source(str(form.get("preview_token") or ""))
+        if source is None:
+            return JSONResponse(
+                {"error": "Choose the photo first (or choose it again)."}, status_code=400
+            )
+
+    token = source.stem
+    output = settings.generated_dir / f"preview-{token}.jpg"
+    try:
+        render = await _render_card(source, options, output)
+    except image_service.ImageRenderError as exc:
+        return JSONResponse({"error": str(exc), "token": token}, status_code=422)
+
+    return JSONResponse(
+        {
+            "ok": True,
+            "token": token,
+            # Cache-bust: the same file name is rewritten on every tweak.
+            "url": f"/media/generated/{output.name}?v={uuid.uuid4().hex[:8]}",
+            "fits": render.fits,
+            "warning": None
+            if render.fits
+            else "The quote is too long to fit; shorten it or use the portrait shape.",
+        }
+    )
+
 
 
 def _optional_int(raw: str | None) -> int | None:
@@ -93,6 +248,9 @@ async def compose_page(
             "error": error,
             "created": created,
             "default_cooldown": await settings_service.default_cooldown_days(db),
+            "card_theme": await settings_service.get_card_theme(db),
+            "card_presets": await settings_service.list_card_presets(db),
+            "card_layouts": image_service.CARD_LAYOUTS,
         },
     )
 
@@ -177,7 +335,7 @@ async def create_post(
     if content_type not in CONTENT_TYPES:
         return fail(f"{content_type!r} is not a kind of post.")
 
-    if content_type == "image" and recurrence:
+    if content_type in ("image", "custom_card") and recurrence:
         # The photo is deleted once the post goes out, so a second run would
         # have nothing to send.
         return fail("An image post goes out once; it cannot repeat on a schedule.")
@@ -212,9 +370,40 @@ async def create_post(
                 f"this one has {len(image_paths)}."
             )
 
+    if content_type == "custom_card" and not image_paths:
+        # The photo was chosen for the preview and is waiting under its token.
+        scratch = _preview_source(str(form.get("preview_token") or ""))
+        if scratch is None:
+            return fail("Choose the photo for the card.")
+        moved = settings.uploads_dir / scratch.name
+        shutil.move(str(scratch), str(moved))
+        image_paths.append(str(moved))
+
+    card_options: dict | None = None
+    if content_type == "custom_card":
+        if len(image_paths) != 1:
+            return fail("A quote card takes exactly one photo.")
+        try:
+            card_options = await _card_options(db, form)
+        except ValueError as exc:
+            return fail(str(exc))
+        # Draw it once now: a card that cannot be drawn is refused here, not
+        # found out when it is due to go out.
+        check = settings.generated_dir / f"preview-check-{uuid.uuid4().hex}.jpg"
+        try:
+            render = await _render_card(Path(image_paths[0]), card_options, check)
+        except image_service.ImageRenderError as exc:
+            return fail(str(exc))
+        finally:
+            check.unlink(missing_ok=True)
+        if not render.fits:
+            return fail("The quote is too long to fit on the card. Shorten it or use the portrait shape.")
+
     options: dict = {}
     if image_paths:
         options["image_paths"] = image_paths
+    if card_options is not None:
+        options["card"] = card_options
     image_alt = (form.get("image_alt") or "").strip()
     if content_type == "image" and image_alt:
         options["image_alt"] = image_alt[:1000]

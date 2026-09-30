@@ -201,6 +201,9 @@ def _published_row(
     topic_option = getattr(adapter, "topic_option", None)
 
     extra: dict[str, Any] = {k: v for k, v in notes.items() if v}
+    if side_effects.get("card_extra"):
+        # The design choices, so results can later be compared across them.
+        extra["card"] = side_effects["card_extra"]
     try:
         extra["response"] = json.loads(_as_json(result.response) or "null")
     except (TypeError, ValueError):
@@ -634,7 +637,7 @@ def _with_topic(options: dict | None, content: PostContent, adapter: Any) -> dic
 def image_post_files(post: ScheduledPost) -> list[Path]:
     """Every file an image post put on disk: the upload, the sendable copy and
     Instagram's cropped variant. Empty for any other kind of post."""
-    if post.content_type != "image":
+    if post.content_type not in ("image", "custom_card"):
         return []
 
     files = [Path(raw) for raw in (post.options or {}).get("image_paths", []) or []]

@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 829 tests, real MySQL
+.venv/bin/python -m pytest                        # 886 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -352,6 +352,35 @@ folded on both the query and the stored text (a `REPLACE` chain), and `%`, `_` a
 FULLTEXT ignores words under three letters and stop words and matches whole words
 only, which makes partial typing feel broken; a few tens of thousands of quotes do
 not need it.
+
+**A `custom_card` post is a quote card from the operator's own photo and words, and
+is not in the quotes table.** No author, field, cooldown or rotation counters --
+`quote_id` is NULL and the words live in `options["card"]`, with the caption in
+`custom_text`. Two layouts: *overlay* (photo fills the card, a uniform dark tint at
+a chosen strength, text on top with a soft halo) and *split* (the existing card,
+via `render_card_sync(duotone=..., upright=True)`). Duotone is per post. Colours are
+resolved to hex **at Compose time** and stored with the post, so a later Settings
+change cannot restyle a scheduled card. `normalise_card_options` is the only reader
+of these options (whitelists, clamps, strict for a submitted form, healing for a
+stored row). Unlike a database card there is no plain-gradient fallback: an
+unreadable photo is refused, because the photo is the point. `upright=True` applies
+the photo's EXIF rotation, which author photos never needed but phone photos do.
+`CardRender.fits` is False for text that cannot fit -- height *or* a single word
+wider than the box (height alone called that a fit).
+
+**The Compose preview is the same render as the send, so it can be trusted.**
+`POST /api/compose/card-preview` calls `render_custom_card_sync` with the same photo
+and options the post will send, and a test asserts the preview and the posted card
+are byte-identical in both layouts (rendering is deterministic). The photo goes up
+once and waits under a 32-hex token in `uploads/previews/` (private); later tweaks
+send the token, and the submit clears the file input so it is not uploaded twice. The
+token is matched against a strict regex before it touches a path, and only the
+scratch folder is searched. Renders take a per-event-loop lock so typing cannot pile
+them up on a one-CPU droplet. Preview scratch (the photo and `generated/preview-*.jpg`)
+is pruned by `cleanup.py` after a day whatever `--days` says. Sending renders
+`generated/post-<id>.jpg` -- the name image posts use -- so the public URL, the
+Instagram crop, retry reuse and delete-after-posting need no special case.
+"Add the standard hashtags" is opt-in per card and has no label tag (no author field).
 
 **`AUTHOR_FIELDS` is a fixed tuple in `app/models.py`, not an ENUM.** Fixed
 because free text means "draw from Self-Help" silently missing a typo'd

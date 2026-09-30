@@ -76,6 +76,9 @@ async def build_content(
     if content_type == "image":
         return await _build_image_content(post, side_effects)
 
+    if content_type == "custom_card":
+        return await _build_custom_card_content(session, post, side_effects)
+
     if content_type == "video":
         raise ContentUnavailable(
             "Video posting is not built yet. Whisper transcription and FFmpeg "
@@ -111,6 +114,80 @@ def public_image_path(post_id: int, index: int = 0) -> Path:
 
     suffix = "" if index == 0 else f"-{index + 1}"
     return settings.generated_dir / f"post-{post_id}{suffix}.jpg"
+
+
+async def _build_custom_card_content(
+    session: AsyncSession, post: ScheduledPost, side_effects: dict
+) -> tuple[PostContent, dict]:
+    """A card drawn from the operator's own photo and a quote they typed.
+
+    The card is rendered here, at send time, from the stored upload and the
+    options saved with the post -- the same function the Compose preview calls,
+    so what was previewed is what goes out. It lands at ``post-<id>.jpg``, the
+    name image posts use, which is what makes the public URL, the Instagram
+    crop, retry reuse and the delete-after-posting all work unchanged.
+    """
+    import asyncio
+
+    from services import image_service, settings_service
+
+    options = post.options or {}
+    card = image_service.normalise_card_options(options.get("card"))
+    sources = [Path(p) for p in options.get("image_paths", []) or []]
+
+    target = public_image_path(post.id)
+    if not target.is_file():
+        if not sources or not sources[0].is_file():
+            raise ContentUnavailable(
+                "The photo for this card is missing from disk, so there is "
+                "nothing to draw it on. Compose it again."
+            )
+        try:
+            await asyncio.to_thread(
+                image_service.render_custom_card_sync, sources[0], card, target
+            )
+        except image_service.ImageRenderError as exc:
+            raise ContentUnavailable(str(exc)) from exc
+
+    theme = f"{card['shadow']}|{card['highlight']}" if card["duotone"] else ""
+    side_effects["generated_image_path"] = str(target)
+    side_effects["card"] = {"preset": card["shape"], "theme": theme, "attribution": None}
+    side_effects["card_extra"] = {
+        "layout": card["layout"],
+        "duotone": card["duotone"],
+        "darkness": card["darkness"],
+        "position": card["position"],
+    }
+    # No quote row: the words live only on the card, and the history keeps them.
+    side_effects["snapshot"] = {
+        "quote_id": None,
+        "quote_text": card["text"],
+        "author_name": card["attribution"] or None,
+        "author_field": None,
+    }
+
+    hashtags: list[str] = []
+    topic: str | None = None
+    if card["add_hashtags"]:
+        # Opt-in per post. The standard tags, without the label tag: a card of
+        # your own has no author field to make one from.
+        tags = await settings_service.get_quote_tags(session)
+        if tags.enabled:
+            hashtags = list(tags.hashtags)
+            topic = tags.threads_topic or None
+
+    alt = card["text"] + (f" \u2014 {card['attribution']}" if card["attribution"] else "")
+    return (
+        PostContent(
+            text=post.custom_text or "",
+            headline=post.custom_headline,
+            image_paths=[target],
+            image_alt=alt[:1000],
+            hashtags=hashtags,
+            topic=topic,
+        ),
+        side_effects,
+    )
 
 
 async def _build_image_content(

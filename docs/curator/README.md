@@ -24,14 +24,15 @@ Your PC                                             Droplet
 
 ## Setup (Windows)
 
-From the repository root, in PowerShell:
+Needs Python 3.11 or newer (tested on 3.11 and 3.14). From the repository
+root, in PowerShell, one command per line:
 
 ```powershell
 # 1. Ollama: install from https://ollama.com/download, then
 ollama pull llama3.2
 
-# 2. Python 3.11+
-python -m venv .venv-curator
+# 2. Python
+py -m venv .venv-curator
 .venv-curator\Scripts\pip install -r requirements.txt
 
 # 3. Config
@@ -49,7 +50,18 @@ Open <http://127.0.0.1:8001> and press **Run everything now**. While
 `serve` is running it collects, fetches trends and scores every hour on its
 own (`COLLECT_INTERVAL_MINUTES`).
 
-On macOS or Linux the same steps work with `.venv-curator/bin/...`.
+On macOS or Linux the same steps work with `python3` and `.venv-curator/bin/...`.
+
+**Updating:** `git pull`, then run the `pip install -r requirements.txt` line
+again. The venv does not need recreating.
+
+**If pip starts compiling something** -- *"Building wheel for …"* followed by
+*"link.exe not found"* or a Rust/cargo error -- one dependency has no
+ready-made build for your Python version yet, and pip fell back to building it
+from source, which needs Microsoft's C++ tools. Don't install those. Run
+`.venv-curator\Scripts\python -m pip install -U pip` and try again; if it
+still happens, a brand-new Python release is ahead of its packages, and
+`py -3.13 -m venv .venv-curator` (the previous release) gets you going.
 
 To have it start with Windows, add a Task Scheduler task "At log on" that
 runs `.venv-curator\Scripts\python.exe` with arguments `-m curator serve`

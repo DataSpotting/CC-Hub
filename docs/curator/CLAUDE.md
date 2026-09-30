@@ -89,6 +89,18 @@ Jinja's escaping does not make safe.
 **Time formatting avoids `%-I`.** It is glibc-only and raises on Windows;
 `curator.timeutils.format_local` builds the hour by hand.
 
+**`requirements.txt` uses ranges, not exact pins -- do not "tidy" them back.**
+This installs on whatever Python the operator's PC has, and exact pins broke
+the first install on Windows with Python 3.14: `pydantic-core==2.27.2` has no
+cp314 wheel, so pip tried to compile it from Rust and died looking for MSVC's
+`link.exe`. Floors are the oldest versions the suite passed on (Python 3.11,
+`uv pip install --resolution lowest-direct`); caps stop at the next major, and
+at 2.1 for SQLAlchemy and 4 for APScheduler, both of which change the API. The
+check that would have caught it, worth re-running after touching the file:
+`pip download --only-binary=:all: --platform win_amd64 --python-version 3.14
+--implementation cp -r requirements.txt -d <tmp>` -- it must resolve with
+wheels alone.
+
 ## House style
 
 - All datetimes in the database are naive UTC. Convert for display only

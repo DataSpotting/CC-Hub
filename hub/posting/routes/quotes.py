@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile, status
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
@@ -17,9 +18,16 @@ from app.models import AUTHOR_FIELDS, Author, AuthorImage, Quote, ScheduledPost
 from app.redirects import see_other
 from app.security import require_login
 from app.templating import templates
-from app.timeutils import utcnow
+from app.timeutils import to_utc, utcnow
 from app.uploads import UploadRejected, save_upload
-from services import quote_import, quote_service, settings_service, wikipedia_images
+from services import (
+    quote_history,
+    quote_import,
+    quote_search,
+    quote_service,
+    settings_service,
+    wikipedia_images,
+)
 from services.platforms import registry
 from services.scheduler_service import scheduler_service
 
@@ -37,6 +45,19 @@ ALLOWED_IMAGE_TYPES = {
 
 
 QUOTES_PAGE_SIZE = 50
+
+
+#: Sorts that need the history aggregate joined in.
+_HISTORY_SORTS = frozenset({"most_posted", "least_posted", "recently_posted"})
+
+
+def _local_day(value: str) -> datetime | None:
+    """A date box's ``YYYY-MM-DD`` as the start of that local day, in UTC.
+    Blank or unreadable means no limit, never an error."""
+    try:
+        return to_utc(datetime.strptime((value or "").strip(), "%Y-%m-%d"))
+    except ValueError:
+        return None
 
 
 def _optional_int(value: str) -> int | None:
@@ -57,6 +78,11 @@ async def quotes_page(
     min_chars: str = "",
     max_chars: str = "",
     sort: str = "",
+    posted: str = "",
+    platform: str = "",
+    last_days: str = "",
+    posted_from: str = "",
+    posted_to: str = "",
     show: str = "active",
     page: int = 1,
     message: str | None = None,
@@ -89,12 +115,35 @@ async def quotes_page(
         filters.append(Quote.char_count >= min_length)
     if max_length is not None:
         filters.append(Quote.char_count <= max_length)
-    if q.strip():
-        # LIKE rather than MATCH: the FULLTEXT index needs whole words and a
-        # minimum token length, which makes partial typing feel broken.
-        term = f"%{q.strip()}%"
-        filters.append(or_(Quote.text.like(term), Author.name.like(term)))
+    search = quote_search.parse_query(q)
+    if search:
+        # LIKE rather than MATCH -- see services/quote_search.py for why.
+        filters.extend(quote_search.conditions(search))
         needs_author_join = True
+
+    # Posted / never posted, from the history table, optionally narrowed to one
+    # platform and a time window. The window applies *inside* the aggregate, so
+    # "posted to Instagram in the last 7 days" counts only that.
+    posted = posted if posted in ("yes", "never") else ""
+    platform = platform if platform in registry.ADAPTERS else ""
+    days = _optional_int(last_days) or None
+    since = utcnow() - timedelta(days=days) if days else None
+    from_day = _local_day(posted_from)
+    to_day = _local_day(posted_to)
+    if from_day is not None:
+        since = max(since, from_day) if since else from_day
+    until = to_day + timedelta(days=1) if to_day is not None else None
+    window = quote_history.HistoryWindow(platform=platform, since=since, until=until)
+    windowed = bool(platform or since or until)
+
+    history = None
+    if posted or windowed or sort in _HISTORY_SORTS:
+        history = quote_history.aggregate(window)
+    if posted == "yes" or (windowed and not posted):
+        # A platform or date range alone means "posted within it".
+        filters.append(Quote.id.in_(select(history.c.quote_id)))
+    elif posted == "never":
+        filters.append(Quote.id.not_in(select(history.c.quote_id)))
 
     count_query = select(func.count(Quote.id))
     list_query = select(Quote).options(joinedload(Quote.author))
@@ -117,13 +166,19 @@ async def quotes_page(
     total_pages = max(1, -(-total // QUOTES_PAGE_SIZE))  # ceiling division
     page = min(page, total_pages)
 
-    order = (
-        (Quote.char_count.desc(), Quote.id.desc())
-        if sort == "longest"
-        else (Quote.char_count.asc(), Quote.id.desc())
-        if sort == "shortest"
-        else (Quote.id.desc(),)
-    )
+    times = func.coalesce(history.c.times, 0) if history is not None else None
+    order = {
+        "longest": (Quote.char_count.desc(), Quote.id.desc()),
+        "shortest": (Quote.char_count.asc(), Quote.id.desc()),
+    }.get(sort)
+    if order is None and history is not None and sort in _HISTORY_SORTS:
+        order = {
+            "most_posted": (times.desc(), Quote.id.desc()),
+            "least_posted": (times.asc(), Quote.id.desc()),
+            "recently_posted": (history.c.last.desc(), Quote.id.desc()),
+        }[sort]
+        list_query = list_query.outerjoin(history, history.c.quote_id == Quote.id)
+    order = order or (Quote.id.desc(),)
 
     quotes = (
         (
@@ -137,6 +192,8 @@ async def quotes_page(
         .scalars()
         .all()
     )
+
+    quote_histories = await quote_history.for_quotes(db, [quote.id for quote in quotes])
 
     authors = (await db.execute(select(Author).order_by(Author.name))).scalars().all()
     cooldown = await settings_service.default_cooldown_days(db)
@@ -155,6 +212,13 @@ async def quotes_page(
             "min_chars": min_length if min_length is not None else "",
             "max_chars": max_length if max_length is not None else "",
             "sort": sort,
+            "posted": posted,
+            "platform": platform,
+            "platform_names": registry.platform_names(),
+            "last_days": days or "",
+            "posted_from": posted_from if from_day is not None else "",
+            "posted_to": posted_to if to_day is not None else "",
+            "histories": quote_histories,
             "text_limit": registry.tightest_text_limit(list(registry.ADAPTERS)),
             "show": show,
             "page": page,

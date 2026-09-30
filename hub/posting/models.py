@@ -466,3 +466,93 @@ class PostLog(Base):
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<PostLog {self.id} post={self.post_id} {self.platform} {self.status}>"
+
+
+class PublishedPost(Base):
+    """One live post on one platform: what went out, where, and in what context.
+
+    ``post_log`` is the audit trail -- every attempt, failures included -- and it
+    stays the authority on "has this platform already taken this post"
+    (``already_succeeded`` reads it, never this table). This is the clean record
+    for analysis: one row per successful platform send, with the permalink the
+    log drops, the exact text that platform received, and the context that
+    explains a result later (card theme, photo, hashtags). A snapshot of the
+    quote is kept because the quote can be edited or deleted afterwards.
+
+    Every foreign key is SET NULL: deleting a scheduled post, quote or photo
+    must not erase the fact that something was published.
+    """
+
+    __tablename__ = "published_posts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    post_id: Mapped[int | None] = mapped_column(
+        ForeignKey("scheduled_posts.id", ondelete="SET NULL")
+    )
+    #: The success row this came from; unique, so a backfill or a repeat write
+    #: can never record the same send twice.
+    post_log_id: Mapped[int | None] = mapped_column(
+        ForeignKey("post_log.id", ondelete="SET NULL"), unique=True
+    )
+    platform: Mapped[str] = mapped_column(String(50), nullable=False)
+    #: What the platform's own API takes to fetch this post (the media id, not
+    #: a container id). NULL only when the adapter returned none.
+    external_id: Mapped[str | None] = mapped_column(String(500))
+    permalink: Mapped[str | None] = mapped_column(String(1000))
+
+    #: Which attempt succeeded, and how many of this platform's attempts failed
+    #: first -- the two facts a retry leaves behind.
+    attempt_number: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False
+    )
+    prior_failures: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+
+    #: "system" for everything this app sent. "manual" is reserved for a later
+    #: job that lists an account's posts and marks the ones not found here.
+    origin: Mapped[str] = mapped_column(
+        String(20), default="system", server_default="system", nullable=False
+    )
+    #: "live", or "removed" once a later job finds it deleted on the platform.
+    status: Mapped[str] = mapped_column(
+        String(20), default="live", server_default="live", nullable=False
+    )
+    posted_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    scheduled_time: Mapped[datetime | None] = mapped_column(DateTime)
+
+    content_type: Mapped[str | None] = mapped_column(String(30))
+    quote_id: Mapped[int | None] = mapped_column(
+        ForeignKey("quotes.id", ondelete="SET NULL")
+    )
+    quote_text: Mapped[str | None] = mapped_column(LONGTEXT)
+    author_name: Mapped[str | None] = mapped_column(String(255))
+    author_field: Mapped[str | None] = mapped_column(String(40))
+    #: The text this platform actually received, after hashtag fitting.
+    text_sent: Mapped[str | None] = mapped_column(LONGTEXT)
+    hashtags_sent: Mapped[str | None] = mapped_column(String(500))
+    topic: Mapped[str | None] = mapped_column(String(100))
+    image_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+
+    card_preset: Mapped[str | None] = mapped_column(String(20))
+    #: "#shadow|#highlight" as rendered -- the theme can change afterwards.
+    card_theme: Mapped[str | None] = mapped_column(String(20))
+    author_image_id: Mapped[int | None] = mapped_column(
+        ForeignKey("author_images.id", ondelete="SET NULL")
+    )
+    attribution: Mapped[str | None] = mapped_column(String(200))
+
+    extra: Mapped[dict | None] = mapped_column(JSON)
+
+    __table_args__ = (
+        UniqueConstraint("platform", "external_id", name="uq_published_platform_external"),
+        Index("ix_published_posts_posted_at", "posted_at"),
+        Index("ix_published_posts_platform_posted", "platform", "posted_at"),
+        Index("ix_published_posts_quote_id", "quote_id"),
+        Index("ix_published_posts_post_id", "post_id"),
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<PublishedPost {self.id} {self.platform} {self.external_id}>"

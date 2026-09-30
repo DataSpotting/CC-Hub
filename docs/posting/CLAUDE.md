@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 786 tests, real MySQL
+.venv/bin/python -m pytest                        # 829 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -312,6 +312,46 @@ blank. The list, the label switch and the Threads topic are `QuoteTags` in
 `app_settings` (Settings page); saving rejects bad input, loading heals. Only quote
 posts carry tags; `custom_text`, `image` and `news_link` posts are untouched.
 `DryRunAdapter` delegates `text_length` so a dry run fits the same tags.
+
+**`published_posts` is the record for analysis; `post_log` stays the authority on
+"already sent".** One row per successful platform send: the permalink and
+`external_id` (the id an API takes to fetch the post, never a container id), the
+exact text that platform received, the hashtags added, and the render context
+(card theme/preset, photo, credit line) -- plus a snapshot of the quote, because
+the quote can be edited or deleted later. `already_succeeded()` reads `post_log`
+and must never be pointed at this table: a bug here must not be able to cause a
+double-post or block a retry. Rows are written in a savepoint next to the log row
+(`_record_success`), so if the history row fails only it is rolled back and the
+log row -- the evidence that stops a double-post -- still commits; building the
+row is guarded the same way (`_safe_published_row`). A retry never edits an
+earlier row: a platform that failed on attempt 1 and succeeded on attempt 2 keeps
+its `failed` log row and gets a new history row with `attempt_number=2` and
+`prior_failures=1`. Attempt numbers are `1 + max(logged attempts)`, not
+`retry_count + 1` -- the manual Retry button does not reset `retry_count`, so the
+old formula gave two attempts the same number. Every foreign key is SET NULL so
+deleting a post or quote never erases the fact that something was published.
+`origin` (`system`) and `status` (`live`) are reserved for a later job that lists
+each account's posts, marks ones not found here `manual`, and flags deleted ones
+`removed`; the Quotes filters already exclude both. The migration backfills from
+`post_log` (permalink only where it can be read back safely: Mastodon's stored
+response, Facebook's id). Engagement metrics are not built: they need extra Meta
+insights permissions and belong in a snapshot table of their own, not columns here.
+
+**The Quotes "Posted" filters read `published_posts`, not `quotes.last_posted`.**
+`last_posted`/`times_posted` are rotation state and the Reset cooldown button
+clears `last_posted`, so a filter on them would forget a quote the moment it was
+reset. The platform and date window are applied *inside* the per-quote aggregate
+(`services/quote_history.py`), so "posted to Instagram in the last 7 days" counts
+only that; "never posted" with a platform means never posted *there*.
+
+**Quote search is smarter `LIKE`, deliberately not FULLTEXT** (`services/quote_search.py`):
+every word must match in any order, `"phrases"`, `-exclusions`, `#id`; matched
+against text, author name and field, and source. Typographic quotes and dashes are
+folded on both the query and the stored text (a `REPLACE` chain), and `%`, `_` and
+`\` typed by the user are escaped -- before this, `100%` matched everything.
+FULLTEXT ignores words under three letters and stop words and matches whole words
+only, which makes partial typing feel broken; a few tens of thousands of quotes do
+not need it.
 
 **`AUTHOR_FIELDS` is a fixed tuple in `app/models.py`, not an ENUM.** Fixed
 because free text means "draw from Self-Help" silently missing a typo'd

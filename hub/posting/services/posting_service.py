@@ -19,10 +19,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AuthorImage, PostLog, Quote, ScheduledPost
+from app.models import AuthorImage, PostLog, PublishedPost, Quote, ScheduledPost
 from app.timeutils import utcnow
 from app.uploads import discard
 from services.content_builder import ContentUnavailable, build_content, public_image_path
@@ -129,6 +129,108 @@ class PostOutcome:
         return [r.platform for r in self.results if not r.ok]
 
 
+async def _record_success(
+    session: AsyncSession, log: PostLog, published: PublishedPost | None
+) -> None:
+    """Persist a successful send and its history row.
+
+    The ``post_log`` row is the evidence that stops a double-post, so it is
+    never at risk from the history row: that one is written inside a savepoint,
+    and if it fails only it is rolled back. The send already happened, so a
+    problem recording it for analysis is logged, not raised.
+    """
+    session.add(log)
+    await session.flush()  # the log id, for the link
+    if published is not None:
+        published.post_log_id = log.id
+        try:
+            async with session.begin_nested():
+                # Earlier failed attempts for this platform, counted from the
+                # log, which is where they are recorded.
+                published.prior_failures = (
+                    await session.execute(
+                        select(func.count())
+                        .select_from(PostLog)
+                        .where(
+                            PostLog.post_id == log.post_id,
+                            PostLog.platform == log.platform,
+                            PostLog.status != "success",
+                        )
+                    )
+                ).scalar_one()
+                session.add(published)
+        except Exception:
+            logger.exception(
+                "Post %s -> %s went out but its history row could not be written",
+                log.post_id,
+                log.platform,
+            )
+    await session.commit()
+
+
+def _safe_published_row(**kwargs: Any) -> PublishedPost | None:
+    """Build the history row, or None if that fails.
+
+    The send has already happened when this runs. A bug in describing it for
+    analysis must not take down the post loop -- the remaining platforms would
+    never be tried and ``post_log`` would miss this success.
+    """
+    try:
+        return _published_row(**kwargs)
+    except Exception:
+        logger.exception("Could not build the history row for post %s", kwargs["post"].id)
+        return None
+
+
+def _published_row(
+    *,
+    post: ScheduledPost,
+    platform: str,
+    result: Any,
+    sent: PostContent,
+    options: dict | None,
+    adapter: Any,
+    attempt: int,
+    side_effects: dict,
+    tags_added: list[str],
+    notes: dict,
+) -> PublishedPost:
+    """The history row for one successful platform send, as of this attempt."""
+    snapshot = side_effects.get("snapshot") or {}
+    card = side_effects.get("card") or {}
+    topic_option = getattr(adapter, "topic_option", None)
+
+    extra: dict[str, Any] = {k: v for k, v in notes.items() if v}
+    try:
+        extra["response"] = json.loads(_as_json(result.response) or "null")
+    except (TypeError, ValueError):
+        extra["response"] = None
+
+    return PublishedPost(
+        post_id=post.id,
+        platform=platform,
+        external_id=(str(result.external_id)[:500] if result.external_id else None),
+        permalink=(str(result.url)[:1000] if result.url else None),
+        attempt_number=attempt,
+        posted_at=utcnow(),
+        scheduled_time=post.scheduled_time,
+        content_type=post.content_type,
+        quote_id=snapshot.get("quote_id") or post.quote_id,
+        quote_text=snapshot.get("quote_text"),
+        author_name=(snapshot.get("author_name") or None),
+        author_field=snapshot.get("author_field"),
+        text_sent=sent.text,
+        hashtags_sent=" ".join(tags_added)[:500] or None,
+        topic=((options or {}).get(topic_option) if topic_option else None),
+        image_count=len(sent.image_paths),
+        card_preset=card.get("preset") or None,
+        card_theme=card.get("theme") or None,
+        author_image_id=side_effects.get("author_image_id"),
+        attribution=card.get("attribution"),
+        extra=extra or None,
+    )
+
+
 async def _record(session: AsyncSession, log: PostLog) -> None:
     """Persist one platform's outcome immediately.
 
@@ -140,6 +242,21 @@ async def _record(session: AsyncSession, log: PostLog) -> None:
     """
     session.add(log)
     await session.commit()
+
+
+async def _next_attempt(session: AsyncSession, post: ScheduledPost) -> int:
+    """One more than the highest attempt already logged for this post.
+
+    Not ``retry_count + 1``: the manual Retry button re-runs a post without
+    resetting ``retry_count``, so after the automatic retries were used up it
+    repeated the last attempt number and two different attempts shared one.
+    """
+    highest = (
+        await session.execute(
+            select(func.max(PostLog.attempt_number)).where(PostLog.post_id == post.id)
+        )
+    ).scalar_one_or_none()
+    return max(post.retry_count + 1, (highest or 0) + 1)
 
 
 async def already_succeeded(session: AsyncSession, post_id: int) -> set[str]:
@@ -193,7 +310,7 @@ async def _execute_post(
     *,
     force_dry_run: bool = False,
 ) -> PostOutcome:
-    attempt = post.retry_count + 1
+    attempt = await _next_attempt(session, post)
     targets = normalise_platforms(post.platforms)
 
     if not targets:
@@ -239,7 +356,7 @@ async def _execute_post(
             continue
 
         sent, trim_note = _fit_images(content, adapter)
-        sent, tag_note = _fit_tags(sent, adapter)
+        sent, tag_note, tags_added = _fit_tags(sent, adapter)
         options = _with_topic(options, content, adapter)
 
         try:
@@ -297,7 +414,7 @@ async def _execute_post(
         logger.info(
             "Post %s -> %s ok (%s)", post.id, platform, result.external_id or "no id"
         )
-        await _record(
+        await _record_success(
             session,
             PostLog(
                 post_id=post.id,
@@ -309,7 +426,19 @@ async def _execute_post(
                     _with_note(_with_note(result.response, trim_note), tag_note, key="hashtags")
                 ),
                 attempt_number=attempt,
-            )
+            ),
+            _safe_published_row(
+                post=post,
+                platform=platform,
+                result=result,
+                sent=sent,
+                options=options,
+                adapter=adapter,
+                attempt=attempt,
+                side_effects=side_effects,
+                tags_added=tags_added,
+                notes={"images_sent": trim_note, "hashtags": tag_note},
+            ),
         )
         results.append(
             PlatformOutcome(
@@ -466,7 +595,9 @@ def _with_note(response: Any, note: str | None, *, key: str = "images_sent") -> 
     return {"response": response, key: note}
 
 
-def _fit_tags(content: PostContent, adapter: Any) -> tuple[PostContent, str | None]:
+def _fit_tags(
+    content: PostContent, adapter: Any
+) -> tuple[PostContent, str | None, list[str]]:
     """The content with as many hashtags as this platform has room for.
 
     The limit and the count are the platform's own, so a 280-character quote
@@ -474,7 +605,7 @@ def _fit_tags(content: PostContent, adapter: Any) -> tuple[PostContent, str | No
     A copy, so the other platforms build from the untouched text.
     """
     if not content.hashtags or not getattr(adapter, "uses_hashtags", True):
-        return content, None
+        return content, None, []
 
     text = fit_hashtags(
         content.text,
@@ -483,10 +614,10 @@ def _fit_tags(content: PostContent, adapter: Any) -> tuple[PostContent, str | No
         limit=adapter.max_text_length,
     )
     if text == content.text:
-        return content, f"0 of {len(content.hashtags)}"
+        return content, f"0 of {len(content.hashtags)}", []
 
-    added = text[len(content.text) :].count("#")
-    return replace(content, text=text), f"{added} of {len(content.hashtags)}"
+    added = [word for word in text[len(content.text) :].split() if word.startswith("#")]
+    return replace(content, text=text), f"{len(added)} of {len(content.hashtags)}", added
 
 
 def _with_topic(options: dict | None, content: PostContent, adapter: Any) -> dict | None:

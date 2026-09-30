@@ -5,8 +5,9 @@ LLM through [Ollama](https://ollama.com), and learns what you care about from
 your ratings. It runs on **your own PC**, not the droplet: the droplet has
 1 GB of memory, and even a small Llama model needs more than twice that.
 
-**Phase 1 (this):** collect, score, browse and rate, all on your machine.
-**Phase 2:** approved stories are handed to the posting app on the droplet
+**Phase 1:** collect, score, browse and rate, all on your machine.
+**Phase 2 (built):** high-scoring stories become draft posts; you edit and
+approve them, and they are handed to the posting app on the droplet
 ([CC-SocialPosting](https://github.com/DataSpotting/CC-SocialPosting)),
 which is the only thing that ever posts. **Phase 3:** engagement numbers for
 posted stories come back from the droplet into this database, as training
@@ -16,9 +17,9 @@ data, along with LoRA fine-tuning.
 Your PC                                             Droplet
   NewsAPI · RSS · Google Trends ─► collect
   Ollama (localhost:11434) ──────► score 0-100
-  http://127.0.0.1:8001 ─────────► you rate
+  http://127.0.0.1:8001 ─────────► you rate, edit drafts, approve
   curator/data/curator.db  (everything, kept)
-                  ── approved post (Phase 2) ──►  posting app → platforms
+                  ── approved post ─────────────►  posting app → platforms
                   ◄── engagement (Phase 3) ────
 ```
 
@@ -76,15 +77,76 @@ All run from the repository root.
 | Command | Does |
 |---|---|
 | `python -m curator serve` | The web page, with the hourly schedule inside it |
-| `python -m curator all` | One collect → trends → score run, then exit |
+| `python -m curator all` | One collect → trends → score → draft → sync run, then exit |
 | `python -m curator collect` | Fetch every active source |
 | `python -m curator trends` | Fetch Google Trends |
 | `python -m curator score --limit 50` | Score unscored articles |
+| `python -m curator draft` | Write draft posts for articles scoring `SUGGEST_THRESHOLD`+ |
+| `python -m curator sync` | Send approved posts waiting for the droplet; read back results |
 | `python -m curator prune` | Remove unrated articles older than `PRUNE_AFTER_DAYS` |
 | `python -m curator seed` | Add the starting topics and sources (safe to re-run) |
 
 `collect`, `trends`, `score`, `all` and `prune` take `--dry-run`, which
-fetches and reports but writes nothing.
+fetches and reports but writes nothing (a dry run skips drafting and sending).
+
+## Posting
+
+**Setting it up** (once): in the posting app's `.env` on the droplet, set
+`CURATOR_API_TOKEN` to a long random value, run its migrations and restart it
+(its `deploy/DEPLOY.md`, section 8a, has the commands). Then in
+`curator/.env`:
+
+```
+DROPLET_URL=https://your.posting.app.domain
+CURATOR_API_TOKEN=<the same value>
+```
+
+and restart `serve`. The **Posts** page says so if either is missing.
+
+**The flow:**
+
+1. **Drafts are written for you.** After scoring, every article scoring
+   `SUGGEST_THRESHOLD` (65) or more gets a draft, and so does any article you
+   press **Draft a post** on. The model writes one or two factual sentences
+   that end "…, according to <outlet>." A draft that leaves the outlet out is
+   flagged for you rather than patched.
+2. **You edit it on the Posts page.** Check the text, the hashtags, the
+   Threads topic and the platforms. **Check** asks the droplet whether each
+   platform would take the post, with its real character count.
+3. **Approve & post.** The curator pings the droplet, waits
+   `DROPLET_WAKE_SECONDS` (10), then hands the post over. The droplet posts
+   within a second or two, and the **Sent** tab shows each platform's result.
+   If the droplet can't be reached, the post waits and is sent on the next
+   cycle, and it can never be posted twice.
+4. **Reject** takes a reason. Tick "not worth posting" to also record a low
+   rating for the story; leave it unticked if it was only the wording.
+
+**What a post looks like on each platform:**
+
+| | The link | Hashtags | Topic |
+|---|---|---|---|
+| Bluesky | in the post | as many as fit in 300 | — |
+| Mastodon | in the post (counts as 23) | as many as fit in 500 | — |
+| Facebook | **first comment** | yes | — |
+| Threads | **first reply** | none (Threads uses its topic) | one, e.g. "Economy" |
+
+Facebook has been testing a cap of two link posts a month for Pages that do
+not pay for Meta Verified, while links in comments are not capped, and both
+Facebook and Threads are widely reported to show link posts to fewer people.
+Change `LINK_IN_COMMENT_PLATFORMS` if you see otherwise. The comment needs two
+extra permissions on the droplet's Meta tokens: `pages_manage_engagement`
+(Facebook) and `threads_manage_replies` (Threads). If a comment fails, the post
+is still up and the Sent tab says to add the link by hand.
+
+**Hashtags and the Threads topic come from the story's topic**, set on the
+Sources & topics page (e.g. Federal Reserve Policy → `#Economy
+#FederalReserve`, Threads topic "Economy"). A story with no topic gets `#News`
+and the topic "News". Threads allows one topic per post; pick ones that already
+have activity in the app. The outlet's name comes from each source's **Credit
+as** field ("NPR" for "NPR World").
+
+**Your edits teach the drafts.** Each new draft is shown your last few
+approved posts, as you edited them, as examples of your voice.
 
 ## How scoring works
 

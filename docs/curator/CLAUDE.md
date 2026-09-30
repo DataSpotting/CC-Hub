@@ -25,13 +25,17 @@ Ollama with even a 3B model needs more than twice that, and the operator has a
 4070 Ti at home. So collecting, scoring and rating all happen locally.
 
 **Posting belongs to DataSpotting/CC-SocialPosting**, the app on the droplet.
-It stays the one thing that holds platform keys and posts. Phase 2 hands it
-approved stories (it gains a `POST /api/curator/posts` endpoint, token-guarded,
-creating a `news_link` post with `source='news_curator'` -- both values already
-exist in its schema). Phase 3 pulls engagement numbers back: the droplet reads
-them, since it has the keys and each platform's post id in `post_log`, and this
-database keeps them for good as training data. `published_posts` already
-exists, empty, so neither phase needs a schema change here.
+It stays the one thing that holds platform keys and posts. The curator hands it
+approved stories through its token-guarded `/api/curator/*` (see its CLAUDE.md,
+"News curator"): `curator/droplet.py` is the only code here that talks to it.
+Phase 3 pulls engagement numbers back: the droplet reads them, since it has the
+keys and each platform's `external_id` in its own `published_posts`, and this
+database keeps them for good as training data.
+
+**Two tables called `published_posts`, in two databases.** The droplet's has one
+row per platform per live post; this one has one row per story, from draft to
+sent (`draft_note`, `last_error`, `results` with each platform's outcome). They
+never meet; `droplet_post_id` is the link.
 
 **The two share no code.** This installs on Windows from `requirements.txt`
 with no MySQL driver, Pillow or platform SDKs. Anything both need to agree on
@@ -43,8 +47,17 @@ with no MySQL driver, Pillow or platform SDKs. Anything both need to agree on
 because of `RAND()`, native ENUM/JSON and its UPDATE-based claim. The curator
 uses none of them and is single-user; a database server on a Windows desktop
 would be pure setup cost. WAL mode is on so the page can read while a scoring
-run writes. Tables come from `create_all`; there are no migrations yet, so a
-column added later needs one or a manual `ALTER`.
+run writes.
+
+**Schema changes are additive, applied by `database._upgrade_schema`** on every
+start: `create_all` makes missing tables, then any column or index the models
+have and the file lacks is added in place. The operator's database has been in
+use since Phase 1 and `create_all` never alters an existing table. A new column
+must be nullable or have a server default and cannot be unique or a key --
+anything else raises rather than half-applying, and needs a real migration. A
+column added this way is NULL on old rows: `seed` fills the new fields it knows
+(attribution, a topic's hashtags and Threads topic) where they are still empty,
+never overwriting a value.
 
 **`combined_score()` in `curator/scoring.py` is the only place a score is
 computed.** 0-100: relevance and factuality 40 each (1-5 mapped onto 0-1 so a
@@ -100,6 +113,42 @@ check that would have caught it, worth re-running after touching the file:
 `pip download --only-binary=:all: --platform win_amd64 --python-version 3.14
 --implementation cp -r requirements.txt -d <tmp>` -- it must resolve with
 wheels alone.
+
+**Drafts: the model writes the words, code decides the rest** (`curator/drafting.py`).
+Hashtags and the Threads topic come from the article's topic (`post_tags`,
+falling back to #News / "News") so they describe the kind of story predictably.
+The length budget is the tightest platform whose link sits *in* the post
+(`text_budget`: Bluesky counts it in full, Mastodon as 23; on Facebook and
+Threads it goes in the first comment and costs nothing). The attribution --
+"according to <Source.credit>" -- is checked in code: one correction round,
+then the draft is kept with a `draft_note` for the operator. Never patched in
+and never truncated: the operator's approved text is what later drafts learn
+from (`approved_examples` puts it in the prompt), so a silently fixed draft
+would teach the fix, not the voice.
+
+**Sending wakes the droplet, waits, then submits** (`DropletClient.wake_and_wait`,
+`DROPLET_WAKE_SECONDS`, default 10). The operator asked for the buffer: the
+droplet never sleeps, but its first request after a long idle spell is the slow
+one, and the ping confirms it is up before a post is handed over. A batch wakes
+it once. Approve returns at once and sends in a background task
+(`app.state.send_tasks`), so the page never hangs on those ten seconds.
+
+**A post's idempotency key is made at draft time and reused on every send.** A
+hand-off whose answer was lost is simply sent again; the droplet's unique
+`external_ref` turns the second one into "that post already exists". So
+`approved` (droplet unreachable) is always safe to retry, from `sync` or the
+Send now button. `sending` older than `STALE_SENDING` counts as interrupted
+and is retried the same way.
+
+**A refusal goes back to draft; unreachable waits.** `DropletRejected` (a 422:
+too long for a platform, no credentials there) returns the post to `draft` with
+each platform's reason, because only an edit can fix it. `DropletUnavailable`
+(connection, 5xx, a wrong token) leaves it `approved`, because only time or the
+operator's config can.
+
+**Rejecting a draft is not a rating unless the operator says so.** Turning down
+the wording says nothing about the story; the "not worth posting" tick is what
+adds a low `ArticleRating` (interest 2, the reason as feedback).
 
 ## House style
 

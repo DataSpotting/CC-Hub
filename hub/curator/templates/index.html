@@ -12,7 +12,7 @@
         {% if scheduler.next_run() %}Next {{ scheduler.next_run().replace(tzinfo=None) | local }}.{% endif %}
       </p>
       <div class="run-buttons">
-        {% for stage, label in [("all", "Run everything now"), ("collect", "Collect"), ("trends", "Trends"), ("score", "Score")] %}
+        {% for stage, label in [("all", "Run everything now"), ("collect", "Collect"), ("trends", "Trends"), ("score", "Score"), ("draft", "Draft posts"), ("sync", "Send & sync")] %}
         <form method="post" action="/run/{{ stage }}">
           <button type="submit" class="btn {{ 'btn-primary' if stage == 'all' else 'btn-ghost' }} btn-sm">{{ label }}</button>
         </form>
@@ -88,6 +88,10 @@
             {{ score.reasoning or '' }}
           </p>
           {% endif %}
+
+          <form method="post" action="/articles/{{ article.id }}/draft" class="draft-form">
+            <button type="submit" class="btn btn-ghost btn-sm">Draft a post</button>
+          </form>
 
           <details class="rate" {{ 'open' if not rating and score and score.combined_score >= 65 }}>
             <summary>

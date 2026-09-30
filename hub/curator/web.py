@@ -1,4 +1,4 @@
-"""The curator's web page: browse ranked articles, rate them, manage sources.
+"""The curator's web page: rank, rate, draft and approve posts, manage sources.
 
 Served on localhost only, with no login in Phase 1. Being on localhost is not
 the same as being private, though -- any web page open in the same browser
@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+import httpx
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -23,12 +24,14 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from curator import articles as article_service
-from curator import database
+from curator import database, drafting, posting
 from curator.collection import NEWSAPI_USAGE_KEY, TRENDS_STATUS_KEY, get_state
 from curator.config import get_settings
+from curator.droplet import DropletClient, DropletError, DropletRejected
 from curator.ingest import normalise_url
-from curator.jobs import CuratorScheduler
-from curator.models import Article, Source, Topic
+from curator.jobs import ALL_STAGES, CuratorScheduler
+from curator.models import Article, PublishedPost, Source, Topic
+from curator.scoring import OllamaClient
 from curator.timeutils import format_local, utcnow
 
 logger = logging.getLogger(__name__)
@@ -39,8 +42,20 @@ RUN_STAGES = {
     "collect": ("collect",),
     "trends": ("trends",),
     "score": ("score",),
-    "all": ("collect", "trends", "score"),
+    "draft": ("draft",),
+    "sync": ("sync",),
+    "all": ALL_STAGES,
 }
+POST_TABS = {
+    "drafts": ("draft", "sending", "approved"),
+    "sent": ("queued", "posted", "partial", "failed", "cancelled", "skipped"),
+    "rejected": ("rejected",),
+}
+
+
+def make_droplet() -> DropletClient:
+    """The droplet client the pages use. A function so tests can swap it."""
+    return DropletClient(get_settings())
 
 templates = Jinja2Templates(directory=str(HERE / "templates"))
 templates.env.filters["local"] = format_local
@@ -65,10 +80,12 @@ async def lifespan(app: FastAPI):
     await database.init_db()
     scheduler = CuratorScheduler(settings)
     app.state.scheduler = scheduler
+    app.state.send_tasks = set()
     if settings.run_jobs_in_server:
         scheduler.start()
     yield
     scheduler.shutdown()
+    await posting.wait_for(app.state.send_tasks)
     await database.dispose()
 
 
@@ -303,6 +320,7 @@ async def update_source(source_id: int, request: Request,
         return _redirect("/sources", error="Credibility is a number from 0 to 1.")
     source.credibility = credibility
     source.is_active = form.get("is_active") == "on"
+    source.attribution = (form.get("attribution") or "").strip()[:255] or None
 
     target = (form.get("target") or "").strip()
     if source.source_type == "rss" and target:
@@ -349,6 +367,8 @@ async def add_topic(request: Request, db: AsyncSession = Depends(database.get_db
             description=(form.get("description") or "").strip()[:2000] or None,
             keywords=_keywords(form.get("keywords")),
             weight=_float_or_none(form.get("weight")) or 1.0,
+            hashtags=posting.parse_hashtags(form.get("hashtags") or "") or None,
+            threads_topic=(form.get("threads_topic") or "").strip()[:100] or None,
             is_active=True,
         )
     )
@@ -366,6 +386,8 @@ async def update_topic(topic_id: int, request: Request,
     topic.category = (form.get("category") or "").strip()[:100] or None
     topic.description = (form.get("description") or "").strip()[:2000] or None
     topic.keywords = _keywords(form.get("keywords"))
+    topic.hashtags = posting.parse_hashtags(form.get("hashtags") or "") or None
+    topic.threads_topic = (form.get("threads_topic") or "").strip()[:100] or None
     topic.is_active = form.get("is_active") == "on"
     await db.commit()
     return _redirect("/sources", msg=f"Saved topic {topic.name}.")
@@ -380,3 +402,247 @@ async def delete_topic(topic_id: int, db: AsyncSession = Depends(database.get_db
     await db.delete(topic)
     await db.commit()
     return _redirect("/sources", msg=f"Deleted topic {topic.name}.")
+
+
+# --- Posts: drafts, approval, and what happened ---------------------------------
+
+
+def _start_send(request: Request, post_ids: list[int]) -> None:
+    """Send in the background: wake, wait, submit takes ten seconds or more."""
+    task = asyncio.create_task(
+        posting.send_posts(database.sessionmaker(), make_droplet(), post_ids)
+    )
+    tasks: set = request.app.state.send_tasks
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
+
+
+async def _rules(db: AsyncSession) -> dict[str, drafting.PlatformRule]:
+    return await drafting.platform_rules(db, get_settings())
+
+
+def _platform_choices(rules: dict[str, drafting.PlatformRule], post: PublishedPost) -> list[str]:
+    """The defaults, plus anything this post already targets."""
+    names = list(get_settings().default_platforms)
+    for name in post.platforms or {}:
+        if name not in names:
+            names.append(name)
+    return names
+
+
+@app.get("/posts", response_class=HTMLResponse)
+async def posts_page(request: Request, db: AsyncSession = Depends(database.get_db)):
+    tab = request.query_params.get("tab")
+    tab = tab if tab in POST_TABS else "drafts"
+    rows = (
+        await db.scalars(
+            select(PublishedPost)
+            .where(PublishedPost.status.in_(POST_TABS[tab]))
+            .order_by(PublishedPost.approved_at.desc(), PublishedPost.id.desc())
+            .limit(100)
+        )
+    ).unique().all()
+    counts = dict(
+        (await db.execute(select(PublishedPost.status, func.count()).group_by(PublishedPost.status))).all()
+    )
+    rules = await _rules(db)
+    cards = []
+    for post in rows:
+        platforms = list(post.platforms or {})
+        link = post.article.url if post.article else ""
+        cards.append(
+            {
+                "post": post,
+                "choices": _platform_choices(rules, post),
+                "chosen": set(platforms),
+                "budget": drafting.text_budget(link, platforms, rules) if platforms else None,
+                "length": len(post.text or ""),
+                "placement": {name: rules[name].link_placement for name in rules},
+                "check": (post.results or {}).get("check") or {},
+                "outcome": (post.results or {}).get("platforms") or {},
+            }
+        )
+    settings = get_settings()
+    return templates.TemplateResponse(
+        request,
+        "posts.html",
+        {
+            "tab": tab,
+            "cards": cards,
+            "tab_counts": {
+                name: sum(counts.get(s, 0) for s in statuses)
+                for name, statuses in POST_TABS.items()
+            },
+            "posting_configured": settings.posting_configured,
+            "wake_seconds": settings.droplet_wake_seconds,
+            "threshold": settings.suggest_threshold,
+            "msg": request.query_params.get("msg"),
+            "error": request.query_params.get("error"),
+        },
+    )
+
+
+async def _post_or_none(db: AsyncSession, post_id: int) -> PublishedPost | None:
+    return await db.get(PublishedPost, post_id)
+
+
+async def _save_form(db: AsyncSession, post: PublishedPost, form) -> None:
+    """Apply the draft form. Raises posting.EditRejected."""
+    rules = await _rules(db)
+    platforms = [p for p in form.getlist("platforms") if isinstance(p, str)]
+    posting.apply_edits(
+        post,
+        text=form.get("text") or "",
+        hashtags=form.get("hashtags") or "",
+        topic=form.get("topic") or "",
+        platforms=platforms,
+        link_placement={name: rules[name].link_placement for name in platforms if name in rules},
+    )
+
+
+@app.post("/posts/{post_id}/save")
+async def save_post(post_id: int, request: Request, db: AsyncSession = Depends(database.get_db)):
+    post = await _post_or_none(db, post_id)
+    if post is None or post.status != "draft":
+        return _redirect("/posts", error="That draft can no longer be edited.")
+    try:
+        await _save_form(db, post, await request.form())
+    except posting.EditRejected as exc:
+        return _redirect("/posts", error=str(exc), anchor=f"p{post_id}")
+    await db.commit()
+    return _redirect("/posts", msg="Saved.", anchor=f"p{post_id}")
+
+
+@app.post("/posts/{post_id}/check")
+async def check_post(post_id: int, request: Request, db: AsyncSession = Depends(database.get_db)):
+    """Save the edits and ask the droplet whether every platform would take it."""
+    post = await _post_or_none(db, post_id)
+    if post is None or post.status != "draft":
+        return _redirect("/posts", error="That draft can no longer be edited.")
+    try:
+        await _save_form(db, post, await request.form())
+        await db.commit()
+        verdict = await make_droplet().validate(posting.payload_for(post))
+    except posting.EditRejected as exc:
+        return _redirect("/posts", error=str(exc), anchor=f"p{post_id}")
+    except DropletRejected as exc:
+        post.results = {**(post.results or {}), "check": exc.platforms}
+        await db.commit()
+        return _redirect("/posts", error="; ".join(exc.reasons()), anchor=f"p{post_id}")
+    except DropletError as exc:
+        return _redirect("/posts", error=str(exc), anchor=f"p{post_id}")
+    post.results = {**(post.results or {}), "check": verdict.get("platforms") or {}}
+    await db.commit()
+    if verdict.get("ok"):
+        return _redirect("/posts", msg="Every platform would take this post.", anchor=f"p{post_id}")
+    return _redirect("/posts", error="Not every platform would take it; see below.",
+                     anchor=f"p{post_id}")
+
+
+@app.post("/posts/{post_id}/approve")
+async def approve_post(post_id: int, request: Request,
+                       db: AsyncSession = Depends(database.get_db)):
+    post = await _post_or_none(db, post_id)
+    if post is None or post.status != "draft":
+        return _redirect("/posts", error="That draft can no longer be approved.")
+    if not get_settings().posting_configured:
+        return _redirect("/posts", error="Posting is not set up: add DROPLET_URL and "
+                                         "CURATOR_API_TOKEN to curator/.env.")
+    try:
+        await _save_form(db, post, await request.form())
+    except posting.EditRejected as exc:
+        return _redirect("/posts", error=str(exc), anchor=f"p{post_id}")
+    post.status = "sending"
+    post.approved_at = utcnow()
+    post.last_error = None
+    await db.commit()
+    _start_send(request, [post_id])
+    seconds = get_settings().droplet_wake_seconds
+    return _redirect(
+        "/posts",
+        msg=f"Sending: waking the droplet, {seconds:g}s pause, then posting. Refresh shortly.",
+        anchor=f"p{post_id}",
+    )
+
+
+@app.post("/posts/{post_id}/redraft")
+async def redraft_post(post_id: int, db: AsyncSession = Depends(database.get_db)):
+    post = await _post_or_none(db, post_id)
+    if post is None or post.status != "draft" or post.article is None:
+        return _redirect("/posts", error="That draft can no longer be rewritten.")
+    settings = get_settings()
+    async with httpx.AsyncClient() as client:
+        try:
+            await drafting.draft_for_article(
+                db, OllamaClient(client, settings), settings, post.article,
+                await _rules(db), post=post,
+            )
+        except Exception as exc:  # Ollama down, model missing, a bad answer
+            return _redirect("/posts", error=f"Could not redraft: {exc}", anchor=f"p{post_id}")
+    return _redirect("/posts", msg="Redrafted.", anchor=f"p{post_id}")
+
+
+@app.post("/posts/{post_id}/reject")
+async def reject_post(post_id: int, request: Request, db: AsyncSession = Depends(database.get_db)):
+    post = await _post_or_none(db, post_id)
+    if post is None or post.status != "draft":
+        return _redirect("/posts", error="Only a draft can be rejected.")
+    form = await request.form()
+    await posting.reject(
+        db, post, form.get("reason") or "", not_newsworthy=form.get("not_newsworthy") == "on"
+    )
+    return _redirect("/posts", msg="Rejected.")
+
+
+@app.post("/posts/{post_id}/retry")
+async def retry_post(post_id: int, request: Request, db: AsyncSession = Depends(database.get_db)):
+    post = await _post_or_none(db, post_id)
+    if post is None or post.status != "approved":
+        return _redirect("/posts", error="Only a post waiting for the droplet can be resent.")
+    post.status = "sending"
+    await db.commit()
+    _start_send(request, [post_id])
+    return _redirect("/posts", msg="Sending again. Refresh shortly.", anchor=f"p{post_id}")
+
+
+@app.post("/posts/{post_id}/cancel")
+async def cancel_post(post_id: int, db: AsyncSession = Depends(database.get_db)):
+    post = await _post_or_none(db, post_id)
+    if post is None or post.status not in ("approved", "queued"):
+        return _redirect("/posts?tab=sent", error="That post can no longer be cancelled.")
+    try:
+        await posting.cancel(db, make_droplet(), post)
+    except DropletError as exc:
+        return _redirect("/posts?tab=sent", error=f"Could not cancel: {exc}")
+    return _redirect("/posts?tab=sent", msg="Cancelled.")
+
+
+@app.post("/posts/refresh")
+async def refresh_posts(db: AsyncSession = Depends(database.get_db)):
+    try:
+        still = await posting.refresh_statuses(db, make_droplet())
+    except DropletError as exc:
+        return _redirect("/posts?tab=sent", error=str(exc))
+    return _redirect("/posts?tab=sent", msg=f"Updated. {still} still posting.")
+
+
+@app.post("/articles/{article_id}/draft")
+async def draft_article(article_id: int, db: AsyncSession = Depends(database.get_db)):
+    """A draft for any article, including ones under the threshold."""
+    existing = await db.scalar(
+        select(PublishedPost.id).where(PublishedPost.article_id == article_id)
+    )
+    if existing:
+        return _redirect("/posts", msg="This story already has a post.", anchor=f"p{existing}")
+    article = await db.get(Article, article_id)
+    if article is None:
+        return _redirect("/", error="That article no longer exists.")
+    settings = get_settings()
+    async with httpx.AsyncClient() as client:
+        try:
+            post = await drafting.draft_for_article(
+                db, OllamaClient(client, settings), settings, article, await _rules(db)
+            )
+        except Exception as exc:
+            return _redirect("/", error=f"Could not draft: {exc}", anchor=f"a{article_id}")
+    return _redirect("/posts", msg="Drafted.", anchor=f"p{post.id}")

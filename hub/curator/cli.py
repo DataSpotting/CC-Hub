@@ -17,7 +17,9 @@ STAGES = {
     "collect": ("collect",),
     "trends": ("trends",),
     "score": ("score",),
-    "all": ("collect", "trends", "score"),
+    "draft": ("draft",),
+    "sync": ("sync",),
+    "all": ("collect", "trends", "score", "draft", "sync"),
 }
 
 
@@ -31,7 +33,9 @@ def _parser() -> argparse.ArgumentParser:
         ("collect", "fetch every active source"),
         ("trends", "fetch Google Trends"),
         ("score", "score unscored articles with Ollama"),
-        ("all", "collect, trends, then score"),
+        ("draft", "draft posts for high-scoring articles"),
+        ("sync", "send approved posts to the droplet and read back results"),
+        ("all", "collect, trends, score, draft, then sync"),
     ):
         cmd = sub.add_parser(name, help=text)
         cmd.add_argument("--dry-run", action="store_true", help="fetch and report; write nothing")
@@ -68,6 +72,25 @@ def _print_cycle(report, *, dry_run: bool = False) -> None:
         print(f"Scored: {s.scored}, unusable replies: {s.rejected}, errors: {s.errors}.")
         if s.stopped:
             print(f"Stopped early: {s.stopped}")
+    if report.drafting is not None:
+        d = report.drafting
+        for title in d.titles:
+            print(f"  drafted: {title[:90]}")
+        print(f"Drafts: {d.drafted} new ({d.flagged} need a look), {d.failed} failed.")
+        if d.stopped:
+            print(f"Stopped early: {d.stopped}")
+    if report.sync is not None:
+        s = report.sync
+        if s.sent is not None:
+            print(
+                f"Sent: {len(s.sent.queued)} queued, {len(s.sent.refused)} refused, "
+                f"{len(s.sent.waiting)} waiting for the droplet."
+            )
+        print(f"Still posting on the droplet: {s.still_queued}.")
+        if s.error:
+            print(f"Droplet: {s.error}")
+    for note in report.notes or []:
+        print(note)
 
 
 async def _run(args) -> int:

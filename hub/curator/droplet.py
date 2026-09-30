@@ -1,0 +1,180 @@
+"""Talking to the posting app on the droplet (DataSpotting/CC-SocialPosting).
+
+The droplet holds the platform credentials and does the posting; this client
+hands it approved stories and asks afterwards how they went. Everything but
+the wake-up ping carries the bearer token the posting app checks.
+
+Errors come in two kinds, because the caller does different things with them:
+``DropletUnavailable`` means try again later (the post waits as ``approved``),
+``DropletRejected`` means the droplet looked at the post and said no (it goes
+back to a draft, with each platform's reason).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+
+from curator.config import CuratorSettings
+
+logger = logging.getLogger(__name__)
+
+
+class DropletError(Exception):
+    pass
+
+
+class DropletUnavailable(DropletError):
+    """Not reachable, not configured, or answered in a way that says retry."""
+
+
+class DropletRejected(DropletError):
+    """The droplet refused this post. ``platforms`` says why, per platform."""
+
+    def __init__(self, message: str, platforms: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.platforms = platforms or {}
+
+    def reasons(self) -> list[str]:
+        out = []
+        for name, verdict in self.platforms.items():
+            if isinstance(verdict, dict) and not verdict.get("ok", True):
+                out.append(f"{name}: {verdict.get('error') or 'refused'}")
+        return out or [str(self)]
+
+
+@dataclass
+class Submitted:
+    droplet_post_id: int
+    status: str
+    duplicate: bool = False
+    platforms: dict[str, Any] = field(default_factory=dict)
+
+
+class DropletClient:
+    def __init__(
+        self,
+        settings: CuratorSettings,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        sleep=asyncio.sleep,
+    ) -> None:
+        self.settings = settings
+        self.transport = transport
+        #: Swappable so tests do not wait ten real seconds.
+        self.sleep = sleep
+
+    # --- plumbing ---
+
+    def _client(self) -> httpx.AsyncClient:
+        if not self.settings.posting_configured:
+            raise DropletUnavailable(
+                "Posting is not set up: DROPLET_URL and CURATOR_API_TOKEN are empty "
+                "in curator/.env."
+            )
+        return httpx.AsyncClient(
+            base_url=self.settings.droplet_url,
+            timeout=self.settings.droplet_timeout_seconds,
+            transport=self.transport,
+            headers={"Authorization": f"Bearer {self.settings.curator_api_token}"},
+        )
+
+    async def _request(self, method: str, path: str, **kwargs) -> httpx.Response:
+        async with self._client() as client:
+            try:
+                response = await client.request(method, path, **kwargs)
+            except httpx.HTTPError as exc:
+                raise DropletUnavailable(
+                    f"Could not reach the droplet: {exc.__class__.__name__}: {exc}"
+                ) from exc
+        if response.status_code == 401:
+            # Not a transient fault, but nothing a redraft fixes either: the
+            # post waits until the operator fixes the token.
+            raise DropletUnavailable(
+                "The droplet refused the token: CURATOR_API_TOKEN differs between "
+                "curator/.env and the posting app's .env."
+            )
+        if response.status_code == 503:
+            raise DropletUnavailable(_detail(response, "The droplet's curator API is off."))
+        if response.status_code >= 500:
+            raise DropletUnavailable(f"The droplet answered HTTP {response.status_code}.")
+        return response
+
+    # --- calls ---
+
+    async def wake(self) -> None:
+        """Ping ``/health``. Raises DropletUnavailable if the droplet is not up."""
+        response = await self._request("GET", "/health")
+        if response.status_code != 200:
+            raise DropletUnavailable(f"The droplet's health check said {response.status_code}.")
+
+    async def wake_and_wait(self) -> None:
+        """The buffer before posting: ping, then give it ``DROPLET_WAKE_SECONDS``."""
+        await self.wake()
+        if self.settings.droplet_wake_seconds > 0:
+            await self.sleep(self.settings.droplet_wake_seconds)
+
+    async def platforms(self) -> dict[str, Any]:
+        response = await self._request("GET", "/api/curator/platforms")
+        if response.status_code != 200:
+            raise DropletUnavailable(f"Platform list: HTTP {response.status_code}.")
+        return response.json()
+
+    async def validate(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Each platform's verdict on this post. Writes nothing on the droplet."""
+        response = await self._request(
+            "POST", "/api/curator/posts", json={**payload, "validate_only": True}
+        )
+        if response.status_code == 422:
+            body = _json(response)
+            raise DropletRejected(body.get("error") or "Refused.", body.get("platforms"))
+        if response.status_code != 200:
+            raise DropletUnavailable(f"Validation: HTTP {response.status_code}.")
+        return _json(response)
+
+    async def submit(self, payload: dict[str, Any]) -> Submitted:
+        response = await self._request("POST", "/api/curator/posts", json=payload)
+        body = _json(response)
+        if response.status_code == 422:
+            raise DropletRejected(body.get("error") or "Refused.", body.get("platforms"))
+        if response.status_code not in (200, 201) or "id" not in body:
+            raise DropletUnavailable(f"Submit: HTTP {response.status_code}.")
+        return Submitted(
+            droplet_post_id=int(body["id"]),
+            status=str(body.get("status") or "pending"),
+            duplicate=bool(body.get("duplicate")),
+            platforms=body.get("platforms") or {},
+        )
+
+    async def statuses(self, droplet_ids: list[int]) -> list[dict[str, Any]]:
+        if not droplet_ids:
+            return []
+        ids = ",".join(str(i) for i in droplet_ids)
+        response = await self._request("GET", "/api/curator/posts", params={"ids": ids})
+        if response.status_code != 200:
+            raise DropletUnavailable(f"Status: HTTP {response.status_code}.")
+        return _json(response).get("posts") or []
+
+    async def cancel(self, droplet_id: int) -> str:
+        response = await self._request("POST", f"/api/curator/posts/{droplet_id}/cancel")
+        body = _json(response)
+        if response.status_code == 200:
+            return str(body.get("status") or "cancelled")
+        raise DropletRejected(body.get("error") or f"Cancel: HTTP {response.status_code}.")
+
+
+def _json(response: httpx.Response) -> dict[str, Any]:
+    try:
+        body = response.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def _detail(response: httpx.Response, default: str) -> str:
+    detail = _json(response).get("detail")
+    return str(detail) if detail else default

@@ -53,6 +53,9 @@ class Source(Base):
     config: Mapped[dict | None] = mapped_column(JSON)
     #: 0-1. Shown to the model as a prior on factuality; set by the operator.
     credibility: Mapped[float] = mapped_column(Float, default=0.5, nullable=False)
+    #: The outlet as a post credits it -- "according to NPR" -- when the source's
+    #: own name is not how a reader would say it ("NPR World"). NULL: the name.
+    attribution: Mapped[str | None] = mapped_column(String(255))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_checked: Mapped[datetime | None] = mapped_column(DateTime)
     #: The last collection failure, cleared on the next success, so a dead
@@ -63,6 +66,11 @@ class Source(Base):
     )
 
     articles: Mapped[list[Article]] = relationship(back_populates="source")
+
+    @property
+    def credit(self) -> str:
+        """How a post names this outlet: "according to <credit>"."""
+        return (self.attribution or "").strip() or self.name
 
     @property
     def is_fetchable(self) -> bool:
@@ -85,6 +93,11 @@ class Topic(Base):
     keywords: Mapped[list | None] = mapped_column(JSON)
     #: Stored for later weighting; Phase 1 scoring does not read it.
     weight: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
+    #: Hashtags a post about this kind of story carries, without "#", in
+    #: priority order (each platform fits as many as it has room for).
+    hashtags: Mapped[list | None] = mapped_column(JSON)
+    #: Threads allows one topic per post; this is the one for these stories.
+    threads_topic: Mapped[str | None] = mapped_column(String(100))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.current_timestamp(), nullable=False
@@ -206,12 +219,27 @@ class Trend(Base):
     __table_args__ = (Index("ix_trends_detected_at", "detected_at"),)
 
 
-class PublishedPost(Base):
-    """A post handed to the droplet. Unused until Phase 2.
+#: Where a post is in its life. ``draft`` -> ``rejected``, or ``draft`` ->
+#: ``sending`` -> ``queued`` -> ``posted`` / ``partial`` / ``failed`` /
+#: ``cancelled``; ``sending`` falls back to ``approved`` (waiting for the
+#: droplet) when it cannot be reached, and a refused post goes back to draft.
+POST_STATUSES: tuple[str, ...] = (
+    "draft", "rejected", "sending", "approved", "queued",
+    "posted", "partial", "failed", "cancelled", "skipped",
+)
+#: Statuses the droplet still has an opinion about.
+LIVE_STATUSES: tuple[str, ...] = ("queued",)
 
-    Kept locally for good: the droplet prunes its own copy, and this row --
-    with the engagement ``metrics`` pulled back in Phase 3 -- is what later
-    training reads.
+
+class PublishedPost(Base):
+    """One story's post, from draft to sent -- and afterwards, for good.
+
+    Not the posting app's table of the same name, which records each post
+    once per platform on the droplet; this one follows the curator's side of
+    it. It is kept locally for good: the droplet prunes its own copy, and this
+    row -- with the engagement ``metrics`` pulled back in Phase 3 -- is what
+    later training reads. The operator's edits live in ``text``: the drafts
+    it ends up approving are the clearest statement of their voice.
     """
 
     __tablename__ = "published_posts"
@@ -221,18 +249,39 @@ class PublishedPost(Base):
         ForeignKey("articles.id", ondelete="SET NULL")
     )
     headline: Mapped[str | None] = mapped_column(String(500))
+    #: As the model wrote it, kept to compare with what was approved.
     body: Mapped[str | None] = mapped_column(Text)
+    #: The post text as it stands: the draft, then the operator's edit of it.
+    text: Mapped[str | None] = mapped_column(Text)
+    hashtags: Mapped[list | None] = mapped_column(JSON)
+    topic: Mapped[str | None] = mapped_column(String(100))
+    #: {"bluesky": {}, "facebook": {"link_placement": "comment"}}
     platforms: Mapped[list | dict | None] = mapped_column(JSON)
     #: Sent with the request so a retried hand-off cannot post twice.
     idempotency_key: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     droplet_post_id: Mapped[int | None] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False)
+    model_version: Mapped[str | None] = mapped_column(String(100))
+    #: Something the operator should look at before approving: a draft that
+    #: does not credit its source, or is over length.
+    draft_note: Mapped[str | None] = mapped_column(String(500))
+    rejection_reason: Mapped[str | None] = mapped_column(Text)
+    #: The last thing that went wrong: the droplet's refusal, or why it could
+    #: not be reached. Cleared on success.
+    last_error: Mapped[str | None] = mapped_column(Text)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime)
     posted_at: Mapped[datetime | None] = mapped_column(DateTime)
+    #: The droplet's answer per platform: status, permalink, link-comment note.
+    results: Mapped[dict | None] = mapped_column(JSON)
     metrics: Mapped[dict | None] = mapped_column(JSON)
     metrics_updated_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.current_timestamp(), nullable=False
     )
+
+    article: Mapped[Article | None] = relationship(lazy="joined")
+
+    __table_args__ = (Index("ix_published_posts_status", "status"),)
 
 
 class AppState(Base):

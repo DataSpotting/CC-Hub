@@ -1,0 +1,125 @@
+{% extends "base.html" %}
+{% block title %}Posts{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Posts</h1>
+  <p class="muted">
+    Drafts are written for articles scoring {{ '%g' % threshold }} or more (or from <em>Draft a post</em> on Articles).
+    Approving wakes the droplet, waits {{ '%g' % wake_seconds }}s, then posts.
+  </p>
+  {% if not posting_configured %}
+  <div class="flash flash-err">Posting is not set up: add <code>DROPLET_URL</code> and <code>CURATOR_API_TOKEN</code> to <code>curator/.env</code> and restart. You can still edit drafts.</div>
+  {% endif %}
+  <nav class="tabs">
+    {% for name, label in [("drafts", "Drafts"), ("sent", "Sent"), ("rejected", "Rejected")] %}
+    <a href="/posts?tab={{ name }}" class="{{ 'active' if tab == name }}">{{ label }} <span class="muted">{{ tab_counts[name] }}</span></a>
+    {% endfor %}
+    {% if tab == 'sent' %}
+    <form method="post" action="/posts/refresh" class="inline-form"><button type="submit" class="btn btn-ghost btn-sm">Refresh status</button></form>
+    {% endif %}
+  </nav>
+</div>
+
+{% if not cards %}
+<div class="empty"><p>Nothing here.</p></div>
+{% endif %}
+
+<ol class="articles">
+  {% for card in cards %}
+  {% set post = card.post %}
+  {% set article = post.article %}
+  <li class="article post-card" id="p{{ post.id }}">
+    <div class="article-body">
+      <p class="meta">
+        <span class="tag status-{{ post.status }}">{{ 'Sending…' if post.status == 'sending' else post.status }}</span>
+        {% if article %}
+        · <a href="{{ article.url }}" target="_blank" rel="noopener noreferrer">{{ article.title }}</a>
+        · {{ article.source.credit }}
+        {% if article.score %}· score {{ '%.0f' % article.score.combined_score }}{% endif %}
+        {% else %}
+        · <span class="muted">article pruned</span>
+        {% endif %}
+      </p>
+
+      {% if post.draft_note %}<p class="flash flash-err">Check this draft: {{ post.draft_note }}</p>{% endif %}
+      {% if post.last_error %}<p class="flash flash-err">{{ post.last_error }}</p>{% endif %}
+
+      {% if post.status == 'draft' %}
+      <form method="post" action="/posts/{{ post.id }}/save" class="draft-edit">
+        <label class="wide">Post text <span class="muted">— {{ card.length }}{% if card.budget %} of {{ card.budget }}{% endif %} characters before hashtags; the link is added per platform</span>
+          <textarea name="text" rows="4" maxlength="5000" required>{{ post.text or '' }}</textarea>
+        </label>
+        <label>Hashtags <input type="text" name="hashtags" value="{{ ('#' ~ (post.hashtags or []) | join(' #')) if post.hashtags else '' }}" placeholder="#Economy #News"></label>
+        <label>Threads topic <input type="text" name="topic" value="{{ post.topic or '' }}" placeholder="News" class="short"></label>
+        <fieldset class="platforms">
+          <legend>Post to</legend>
+          {% for name in card.choices %}
+          <label class="check">
+            <input type="checkbox" name="platforms" value="{{ name }}" {{ 'checked' if name in card.chosen }}>
+            {{ name }}
+            <span class="muted">(link {{ 'in first comment' if card.placement.get(name) == 'comment' else 'in post' }})</span>
+            {% set verdict = card.check.get(name) %}
+            {% if verdict %}
+              {% if verdict.ok %}<span class="ok-text">✓ {% if verdict.limit %}{{ verdict.length }}/{{ verdict.limit }}{% endif %}</span>
+              {% else %}<span class="error-text">✗ {{ verdict.error }}</span>{% endif %}
+            {% endif %}
+          </label>
+          {% endfor %}
+        </fieldset>
+        <div class="run-buttons">
+          <button type="submit" class="btn btn-ghost btn-sm">Save</button>
+          <button type="submit" formaction="/posts/{{ post.id }}/check" class="btn btn-ghost btn-sm">Check</button>
+          <button type="submit" formaction="/posts/{{ post.id }}/redraft" class="btn btn-ghost btn-sm" formnovalidate>Redraft</button>
+          <button type="submit" formaction="/posts/{{ post.id }}/approve" class="btn btn-primary btn-sm">Approve &amp; post</button>
+        </div>
+      </form>
+      <details class="rate">
+        <summary>Reject</summary>
+        <form method="post" action="/posts/{{ post.id }}/reject" class="rate-form">
+          <label class="wide">Why? <textarea name="reason" rows="2" maxlength="2000"></textarea></label>
+          <label class="check"><input type="checkbox" name="not_newsworthy"> The story isn't worth posting (also records a low rating)</label>
+          <button type="submit" class="btn btn-sm">Reject</button>
+        </form>
+      </details>
+
+      {% else %}
+      <p class="summary">{{ post.text }}</p>
+      <p class="meta">
+        {% if post.hashtags %}#{{ post.hashtags | join(' #') }} · {% endif %}
+        {% if post.topic %}Threads topic: {{ post.topic }} · {% endif %}
+        {% if post.approved_at %}approved {{ post.approved_at | local }}{% endif %}
+        {% if post.posted_at %} · posted {{ post.posted_at | local }}{% endif %}
+        {% if post.rejection_reason %}Rejected: {{ post.rejection_reason }}{% endif %}
+      </p>
+      {% if card.outcome %}
+      <ul class="outcomes">
+        {% for name, result in card.outcome.items() %}
+        <li>
+          <strong>{{ name }}</strong>:
+          {% if result.status == 'success' %}
+            <span class="ok-text">posted</span>
+            {% if result.permalink %}— <a href="{{ result.permalink }}" target="_blank" rel="noopener noreferrer">view</a>{% endif %}
+            {% if result.link_comment and result.link_comment.startswith('failed') %}
+              — <span class="error-text">link comment failed, add it by hand ({{ result.link_comment[8:] }})</span>
+            {% elif result.link_comment %}— link in first comment{% endif %}
+          {% else %}
+            <span class="error-text">{{ result.status }}{% if result.error %}: {{ result.error }}{% endif %}</span>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      <div class="run-buttons">
+        {% if post.status == 'approved' %}
+        <form method="post" action="/posts/{{ post.id }}/retry"><button type="submit" class="btn btn-primary btn-sm">Send now</button></form>
+        {% endif %}
+        {% if post.status in ('approved', 'queued') %}
+        <form method="post" action="/posts/{{ post.id }}/cancel"><button type="submit" class="btn btn-ghost btn-sm">Cancel</button></form>
+        {% endif %}
+      </div>
+      {% endif %}
+    </div>
+  </li>
+  {% endfor %}
+</ol>
+{% endblock %}

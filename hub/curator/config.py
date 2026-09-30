@@ -56,9 +56,26 @@ class CuratorSettings(BaseSettings):
     # --- Housekeeping ---
     prune_after_days: int = 60
 
-    # --- Phase 2: posting through the droplet (not used yet) ---
+    # --- Drafting posts ---
+    #: Articles scoring at least this (0-100) get a draft post.
+    suggest_threshold: float = 65.0
+    drafts_per_cycle: int = 10
+
+    # --- Posting through the droplet ---
+    #: The posting app's public address, e.g. https://posts.example.com.
     droplet_url: str = ""
+    #: Same value as CURATOR_API_TOKEN in the posting app's .env.
     curator_api_token: str = ""
+    #: Ping the droplet, wait this long, then post. The droplet never sleeps,
+    #: but after a long idle spell its first request is the slow one --
+    #: database connections and TLS re-established -- and the ping also
+    #: confirms it is up before a post is handed over.
+    droplet_wake_seconds: float = 10.0
+    droplet_timeout_seconds: float = 30.0
+    #: Where approved posts go unless a draft says otherwise.
+    post_platforms: str = "bluesky,mastodon,facebook,threads"
+    #: Platforms whose link goes in the first comment rather than the post.
+    link_in_comment_platforms: str = "facebook,threads"
 
     @field_validator("app_timezone")
     @classmethod
@@ -74,18 +91,39 @@ class CuratorSettings(BaseSettings):
     def _absolute_db_path(cls, value: Path) -> Path:
         return value if value.is_absolute() else (CURATOR_ROOT / value).resolve()
 
-    @field_validator("ollama_url")
+    @field_validator("ollama_url", "droplet_url")
     @classmethod
     def _strip_trailing_slash(cls, value: str) -> str:
-        return value.rstrip("/")
+        return value.strip().rstrip("/")
 
     @property
     def tz(self) -> ZoneInfo:
         return ZoneInfo(self.app_timezone)
 
     @property
+    def default_platforms(self) -> list[str]:
+        return _names(self.post_platforms)
+
+    @property
+    def comment_link_platforms(self) -> set[str]:
+        return set(_names(self.link_in_comment_platforms))
+
+    @property
+    def posting_configured(self) -> bool:
+        return bool(self.droplet_url.strip() and self.curator_api_token.strip())
+
+    @property
     def database_url(self) -> str:
         return f"sqlite+aiosqlite:///{self.curator_db_path.as_posix()}"
+
+
+def _names(raw: str) -> list[str]:
+    seen: list[str] = []
+    for part in (raw or "").split(","):
+        name = part.strip().lower()
+        if name and name not in seen:
+            seen.append(name)
+    return seen
 
 
 @lru_cache

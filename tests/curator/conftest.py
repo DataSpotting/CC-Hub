@@ -65,6 +65,7 @@ async def web(db, settings) -> AsyncIterator[httpx.AsyncClient]:
     from curator.web import app
 
     app.state.scheduler = CuratorScheduler(settings)
+    app.state.send_tasks = set()
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(
         transport=transport, base_url="http://127.0.0.1:8001", follow_redirects=False

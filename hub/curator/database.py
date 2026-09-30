@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 
-from sqlalchemy import event
+from sqlalchemy import event, inspect
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.orm import DeclarativeBase
+from sqlalchemy.schema import CreateColumn
 
 from curator.config import get_settings
 
@@ -72,12 +73,51 @@ def engine() -> AsyncEngine:
     return _engine
 
 
-async def init_db() -> None:
-    """Create any missing tables. Idempotent."""
+async def init_db() -> list[str]:
+    """Create missing tables, then add missing columns and indexes. Idempotent.
+
+    Returns what the upgrade added, for the log.
+    """
     from curator import models  # noqa: F401  (registers the tables)
 
     async with engine().begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        return await conn.run_sync(_upgrade_schema)
+
+
+def _upgrade_schema(sync_conn) -> list[str]:
+    """Bring an existing database file up to the models, additively.
+
+    ``create_all`` creates missing tables but never alters one that exists, and
+    the operator's database has been in use since Phase 1. So a column the
+    models have and the file lacks is added here (``ALTER TABLE ... ADD
+    COLUMN``), as is a missing index. Only additive changes, and only ones
+    SQLite can make in place: a new column must be nullable or have a server
+    default, and cannot be unique or a key. Anything else is a real migration
+    and fails loudly rather than half-applying.
+    """
+    inspector = inspect(sync_conn)
+    added: list[str] = []
+    for table in Base.metadata.sorted_tables:
+        if not inspector.has_table(table.name):
+            continue
+        existing = {column["name"] for column in inspector.get_columns(table.name)}
+        for column in table.columns:
+            if column.name in existing:
+                continue
+            if column.primary_key or column.unique or (
+                not column.nullable and column.server_default is None
+            ):
+                raise RuntimeError(
+                    f"{table.name}.{column.name} cannot be added in place; "
+                    "it needs a real migration."
+                )
+            ddl = CreateColumn(column).compile(dialect=sync_conn.dialect)
+            sync_conn.exec_driver_sql(f'ALTER TABLE "{table.name}" ADD COLUMN {ddl}')
+            added.append(f"{table.name}.{column.name}")
+        for index in table.indexes:
+            index.create(sync_conn, checkfirst=True)
+    return added
 
 
 async def dispose() -> None:

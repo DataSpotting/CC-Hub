@@ -145,3 +145,22 @@ input.num { width: 5.5rem; }
 .card { background: var(--surface); border: 1px solid var(--border);
   border-radius: var(--radius); padding: 1rem; margin: 1rem 0 2rem; }
 .card h2 { flex: 1 1 100%; }
+
+/* Posts page */
+.tabs { display: flex; gap: 1rem; align-items: center; margin: .8rem 0 1rem; flex-wrap: wrap; }
+.tabs a { color: var(--muted); text-decoration: none; padding: .2rem 0; }
+.tabs a.active { color: var(--text); border-bottom: 2px solid var(--accent); }
+.tabs form { margin: 0 0 0 auto; }
+.ok-text { color: var(--ok); }
+.draft-edit { display: flex; flex-wrap: wrap; gap: .6rem; align-items: flex-end; margin-top: .4rem; }
+.draft-edit textarea { width: 100%; }
+.draft-form { margin: 0 0 .3rem; }
+fieldset.platforms { flex: 1 1 100%; border: 1px solid var(--border); border-radius: var(--radius);
+  padding: .4rem .7rem; display: flex; flex-direction: column; gap: .2rem; }
+fieldset.platforms legend { font-size: .82rem; color: var(--muted); }
+.outcomes { margin: .3rem 0; padding-left: 1.2rem; font-size: .9rem; }
+.status-draft { background: var(--bg); }
+.status-sending, .status-approved, .status-queued { color: var(--warn); background: var(--warn-bg); border-color: transparent; }
+.status-posted { color: var(--ok); background: var(--ok-bg); border-color: transparent; }
+.status-failed, .status-partial, .status-skipped { color: var(--err); background: var(--err-bg); border-color: transparent; }
+.draft-edit input[name=hashtags] { min-width: 18rem; }

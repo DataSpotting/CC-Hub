@@ -1,5 +1,10 @@
-"""Starting topics and sources, from the spec. Idempotent: matched by name,
-and an existing row is never changed -- the operator may have edited it."""
+"""Starting topics and sources, from the spec. Idempotent: matched by name.
+
+An existing row is never changed where the operator may have edited it. The
+one exception is a field that is still empty -- a column added after the row
+was seeded (attribution, a topic's hashtags and Threads topic) -- which is
+filled in, so re-running ``seed`` after an upgrade brings old rows up to date.
+"""
 
 from __future__ import annotations
 
@@ -17,6 +22,8 @@ TOPICS: list[dict] = [
         "keywords": ["federal reserve", "fed", "interest rates", "jerome powell", "fomc",
                      "monetary policy", "inflation"],
         "weight": 2.0,
+        "hashtags": ["Economy", "FederalReserve"],
+        "threads_topic": "Economy",
     },
     {
         "name": "Geopolitics",
@@ -24,6 +31,8 @@ TOPICS: list[dict] = [
         "description": "International relations, diplomacy, conflicts and alliances.",
         "keywords": ["china", "russia", "nato", "ukraine", "diplomacy", "sanctions"],
         "weight": 1.5,
+        "hashtags": ["WorldNews", "Geopolitics"],
+        "threads_topic": "World News",
     },
     {
         "name": "Texas News",
@@ -31,6 +40,8 @@ TOPICS: list[dict] = [
         "description": "State politics and regional news in Texas.",
         "keywords": ["texas", "austin", "dallas", "houston", "san antonio", "legislature"],
         "weight": 1.0,
+        "hashtags": ["Texas", "TexasNews"],
+        "threads_topic": "Texas",
     },
 ]
 
@@ -39,13 +50,16 @@ TOPICS: list[dict] = [
 #: on the Sources page after the first run -- fix or disable it there.
 RSS_SOURCES: list[dict] = [
     {"name": "Federal Reserve press releases",
-     "url": "https://www.federalreserve.gov/feeds/press_all.xml", "credibility": 0.95},
-    {"name": "NPR World", "url": "https://feeds.npr.org/1004/rss.xml", "credibility": 0.85},
-    {"name": "NPR Economy", "url": "https://feeds.npr.org/1017/rss.xml", "credibility": 0.85},
+     "url": "https://www.federalreserve.gov/feeds/press_all.xml", "credibility": 0.95,
+     "attribution": "the Federal Reserve"},
+    {"name": "NPR World", "url": "https://feeds.npr.org/1004/rss.xml", "credibility": 0.85,
+     "attribution": "NPR"},
+    {"name": "NPR Economy", "url": "https://feeds.npr.org/1017/rss.xml", "credibility": 0.85,
+     "attribution": "NPR"},
     {"name": "BBC World", "url": "https://feeds.bbci.co.uk/news/world/rss.xml",
-     "credibility": 0.85},
+     "credibility": 0.85, "attribution": "BBC News"},
     {"name": "Texas Tribune", "url": "https://feeds.texastribune.org/feeds/main/",
-     "credibility": 0.85},
+     "credibility": 0.85, "attribution": "The Texas Tribune"},
 ]
 
 NEWSAPI_SOURCES: list[dict] = [
@@ -59,25 +73,37 @@ NEWSAPI_SOURCES: list[dict] = [
 async def seed(session: AsyncSession, settings: CuratorSettings) -> dict[str, int]:
     added = {"topics": 0, "sources": 0}
 
-    existing_topics = set((await session.scalars(select(Topic.name))).all())
+    topics = {t.name: t for t in (await session.scalars(select(Topic))).all()}
     for spec in TOPICS:
-        if spec["name"] not in existing_topics:
+        topic = topics.get(spec["name"])
+        if topic is None:
             session.add(Topic(is_active=True, **spec))
             added["topics"] += 1
+            continue
+        # Columns added since this row was seeded; an operator's value stays.
+        if topic.hashtags is None:
+            topic.hashtags = spec["hashtags"]
+        if topic.threads_topic is None:
+            topic.threads_topic = spec["threads_topic"]
 
-    existing_sources = set((await session.scalars(select(Source.name))).all())
+    sources = {s.name: s for s in (await session.scalars(select(Source))).all()}
+    existing_sources = set(sources)
     for spec in RSS_SOURCES:
-        if spec["name"] not in existing_sources:
+        source = sources.get(spec["name"])
+        if source is None:
             session.add(
                 Source(
                     name=spec["name"],
                     source_type="rss",
                     config={"url": spec["url"]},
                     credibility=spec["credibility"],
+                    attribution=spec["attribution"],
                     is_active=True,
                 )
             )
             added["sources"] += 1
+        elif source.attribution is None:
+            source.attribution = spec["attribution"]
     for spec in NEWSAPI_SOURCES:
         if spec["name"] not in existing_sources:
             session.add(

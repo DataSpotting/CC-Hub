@@ -1,4 +1,4 @@
-"""The collect -> trends -> score cycle, and the schedule that runs it.
+"""The collect -> trends -> score -> draft -> sync cycle, and its schedule.
 
 Inside ``serve`` the cycle runs on an interval; from Task Scheduler or a
 terminal it is ``python -m curator all``. Both call ``run_cycle``. A cycle
@@ -19,8 +19,13 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from curator import database
 from curator.collection import CollectionReport, collect_articles, collect_trends
 from curator.config import CuratorSettings
+from curator.drafting import DraftReport, draft_pending, platform_rules
+from curator.droplet import DropletClient, DropletError
 from curator.housekeeping import PruneResult, prune
+from curator.posting import SyncReport, sync
 from curator.scoring import OllamaClient, ScoringReport, score_pending
+
+ALL_STAGES: tuple[str, ...] = ("collect", "trends", "score", "draft", "sync")
 
 logger = logging.getLogger(__name__)
 
@@ -34,15 +39,19 @@ class CycleReport:
     collection: CollectionReport | None = None
     trends: tuple[int, str | None] | None = None
     scoring: ScoringReport | None = None
+    drafting: DraftReport | None = None
+    sync: SyncReport | None = None
+    notes: list[str] | None = None
 
 
 async def run_cycle(
     settings: CuratorSettings,
     *,
-    stages: tuple[str, ...] = ("collect", "trends", "score"),
+    stages: tuple[str, ...] = ALL_STAGES,
     dry_run: bool = False,
     score_limit: int | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    droplet: DropletClient | None = None,
 ) -> CycleReport:
     """Run the requested stages in order. One failing does not stop the next."""
     report = CycleReport()
@@ -64,6 +73,24 @@ async def run_cycle(
                     limit=score_limit or settings.score_batch_size,
                     dry_run=dry_run,
                 )
+
+        droplet = droplet or DropletClient(settings, transport=transport)
+        if "draft" in stages and not dry_run:
+            fetched = None
+            if settings.posting_configured:
+                try:
+                    fetched = await droplet.platforms()
+                except DropletError as exc:
+                    # Drafting does not need the droplet; the cached or
+                    # built-in limits will do until it is back.
+                    report.notes = [*(report.notes or []), f"Platform limits: {exc}"]
+            async with maker() as session:
+                rules = await platform_rules(session, settings, fetched)
+                report.drafting = await draft_pending(
+                    session, OllamaClient(client, settings), settings, rules
+                )
+        if "sync" in stages and not dry_run and settings.posting_configured:
+            report.sync = await sync(maker, droplet)
     return report
 
 
@@ -114,7 +141,7 @@ class CuratorScheduler:
         job = self.scheduler.get_job("cycle") if self.scheduler.running else None
         return job.next_run_time if job else None
 
-    async def cycle(self, stages: tuple[str, ...] = ("collect", "trends", "score")) -> None:
+    async def cycle(self, stages: tuple[str, ...] = ALL_STAGES) -> None:
         if self.lock.locked():
             logger.info("A run is already in progress; skipping this one.")
             return

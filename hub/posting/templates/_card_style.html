@@ -1,0 +1,136 @@
+{#- The layout, text placement, crop and backdrop of a card. One copy of the
+    controls for Compose (quote cards and your-own-photo cards) and the
+    Automation schedule, read on the server by app.card_form.style_from_form.
+    `style` is a dict from image_service.normalise_card_style. -#}
+{% macro card_style_fields(style, inherit_label="Settings default") %}
+<div data-card-style>
+  <div class="field-row">
+    <div class="field">
+      <label for="card_layout">Layout</label>
+      <select id="card_layout" name="card_layout" data-card-field>
+        {% for value, label in [
+          ("split_left", "Side by side — photo left, quote right"),
+          ("split_right", "Side by side — quote left, photo right"),
+          ("split_top", "Stacked — photo on top, quote below"),
+          ("split_bottom", "Stacked — quote on top, photo below"),
+          ("overlay", "Overlay — photo fills the card, quote on it"),
+          ("whole", "Whole photo — nothing cropped, quote placed on it"),
+        ] %}
+        <option value="{{ value }}" {{ 'selected' if style.layout == value }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="card_position">Text position</label>
+      <select id="card_position" name="card_position" data-card-field>
+        <option value="center" {{ 'selected' if style.position == 'center' }}>Middle</option>
+        <option value="top" {{ 'selected' if style.position == 'top' }}>Top</option>
+        <option value="bottom" {{ 'selected' if style.position == 'bottom' }}>Bottom</option>
+      </select>
+      <p class="hint" data-style-when="grid">Used when the grid below is on Automatic.</p>
+    </div>
+  </div>
+
+  <div data-style-when="grid">
+    <div class="field-row">
+      <div class="field">
+        <label>Where the quote goes</label>
+        <input type="hidden" id="card_text_cell" name="card_text_cell" value="{{ style.text_cell }}" data-card-field>
+        <div class="text-grid" role="group" aria-label="Text placement grid">
+          {% for r in range(5) %}{% for c in range(5) %}
+          <button type="button" data-cell="{{ r }},{{ c }}" title="Row {{ r + 1 }}, column {{ c + 1 }}"
+                  aria-label="Row {{ r + 1 }}, column {{ c + 1 }}"></button>
+          {% endfor %}{% endfor %}
+        </div>
+        <button type="button" class="btn btn-sm" data-cell="auto">Automatic</button>
+        <p class="hint">Pick a square to anchor the quote there. The edge squares push it to the margin.</p>
+      </div>
+      <div class="field">
+        <label for="card_text_width">Text block width</label>
+        <select id="card_text_width" name="card_text_width" data-card-field>
+          <option value="wide" {{ 'selected' if style.text_width == 'wide' }}>Wide</option>
+          <option value="medium" {{ 'selected' if style.text_width == 'medium' }}>Medium</option>
+          <option value="narrow" {{ 'selected' if style.text_width == 'narrow' }}>Narrow</option>
+        </select>
+        <label for="card_darkness" style="margin-top:.7rem">Darken the photo under the text</label>
+        <select id="card_darkness" name="card_darkness" data-card-field>
+          {% for value, label in [(0, "Not at all"), (1, "A little"), (2, "Medium"), (3, "A lot")] %}
+          <option value="{{ value }}" {{ 'selected' if style.darkness == value }}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <div class="field">
+    <label style="display:flex;align-items:center;gap:.5rem">
+      <input type="checkbox" id="card_adjust_crop" name="card_adjust_crop" data-card-field
+             style="width:auto;margin:0" {{ 'checked' if style.focus_x is not none or style.focus_y is not none }}>
+      Move the photo inside its frame
+    </label>
+    <div data-crop-controls class="field-row" style="margin-top:.4rem">
+      <div class="field">
+        <label for="card_focus_x">Left ↔ right <span class="muted" data-range-value="card_focus_x"></span></label>
+        <input type="range" id="card_focus_x" name="card_focus_x" min="0" max="100" step="1"
+               value="{{ 50 if style.focus_x is none else style.focus_x }}" data-card-field>
+      </div>
+      <div class="field">
+        <label for="card_focus_y">Top ↕ bottom <span class="muted" data-range-value="card_focus_y"></span></label>
+        <input type="range" id="card_focus_y" name="card_focus_y" min="0" max="100" step="1"
+               value="{{ 50 if style.focus_y is none else style.focus_y }}" data-card-field>
+      </div>
+    </div>
+    <p class="hint">
+      Which part of the photo is kept when it is cropped to fit: 0 keeps the
+      left or top, 100 the right or bottom. With Whole photo, it slides the
+      photo into the spare room instead. Off uses the centre, or the position
+      saved with an author's photo.
+    </p>
+  </div>
+
+  <div class="field-row">
+    <div class="field">
+      <label for="card_direction">Gradient direction</label>
+      <select id="card_direction" name="card_direction" data-card-field>
+        <option value="" {{ 'selected' if style.direction is none }}>{{ inherit_label }}</option>
+        {% for value, label in [
+          ("auto", "From the photo toward the text"),
+          ("lr", "Left to right"), ("rl", "Right to left"),
+          ("tb", "Top to bottom"), ("bt", "Bottom to top"),
+          ("diag_down", "Diagonal ↘"), ("diag_up", "Diagonal ↗"),
+          ("radial", "Radial — out from the middle"),
+        ] %}
+        <option value="{{ value }}" {{ 'selected' if style.direction == value }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="card_strength">Gradient strength</label>
+      <select id="card_strength" name="card_strength" data-card-field>
+        <option value="" {{ 'selected' if style.strength is none }}>{{ inherit_label }}</option>
+        {% for value, label in [(100, "Full"), (75, "Strong"), (50, "Half"), (25, "Faint"), (0, "None — one solid colour")] %}
+        <option value="{{ value }}" {{ 'selected' if style.strength == value }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label style="display:flex;align-items:center;gap:.5rem">
+        <input type="checkbox" id="card_own_end" name="card_own_end" data-card-field
+               style="width:auto;margin:0" {{ 'checked' if style.end }}>
+        Own gradient end colour
+      </label>
+      <input type="color" id="card_end" name="card_end" value="{{ style.end or '#05070f' }}"
+             data-card-field style="max-width:6rem">
+    </div>
+  </div>
+
+  <div class="field">
+    <label style="display:flex;align-items:center;gap:.5rem">
+      <input type="checkbox" id="card_negative" name="card_negative" data-card-field
+             style="width:auto;margin:0" {{ 'checked' if style.negative }}>
+      Negative — invert the photo's colours
+    </label>
+    <p class="hint">Only the photo is inverted, before any duotone, so the card keeps its own colours.</p>
+  </div>
+</div>
+{% endmacro %}

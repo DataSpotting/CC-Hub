@@ -10,12 +10,14 @@ had four faults that show up the moment real content hits it:
 * Text was wrapped at a fixed 40 characters and the font size never changed,
   so a long quote simply ran off the canvas.
 
-The card is one continuous horizontal gradient (a blue duotone tint, matching
-the operator's own site) with the author's photo -- cover-cropped to fill
-its box, feathered at the edges so it dissolves into the gradient rather
-than ending in a hard rectangle -- sitting on the left of it and the quote
-in white on the right. Text wraps on measured width and shrinks until the
-block fits.
+The card is one continuous gradient (a blue duotone tint, matching the
+operator's own site) with the author's photo -- cover-cropped to fill its
+box, feathered at the edges so it dissolves into the gradient rather than
+ending in a hard rectangle -- and the quote in white. By default the photo
+is on the left and the quote on the right; a card style (see
+``normalise_card_style``) can move either, lay the words over the photo on
+a grid, show the whole photo uncropped, or change the gradient. Text wraps
+on measured width and shrinks until the block fits.
 
 Rendering is the most CPU-hungry thing the droplet does -- far more than the
 scheduler this app deliberately keeps idle -- so cards are rendered lazily at
@@ -27,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -36,7 +39,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import PROJECT_ROOT, settings
-from app.models import Quote
+from app.models import AuthorImage, Quote
 
 logger = logging.getLogger(__name__)
 
@@ -134,6 +137,9 @@ class RenderedCard:
     preset: str = ""
     theme: str = ""
     attribution: str | None = None
+    #: The style it was drawn with, for the history row. Empty for the
+    #: original card, so rows written before styles existed look the same.
+    style: dict | None = None
 
     @property
     def url(self) -> str:
@@ -189,8 +195,18 @@ def _load_font(candidates: tuple[str, ...], size: int) -> ImageFont.FreeTypeFont
     return _font_at(path, size)
 
 
-def _cover_crop(image: Image.Image, width: int, height: int) -> Image.Image:
-    """Scale and centre-crop to exactly fill the box, preserving aspect.
+def _cover_crop(
+    image: Image.Image,
+    width: int,
+    height: int,
+    focus: tuple[float, float] = (0.5, 0.5),
+) -> Image.Image:
+    """Scale and crop to exactly fill the box, preserving aspect.
+
+    ``focus`` says where the crop window sits in the part of the photo that
+    does not fit: (0.5, 0.5) is the centre, (0.5, 0.0) keeps the top and
+    (0.5, 1.0) the bottom. It moves the window only -- never its size -- so a
+    face that the centre crop cut through can be nudged back into frame.
 
     The spec resized straight to a fixed target, which distorts any photo
     whose aspect ratio differs -- faces end up stretched.
@@ -216,11 +232,35 @@ def _cover_crop(image: Image.Image, width: int, height: int) -> Image.Image:
         crop_width = image.width
         crop_height = max(1, round(image.width / target_ratio))
 
-    left = (image.width - crop_width) // 2
-    top = (image.height - crop_height) // 2
+    # int() floors, so the centre focus is exactly the old ``// 2``.
+    left = int((image.width - crop_width) * focus[0])
+    top = int((image.height - crop_height) * focus[1])
     cropped = image.crop((left, top, left + crop_width, top + crop_height))
 
     return cropped.resize((width, height), Image.Resampling.LANCZOS)
+
+
+def _contain_fit(
+    image: Image.Image,
+    width: int,
+    height: int,
+    focus: tuple[float, float] = (0.5, 0.5),
+) -> tuple[Image.Image, tuple[int, int]]:
+    """The whole photo, scaled to fit inside the box, and where it goes.
+
+    Nothing is cropped; the box's spare room is left to the gradient, and
+    ``focus`` slides the photo along the side that has room. Resized straight
+    from the source to a size bounded by the box, so there is no oversized
+    intermediate whatever shape the source is.
+    """
+    scale = min(width / image.width, height / image.height)
+    size = (
+        max(1, min(width, round(image.width * scale))),
+        max(1, min(height, round(image.height * scale))),
+    )
+    fitted = image.resize(size, Image.Resampling.LANCZOS)
+    origin = (int((width - size[0]) * focus[0]), int((height - size[1]) * focus[1]))
+    return fitted, origin
 
 
 #: Longest side of the copy an image post is sent from. Every platform
@@ -350,23 +390,65 @@ def _feathered_mask(size: tuple[int, int], feather: int) -> Image.Image:
     return mask.filter(ImageFilter.GaussianBlur(radius=max(1, feather / 2)))
 
 
-def _gradient(
-    width: int, height: int, start: tuple[int, int, int], end: tuple[int, int, int]
-) -> Image.Image:
-    """A horizontal gradient the full size of the card -- the backdrop
-    everything else is composited onto.
+#: Directions the backdrop gradient can run in. ``lr`` is "from the highlight
+#: colour on the left to the end colour on the right" -- the original card.
+GRADIENT_DIRECTIONS = ("lr", "rl", "tb", "bt", "diag_down", "diag_up", "radial")
+#: The small grid a diagonal or radial gradient is computed on before being
+#: stretched to the card. Smooth once resized, and 4096 pixels of Python
+#: rather than a million.
+_GRADIENT_GRID = 64
 
-    Built as the whole canvas rather than only behind the text: the photo is
-    never cropped to fill its box, so whatever space it leaves empty needs to
-    show the same continuous image, not a seam against a flat fill.
+
+def _gradient(
+    width: int,
+    height: int,
+    start: tuple[int, int, int],
+    end: tuple[int, int, int],
+    direction: str = "lr",
+    strength: int = 100,
+) -> Image.Image:
+    """The backdrop gradient, the full size of the card -- everything else is
+    composited onto it.
+
+    ``strength`` is how far toward ``end`` it travels: 100 is all the way, 0 a
+    solid ``start``. Built as the whole canvas rather than only behind the
+    text, so wherever the photo leaves room shows one continuous image rather
+    than a seam against a flat fill.
     """
-    row = Image.new("RGB", (width, 1))
-    for x in range(width):
-        t = x / max(1, width - 1)
-        row.putpixel(
-            (x, 0), tuple(round(start[i] + (end[i] - start[i]) * t) for i in range(3))
-        )
-    return row.resize((width, height))
+    strength = min(max(int(strength), 0), 100)
+    if strength < 100:
+        end = tuple(round(start[i] + (end[i] - start[i]) * strength / 100) for i in range(3))
+
+    if direction in ("lr", "rl", "tb", "bt"):
+        horizontal = direction in ("lr", "rl")
+        first, last = (start, end) if direction in ("lr", "tb") else (end, start)
+        length = width if horizontal else height
+        strip = Image.new("RGB", (length, 1) if horizontal else (1, length))
+        for i in range(length):
+            t = i / max(1, length - 1)
+            strip.putpixel(
+                (i, 0) if horizontal else (0, i),
+                tuple(round(first[c] + (last[c] - first[c]) * t) for c in range(3)),
+            )
+        return strip.resize((width, height))
+
+    n = _GRADIENT_GRID
+    values = []
+    for y in range(n):
+        v = y / (n - 1)
+        for x in range(n):
+            u = x / (n - 1)
+            if direction == "diag_down":
+                t = (u + v) / 2
+            elif direction == "diag_up":
+                t = (u + 1 - v) / 2
+            else:  # radial: start in the middle, end at the corners
+                t = min(1.0, ((u - 0.5) ** 2 + (v - 0.5) ** 2) ** 0.5 / 0.5**0.5)
+            values.append(round(255 * t))
+    mask = Image.new("L", (n, n))
+    mask.putdata(values)
+    mask = mask.resize((width, height), Image.Resampling.BILINEAR)
+    return ImageOps.colorize(mask, black=start, white=end)
 
 
 def _wrap_to_width(
@@ -462,14 +544,469 @@ def _cache_key(
     text: str,
     theme_key: str = "",
     photo_credit: str = "",
+    style_key: str = "",
 ) -> str:
-    # Only folded in when there is one, so every card without a credit keeps
-    # the key -- and the cached file -- it already had.
+    # Only folded in when there is one, so every card without a credit (or a
+    # style of its own) keeps the key -- and the cached file -- it already had.
     credit_part = f"|{photo_credit}" if photo_credit else ""
+    style_part = f"|{style_key}" if style_key else ""
     digest = hashlib.sha256(
-        f"{quote_id}|{author_image_id}|{preset}|{text}|{theme_key}{credit_part}".encode()
+        f"{quote_id}|{author_image_id}|{preset}|{text}|{theme_key}{credit_part}{style_part}".encode()
     ).hexdigest()[:16]
     return f"quote-{quote_id}-{preset}-{digest}.jpg"
+
+
+# --- Card style ---------------------------------------------------------------
+#
+# Where the photo and the words go, and how the backdrop behind them looks.
+# One dict, read only through ``normalise_card_style``: a database quote card,
+# a card from the operator's own photo and the Automation schedule all use it,
+# so a layout added here is available to every one of them at once.
+
+#: The four ``split_*`` give the photo and the words a half each; ``overlay``
+#: fills the card with the photo and puts the words on it; ``whole`` shows the
+#: entire photo, uncropped, on the gradient, with the words wherever they go.
+CARD_LAYOUTS = ("split_left", "split_right", "split_top", "split_bottom", "overlay", "whole")
+SPLIT_LAYOUTS = CARD_LAYOUTS[:4]
+#: Layouts whose words sit on the photo and are placed on the text grid.
+GRID_LAYOUTS = ("overlay", "whole")
+#: Stored before there were four splits. Read, never written.
+_LEGACY_LAYOUTS = {"split": "split_left"}
+DEFAULT_QUOTE_LAYOUT = "split_left"
+DEFAULT_CARD_LAYOUT = "overlay"
+CARD_POSITIONS = ("top", "center", "bottom")
+DEFAULT_CARD_POSITION = "center"
+#: The text grid is GRID_SIZE x GRID_SIZE; a cell is stored as "row,col".
+GRID_SIZE = 5
+#: Width of the text block on the grid, as a share of the card. "wide" is
+#: everything inside the margins, which is what the overlay always used.
+TEXT_WIDTHS = {"narrow": 0.42, "medium": 0.6, "wide": 1.0}
+DEFAULT_TEXT_WIDTH = "wide"
+#: Off / light / medium / strong. A photo can be anything -- pale sky, busy
+#: crowd -- so the operator chooses how much to darken it under the words.
+CARD_DARKNESS_ALPHA = (0.0, 0.25, 0.45, 0.65)
+DEFAULT_CARD_DARKNESS = 2
+#: "auto" runs the gradient from the photo's side toward the words, which is
+#: what the original split card did.
+_AUTO_DIRECTION = {
+    "split_left": "lr",
+    "split_right": "rl",
+    "split_top": "tb",
+    "split_bottom": "bt",
+    "overlay": "lr",
+    "whole": "lr",
+}
+
+
+def _truthy(value: object) -> bool:
+    return value is True or str(value).lower() in ("1", "true", "on", "yes")
+
+
+def _parse_cell(value: object) -> tuple[int, int] | None:
+    """A grid cell from "row,col", or None for "let the layout decide"."""
+    if value in (None, "", "auto"):
+        return None
+    if isinstance(value, (list, tuple)) and len(value) == 2:
+        row, col = value
+    else:
+        row, col = str(value).split(",")
+    row, col = int(row), int(col)
+    if not (0 <= row < GRID_SIZE and 0 <= col < GRID_SIZE):
+        raise ValueError(value)
+    return row, col
+
+
+def _parse_percent(value: object) -> int | None:
+    if value is None or str(value).strip() in ("", "auto"):
+        return None
+    return min(max(round(float(value)), 0), 100)
+
+
+def normalise_card_style(
+    raw: dict | None,
+    *,
+    strict: bool = False,
+    default_layout: str = DEFAULT_QUOTE_LAYOUT,
+) -> dict:
+    """The one reader of a card's style.
+
+    Same rule as ``normalise_card_options``: whitelisted and clamped here and
+    nowhere else. ``strict`` is for a form just submitted and raises
+    ValueError with a message for it; without it a stored value heals to the
+    default, so an old row can never crash a send.
+
+    ``focus_*``, ``direction``, ``strength`` and ``end`` may be None, meaning
+    "inherit": the photo's own saved crop position, the Settings theme.
+    """
+    raw = raw or {}
+
+    def bad(message: str) -> None:
+        if strict:
+            raise ValueError(message)
+
+    layout = raw.get("layout") or default_layout
+    layout = _LEGACY_LAYOUTS.get(layout, layout)
+    if layout not in CARD_LAYOUTS:
+        bad("Choose a layout.")
+        layout = default_layout
+
+    position = raw.get("position")
+    position = position if position in CARD_POSITIONS else DEFAULT_CARD_POSITION
+
+    try:
+        cell = _parse_cell(raw.get("text_cell"))
+    except (TypeError, ValueError):
+        bad("Choose a square on the text grid.")
+        cell = None
+
+    text_width = raw.get("text_width")
+    text_width = text_width if text_width in TEXT_WIDTHS else DEFAULT_TEXT_WIDTH
+
+    try:
+        darkness = int(raw.get("darkness", DEFAULT_CARD_DARKNESS))
+    except (TypeError, ValueError):
+        darkness = DEFAULT_CARD_DARKNESS
+    darkness = min(max(darkness, 0), len(CARD_DARKNESS_ALPHA) - 1)
+
+    focus = {}
+    for key in ("focus_x", "focus_y"):
+        try:
+            focus[key] = _parse_percent(raw.get(key))
+        except (TypeError, ValueError):
+            bad("The crop position is a number from 0 to 100.")
+            focus[key] = None
+
+    direction = raw.get("direction") or None
+    if direction is not None and direction != "auto" and direction not in GRADIENT_DIRECTIONS:
+        bad("Unknown gradient direction.")
+        direction = None
+
+    try:
+        strength = _parse_percent(raw.get("strength"))
+    except (TypeError, ValueError):
+        bad("Gradient strength is a number from 0 to 100.")
+        strength = None
+
+    end = raw.get("end") or None
+    if end is not None:
+        try:
+            end = rgb_to_hex(hex_to_rgb(str(end)))
+        except ValueError:
+            bad(f"{end!r} is not a colour like #1a2b3c.")
+            end = None
+
+    return {
+        "layout": layout,
+        "position": position,
+        "text_cell": f"{cell[0]},{cell[1]}" if cell else "auto",
+        "text_width": text_width,
+        "darkness": darkness,
+        "focus_x": focus["focus_x"],
+        "focus_y": focus["focus_y"],
+        "direction": direction,
+        "strength": strength,
+        "end": end,
+        "negative": _truthy(raw.get("negative")),
+    }
+
+
+#: What a card looked like before styles existed. A style equal to this is
+#: left out of the cache key, so every card rendered before keeps its file.
+DEFAULT_CARD_STYLE = normalise_card_style(None)
+#: The gradient the original card had, as the Settings theme stores it.
+_ORIGINAL_GRADIENT = {"direction": "auto", "strength": 100, "end": rgb_to_hex(GRADIENT_END_COLOR)}
+
+
+def _layout_boxes(
+    layout: str, width: int, height: int
+) -> tuple[tuple[int, int, int, int], tuple[int, int, int, int]]:
+    """(photo box, text box) as (left, top, width, height)."""
+    half_w = round(width * PHOTO_BOX_WIDTH_RATIO)
+    half_h = round(height * PHOTO_BOX_WIDTH_RATIO)
+    if layout == "split_left":
+        return (0, 0, half_w, height), (half_w, 0, width - half_w, height)
+    if layout == "split_right":
+        return (width - half_w, 0, half_w, height), (0, 0, width - half_w, height)
+    if layout == "split_top":
+        return (0, 0, width, half_h), (0, half_h, width, height - half_h)
+    if layout == "split_bottom":
+        return (0, height - half_h, width, half_h), (0, 0, width, height - half_h)
+    return (0, 0, width, height), (0, 0, width, height)
+
+
+def _edge_feathered_mask(
+    size: tuple[int, int], feather: int, edges: tuple[bool, bool, bool, bool]
+) -> Image.Image:
+    """Like ``_feathered_mask`` but only on the (left, top, right, bottom) edges
+    asked for -- the whole photo fades where it meets the gradient, not where
+    it meets the edge of the card, which would only shave the picture."""
+    width, height = size
+    left, top, right, bottom = (feather if edge else 0 for edge in edges)
+    mask = Image.new("L", size, 0)
+    ImageDraw.Draw(mask).rectangle(
+        [left, top, width - 1 - right, height - 1 - bottom], fill=255
+    )
+    if not any(edges):
+        return mask
+    # Blurring the whole mask would also soften the edges that must stay hard,
+    # so each unfeathered side is painted opaque again afterwards.
+    mask = mask.filter(ImageFilter.GaussianBlur(radius=max(1, feather / 2)))
+    draw = ImageDraw.Draw(mask)
+    band = feather * 2
+    for edge, rect in zip(
+        edges,
+        (
+            [0, top, band, height - 1 - bottom],
+            [left, 0, width - 1 - right, band],
+            [width - 1 - band, top, width - 1, height - 1 - bottom],
+            [left, height - 1 - band, width - 1 - right, height - 1],
+        ),
+        strict=True,
+    ):
+        if not edge:
+            draw.rectangle(rect, fill=255)
+    return mask
+
+
+def _treat_photo(
+    photo: Image.Image,
+    *,
+    duotone: bool,
+    shadow: tuple[int, int, int],
+    highlight: tuple[int, int, int],
+    negative: bool,
+    darkness: float,
+) -> Image.Image:
+    """Negative, then duotone, then darkening -- in that order.
+
+    The negative comes first so a duotone card stays in the theme's own two
+    colours with light and dark swapped, rather than inverting the theme into
+    its complement. It only ever touches the photo: the gradient and the words
+    are drawn separately and never inverted.
+    """
+    if negative:
+        photo = ImageOps.invert(photo.convert("RGB"))
+    if duotone:
+        photo = ImageOps.colorize(photo.convert("L"), black=shadow, white=highlight)
+    if darkness:
+        photo = Image.blend(
+            photo.convert("RGB"), Image.new("RGB", photo.size, (0, 0, 0)), darkness
+        )
+    return photo
+
+
+def _draw_split_text(
+    draw: ImageDraw.ImageDraw,
+    box: tuple[int, int, int, int],
+    *,
+    canvas_width: int,
+    body: str,
+    attribution: str,
+    position: str,
+) -> bool:
+    """The split card's words, centred in their half. Returns whether they fit.
+
+    Sized from the box's shorter side, so a half that is wide and short (photo
+    on top) gets the same proportions as one that is narrow and tall.
+    """
+    box_left, box_top, box_width, box_height = box
+    side_padding = round(canvas_width * TEXT_SIDE_PADDING_RATIO)
+    text_max_width = box_width - 2 * side_padding
+    scale = min(box_width, box_height)
+
+    quote_font_path = _find_font(FONT_CANDIDATES_BOLD)
+    author_font = _load_font(FONT_CANDIDATES_REGULAR, max(20, int(scale * 0.06)))
+
+    attribution_gap = int(box_height * 0.07)
+    attribution_height = (
+        draw.textbbox((0, 0), attribution, font=author_font)[3] if attribution else 0
+    )
+
+    # Decorative opening quotation mark, centred above the text.
+    mark_size = int(scale * 0.16)
+    mark_offset = int(mark_size * 0.95)
+
+    text_height_budget = (
+        box_height
+        - mark_offset
+        - (attribution_gap + attribution_height if attribution else 0)
+        - int(box_height * 0.1)
+    )
+
+    font, lines, line_height = _fit_text(
+        draw,
+        body,
+        quote_font_path,
+        text_max_width,
+        max(1, text_height_budget),
+        start_size=int(canvas_width * 0.042),
+        min_size=max(14, int(scale * 0.03)),
+    )
+
+    text_block_height = line_height * len(lines)
+    composition_height = mark_offset + text_block_height + (
+        attribution_gap + attribution_height if attribution else 0
+    )
+    margin = int(box_height * 0.05)
+    offset = {
+        "top": margin,
+        "center": (box_height - composition_height) // 2,
+        "bottom": box_height - margin - composition_height,
+    }[position]
+    composition_top = box_top + max(0, offset)
+
+    mark_font = _load_font(FONT_CANDIDATES_BOLD, mark_size)
+    mark_width = draw.textlength("“", font=mark_font)
+    draw.text(
+        (box_left + (box_width - mark_width) / 2, composition_top),
+        "“",
+        font=mark_font,
+        fill=(232, 229, 238),
+    )
+
+    y = composition_top + mark_offset
+    for line in lines:
+        line_width = draw.textlength(line, font=font)
+        x = box_left + (box_width - line_width) / 2
+        draw.text((x, y), line, font=font, fill=(255, 255, 255))
+        y += line_height
+
+    if attribution:
+        y += attribution_gap
+        attribution_width = draw.textlength(attribution, font=author_font)
+        x = box_left + (box_width - attribution_width) / 2
+        draw.text((x, y), attribution, font=author_font, fill=(225, 223, 232))
+
+    return _lines_fit(draw, font, lines, line_height, text_max_width, text_height_budget)
+
+
+def _draw_grid_text(
+    canvas: Image.Image,
+    *,
+    body: str,
+    attribution: str,
+    cell: tuple[int, int] | None,
+    position: str,
+    text_width: str,
+) -> bool:
+    """Words laid over the photo, placed on the text grid. Returns whether
+    they fit.
+
+    The cell says where the block goes: the outer rows and columns push it to
+    the margin, the middle ones centre it, the ones between centre it on the
+    cell. With no cell, ``position`` picks the top, middle or bottom of the
+    centre column -- exactly the overlay card as it was before the grid.
+    """
+    width, height = canvas.size
+    measure = ImageDraw.Draw(canvas)
+
+    margin = round(width * 0.08)
+    box_width = min(width - 2 * margin, round(width * TEXT_WIDTHS[text_width]))
+
+    author_font = _load_font(FONT_CANDIDATES_REGULAR, max(18, int(width * 0.034)))
+    author_height = measure.textbbox((0, 0), attribution, font=author_font)[3] if attribution else 0
+    author_gap = int(height * 0.035) if attribution else 0
+    mark_size = int(width * 0.11)
+
+    budget = int(height * 0.82) - mark_size - author_height - author_gap
+    # A narrow block starts smaller, or the words fill it as a tall thin
+    # column that reaches from top to bottom whichever cell was picked.
+    # "wide" keeps exactly the size the overlay always started at.
+    start_scale = 0.55 + 0.45 * min(1.0, TEXT_WIDTHS[text_width])
+    font, lines, line_height = _fit_text(
+        measure,
+        body,
+        _find_font(FONT_CANDIDATES_BOLD),
+        box_width,
+        max(1, budget),
+        start_size=int(width * 0.062 * start_scale),
+        min_size=max(16, int(width * 0.028)),
+    )
+    block = line_height * len(lines)
+    fits = _lines_fit(measure, font, lines, line_height, box_width, budget)
+    total = mark_size + block + author_gap + author_height
+
+    last = GRID_SIZE - 1
+    middle = GRID_SIZE // 2
+    if cell is None:
+        cell = ({"top": 0, "center": middle, "bottom": last}[position], middle)
+    row, col = cell
+
+    if row == 0:
+        top = margin
+    elif row == last:
+        top = height - margin - total
+    elif row == middle:
+        top = (height - total) // 2
+    else:
+        centre = (row + 0.5) * height / GRID_SIZE
+        top = min(round(centre - total / 2), height - margin - total)
+    top = max(0, top)
+
+    if col == 0:
+        box_left = margin
+    elif col == last:
+        box_left = width - margin - box_width
+    elif col == middle:
+        box_left = (width - box_width) / 2
+    else:
+        centre = (col + 0.5) * width / GRID_SIZE
+        box_left = min(max(round(centre - box_width / 2), margin), width - margin - box_width)
+    align = "left" if col < middle else "right" if col > middle else "center"
+
+    def x_for(text_width_px: float) -> float:
+        if align == "left":
+            return box_left
+        if align == "right":
+            return box_left + box_width - text_width_px
+        return box_left + (box_width - text_width_px) / 2
+
+    mark_font = _load_font(FONT_CANDIDATES_BOLD, mark_size)
+    _draw_shadowed(
+        canvas, (x_for(measure.textlength("“", font=mark_font)), top - mark_size * 0.15),
+        "“", mark_font, (235, 232, 242),
+    )
+    y = top + mark_size
+    for line in lines:
+        _draw_shadowed(canvas, (x_for(measure.textlength(line, font=font)), y), line, font, (255, 255, 255))
+        y += line_height
+    if attribution:
+        y += author_gap
+        x = x_for(measure.textlength(attribution, font=author_font))
+        _draw_shadowed(canvas, (x, y), attribution, author_font, (232, 230, 238))
+
+    return fits
+
+
+def _load_background(background_path: Path | None, *, upright: bool) -> Image.Image | None:
+    """The photo, decoded, or None if there is none or it cannot be used."""
+    if not background_path or not Path(background_path).is_file():
+        return None
+    try:
+        with Image.open(background_path) as opened:
+            # Checked before convert(), which is what decodes the pixels.
+            # Pillow's own bomb guard allows 89 MP -- 268 MB once it is RGB
+            # -- which a 1 GB droplet running MySQL cannot spare.
+            pixels = opened.width * opened.height
+            if pixels > MAX_SOURCE_PIXELS:
+                raise _SourceTooLarge(
+                    f"{opened.width}x{opened.height} is {pixels / 1e6:.0f} MP, "
+                    f"over the {MAX_SOURCE_PIXELS / 1e6:.0f} MP limit"
+                )
+            if upright:
+                # A phone photo is stored sideways with a flag saying so.
+                # Author photos never needed this; a photo the operator
+                # picked from a phone does.
+                opened = ImageOps.exif_transpose(opened)
+            return opened.convert("RGB").copy()
+    except (OSError, _SourceTooLarge, Image.DecompressionBombError) as exc:
+        logger.warning(
+            "Could not use %s as a background (%s); falling back to the "
+            "plain gradient.",
+            background_path,
+            exc,
+        )
+        return None
 
 
 def render_card_sync(
@@ -484,163 +1021,120 @@ def render_card_sync(
     photo_credit: str | None = None,
     duotone: bool = True,
     upright: bool = False,
+    style: dict | None = None,
 ) -> CardRender:
     """Render one card. Pure CPU work -- called in a worker thread.
 
-    A single blue-duotone gradient fills the whole canvas. The author's
-    photo -- tinted to match, scaled to fit whole inside its box on the left
-    rather than cropped -- sits on top of it; the quote is drawn in white on
-    the right. With no usable photo, the gradient alone is the card.
+    A gradient fills the whole canvas; the photo goes on top of it in the box
+    ``style["layout"]`` gives it, and the words in white where the layout puts
+    them. With no usable photo, the gradient alone is the card. No style is
+    the original card: photo left, words right, a horizontal gradient.
     """
+    style = normalise_card_style(style)
+    layout = style["layout"]
     width, height = PRESETS[normalise_preset(preset)]
 
-    source: Image.Image | None = None
-    if background_path and Path(background_path).is_file():
-        try:
-            with Image.open(background_path) as opened:
-                # Checked before convert(), which is what decodes the pixels.
-                # Pillow's own bomb guard allows 89 MP -- 268 MB once it is RGB
-                # -- which a 1 GB droplet running MySQL cannot spare.
-                pixels = opened.width * opened.height
-                if pixels > MAX_SOURCE_PIXELS:
-                    raise _SourceTooLarge(
-                        f"{opened.width}x{opened.height} is {pixels / 1e6:.0f} MP, "
-                        f"over the {MAX_SOURCE_PIXELS / 1e6:.0f} MP limit"
-                    )
-                if upright:
-                    # A phone photo is stored sideways with a flag saying so.
-                    # Author photos never needed this; a photo the operator
-                    # picked from a phone does.
-                    opened = ImageOps.exif_transpose(opened)
-                source = opened.convert("RGB").copy()
-        except (OSError, _SourceTooLarge, Image.DecompressionBombError) as exc:
-            logger.warning(
-                "Could not use %s as a background (%s); falling back to the "
-                "plain gradient.",
-                background_path,
-                exc,
-            )
-            source = None
+    source = _load_background(background_path, upright=upright)
 
-    canvas = _gradient(width, height, tint_highlight, GRADIENT_END_COLOR)
+    direction = style["direction"]
+    if direction in (None, "auto"):
+        direction = _AUTO_DIRECTION[layout]
+    gradient_end = hex_to_rgb(style["end"]) if style["end"] else GRADIENT_END_COLOR
+    strength = 100 if style["strength"] is None else style["strength"]
+    canvas = _gradient(width, height, tint_highlight, gradient_end, direction, strength)
+
+    photo_box, text_box = _layout_boxes(layout, width, height)
+    focus = (
+        (50 if style["focus_x"] is None else style["focus_x"]) / 100,
+        (50 if style["focus_y"] is None else style["focus_y"]) / 100,
+    )
+    over_photo = layout in GRID_LAYOUTS
+    treatment = {
+        "duotone": duotone,
+        "shadow": tint_shadow,
+        "highlight": tint_highlight,
+        "negative": style["negative"],
+        # Darkening is for words laid over the photo; a split's words have a
+        # half of their own.
+        "darkness": CARD_DARKNESS_ALPHA[style["darkness"]] if over_photo else 0.0,
+    }
 
     background_used = False
-    photo_box_width = round(width * PHOTO_BOX_WIDTH_RATIO)
+    # Where the photo actually landed -- the credit goes in its corner.
+    photo_rect = photo_box
     if source is not None:
-        filled = _cover_crop(source, photo_box_width, height)
-        if duotone:
-            tinted = ImageOps.colorize(
-                filled.convert("L"), black=tint_shadow, white=tint_highlight
-            ).convert("RGBA")
+        box_left, box_top, box_width, box_height = photo_box
+        if layout == "whole":
+            fitted, (dx, dy) = _contain_fit(source, box_width, box_height, focus)
+            placed = _treat_photo(fitted, **treatment).convert("RGBA")
+            feather = round(min(placed.size) * PHOTO_FEATHER_RATIO * 0.6)
+            edges = (
+                dx > 0,
+                dy > 0,
+                dx + placed.width < box_width,
+                dy + placed.height < box_height,
+            )
+            placed.putalpha(_edge_feathered_mask(placed.size, feather, edges))
+            photo_rect = (box_left + dx, box_top + dy, placed.width, placed.height)
+            canvas.paste(placed, photo_rect[:2], placed)
+        elif layout == "overlay":
+            filled = _cover_crop(source, box_width, box_height, focus)
+            canvas.paste(_treat_photo(filled, **treatment).convert("RGB"), (box_left, box_top))
         else:
-            tinted = filled.convert("RGBA")
-        feather = round(min(tinted.size) * PHOTO_FEATHER_RATIO)
-        tinted.putalpha(_feathered_mask(tinted.size, feather))
-        canvas.paste(tinted, (0, 0), tinted)
+            filled = _cover_crop(source, box_width, box_height, focus)
+            tinted = _treat_photo(filled, **treatment).convert("RGBA")
+            feather = round(min(tinted.size) * PHOTO_FEATHER_RATIO)
+            tinted.putalpha(_feathered_mask(tinted.size, feather))
+            canvas.paste(tinted, (box_left, box_top), tinted)
         background_used = True
-
-    draw = ImageDraw.Draw(canvas)
-
-    text_left = photo_box_width
-    text_width = width - text_left
-    side_padding = round(width * TEXT_SIDE_PADDING_RATIO)
-    text_max_width = text_width - 2 * side_padding
-
-    quote_font_path = _find_font(FONT_CANDIDATES_BOLD)
-    author_font = _load_font(FONT_CANDIDATES_REGULAR, max(20, int(text_width * 0.06)))
 
     body = quote_text.strip().strip('"“”')
     attribution = f"— {author_name}" if author_name else ""
-    attribution_gap = int(height * 0.07)
-    attribution_height = (
-        draw.textbbox((0, 0), attribution, font=author_font)[3] if attribution else 0
-    )
 
-    # Decorative opening quotation mark, centred above the text.
-    mark_size = int(text_width * 0.16)
-    mark_offset = int(mark_size * 0.95)
-
-    text_height_budget = (
-        height
-        - mark_offset
-        - (attribution_gap + attribution_height if attribution else 0)
-        - int(height * 0.1)
-    )
-
-    font, lines, line_height = _fit_text(
-        draw,
-        body,
-        quote_font_path,
-        text_max_width,
-        max(1, text_height_budget),
-        start_size=int(width * 0.042),
-        min_size=max(14, int(text_width * 0.03)),
-    )
-
-    text_block_height = line_height * len(lines)
-    composition_height = mark_offset + text_block_height + (
-        attribution_gap + attribution_height if attribution else 0
-    )
-    composition_top = max(0, (height - composition_height) // 2)
-
-    mark_font = _load_font(FONT_CANDIDATES_BOLD, mark_size)
-    mark_width = draw.textlength("“", font=mark_font)
-    draw.text(
-        (text_left + (text_width - mark_width) / 2, composition_top),
-        "“",
-        font=mark_font,
-        fill=(232, 229, 238),
-    )
-
-    y = composition_top + mark_offset
-    for line in lines:
-        line_width = draw.textlength(line, font=font)
-        x = text_left + (text_width - line_width) / 2
-        draw.text((x, y), line, font=font, fill=(255, 255, 255))
-        y += line_height
-
-    if attribution:
-        y += attribution_gap
-        attribution_width = draw.textlength(attribution, font=author_font)
-        x = text_left + (text_width - attribution_width) / 2
-        draw.text((x, y), attribution, font=author_font, fill=(225, 223, 232))
+    if over_photo:
+        canvas = canvas.convert("RGBA")
+        fits = _draw_grid_text(
+            canvas,
+            body=body,
+            attribution=attribution,
+            cell=_parse_cell(style["text_cell"]),
+            position=style["position"],
+            text_width=style["text_width"],
+        )
+    else:
+        fits = _draw_split_text(
+            ImageDraw.Draw(canvas),
+            text_box,
+            canvas_width=width,
+            body=body,
+            attribution=attribution,
+            position=style["position"],
+        )
 
     # Last, so nothing covers it. Only when the photo actually made it onto
     # the card: a credit under a plain gradient would name a photo nobody sees.
     if photo_credit and background_used:
+        draw = ImageDraw.Draw(canvas)
         credit_font = _load_font(FONT_CANDIDATES_REGULAR, max(12, round(width * 0.019)))
         margin = round(width * 0.025)
-        line = _ellipsise(draw, photo_credit, credit_font, photo_box_width - 2 * margin)
+        rect_left, rect_top, rect_width, rect_height = photo_rect
+        line = _ellipsise(draw, photo_credit, credit_font, rect_width - 2 * margin)
         bottom = draw.textbbox((0, 0), line, font=credit_font)[3]
-        position = (margin, height - margin - bottom)
+        position = (rect_left + margin, rect_top + rect_height - margin - bottom)
         # A 1px shadow keeps it readable over both the light and dark parts of
         # the feathered photo.
         draw.text((position[0] + 1, position[1] + 1), line, font=credit_font, fill=(0, 0, 0))
         draw.text(position, line, font=credit_font, fill=(240, 238, 246))
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    canvas.save(output_path, "JPEG", quality=92)
-    return CardRender(
-        path=output_path,
-        background_used=background_used,
-        fits=_lines_fit(
-            draw, font, lines, line_height, text_max_width, text_height_budget
-        ),
-    )
+    canvas.convert("RGB").save(output_path, "JPEG", quality=92)
+    return CardRender(path=output_path, background_used=background_used, fits=fits)
 
 
 # --- A card from the operator's own image -----------------------------------
 
-CARD_LAYOUTS = ("overlay", "split")
-CARD_POSITIONS = ("top", "center", "bottom")
-DEFAULT_CARD_LAYOUT = "overlay"
-DEFAULT_CARD_POSITION = "center"
 MAX_CARD_TEXT = 600
 MAX_CARD_ATTRIBUTION = 120
-#: Off / light / medium / strong. A photo can be anything -- pale sky, busy
-#: crowd -- so the operator chooses how much to darken it under the words.
-CARD_DARKNESS_ALPHA = (0.0, 0.25, 0.45, 0.65)
-DEFAULT_CARD_DARKNESS = 2
 
 
 def normalise_card_options(raw: dict | None, *, strict: bool = False) -> dict:
@@ -651,7 +1145,9 @@ def normalise_card_options(raw: dict | None, *, strict: bool = False) -> dict:
     ``normalise_preset``). ``strict`` is for input a person just submitted: a
     bad colour or an empty quote raises ValueError with a message for the form.
     Without it -- options already stored -- odd values heal to defaults, so an
-    old row can never crash a send.
+    old row can never crash a send. The layout and backdrop keys are
+    ``normalise_card_style``'s, so a custom card has every layout a database
+    card has.
     """
     raw = raw or {}
 
@@ -669,19 +1165,9 @@ def normalise_card_options(raw: dict | None, *, strict: bool = False) -> dict:
         raise ValueError(f"The attribution is over {MAX_CARD_ATTRIBUTION} characters.")
     attribution = attribution[:MAX_CARD_ATTRIBUTION]
 
-    layout = raw.get("layout")
-    if strict and layout not in CARD_LAYOUTS:
+    if strict and not raw.get("layout"):
         raise ValueError("Choose a layout.")
-    layout = layout if layout in CARD_LAYOUTS else DEFAULT_CARD_LAYOUT
-
-    position = raw.get("position")
-    position = position if position in CARD_POSITIONS else DEFAULT_CARD_POSITION
-
-    try:
-        darkness = int(raw.get("darkness", DEFAULT_CARD_DARKNESS))
-    except (TypeError, ValueError):
-        darkness = DEFAULT_CARD_DARKNESS
-    darkness = min(max(darkness, 0), len(CARD_DARKNESS_ALPHA) - 1)
+    style = normalise_card_style(raw, strict=strict, default_layout=DEFAULT_CARD_LAYOUT)
 
     colours = {}
     for key, default in (("shadow", PHOTO_TINT_SHADOW), ("highlight", PHOTO_TINT_HIGHLIGHT)):
@@ -695,24 +1181,18 @@ def normalise_card_options(raw: dict | None, *, strict: bool = False) -> dict:
     return {
         "text": text,
         "attribution": attribution,
-        "layout": layout,
+        **style,
         "shape": normalise_preset(raw.get("shape")),
         "duotone": _truthy(raw.get("duotone")),
         "shadow": colours["shadow"],
         "highlight": colours["highlight"],
-        "darkness": darkness,
-        "position": position,
         "add_hashtags": _truthy(raw.get("add_hashtags")),
     }
 
 
-def _truthy(value: object) -> bool:
-    return value is True or str(value).lower() in ("1", "true", "on", "yes")
-
-
-def _open_upright(path: Path) -> Image.Image:
-    """The photo as a card should see it: rotated as its EXIF says, RGB, and
-    refused rather than substituted if it cannot be read."""
+def _check_photo(path: Path) -> None:
+    """Refuse a custom card's photo up front, with a reason, rather than let
+    the renderer quietly fall back to a plain gradient."""
     try:
         with Image.open(path) as opened:
             pixels = opened.width * opened.height
@@ -721,7 +1201,6 @@ def _open_upright(path: Path) -> Image.Image:
                     f"The photo is {pixels / 1e6:.0f} megapixels, over the "
                     f"{MAX_SOURCE_PIXELS / 1e6:.0f} MP limit."
                 )
-            return ImageOps.exif_transpose(opened).convert("RGB").copy()
     except (OSError, Image.DecompressionBombError) as exc:
         raise ImageRenderError(f"The photo could not be read: {exc}") from exc
 
@@ -743,77 +1222,6 @@ def _draw_shadowed(
     ImageDraw.Draw(canvas).text(position, text, font=font, fill=fill)
 
 
-def _render_overlay_sync(
-    source_path: Path, options: dict, output_path: Path
-) -> CardRender:
-    """The photo fills the card and the quote sits on top of it."""
-    width, height = PRESETS[options["shape"]]
-    photo = _cover_crop(_open_upright(source_path), width, height)
-
-    if options["duotone"]:
-        photo = ImageOps.colorize(
-            photo.convert("L"),
-            black=hex_to_rgb(options["shadow"]),
-            white=hex_to_rgb(options["highlight"]),
-        )
-    alpha = CARD_DARKNESS_ALPHA[options["darkness"]]
-    if alpha:
-        photo = Image.blend(photo, Image.new("RGB", photo.size, (0, 0, 0)), alpha)
-
-    canvas = photo.convert("RGBA")
-    measure = ImageDraw.Draw(canvas)
-
-    margin = round(width * 0.08)
-    box_width = width - 2 * margin
-    body = options["text"].strip().strip('"\u201c\u201d')
-    attribution = f"\u2014 {options['attribution']}" if options["attribution"] else ""
-
-    author_font = _load_font(FONT_CANDIDATES_REGULAR, max(18, int(width * 0.034)))
-    author_height = measure.textbbox((0, 0), attribution, font=author_font)[3] if attribution else 0
-    author_gap = int(height * 0.035) if attribution else 0
-    mark_size = int(width * 0.11)
-
-    budget = int(height * 0.82) - mark_size - author_height - author_gap
-    font, lines, line_height = _fit_text(
-        measure,
-        body,
-        _find_font(FONT_CANDIDATES_BOLD),
-        box_width,
-        max(1, budget),
-        start_size=int(width * 0.062),
-        min_size=max(16, int(width * 0.028)),
-    )
-    block = line_height * len(lines)
-    fits = _lines_fit(measure, font, lines, line_height, box_width, budget)
-
-    total = mark_size + block + author_gap + author_height
-    top = {
-        "top": margin,
-        "center": (height - total) // 2,
-        "bottom": height - margin - total,
-    }[options["position"]]
-    top = max(0, top)
-
-    mark_font = _load_font(FONT_CANDIDATES_BOLD, mark_size)
-    _draw_shadowed(
-        canvas, ((width - measure.textlength("\u201c", font=mark_font)) / 2, top - mark_size * 0.15),
-        "\u201c", mark_font, (235, 232, 242),
-    )
-    y = top + mark_size
-    for line in lines:
-        x = (width - measure.textlength(line, font=font)) / 2
-        _draw_shadowed(canvas, (x, y), line, font, (255, 255, 255))
-        y += line_height
-    if attribution:
-        y += author_gap
-        x = (width - measure.textlength(attribution, font=author_font)) / 2
-        _draw_shadowed(canvas, (x, y), attribution, author_font, (232, 230, 238))
-
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    canvas.convert("RGB").save(output_path, "JPEG", quality=92)
-    return CardRender(path=output_path, background_used=True, fits=fits)
-
-
 def render_custom_card_sync(source_path: Path, options: dict, output_path: Path) -> CardRender:
     """A card from the operator's own photo and a quote they typed.
 
@@ -823,8 +1231,7 @@ def render_custom_card_sync(source_path: Path, options: dict, output_path: Path)
     card there is no plain-gradient fallback, because the photo is the point.
     """
     options = normalise_card_options(options)
-    if options["layout"] == "overlay":
-        return _render_overlay_sync(Path(source_path), options, output_path)
+    _check_photo(Path(source_path))
 
     render = render_card_sync(
         quote_text=options["text"],
@@ -836,6 +1243,7 @@ def render_custom_card_sync(source_path: Path, options: dict, output_path: Path)
         tint_highlight=hex_to_rgb(options["highlight"]),
         duotone=options["duotone"],
         upright=True,
+        style=options,
     )
     if not render.background_used:
         output_path.unlink(missing_ok=True)
@@ -849,12 +1257,20 @@ async def render_quote_card(
     quote: Quote,
     preset: str = "square",
     force: bool = False,
+    style: dict | None = None,
+    author_image: AuthorImage | None = None,
 ) -> RenderedCard:
     """Render (or reuse) the card for a quote.
 
     Picks the author's least-recently-used photo as the background. The photo
     is *not* marked used here -- the caller does that only once the post has
     actually gone out, so a failed send does not rotate the pool.
+
+    ``style`` is the post's layout and backdrop. Whatever it leaves unset comes
+    from the Settings theme (the gradient) and from the photo itself (its
+    saved crop position), so one schedule's style suits every author's photo.
+    ``author_image`` draws that photo instead of the rotation's pick -- for a
+    preview only; a post always takes its turn from the rotation.
     """
     from services import quote_service, settings_service
 
@@ -864,8 +1280,11 @@ async def render_quote_card(
     background: Path | None = None
     author_image_id: int | None = None
     photo_credit: str | None = None
-    if quote.author_id:
-        image = await quote_service.select_author_image(session, quote.author_id)
+    photo_focus: tuple[int | None, int | None] = (None, None)
+    if quote.author_id or author_image is not None:
+        image = author_image or await quote_service.select_author_image(
+            session, quote.author_id
+        )
         if image is not None:
             # The row is the rotation's turn either way. Keeping the id when
             # the file is gone does two things: the caller can tell "this
@@ -877,6 +1296,7 @@ async def render_quote_card(
             if candidate.is_file():
                 background = candidate
                 photo_credit = attribution_line(image.credit, image.license)
+                photo_focus = (image.focus_x, image.focus_y)
             else:
                 logger.warning(
                     "Author image %s is recorded but missing at %s",
@@ -887,8 +1307,23 @@ async def render_quote_card(
     settings.ensure_media_dirs()
     preset = normalise_preset(preset)
     theme_key = f"{theme.shadow_hex}|{theme.highlight_hex}"
+    resolved = normalise_card_style({**theme.style_defaults(), **(style or {})})
+    for key, saved in zip(("focus_x", "focus_y"), photo_focus, strict=True):
+        if resolved[key] is None:
+            resolved[key] = saved
+    # A style that draws exactly the original card is left out of the key and
+    # the history, so nothing rendered before styles existed changes.
+    original = {**DEFAULT_CARD_STYLE, **_ORIGINAL_GRADIENT}
+    plain = all(resolved[k] in (v, None) for k, v in original.items())
+    style_key = "" if plain else json.dumps(resolved, sort_keys=True)
     filename = _cache_key(
-        quote.id, author_image_id, preset, quote.text, theme_key, photo_credit or ""
+        quote.id,
+        author_image_id,
+        preset,
+        quote.text,
+        theme_key,
+        photo_credit or "",
+        style_key,
     )
     output_path = settings.generated_dir / filename
 
@@ -914,6 +1349,7 @@ async def render_quote_card(
             preset=preset,
             theme=theme_key,
             attribution=photo_credit,
+            style=None if plain else resolved,
         )
 
     try:
@@ -929,6 +1365,7 @@ async def render_quote_card(
             tint_shadow=theme.shadow_rgb,
             tint_highlight=theme.highlight_rgb,
             photo_credit=photo_credit,
+            style=resolved,
         )
     except Exception as exc:
         raise ImageRenderError(f"Could not render the quote card: {exc}") from exc
@@ -950,6 +1387,7 @@ async def render_quote_card(
         preset=preset,
         theme=theme_key,
         attribution=photo_credit if render.background_used else None,
+        style=None if plain else resolved,
     )
 
 

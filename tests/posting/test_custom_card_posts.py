@@ -386,7 +386,11 @@ async def test_history_records_the_words_and_the_design_without_a_quote_row(sess
     assert row.content_type == "custom_card" and row.quote_id is None
     assert row.quote_text == "Words to live by." and row.author_name == "Me"
     assert row.card_theme == "#101020|#a0c0f0" and row.card_preset == "square"
-    assert row.extra["card"] == {"layout": "split", "duotone": True, "darkness": 2, "position": "center"}
+    # "split" is the name stored before there were four; it reads as split_left.
+    design = row.extra["card"]
+    assert design["layout"] == "split_left" and design["duotone"] is True
+    assert design["darkness"] == 2 and design["position"] == "center"
+    assert design["negative"] is False and design["text_cell"] == "auto"
     assert row.image_count == 1
     assert (await session.execute(select(func.count(Quote.id)))).scalar_one() == before
 
@@ -399,6 +403,7 @@ async def test_files_go_after_a_full_post_and_stay_for_a_partial_one(session, me
     source = Path(ok.options["image_paths"][0])
     _use(monkeypatch, {"big": _Recorder("big")})
     await posting_service.execute_post(session, ok)
+    await posting_service.clear_post_media(session, ok_id)  # the job, a minute later
     assert not source.exists() and not public_image_path(ok_id).exists()
 
     partial = await _card_post(session, media, platforms=["big", "bad"])

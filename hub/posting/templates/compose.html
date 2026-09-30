@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_card_style.html" import card_style_fields %}
 {% block title %}Compose{% endblock %}
 
 {% block content %}
@@ -78,21 +79,12 @@
         <input type="text" id="card_attribution" name="card_attribution" maxlength="120"
                data-card-field placeholder="Maya Angelou">
       </div>
-      <div class="field-row">
-        <div class="field">
-          <label for="card_layout">Layout</label>
-          <select id="card_layout" name="card_layout" data-card-field>
-            <option value="overlay">Overlay &mdash; quote on the photo</option>
-            <option value="split">Split &mdash; photo left, quote right</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="card_shape">Shape</label>
-          <select id="card_shape" name="card_shape" data-card-field>
-            <option value="square">Square &mdash; 1080 &times; 1080</option>
-            <option value="portrait">Portrait &mdash; 1080 &times; 1350</option>
-          </select>
-        </div>
+      <div class="field">
+        <label for="card_shape">Shape</label>
+        <select id="card_shape" name="card_shape" data-card-field>
+          <option value="square">Square &mdash; 1080 &times; 1080</option>
+          <option value="portrait">Portrait &mdash; 1080 &times; 1350</option>
+        </select>
       </div>
       <div class="field-row">
         <div class="field">
@@ -113,25 +105,6 @@
           <p class="hint">Chosen colours are saved with the post, so changing Settings later does not restyle it.</p>
         </div>
       </div>
-      <div class="field-row" id="card-overlay-controls">
-        <div class="field">
-          <label for="card_darkness">Darken the photo under the text</label>
-          <select id="card_darkness" name="card_darkness" data-card-field>
-            <option value="0">Not at all</option>
-            <option value="1">A little</option>
-            <option value="2" selected>Medium</option>
-            <option value="3">A lot</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="card_position">Text position</label>
-          <select id="card_position" name="card_position" data-card-field>
-            <option value="center">Centre</option>
-            <option value="top">Top</option>
-            <option value="bottom">Bottom</option>
-          </select>
-        </div>
-      </div>
       <div class="field">
         <label style="display:flex;align-items:center;gap:.5rem">
           <input type="checkbox" id="card_hashtags" name="card_hashtags" style="width:auto;margin:0">
@@ -140,16 +113,25 @@
         <p class="hint">Fitted to each platform's limit, as for database quotes. Off means only your caption goes out.</p>
       </div>
 
+    </div>
+
+    <div data-when-type="quote_image custom_card" hidden id="card-style-block">
+      <h3 style="margin:.4rem 0 .6rem">Card design</h3>
+      {{ card_style_fields(card_style) }}
+
       <div class="field">
         <button type="button" id="card-preview-btn" class="btn">Preview</button>
+        <button type="button" id="card-another-btn" class="btn btn-sm" data-when-type="quote_image" hidden>Another quote</button>
         <span id="card-preview-status" class="hint" style="margin-left:.5rem"></span>
         <input type="hidden" id="preview_token" name="preview_token" value="">
+        <input type="hidden" id="preview_quote_id" value="">
         <div id="card-preview-box" style="margin-top:.75rem" hidden>
           <img id="card-preview-img" src="" alt="Preview of the finished card"
                style="max-width:min(100%,420px);border-radius:8px;display:block;border:1px solid var(--border)">
         </div>
         <div id="card-preview-error" class="alert alert-error small" style="margin-top:.5rem" hidden></div>
-        <p class="hint">This is the image that will be posted. It updates as you change things.</p>
+        <p class="hint" data-when-type="custom_card" hidden>This is the image that will be posted. It updates as you change things.</p>
+        <p class="hint" data-when-type="quote_image" hidden>Drawn with a sample quote and the author's next photo. The real quote is picked from the rotation when the post goes out.</p>
       </div>
     </div>
 
@@ -162,13 +144,20 @@
 
     <div class="field" data-when-type="custom_text quote image custom_card">
       <label for="images">Images <span class="muted" data-when-type="custom_text quote">(optional)</span><span data-when-type="image" hidden>(up to 10, in the order you pick them)</span><span data-when-type="custom_card" hidden>(the photo the quote goes on)</span></label>
-      <input type="file" id="images" name="images" accept="image/*" multiple>
-      <p class="hint">JPEG, PNG, WebP or GIF, up to {{ 25 }} MB each.</p>
+      <div class="drop-zone" id="image-drop" tabindex="0">
+        Paste an image (Ctrl+V / &#8984;V), drop it here, or click to choose.
+      </div>
+      <input type="file" id="images" name="images" accept="image/*" multiple style="margin-top:.5rem">
+      <div class="thumb-strip" id="image-thumbs"></div>
+      <p class="hint">JPEG, PNG, WebP or GIF, up to {{ max_upload_mb }} MB each.</p>
       <p class="hint" data-when-type="image" hidden>
         Sent to every platform you tick. Several photos become a carousel on
         Instagram and Threads. Bluesky and Mastodon take the first 4, Reddit the
-        first one. Instagram is cropped to its allowed shape if needed; the
-        photos are deleted once the post has gone out.
+        first one. Instagram is cropped to its allowed shape if needed.
+      </p>
+      <p class="hint" data-when-type="custom_text quote image">
+        Photos go to every platform you tick, Facebook, Instagram and Threads
+        included, and are deleted a minute after the post has gone out.
       </p>
     </div>
 
@@ -180,8 +169,12 @@
     </div>
   </div>
 
-  <div class="card">
+  <div class="card" id="platform-list">
     <h2>Where to send it</h2>
+    <div class="select-all">
+      <button type="button" class="btn btn-sm" data-select-all="on">Select all</button>
+      <button type="button" class="btn btn-sm" data-select-all="off">Clear</button>
+    </div>
     {% for p in platforms %}
     <div class="field" style="border:1px solid var(--border);border-radius:8px;padding:.8rem">
       <label style="display:flex;align-items:center;gap:.5rem;font-weight:600">
@@ -259,6 +252,8 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="/static/js/card_style.js"></script>
+<script src="/static/js/image_drop.js"></script>
 <script>
 const LIMITS = {
   {% for p in platforms %}{% if p.max_text_length %}
@@ -341,73 +336,84 @@ nowBox.addEventListener('change', function () {
   });
 });
 
-// --- Quote card designer: a live preview of the exact image that will be posted ---
+// --- Card preview: a quote card in the style being edited, or the exact card
+// from your own photo that will be posted ---
+const form = document.querySelector('form[action="/compose"]');
 const cardImages = document.getElementById('images');
 const cardToken = document.getElementById('preview_token');
+const previewQuote = document.getElementById('preview_quote_id');
 const cardStatus = document.getElementById('card-preview-status');
 const cardBox = document.getElementById('card-preview-box');
 const cardImg = document.getElementById('card-preview-img');
 const cardError = document.getElementById('card-preview-error');
+const layoutSelect = document.getElementById('card_layout');
+let layoutTouched = false;
 let cardTimer = null;
 let cardAbort = null;
 
 function syncCardControls() {
-  // Darkness and position only apply to the overlay layout; the colour choice
-  // only matters when the photo is made duotone.
-  document.getElementById('card-overlay-controls').hidden =
-    document.getElementById('card_layout').value !== 'overlay';
+  // The colour choice only matters when the photo is made duotone.
   document.getElementById('card-palette-field').hidden =
     !document.getElementById('card_duotone').checked;
   document.getElementById('card-text-count').textContent =
     document.getElementById('card_text').value.length;
 }
 
-async function renderCardPreview() {
-  if (typeSelect.value !== 'custom_card') return;
-  syncCardControls();
+function showPreviewError(message) {
+  cardError.textContent = message;
+  cardError.hidden = false;
+  cardStatus.textContent = '';
+}
 
-  const text = document.getElementById('card_text').value.trim();
-  const file = cardImages.files[0];
+async function renderCardPreview() {
+  const type = typeSelect.value;
+  if (type !== 'custom_card' && type !== 'quote_image') return;
+  syncCardControls();
   cardError.hidden = true;
-  if (!file && !cardToken.value) { cardStatus.textContent = 'Choose a photo to see a preview.'; return; }
-  if (!text) { cardStatus.textContent = 'Type a quote to see a preview.'; return; }
+
+  // The whole form, so the preview reads every field the post will; the photo
+  // is added back below, once, rather than every file in the picker.
+  const body = new FormData(form);
+  body.delete('images');
+  let url = '/api/cards/quote-preview';
+
+  if (type === 'custom_card') {
+    const text = document.getElementById('card_text').value.trim();
+    const file = cardImages.files[0];
+    if (!file && !cardToken.value) { cardStatus.textContent = 'Choose a photo to see a preview.'; return; }
+    if (!text) { cardStatus.textContent = 'Type a quote to see a preview.'; return; }
+    // The photo goes up once; after that the token stands in for it.
+    if (!cardToken.value) body.append('images', file);
+    url = '/api/compose/card-preview';
+  } else if (previewQuote.value) {
+    body.append('quote_id', previewQuote.value);
+  }
 
   if (cardAbort) cardAbort.abort();
   cardAbort = new AbortController();
-  const body = new FormData();
-  document.querySelectorAll('[data-card-field]').forEach(function (el) {
-    if (el.type === 'checkbox') { if (el.checked) body.append(el.name, 'on'); }
-    else body.append(el.name, el.value);
-  });
-  // The photo goes up once; after that the token stands in for it.
-  if (cardToken.value) body.append('preview_token', cardToken.value);
-  else body.append('images', file);
-
   cardStatus.textContent = 'Rendering…';
   try {
-    const response = await fetch('/api/compose/card-preview', {
+    const response = await fetch(url, {
       method: 'POST', body: body, signal: cardAbort.signal,
       headers: { 'Accept': 'application/json' },
     });
     if (response.status === 401) {
-      cardError.textContent = 'Session expired. Reload the page and log in again.';
-      cardError.hidden = false; cardStatus.textContent = ''; return;
+      showPreviewError('Session expired. Reload the page and log in again.'); return;
     }
     const data = await response.json().catch(function () { return {}; });
     if (data.token) { cardToken.value = data.token; cardImages.required = false; }
+    if (data.quote_id) previewQuote.value = data.quote_id;
     if (!response.ok || data.error) {
-      cardError.textContent = data.error || 'Could not render a preview.';
-      cardError.hidden = false; cardStatus.textContent = ''; return;
+      showPreviewError(data.error || 'Could not render a preview.'); return;
     }
     cardImg.src = data.url;
     cardBox.hidden = false;
-    cardStatus.textContent = data.warning || '';
+    cardStatus.textContent = data.warning || (type === 'quote_image'
+      ? (data.author ? 'Sample: ' + data.author : 'Sample quote') + (data.photo ? '' : ' (no photo)')
+      : '');
     if (data.warning) { cardError.textContent = data.warning; cardError.hidden = false; }
   } catch (err) {
-    if (err.name !== 'AbortError') {
-      cardError.textContent = 'Request failed: ' + err.message;
-      cardError.hidden = false; cardStatus.textContent = '';
-    }
+    if (err.name !== 'AbortError') showPreviewError('Request failed: ' + err.message);
   }
 }
 
@@ -417,25 +423,51 @@ function scheduleCardPreview() {
   cardTimer = setTimeout(renderCardPreview, 500);
 }
 
-document.querySelectorAll('[data-card-field]').forEach(function (el) {
+document.querySelectorAll('#card-designer [data-card-field], #image_preset, #author_id').forEach(function (el) {
   el.addEventListener('input', scheduleCardPreview);
   el.addEventListener('change', scheduleCardPreview);
 });
-cardImages.addEventListener('change', function () {
-  cardToken.value = '';  // a new photo: the old scratch copy no longer applies
-  updateType();
+document.getElementById('author_id').addEventListener('change', function () { previewQuote.value = ''; });
+layoutSelect.addEventListener('change', function () { layoutTouched = true; });
+initCardStyle(document.getElementById('card-style-block'), scheduleCardPreview);
+
+// A card from your own photo is usually an overlay, a database card the
+// side-by-side it always was -- until the layout is picked by hand.
+typeSelect.addEventListener('change', function () {
+  if (!layoutTouched) {
+    layoutSelect.value = typeSelect.value === 'custom_card' ? 'overlay' : 'split_left';
+    layoutSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    layoutTouched = false;
+  }
   scheduleCardPreview();
 });
+
+initImageDrop(cardImages, document.getElementById('image-drop'), document.getElementById('image-thumbs'), {
+  maxFiles: function () { return typeSelect.value === 'custom_card' ? 1 : {{ max_post_images }}; },
+  onChange: function () {
+    cardToken.value = '';  // a new photo: the old scratch copy no longer applies
+    updateType();
+    scheduleCardPreview();
+  },
+});
+
 document.getElementById('card-preview-btn').addEventListener('click', function () {
+  clearTimeout(cardTimer);
+  renderCardPreview();
+});
+document.getElementById('card-another-btn').addEventListener('click', function () {
+  previewQuote.value = '';
   clearTimeout(cardTimer);
   renderCardPreview();
 });
 
 // The preview already holds the photo under its token; sending the file again on
 // submit would upload it a second time for nothing.
-document.querySelector('form[action="/compose"]').addEventListener('submit', function () {
+form.addEventListener('submit', function () {
   if (typeSelect.value === 'custom_card' && cardToken.value) cardImages.value = '';
 });
+
+initSelectAll(document.getElementById('platform-list'));
 
 if (textarea) textarea.addEventListener('input', updateCounters);
 updateType();

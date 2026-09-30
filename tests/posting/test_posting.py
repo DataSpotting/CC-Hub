@@ -372,12 +372,18 @@ async def test_exhausted_quote_pool_skips_rather_than_fails(session, quotes):
     assert "no quote is available" in (outcome.message or "").lower()
 
 
-async def test_plain_quote_post_carries_an_attached_photo(session, quotes, tmp_path):
-    """A plain quote (no generated card) can still carry an uploaded photo."""
-    from services.content_builder import build_content
+async def test_plain_quote_post_carries_an_attached_photo(session, quotes, tmp_path, monkeypatch):
+    """A plain quote (no generated card) can still carry an uploaded photo --
+    sent from its public copy, which is what lets Instagram and Threads take it."""
+    from PIL import Image
 
-    image = tmp_path / "author.jpg"
-    image.write_bytes(b"not a real jpeg, just needs to exist on disk")
+    from app.config import settings
+    from services.content_builder import build_content, public_image_path
+
+    monkeypatch.setattr(settings, "media_root", tmp_path)
+    image = tmp_path / "uploads" / "author.png"
+    image.parent.mkdir(parents=True)
+    Image.new("RGB", (40, 30), (200, 10, 10)).save(image)
 
     post = await make_post(
         session,
@@ -388,7 +394,10 @@ async def test_plain_quote_post_carries_an_attached_photo(session, quotes, tmp_p
     )
 
     content, _side_effects = await build_content(session, post)
-    assert content.image_paths == [image]
+    assert content.image_paths == [public_image_path(post.id)]
+    assert content.image_paths[0].is_relative_to(settings.generated_dir)
+    with Image.open(content.image_paths[0]) as copy:
+        assert copy.format == "JPEG" and copy.size == (40, 30)
 
 
 async def test_video_posts_report_that_the_pipeline_is_not_built(session):

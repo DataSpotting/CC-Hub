@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_card_style.html" import card_style_fields %}
 {% block title %}Automation{% endblock %}
 
 {% block content %}
@@ -190,6 +191,22 @@
       </div>
     </div>
 
+    <div id="card-style-block">
+      <h3 style="margin:.4rem 0 .6rem">Card design</h3>
+      {{ card_style_fields(config.card_style) }}
+      <div class="field">
+        <button type="button" id="card-preview-btn" class="btn">Preview a card</button>
+        <button type="button" id="card-another-btn" class="btn btn-sm">Another quote</button>
+        <span id="card-preview-status" class="hint" style="margin-left:.5rem"></span>
+        <div id="card-preview-box" style="margin-top:.75rem" hidden>
+          <img id="card-preview-img" src="" alt="Preview of a scheduled card"
+               style="max-width:min(100%,420px);border-radius:8px;display:block;border:1px solid var(--border)">
+        </div>
+        <div id="card-preview-error" class="alert alert-error small" style="margin-top:.5rem" hidden></div>
+        <p class="hint">A sample quote with its author's next photo. Colours come from Settings.</p>
+      </div>
+    </div>
+
     <div class="field-row">
       <div class="field">
         <label for="author_id">Author</label>
@@ -211,8 +228,12 @@
     </div>
   </div>
 
-  <div class="card">
+  <div class="card" id="platform-list">
     <h2>Where it posts</h2>
+    <div class="select-all">
+      <button type="button" class="btn btn-sm" data-select-all="on">Select all</button>
+      <button type="button" class="btn btn-sm" data-select-all="off">Clear</button>
+    </div>
     {% for p in platforms %}
     <div class="field" style="border:1px solid var(--border);border-radius:8px;padding:.8rem">
       <label style="display:flex;align-items:center;gap:.5rem;font-weight:600">
@@ -327,6 +348,7 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="/static/js/card_style.js"></script>
 <script>
 const MAX_SLOTS = {{ max_slots }};
 const slotList = document.getElementById('slot-list');
@@ -391,6 +413,7 @@ slotList.addEventListener('click', function (event) {
 const typeSelect = document.getElementById('content_type');
 function refreshType() {
   document.getElementById('preset-field').hidden = typeSelect.value !== 'quote_image';
+  document.getElementById('card-style-block').hidden = typeSelect.value !== 'quote_image';
 }
 typeSelect.addEventListener('change', refreshType);
 
@@ -460,6 +483,64 @@ document.querySelectorAll('[data-stop]').forEach(function (b) {
     location.reload();
   });
 });
+
+// --- A sample card in the style being edited ---
+const automationForm = document.getElementById('automation-form');
+let previewQuoteId = '';
+let cardTimer = null;
+let cardAbort = null;
+
+async function renderCardPreview() {
+  if (typeSelect.value !== 'quote_image') return;
+  const status = document.getElementById('card-preview-status');
+  const error = document.getElementById('card-preview-error');
+  error.hidden = true;
+  const body = new FormData(automationForm);
+  if (previewQuoteId) body.append('quote_id', previewQuoteId);
+  if (cardAbort) cardAbort.abort();
+  cardAbort = new AbortController();
+  status.textContent = 'Rendering…';
+  try {
+    const response = await fetch('/api/cards/quote-preview', {
+      method: 'POST', body: body, signal: cardAbort.signal,
+      headers: { 'Accept': 'application/json' },
+    });
+    const data = await response.json().catch(function () { return {}; });
+    if (!response.ok || data.error) {
+      error.textContent = data.error || 'Could not render a preview.';
+      error.hidden = false; status.textContent = ''; return;
+    }
+    previewQuoteId = data.quote_id;
+    document.getElementById('card-preview-img').src = data.url;
+    document.getElementById('card-preview-box').hidden = false;
+    status.textContent = (data.author ? 'Sample: ' + data.author : 'Sample quote') + (data.photo ? '' : ' (no photo)');
+  } catch (err) {
+    if (err.name !== 'AbortError') {
+      error.textContent = 'Request failed: ' + err.message;
+      error.hidden = false; status.textContent = '';
+    }
+  }
+}
+
+function scheduleCardPreview() {
+  // Only once a preview is showing: the page should not render on load.
+  if (document.getElementById('card-preview-box').hidden) return;
+  clearTimeout(cardTimer);
+  cardTimer = setTimeout(renderCardPreview, 500);
+}
+
+initCardStyle(document.getElementById('card-style-block'), scheduleCardPreview);
+document.getElementById('image_preset').addEventListener('change', scheduleCardPreview);
+document.getElementById('author_id').addEventListener('change', function () {
+  previewQuoteId = '';
+  scheduleCardPreview();
+});
+document.getElementById('card-preview-btn').addEventListener('click', renderCardPreview);
+document.getElementById('card-another-btn').addEventListener('click', function () {
+  previewQuoteId = '';
+  renderCardPreview();
+});
+initSelectAll(document.getElementById('platform-list'));
 
 refreshType();
 refreshSlots();

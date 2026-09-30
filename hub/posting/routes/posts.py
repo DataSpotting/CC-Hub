@@ -17,12 +17,14 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import joinedload
 
+from app import card_form
 from app.config import settings
 from app.database import get_db
-from app.models import Author, ScheduledPost
+from app.models import Author, AuthorImage, Quote, ScheduledPost
 from app.redirects import see_other
 from app.security import require_login
 from app.templating import templates
@@ -115,8 +117,9 @@ async def _card_options(db: AsyncSession, form) -> dict:
             raise ValueError("That colour preset no longer exists.")
         shadow, highlight = match.shadow_hex, match.highlight_hex
 
-    return image_service.normalise_card_options(
+    options = image_service.normalise_card_options(
         {
+            **card_form.raw_style_from_form(form),
             "text": form.get("card_text"),
             "attribution": form.get("card_attribution"),
             "layout": form.get("card_layout") or image_service.DEFAULT_CARD_LAYOUT,
@@ -124,12 +127,15 @@ async def _card_options(db: AsyncSession, form) -> dict:
             "duotone": form.get("card_duotone") == "on",
             "shadow": shadow,
             "highlight": highlight,
-            "darkness": form.get("card_darkness"),
-            "position": form.get("card_position"),
             "add_hashtags": form.get("card_hashtags") == "on",
         },
         strict=True,
     )
+    # The gradient is resolved now too, for the same reason as the colours.
+    for key, value in theme.style_defaults().items():
+        if options[key] is None:
+            options[key] = value
+    return options
 
 
 async def _render_card(source: Path, options: dict, output: Path) -> image_service.CardRender:
@@ -200,6 +206,82 @@ async def card_preview(
 
 
 
+async def _preview_quote(db: AsyncSession, form) -> Quote | None:
+    """The quote a card preview is drawn with: the one asked for, or any
+    active quote (by the chosen author, if any). Nothing is marked used."""
+    query = select(Quote).options(joinedload(Quote.author)).where(Quote.status == "active")
+    quote_id = _optional_int(form.get("quote_id"))
+    author_id = _optional_int(form.get("author_id"))
+    if quote_id is not None:
+        query = query.where(Quote.id == quote_id)
+    else:
+        if author_id is not None:
+            query = query.where(Quote.author_id == author_id)
+        query = query.order_by(func.rand()).limit(1)
+    return (await db.execute(query)).unique().scalars().first()
+
+
+@router.post("/api/cards/quote-preview")
+async def quote_card_preview(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    """Draw a database quote card in the style being edited, without posting.
+
+    Used by Compose and the Automation page. The quote is picked once and its
+    id handed back, so the tweaks that follow redraw the same quote rather
+    than a new one each time. ``image_id`` draws a particular author photo,
+    which is how the Authors page previews a photo's crop position.
+    """
+    form = await request.form()
+    try:
+        style = card_form.style_from_form(form)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    author_image: AuthorImage | None = None
+    image_id = _optional_int(form.get("image_id"))
+    if image_id is not None:
+        author_image = await db.get(AuthorImage, image_id)
+        if author_image is None:
+            return JSONResponse({"error": "No such photo."}, status_code=404)
+        form_author = author_image.author_id
+        quote = await _preview_quote(db, {"author_id": str(form_author)})
+        if quote is None:
+            quote = await _preview_quote(db, {})
+    else:
+        quote = await _preview_quote(db, form)
+    if quote is None:
+        return JSONResponse(
+            {"error": "There are no active quotes to preview with."}, status_code=404
+        )
+
+    try:
+        async with _render_lock():
+            card = await image_service.render_quote_card(
+                db,
+                quote=quote,
+                preset=image_service.normalise_preset(form.get("image_preset")),
+                force=True,
+                style=style,
+                author_image=author_image,
+            )
+    except image_service.ImageRenderError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=500)
+
+    return JSONResponse(
+        {
+            "ok": True,
+            "url": f"{card.url}?v={uuid.uuid4().hex[:8]}",
+            "quote_id": quote.id,
+            "quote": quote.text,
+            "author": quote.author.name if quote.author else None,
+            "photo": card.background_used,
+        }
+    )
+
+
 def _optional_int(raw: str | None) -> int | None:
     """A form field that is either blank or a number. None means neither."""
     text = (raw or "").strip()
@@ -250,7 +332,9 @@ async def compose_page(
             "default_cooldown": await settings_service.default_cooldown_days(db),
             "card_theme": await settings_service.get_card_theme(db),
             "card_presets": await settings_service.list_card_presets(db),
-            "card_layouts": image_service.CARD_LAYOUTS,
+            "card_style": image_service.DEFAULT_CARD_STYLE,
+            "max_upload_mb": settings.max_upload_mb,
+            "max_post_images": MAX_POST_IMAGES,
         },
     )
 
@@ -416,6 +500,11 @@ async def create_post(
     if content_type in ("quote", "quote_image"):
         source = "recurring_quote" if recurrence else "manual"
         options["image_preset"] = form.get("image_preset") or "square"
+        if content_type == "quote_image":
+            try:
+                options["card_style"] = card_form.style_from_form(form)
+            except ValueError as exc:
+                return fail(str(exc))
         author_id = _optional_int(form.get("author_id"))
         if author_id is None and (form.get("author_id") or "").strip():
             return fail("That author is not a valid choice.")

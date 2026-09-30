@@ -394,3 +394,50 @@ input:focus, select:focus, textarea:focus {
   background: var(--info-bg);
   font-weight: 600;
 }
+
+/* The 5x5 text placement grid on the card style controls. */
+.text-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 2.1rem);
+  grid-auto-rows: 2.1rem;
+  gap: 3px;
+  margin: .3rem 0 .5rem;
+  padding: 4px;
+  width: max-content;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+.text-grid button {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  cursor: pointer;
+  padding: 0;
+}
+.text-grid button:hover { border-color: var(--accent); }
+.text-grid button.active,
+[data-cell="auto"].active { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+/* Paste / drop target for photos on Compose. */
+.drop-zone {
+  border: 2px dashed var(--border);
+  border-radius: var(--radius);
+  padding: .9rem;
+  text-align: center;
+  color: var(--muted);
+  cursor: pointer;
+}
+.drop-zone.dragging { border-color: var(--accent); background: var(--info-bg); color: var(--text); }
+.thumb-strip { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .6rem; }
+.thumb-strip figure { position: relative; margin: 0; }
+.thumb-strip img {
+  width: 84px; height: 84px; object-fit: cover;
+  border-radius: 6px; border: 1px solid var(--border); display: block;
+}
+.thumb-strip button {
+  position: absolute; top: 2px; right: 2px;
+  border: 0; border-radius: 50%; width: 1.4rem; height: 1.4rem;
+  background: rgba(0, 0, 0, .65); color: #fff; cursor: pointer; line-height: 1;
+}
+.select-all { display: flex; gap: .5rem; margin-bottom: .7rem; }

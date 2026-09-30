@@ -630,6 +630,37 @@ async def delete_author_image(
     return JSONResponse({"ok": True})
 
 
+@router.post("/api/author-images/{image_id}/focus")
+async def set_author_image_focus(
+    image_id: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    """Save where a photo's crop window sits, or clear it back to the centre.
+
+    Stored per photo because a scheduled card draws from the author's whole
+    pool: one post-level setting cannot suit every face in it.
+    """
+    image = await db.get(AuthorImage, image_id)
+    if image is None:
+        return JSONResponse({"error": "No such image"}, status_code=404)
+
+    form = await request.form()
+    if form.get("reset") == "on":
+        image.focus_x = image.focus_y = None
+    else:
+        try:
+            values = [min(max(round(float(form.get(k))), 0), 100) for k in ("focus_x", "focus_y")]
+        except (TypeError, ValueError):
+            return JSONResponse(
+                {"error": "The crop position is a number from 0 to 100."}, status_code=400
+            )
+        image.focus_x, image.focus_y = values
+    await db.commit()
+    return JSONResponse({"ok": True, "focus_x": image.focus_x, "focus_y": image.focus_y})
+
+
 @router.post("/api/authors/{author_id}/delete")
 async def delete_author(
     author_id: int,

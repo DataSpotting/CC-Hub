@@ -50,6 +50,10 @@ class Settings(BaseSettings):
     # --- Media ---
     media_root: Path = PROJECT_ROOT / "media"
     max_upload_mb: int = 25
+    #: How long a posted photo is kept before it is deleted. Meta fetches the
+    #: image by URL; this is slack for a fetch that lands after the publish
+    #: call returned, not something any platform documents.
+    post_media_delete_delay_seconds: int = 60
 
     # --- Scheduler ---
     misfire_grace_hours: int = 2

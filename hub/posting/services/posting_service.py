@@ -555,19 +555,23 @@ async def _finish(
     if status in ("posted", "partial"):
         post.posted_at = utcnow()
 
-    # Captured before the commit expires the instance -- the cleanup needs the
-    # paths, and reading them afterwards would be a lazy load with no greenlet.
-    leftovers = image_post_files(post) if status == "posted" else []
+    # Captured before the commit expires the instance -- reading them
+    # afterwards would be a lazy load with no greenlet.
+    post_id = post.id
+    has_media = status == "posted" and any(p.is_file() for p in image_post_files(post))
 
     await session.commit()
 
     # Only once it has fully posted: a partial or failed post is retried, and a
-    # retry needs the photo. Deleted after the commit so a crash in between
-    # leaves a file behind rather than a post that lost its photo.
-    if leftovers:
-        discard([str(path) for path in leftovers])
+    # retry needs the photo. Not deleted here but a minute from now, by a job
+    # of its own (clear_post_media); a restart that loses the job is caught by
+    # sweep_posted_media at the next startup.
+    if has_media:
+        from services.scheduler_service import scheduler_service
 
-    logger.info("Post %s finished: %s", post.id, status)
+        scheduler_service.schedule_media_cleanup(post_id)
+
+    logger.info("Post %s finished: %s", post_id, status)
     return PostOutcome(status=status, results=results or [], message=message)
 
 
@@ -635,18 +639,77 @@ def _with_topic(options: dict | None, content: PostContent, adapter: Any) -> dic
 
 
 def image_post_files(post: ScheduledPost) -> list[Path]:
-    """Every file an image post put on disk: the upload, the sendable copy and
-    Instagram's cropped variant. Empty for any other kind of post."""
-    if post.content_type not in ("image", "custom_card"):
+    """Every file a post's photos put on disk: the uploads, the sendable copies
+    and Instagram's cropped variants.
+
+    A recurring post keeps its uploads -- the next occurrence is sent from the
+    same ones -- and gives up only the copies, which are named after this row.
+    """
+    uploads = [Path(raw) for raw in (post.options or {}).get("image_paths", []) or []]
+    if post.content_type not in ("image", "custom_card") and not uploads:
         return []
 
-    files = [Path(raw) for raw in (post.options or {}).get("image_paths", []) or []]
+    files = [] if post.recurrence else list(uploads)
     # One copy per photo, and Instagram's cropped variant of each. Named by
     # position rather than globbed, so post-1 can never pick up post-12.
-    for index in range(max(1, len(files))):
+    for index in range(max(1, len(uploads))):
         copy = public_image_path(post.id, index)
         files += [copy, copy.with_name(f"{copy.stem}-ig.jpg")]
     return files
+
+
+async def clear_post_media(session: AsyncSession, post_id: int) -> int:
+    """Delete a posted post's photos from disk, and their paths from the row.
+
+    Only for a post that is ``posted``: a retry of anything else still needs
+    them. The row keeps no path to a file that is gone, so nothing later tries
+    to send or show one. Returns how many files were removed.
+    """
+    post = await session.get(ScheduledPost, post_id)
+    if post is None or post.status != "posted":
+        return 0
+
+    files = image_post_files(post)
+    present = [path for path in files if path.is_file()]
+    discard([str(path) for path in present])
+
+    deleted = {str(path) for path in files}
+    options = dict(post.options or {})
+    if not post.recurrence and options.pop("image_paths", None) is not None:
+        post.options = options or None
+    if post.generated_image_path in deleted:
+        post.generated_image_path = None
+    await session.commit()
+
+    if present:
+        logger.info("Post %s: removed %d posted image file(s)", post_id, len(present))
+    return len(present)
+
+
+async def sweep_posted_media(session: AsyncSession, *, older_than_seconds: int) -> int:
+    """Clear the photos of posted posts whose delete job never ran.
+
+    That job lives in memory, so a restart inside its minute loses it. Only
+    rows posted more than ``older_than_seconds`` ago, so a post another process
+    sent a moment ago still gets its full delay.
+    """
+    cutoff = utcnow() - timedelta(seconds=older_than_seconds)
+    rows = (
+        await session.execute(
+            select(ScheduledPost).where(
+                ScheduledPost.status == "posted",
+                ScheduledPost.posted_at <= cutoff,
+                ScheduledPost.posted_at >= cutoff - timedelta(days=30),
+            )
+        )
+    ).scalars().all()
+    candidates = [
+        post.id for post in rows if any(path.is_file() for path in image_post_files(post))
+    ]
+    removed = 0
+    for post_id in candidates:
+        removed += await clear_post_media(session, post_id)
+    return removed
 
 
 def _as_json(value: Any) -> str | None:

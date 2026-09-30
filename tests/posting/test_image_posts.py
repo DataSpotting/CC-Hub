@@ -187,7 +187,17 @@ async def test_instagram_posts_a_cropped_copy_of_an_out_of_range_photo(monkeypat
 # --- deleting the files ---
 
 
-async def test_files_are_deleted_once_the_post_has_gone_out(session, tmp_path):
+def _cleanup_job(post_id: int):
+    from services.scheduler_service import MEDIA_JOB_PREFIX, scheduler_service
+
+    return scheduler_service.scheduler.get_job(f"{MEDIA_JOB_PREFIX}{post_id}")
+
+
+async def test_files_are_deleted_a_minute_after_the_post_has_gone_out(session, tmp_path):
+    from datetime import timedelta
+
+    from app.timeutils import aware_utcnow
+
     source = _photo(tmp_path / "upload.jpg")
     post = await _image_post(session, source)
     post_id = post.id
@@ -195,8 +205,78 @@ async def test_files_are_deleted_once_the_post_has_gone_out(session, tmp_path):
     outcome = await posting_service.execute_post(session, post)  # dry-run adapters
 
     assert outcome.status == "posted"
+    # Not yet: a job a minute from now does it.
+    assert source.exists() and public_image_path(post_id).exists()
+    job = _cleanup_job(post_id)
+    assert job is not None
+    delay = job.trigger.run_date - aware_utcnow()
+    assert timedelta(seconds=50) < delay <= timedelta(seconds=60)
+
+    assert await posting_service.clear_post_media(session, post_id) == 2
     assert not source.exists()
     assert not public_image_path(post_id).exists()
+    await session.rollback()
+    row = await session.get(ScheduledPost, post_id)
+    assert "image_paths" not in (row.options or {})
+    assert row.generated_image_path is None
+
+
+async def test_clearing_media_leaves_a_post_that_is_not_posted_alone(session, tmp_path):
+    source = _photo(tmp_path / "upload.jpg")
+    post = await _image_post(session, source)
+    assert await posting_service.clear_post_media(session, post.id) == 0
+    assert source.exists()
+
+
+async def test_a_photo_on_a_text_post_is_deleted_too(session, tmp_path):
+    source = _photo(tmp_path / "upload.jpg")
+    post = await _image_post(session, source, content_type="custom_text", custom_text="Hello")
+    post_id = post.id
+
+    outcome = await posting_service.execute_post(session, post)
+
+    assert outcome.status == "posted"
+    assert public_image_path(post_id).exists() and _cleanup_job(post_id) is not None
+    await posting_service.clear_post_media(session, post_id)
+    assert not source.exists() and not public_image_path(post_id).exists()
+
+
+async def test_a_recurring_post_keeps_its_uploads_for_the_next_run(session, tmp_path):
+    source = _photo(tmp_path / "upload.jpg")
+    post = await _image_post(
+        session, source, content_type="custom_text", custom_text="Hello",
+        recurrence="0 9 * * *",
+    )
+    post_id = post.id
+
+    await posting_service.execute_post(session, post)
+    await posting_service.clear_post_media(session, post_id)
+
+    assert source.exists()
+    assert not public_image_path(post_id).exists()
+    await session.rollback()
+    row = await session.get(ScheduledPost, post_id)
+    assert row.options["image_paths"] == [str(source)]
+
+
+async def test_the_startup_sweep_catches_a_lost_delete_job(session, tmp_path):
+    from datetime import timedelta
+
+    source = _photo(tmp_path / "upload.jpg")
+    post = await _image_post(session, source)
+    post_id = post.id
+    await posting_service.execute_post(session, post)
+
+    # Posted just now: the sweep leaves it its full minute.
+    assert await posting_service.sweep_posted_media(session, older_than_seconds=60) == 0
+    assert source.exists()
+
+    await session.rollback()
+    row = await session.get(ScheduledPost, post_id)
+    row.posted_at = utcnow() - timedelta(minutes=5)
+    await session.commit()
+    assert await posting_service.sweep_posted_media(session, older_than_seconds=60) == 2
+    assert not source.exists()
 
 
 async def test_files_are_kept_for_a_retry_when_the_post_did_not_fully_go_out(
@@ -222,11 +302,11 @@ async def test_files_are_kept_for_a_retry_when_the_post_did_not_fully_go_out(
     assert source.exists() and public_image_path(post_id).exists()
 
 
-async def test_only_image_posts_have_files_to_clean_up(session):
+async def test_a_post_without_photos_has_no_files_to_clean_up(session):
     post = ScheduledPost(
         source="manual", content_type="custom_text", custom_text="x",
         platforms={"bluesky": {}}, scheduled_time=utcnow(), status="pending",
-        cooldown_days=0, options={"image_paths": ["/somewhere/keep.jpg"]},
+        cooldown_days=0, options=None,
     )
     assert posting_service.image_post_files(post) == []
 
@@ -355,8 +435,9 @@ async def test_every_copy_and_upload_is_deleted_after_a_multi_photo_post(session
     (settings.generated_dir / f"post-{post_id}-2-ig.jpg").write_bytes(b"x")  # a crop
 
     outcome = await posting_service.execute_post(session, post)
-
     assert outcome.status == "posted"
+    await posting_service.clear_post_media(session, post_id)
+
     assert not any(p.exists() for p in photos)
     assert list(settings.generated_dir.glob(f"post-{post_id}*")) == []
 
@@ -533,3 +614,50 @@ async def test_threads_posts_several_photos_as_a_carousel(monkeypatch):
     assert parent["children"] == "c1,c2"
     assert parent["text"] == "two on threads" and parent["topic_tag"] == "books"
     assert seen[-1] == {"publish": "c3"}
+
+
+# --- a photo on any post type reaches every Meta platform ---
+
+
+@pytest.mark.parametrize("content_type", ["custom_text", "news_link"])
+async def test_a_photo_on_a_text_post_passes_instagram_and_threads(
+    session, tmp_path, monkeypatch, content_type
+):
+    """Before, the raw upload path was sent and both refused it: they fetch by
+    URL, and only generated/ is public."""
+    from services.platforms.threads import ThreadsAdapter
+
+    monkeypatch.setattr(settings, "public_base_url", "https://posts.example.com")
+    source = _photo(settings.uploads_dir / "shot.png", fmt="PNG")
+    post = await _image_post(
+        session, source, content_type=content_type, custom_text="Look at this"
+    )
+
+    content, _ = await build_content(session, post)
+
+    assert content.image_paths == [public_image_path(post.id)]
+    InstagramAdapter({"ig_user_id": "1", "access_token": "t"}).validate(content)
+    ThreadsAdapter({"threads_user_id": "1", "access_token": "t"}).validate(content)
+
+
+async def test_instagram_publishes_a_text_posts_photo_from_its_public_copy(
+    session, tmp_path, monkeypatch
+):
+    seen: list[dict] = []
+    _instagram(monkeypatch, _meta_handler(seen))
+    source = _photo(settings.uploads_dir / "shot.jpg", (1000, 1000))
+    post = await _image_post(session, source, content_type="custom_text", custom_text="Hi")
+
+    content, _ = await build_content(session, post)
+    await InstagramAdapter({"ig_user_id": "1", "access_token": "tok"}).post(content)
+
+    created = next(p for p in seen if "image_url" in p)
+    assert created["image_url"] == f"https://posts.example.com/media/generated/post-{post.id}.jpg"
+
+
+async def test_a_missing_photo_on_a_text_post_is_left_out_not_fatal(session, tmp_path):
+    post = await _image_post(
+        session, tmp_path / "gone.jpg", content_type="custom_text", custom_text="Still posts"
+    )
+    content, _ = await build_content(session, post)
+    assert content.image_paths == [] and content.text == "Still posts"

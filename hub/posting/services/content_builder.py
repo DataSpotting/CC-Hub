@@ -63,12 +63,22 @@ async def build_content(
         return await _build_quote_content(session, post, side_effects)
 
     if content_type == "news_link":
+        options = post.options or {}
+        link = options.get("link")
+        # Where the link goes -- the text or a first comment -- is decided per
+        # platform at send time (posting_service._place_link), so it is kept
+        # out of the text here. Posts from the news curator also carry the
+        # hashtags and Threads topic that describe the kind of story.
+        if options.get("news"):
+            side_effects["news"] = options["news"]
         return (
             PostContent(
                 text=post.custom_text or "",
                 headline=post.custom_headline,
-                link=(post.options or {}).get("link"),
+                link=link,
                 image_paths=_attached_images(post),
+                hashtags=[str(t) for t in options.get("hashtags") or []],
+                topic=(options.get("topic") or None),
             ),
             side_effects,
         )

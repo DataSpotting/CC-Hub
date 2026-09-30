@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import func, select, update
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AuthorImage, PostLog, PublishedPost, Quote, ScheduledPost
@@ -201,6 +202,8 @@ def _published_row(
     topic_option = getattr(adapter, "topic_option", None)
 
     extra: dict[str, Any] = {k: v for k, v in notes.items() if v}
+    if side_effects.get("news"):
+        extra["news"] = side_effects["news"]
     try:
         extra["response"] = json.loads(_as_json(result.response) or "null")
     except (TypeError, ValueError):
@@ -355,9 +358,8 @@ async def _execute_post(
             )
             continue
 
-        sent, trim_note = _fit_images(content, adapter)
-        sent, tag_note, tags_added = _fit_tags(sent, adapter)
-        options = _with_topic(options, content, adapter)
+        shaped = shape_for_platform(content, adapter, options)
+        sent, options = shaped.content, shaped.options
 
         try:
             result = await adapter.post(sent, options)
@@ -414,32 +416,41 @@ async def _execute_post(
         logger.info(
             "Post %s -> %s ok (%s)", post.id, platform, result.external_id or "no id"
         )
-        await _record_success(
-            session,
-            PostLog(
-                post_id=post.id,
-                platform=platform,
-                post_external_id=result.external_id,
-                status="success",
-                http_status_code=result.http_status,
-                response_json=_as_json(
-                    _with_note(_with_note(result.response, trim_note), tag_note, key="hashtags")
-                ),
-                attempt_number=attempt,
+        success_log = PostLog(
+            post_id=post.id,
+            platform=platform,
+            post_external_id=result.external_id,
+            status="success",
+            http_status_code=result.http_status,
+            response_json=_as_json(
+                _with_note(
+                    _with_note(result.response, shaped.trim_note),
+                    shaped.tag_note,
+                    key="hashtags",
+                )
             ),
-            _safe_published_row(
-                post=post,
-                platform=platform,
-                result=result,
-                sent=sent,
-                options=options,
-                adapter=adapter,
-                attempt=attempt,
-                side_effects=side_effects,
-                tags_added=tags_added,
-                notes={"images_sent": trim_note, "hashtags": tag_note},
-            ),
+            attempt_number=attempt,
         )
+        published = _safe_published_row(
+            post=post,
+            platform=platform,
+            result=result,
+            sent=sent,
+            options=options,
+            adapter=adapter,
+            attempt=attempt,
+            side_effects=side_effects,
+            tags_added=shaped.tags_added,
+            notes={"images_sent": shaped.trim_note, "hashtags": shaped.tag_note},
+        )
+        await _record_success(session, success_log, published)
+
+        # Only after the success is committed: the post is live, and the log
+        # row is what stops a re-attempt posting it twice. A crash or failure
+        # from here on can cost the comment, never duplicate the post.
+        if shaped.link_placement == "comment" and content.link:
+            note = await _post_link_comment(adapter, result, content.link)
+            await _annotate_success(session, success_log, published, note)
         results.append(
             PlatformOutcome(
                 platform=platform,
@@ -593,6 +604,112 @@ def _with_note(response: Any, note: str | None, *, key: str = "images_sent") -> 
     if isinstance(response, dict):
         return {**response, key: note}
     return {"response": response, key: note}
+
+
+@dataclass
+class Shaped:
+    """One platform's version of a post, ready to send."""
+
+    content: PostContent
+    options: dict | None
+    trim_note: str | None = None
+    tag_note: str | None = None
+    tags_added: list[str] = field(default_factory=list)
+    #: "post", "comment", or None when the post has no link.
+    link_placement: str | None = None
+
+
+def shape_for_platform(content: PostContent, adapter: Any, options: dict | None) -> Shaped:
+    """Everything that turns the shared content into what one platform gets.
+
+    The order matters: the link is placed *before* hashtags are fitted, so the
+    tag fitting measures the text as it will really be sent. The curator's
+    validation endpoint calls this too, so "would this fit?" and "what was
+    sent" can never disagree.
+    """
+    sent, trim_note = _fit_images(content, adapter)
+    sent, placement = _place_link(sent, adapter, options)
+    sent, tag_note, tags_added = _fit_tags(sent, adapter)
+    return Shaped(
+        content=sent,
+        options=_with_topic(options, content, adapter),
+        trim_note=trim_note,
+        tag_note=tag_note,
+        tags_added=tags_added,
+        link_placement=placement,
+    )
+
+
+def link_placement_for(adapter: Any, options: dict | None) -> str:
+    """"post" or "comment" for this platform: the post's option, else its default.
+
+    "comment" falls back to "post" where the platform cannot comment, so a
+    link is never silently dropped.
+    """
+    wanted = str((options or {}).get("link_placement") or "").strip().lower()
+    can_comment = getattr(adapter, "supports_link_comment", False)
+    if wanted not in ("post", "comment"):
+        wanted = "comment" if getattr(adapter, "link_in_comment_default", False) else "post"
+    if wanted == "comment" and not can_comment:
+        return "post"
+    return wanted
+
+
+def _place_link(
+    content: PostContent, adapter: Any, options: dict | None
+) -> tuple[PostContent, str | None]:
+    """Put the link in the text, or take it out for a first comment.
+
+    In the text, it is appended here rather than left to the adapter, because
+    the adapter appends *after* hashtags were fitted -- a Bluesky post with
+    its tags could then overflow 300 by the length of the link. For a comment,
+    ``link`` is cleared on this platform's copy so the adapter neither appends
+    it nor (Facebook) attaches it as the post's link card.
+    """
+    if not content.link:
+        return content, None
+    placement = link_placement_for(adapter, options)
+    if placement == "comment":
+        return replace(content, link=None), "comment"
+    text = content.text or ""
+    if content.link not in text:
+        text = f"{text}\n\n{content.link}".strip()
+    return replace(content, text=text), "post"
+
+
+async def _post_link_comment(adapter: Any, result: Any, link: str) -> str:
+    """Post the link as a first comment. Returns a note; never raises.
+
+    The post is already live. Raising here would mark it failed and a retry
+    would post it a second time, which is worse than a missing comment.
+    """
+    try:
+        comment_id = await adapter.add_link_comment(result, link)
+    except PlatformError as exc:
+        logger.warning("Link comment on %s failed: %s", adapter.name, exc.message)
+        return f"failed: {exc.message}"
+    except Exception as exc:
+        logger.exception("Link comment on %s raised", adapter.name)
+        return f"failed: {type(exc).__name__}: {exc}"
+    return f"ok: {comment_id}" if comment_id else "ok"
+
+
+async def _annotate_success(
+    session: AsyncSession, log: PostLog, published: PublishedPost | None, note: str
+) -> None:
+    """Add the link-comment outcome to the rows already committed. Best effort."""
+    try:
+        try:
+            response = json.loads(log.response_json) if log.response_json else None
+        except (TypeError, ValueError):
+            response = log.response_json
+        log.response_json = _as_json(_with_note(response, note, key="link_comment"))
+        if published is not None and sa_inspect(published).persistent:
+            published.extra = {**(published.extra or {}), "link_comment": note}
+        await session.commit()
+    except Exception:
+        logger.exception("Could not record the link-comment outcome for post %s", log.post_id)
+        await session.rollback()
 
 
 def _fit_tags(

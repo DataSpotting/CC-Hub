@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     # credentials, so guessing has to cost something more than Argon2's time.
     login_max_attempts: int = 8
     login_lockout_seconds: int = 300
+    # Bearer token the news curator (a separate program on the operator's PC)
+    # sends to hand over approved posts. Empty turns that API off entirely.
+    curator_api_token: str = ""
 
     # --- Media ---
     media_root: Path = PROJECT_ROOT / "media"

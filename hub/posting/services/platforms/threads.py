@@ -79,6 +79,8 @@ class ThreadsAdapter(PlatformAdapter):
     #: #tags in the text would mostly show as plain words.
     uses_hashtags = False
     topic_option = "topic_tag"
+    supports_link_comment = True
+    link_in_comment_default = True
     requires_headline = False
 
     credential_fields = (
@@ -374,6 +376,36 @@ class ThreadsAdapter(PlatformAdapter):
             http_status=200,
             response={"id": post_id, "container": container},
         )
+
+    async def add_link_comment(self, result: PostResult, link: str) -> str | None:
+        """The link as the account's own first reply to its post.
+
+        A reply is a post of its own with ``reply_to_id``: the same create,
+        poll, publish cycle, and the same "does not exist" lag to ride out.
+        Needs ``threads_manage_replies`` on the token.
+        """
+        if not result.external_id:
+            raise PlatformError("Threads returned no post id to reply to.")
+        token = self._token()
+        user = self._user()
+        async with build_client() as client:
+            created = await self._call(
+                client,
+                "POST",
+                f"/v1.0/{user}/threads",
+                action="link reply",
+                params={
+                    "media_type": "TEXT",
+                    "text": link,
+                    "reply_to_id": result.external_id,
+                    "access_token": token,
+                },
+            )
+            container = self._container_id(created)
+            await self._await_container(client, container)
+            published = await self._publish(client, user, container, token)
+        reply_id = published.get("id")
+        return str(reply_id) if reply_id else None
 
     async def refresh_credentials(self) -> dict[str, Any] | None:
         """Swap the token for a fresh 60-day one. Meta allows it once it is a day old."""

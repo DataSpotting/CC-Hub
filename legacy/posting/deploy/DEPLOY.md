@@ -226,7 +226,10 @@ verification** -- that is only for apps other people log in to.
 
 1. Open **Graph API Explorer** (Tools -> Graph API Explorer). Pick your app,
    then *Generate Access Token* with these permissions ticked:
-   `pages_manage_posts`, `pages_read_engagement`, `pages_show_list`.
+   `pages_manage_posts`, `pages_read_engagement`, `pages_show_list`, and
+   `pages_manage_engagement` -- that last one lets the news curator's posts put
+   their link in the first comment. Without it those posts go out with no link
+   (*Test connection* warns you).
 2. That token dies in about an hour, and a Page token copied from it dies
    with it. Swap it for one that does not expire:
 
@@ -251,8 +254,10 @@ as well as the droplet.
 2. Accept the invite in Threads: **Settings -> Account -> Website
    permissions -> Invites**. Until you do, every call fails with a
    permissions error.
-3. In the Threads use case, generate a user token with `threads_basic` and
-   `threads_content_publish`. It lasts an hour; swap it for a 60-day one:
+3. In the Threads use case, generate a user token with `threads_basic`,
+   `threads_content_publish` and `threads_manage_replies` (the last lets news
+   posts put their link in the first reply; as the app's own tester you need no
+   App Review for it). It lasts an hour; swap it for a 60-day one:
 
    ```bash
    .venv/bin/python scripts/meta_token.py --threads
@@ -309,6 +314,23 @@ sudo systemctl restart social-posting
 
 The dry-run banner disappears from the dashboard. Send one real post to each
 platform and check it landed before setting up recurring schedules.
+
+## 8a. The news curator (optional)
+
+The curator (DataSpotting/CC-news-curator) runs on your PC and hands approved
+stories to this app. To let it in:
+
+```bash
+python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+sudo -u www-data nano /home/social-media-posting/.env    # CURATOR_API_TOKEN=<that value>
+sudo -u www-data venv/bin/alembic upgrade head           # adds scheduled_posts.external_ref
+sudo systemctl restart social-posting
+```
+
+Put the same token and `DROPLET_URL=https://your.domain` in the curator's
+`curator/.env`. Nothing else is exposed: `/api/curator/*` answers only to that
+token, and with no token set it answers 503. Nginx needs no change -- it already
+proxies `/api/`.
 
 ## 9. Housekeeping
 

@@ -52,6 +52,11 @@ def main() -> int:
     print(f"SESSION_SECRET={session_secret}")
     print(f"ADMIN_PASSWORD_HASH={password_hash}")
     print(
+        "\n# Only if you use the news curator (CC-news-curator); put the same\n"
+        "# value in its curator/.env. Leave it out to keep that API switched off."
+    )
+    print(f"CURATOR_API_TOKEN={secrets.token_urlsafe(32)}")
+    print(
         "\n# Keep CREDENTIAL_ENCRYPTION_KEY safe: changing it makes every stored\n"
         "# platform credential unreadable and you would re-enter them in /settings."
     )

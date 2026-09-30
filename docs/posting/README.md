@@ -315,13 +315,14 @@ Ordered by what it costs to get working, not by preference.
    anything publicly; unaudited apps are limited to private posts.
 4. **YouTube Shorts.** OAuth plus a quota that works out to roughly six uploads
    a day.
-5. **News curator.** Phase 1 is built in its own repository,
+5. **News curator.** Built in its own repository,
    [CC-news-curator](https://github.com/DataSpotting/CC-news-curator): a
    program for your own PC that collects RSS, NewsAPI and Google Trends,
-   scores articles with a local Ollama model and learns from your ratings.
-   Next: approved stories handed to this app as `news_link` posts
-   (`source='news_curator'` is already in the schema), then engagement
-   metrics flowing back to the curator as training data.
+   scores articles with a local Ollama model, learns from your ratings and
+   drafts posts for you to approve. Approved stories arrive here through a
+   token-guarded API (`/api/curator/*`) as `news_link` posts. On Facebook and
+   Threads their link goes in the first comment; see CLAUDE.md for why. Next:
+   engagement metrics flowing back to the curator as training data.
 
 Instagram is built (see Platform notes above) but still needs verifying
 against a real account, since Meta's endpoints have not been reachable from

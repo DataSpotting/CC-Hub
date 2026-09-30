@@ -60,6 +60,8 @@ class FacebookAdapter(PlatformAdapter):
     supports_images = True
     max_images = MAX_IMAGES
     requires_headline = False
+    supports_link_comment = True
+    link_in_comment_default = True
 
     credential_fields = (
         PlatformField(
@@ -205,12 +207,43 @@ class FacebookAdapter(PlatformAdapter):
                 )
             except PlatformError as exc:
                 return VerifyResult(ok=False, detail=exc.message)
+            can_comment = await self._can_comment(client, auth)
 
         name = page.get("name") or self._page()
         detail = f"Connected to the Page {name!r}"
         if page.get("followers_count") is not None:
             detail += f" ({page['followers_count']} followers)"
+        if can_comment is False:
+            detail += (
+                ". This token lacks pages_manage_engagement, so a post whose link "
+                "goes in the first comment will go out without its link -- "
+                "regenerate the token with that permission ticked"
+            )
         return VerifyResult(ok=True, detail=detail, account=name)
+
+    async def _can_comment(
+        self, client: httpx.AsyncClient, auth: dict[str, str]
+    ) -> bool | None:
+        """Whether the token can post the link comment. None when it cannot tell.
+
+        Best effort, for the Test connection message only: a failure to ask is
+        not a failure to connect.
+        """
+        try:
+            granted = await self._call(
+                client, "GET", "/me/permissions", action="permission check", params=auth
+            )
+        except Exception:
+            return None
+        rows = granted.get("data")
+        if not isinstance(rows, list) or not rows:
+            return None
+        return any(
+            row.get("permission") == "pages_manage_engagement"
+            and row.get("status") == "granted"
+            for row in rows
+            if isinstance(row, dict)
+        )
 
     async def post(
         self, content: PostContent, options: dict[str, Any] | None = None
@@ -257,6 +290,26 @@ class FacebookAdapter(PlatformAdapter):
             http_status=200,
             response={"id": post_id},
         )
+
+    async def add_link_comment(self, result: PostResult, link: str) -> str | None:
+        """The link as the Page's own first comment on its post.
+
+        Needs ``pages_manage_engagement`` on the Page token, on top of what
+        posting needs. Without it Graph answers a permissions error, which the
+        poster records as a note -- the post itself is already live.
+        """
+        if not result.external_id:
+            raise PlatformError("Facebook returned no post id to comment on.")
+        async with build_client() as client:
+            created = await self._call(
+                client,
+                "POST",
+                f"/{result.external_id}/comments",
+                action="link comment",
+                data={**self._auth(), "message": link},
+            )
+        comment_id = created.get("id")
+        return str(comment_id) if comment_id else None
 
 
 # --- Getting a token that lasts ---

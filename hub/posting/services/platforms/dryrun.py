@@ -51,6 +51,8 @@ class DryRunAdapter(PlatformAdapter):
             self.max_images = wrapped.max_images
             self.uses_hashtags = wrapped.uses_hashtags
             self.topic_option = wrapped.topic_option
+            self.supports_link_comment = wrapped.supports_link_comment
+            self.link_in_comment_default = wrapped.link_in_comment_default
             self.supports_video = wrapped.supports_video
             self.requires_headline = wrapped.requires_headline
             self.credential_fields = wrapped.credential_fields
@@ -118,3 +120,12 @@ class DryRunAdapter(PlatformAdapter):
                 "options": options or {},
             },
         )
+
+    async def add_link_comment(self, result: PostResult, link: str) -> str | None:
+        logger.info(
+            "[DRY RUN] would comment on %s post %s with the link %s",
+            self.name,
+            result.external_id,
+            link,
+        )
+        return f"dryrun-comment-{uuid.uuid4().hex[:12]}"

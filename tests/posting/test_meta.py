@@ -283,7 +283,9 @@ async def test_verify_reports_the_page(monkeypatch):
     seen = {}
 
     def handler(request):
-        seen["params"] = dict(request.url.params)
+        # verify() also asks /me/permissions; only the Page lookup is checked here.
+        if request.url.path.endswith("/1122"):
+            seen["params"] = dict(request.url.params)
         return httpx.Response(200, json={"id": "1122", "name": "Quote Hub", "followers_count": 12})
 
     graph_client(monkeypatch, facebook, handler)

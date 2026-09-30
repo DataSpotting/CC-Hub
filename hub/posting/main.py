@@ -15,6 +15,7 @@ from app.routes import (
     auth,
     automation,
     credentials,
+    curator,
     media,
     pages,
     posts,
@@ -96,3 +97,4 @@ app.include_router(posts.router)
 app.include_router(quotes.router)
 app.include_router(automation.router)
 app.include_router(media.router)
+app.include_router(curator.router)

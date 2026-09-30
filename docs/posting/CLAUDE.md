@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 829 tests, real MySQL
+.venv/bin/python -m pytest                        # 859 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -309,8 +309,10 @@ the quote's label (`label_hashtag(author.field)`). `uses_hashtags = False` on
 Reddit (no hashtags) and Threads, which honours one tag per post: it gets
 `PostContent.topic` in its `topic_tag` option instead, only when Compose left that
 blank. The list, the label switch and the Threads topic are `QuoteTags` in
-`app_settings` (Settings page); saving rejects bad input, loading heals. Only quote
-posts carry tags; `custom_text`, `image` and `news_link` posts are untouched.
+`app_settings` (Settings page); saving rejects bad input, loading heals. Quote
+posts take their tags from there; news posts from the curator bring their own
+(`options.hashtags` / `options.topic`, describing the kind of story). `custom_text`
+and `image` posts carry none.
 `DryRunAdapter` delegates `text_length` so a dry run fits the same tags.
 
 **`published_posts` is the record for analysis; `post_log` stays the authority on
@@ -577,11 +579,52 @@ place.
 
 ## News curator
 
-Lives in its own repository, **DataSpotting/CC-news-curator**, and runs on the
-operator's PC -- the droplet cannot run Ollama. It shares no code with this app.
-Phase 2 will add a token-guarded `POST /api/curator/posts` here that creates a
-`news_link` post with `source='news_curator'` (both already in the schema), so
-this app stays the only thing that holds platform keys and posts.
+**The curator lives in DataSpotting/CC-news-curator and runs on the operator's
+PC** -- the droplet cannot run Ollama. It shares no code with this app and hands
+over approved stories through `app/routes/curator.py`, so this app stays the only
+thing that holds platform keys and posts. Its local database also has a
+`published_posts` table; it is unrelated to the one here (it tracks a story from
+draft to sent). Same name, separate databases.
+
+**The curator API is token-only.** `require_curator_token` checks a bearer
+`CURATOR_API_TOKEN` with `hmac.compare_digest`; 503 when the token is unset, 401
+when wrong. Never the session login, and the login never grants it: the curator
+runs unattended on another machine, and its token must not open Settings.
+
+**A hand-off is idempotent through `scheduled_posts.external_ref`, a unique
+column.** The curator retries on a timeout with the same key; a JSON lookup in
+`options` could not stop two racing requests both inserting, the unique
+constraint can. The loser of a race gets the existing row back.
+
+**Validation runs the same shaping as a send** (`posting_service.shape_for_platform`),
+so a 422 from the API names exactly the platform that would have rejected the post,
+with its own character counting. **A platform with no stored credentials is refused
+outright when not in DRY_RUN**: `get_adapter` would otherwise stand a dry run in for
+it and the curator would record a post that went nowhere.
+
+**Where a link goes is decided per platform at send time, not stored in the text.**
+`news_link` keeps the link in `options.link`; `_place_link` either appends it to that
+platform's copy of the text, or clears `content.link` so it goes in a first comment.
+Facebook and Threads default to the comment (`link_in_comment_default`): Facebook has
+tested capping link posts for Pages that do not pay for Meta Verified while links in
+comments are uncapped, and both are widely reported to rank link posts down.
+Bluesky and Mastodon keep it in the post. A per-post `link_placement` option overrides.
+This rests on industry reports, not documentation -- hence an option, not a rule.
+
+**`_place_link` runs before `_fit_tags`.** The adapters used to append the link
+themselves, *after* tags were fitted, so a Bluesky post with its tags could overflow
+300 by the length of the URL. Placing it first means the tag fitting and
+`published_posts.text_sent` both see the real text.
+
+**The link comment is posted after the success is committed, and never fails the
+post.** The post is live by then and the `post_log` row is what stops a re-attempt
+from posting it twice; a failure or a crash while commenting may cost the comment,
+never duplicate the post. The outcome (`ok: <id>` / `failed: …`) is added to the log
+row's `response_json` and to `published_posts.extra["link_comment"]`, and the curator
+shows a failure so the operator can add the link by hand. The comment needs
+`pages_manage_engagement` (Facebook) and `threads_manage_replies` (Threads); Facebook's
+Test connection warns when the token lacks it. Unverified against real accounts,
+like the rest of Meta.
 
 ## Adding a platform
 

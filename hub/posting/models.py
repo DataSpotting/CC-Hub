@@ -336,6 +336,10 @@ class ScheduledPost(Base):
     )
     # Path of the card rendered for this post, once one exists.
     generated_image_path: Mapped[str | None] = mapped_column(String(500))
+    #: The news curator's idempotency key for this post. Unique, so a hand-off
+    #: retried after a timeout -- or two racing -- can only ever insert once;
+    #: the loser gets the existing row back. NULL for everything else.
+    external_ref: Mapped[str | None] = mapped_column(String(64))
 
     quote: Mapped["Quote | None"] = relationship(lazy="joined")
     video: Mapped["Video | None"] = relationship(lazy="joined")
@@ -350,6 +354,8 @@ class ScheduledPost(Base):
         Index("ix_scheduled_posts_recurrence", "recurrence"),
         # The claim query filters on both and orders by time.
         Index("ix_scheduled_posts_due", "status", "scheduled_time"),
+        # Named to match the migration that adds it.
+        UniqueConstraint("external_ref", name="uq_scheduled_posts_external_ref"),
     )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid

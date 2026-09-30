@@ -11,6 +11,7 @@ Two separate concerns live here:
 
 from __future__ import annotations
 
+import hmac
 import logging
 import time
 from collections.abc import Callable
@@ -188,6 +189,30 @@ def require_login(request: Request) -> str:
     if request.url.query:
         target = f"{target}?{request.url.query}"
     raise LoginRedirect(target)
+
+
+def require_curator_token(request: Request) -> None:
+    """Dependency for the news curator's API: a bearer token, not the login.
+
+    Kept apart from the session on purpose -- the curator runs unattended on
+    another machine, and a leaked copy of its token must not open Settings or
+    the stored platform credentials. Off (503) until a token is configured.
+    """
+    expected = settings.curator_api_token
+    if not expected:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The curator API is off: set CURATOR_API_TOKEN in .env.",
+        )
+    scheme, _, supplied = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not hmac.compare_digest(
+        supplied.strip().encode(), expected.encode()
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Wrong or missing curator token.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
 
 class LoginRedirect(Exception):

@@ -130,6 +130,14 @@ class PlatformAdapter(ABC):
     uses_hashtags: bool = True
     #: The per-post option a ``PostContent.topic`` fills, when blank (Threads).
     topic_option: str | None = None
+    #: Whether this platform can carry a post's link as a first comment/reply
+    #: instead of in the text (``add_link_comment``).
+    supports_link_comment: bool = False
+    #: Where a post's link goes when the post does not say: in a first comment
+    #: (True) or in the text. Meta platforms are reported to rank link posts
+    #: down, and Facebook has tested capping link posts for Pages -- links in
+    #: comments are not capped. A per-post ``link_placement`` option overrides.
+    link_in_comment_default: bool = False
     #: Most images one post can carry here; None where nothing caps it. The
     #: poster trims a longer list to this rather than failing the platform.
     max_images: int | None = None
@@ -155,6 +163,15 @@ class PlatformAdapter(ABC):
         self, content: PostContent, options: dict[str, Any] | None = None
     ) -> PostResult:
         """Publish. Raise PlatformError on failure."""
+
+    async def add_link_comment(self, result: PostResult, link: str) -> str | None:
+        """Post ``link`` as the first comment/reply under a published post.
+
+        Returns the comment's id. Only called where ``supports_link_comment``;
+        a failure here must never fail the post itself, which is already live
+        -- posting_service records it as a note instead.
+        """
+        raise NotImplementedError(f"{self.display_name} cannot comment with a link")
 
     async def refresh_credentials(self) -> dict[str, Any] | None:
         """Renew a token that would otherwise expire, returning what changed.

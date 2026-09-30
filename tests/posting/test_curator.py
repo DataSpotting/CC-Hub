@@ -1,0 +1,476 @@
+"""The news curator's hand-off: its API, and where a post's link ends up.
+
+Posting runs through the real registry under DRY_RUN (set by conftest), so
+each platform's own validate() and character counting apply -- Bluesky's
+graphemes, Mastodon's 23-character links -- exactly as they would live.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from urllib.parse import parse_qs
+
+import httpx
+import pytest
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+
+from app.config import settings
+from app.models import PostLog, PublishedPost, ScheduledPost
+from app.timeutils import utcnow
+from services import posting_service
+from services.platforms import facebook, threads
+from services.platforms.base import PlatformError, PostContent, PostResult
+from services.platforms.bluesky import BlueskyAdapter
+from services.platforms.dryrun import DryRunAdapter
+from services.platforms.facebook import FacebookAdapter
+from services.platforms.threads import ThreadsAdapter
+
+TOKEN = "curator-test-token-0123456789"
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+LINK = "https://www.reuters.com/markets/us/fed-holds-rates-steady-2026-09-30/"
+DEFAULTS = {
+    "bluesky": {},
+    "mastodon": {},
+    "facebook": {"link_placement": "comment"},
+    "threads": {"link_placement": "comment"},
+}
+
+
+@pytest_asyncio.fixture
+async def client(engine, monkeypatch):
+    from app import main as app_main
+
+    async def noop():
+        return None
+
+    monkeypatch.setattr(app_main.scheduler_service, "start", noop)
+    monkeypatch.setattr(app_main.scheduler_service, "stop", noop)
+    monkeypatch.setattr(app_main, "dispose_engine", noop)
+    monkeypatch.setattr(settings, "curator_api_token", TOKEN)
+
+    transport = ASGITransport(app=app_main.app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as c:
+        yield c
+
+
+@pytest.fixture
+def registered(monkeypatch):
+    """Record scheduler registrations instead of scheduling anything."""
+    from app.routes import curator as curator_routes
+
+    calls = {"register": [], "unregister": []}
+    monkeypatch.setattr(
+        curator_routes.scheduler_service,
+        "register",
+        lambda post_id, when: calls["register"].append(post_id),
+    )
+    monkeypatch.setattr(
+        curator_routes.scheduler_service,
+        "unregister",
+        lambda post_id: calls["unregister"].append(post_id),
+    )
+    return calls
+
+
+def body(**overrides):
+    data = {
+        "idempotency_key": uuid.uuid4().hex,
+        "text": "The Fed held rates steady on Wednesday, according to Reuters.",
+        "link": LINK,
+        "headline": "Fed holds rates",
+        "hashtags": ["Economy", "FederalReserve"],
+        "topic": "Economy",
+        "platforms": DEFAULTS,
+        "source": "Reuters",
+    }
+    data.update(overrides)
+    return data
+
+
+# --- auth ---
+
+
+async def test_the_api_is_off_without_a_token(client, monkeypatch):
+    monkeypatch.setattr(settings, "curator_api_token", "")
+    response = await client.get("/api/curator/platforms", headers=AUTH)
+    assert response.status_code == 503
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [{}, {"Authorization": "Bearer wrong"}, {"Authorization": TOKEN},
+     {"Authorization": f"Basic {TOKEN}"}],
+)
+async def test_a_wrong_or_missing_token_is_refused(client, headers):
+    response = await client.get("/api/curator/platforms", headers=headers)
+    assert response.status_code == 401
+
+
+async def test_the_login_cookie_is_not_enough(client):
+    # The curator API is token-only; a dashboard session must not stand in.
+    response = await client.post("/api/curator/posts", json=body())
+    assert response.status_code == 401
+
+
+async def test_platforms_lists_link_placement(client):
+    response = await client.get("/api/curator/platforms", headers=AUTH)
+    assert response.status_code == 200
+    by_name = {p["name"]: p for p in response.json()["platforms"]}
+    assert by_name["facebook"]["link_placement"] == "comment"
+    assert by_name["threads"]["link_placement"] == "comment"
+    assert by_name["bluesky"]["link_placement"] == "post"
+    assert by_name["bluesky"]["max_text_length"] == 300
+
+
+# --- creating posts ---
+
+
+async def test_validate_only_writes_nothing(client, session, registered):
+    response = await client.post(
+        "/api/curator/posts", json=body(validate_only=True), headers=AUTH
+    )
+    assert response.status_code == 200
+    verdicts = response.json()["platforms"]
+    assert all(v["ok"] for v in verdicts.values())
+    assert verdicts["facebook"]["link_placement"] == "comment"
+    assert verdicts["bluesky"]["link_placement"] == "post"
+    await session.rollback()
+    assert (await session.scalars(select(ScheduledPost))).all() == []
+    assert registered["register"] == []
+
+
+async def test_a_post_is_created_and_scheduled_now(client, session, registered):
+    response = await client.post("/api/curator/posts", json=body(), headers=AUTH)
+    assert response.status_code == 201, response.text
+    post_id = response.json()["id"]
+    await session.rollback()
+    post = await session.get(ScheduledPost, post_id)
+    assert post.source == "news_curator"
+    assert post.content_type == "news_link"
+    # The link is kept apart from the text; each platform places it at send time.
+    assert LINK not in post.custom_text
+    assert post.options["link"] == LINK
+    assert post.options["hashtags"] == ["Economy", "FederalReserve"]
+    assert post.options["topic"] == "Economy"
+    assert post.options["news"] == {"link": LINK, "source": "Reuters"}
+    assert registered["register"] == [post_id]
+
+
+async def test_the_same_key_twice_makes_one_post(client, session, registered):
+    payload = body()
+    first = await client.post("/api/curator/posts", json=payload, headers=AUTH)
+    second = await client.post("/api/curator/posts", json=payload, headers=AUTH)
+    assert first.status_code == 201
+    assert second.status_code == 200
+    assert second.json()["duplicate"] is True
+    assert second.json()["id"] == first.json()["id"]
+    await session.rollback()
+    assert len((await session.scalars(select(ScheduledPost))).all()) == 1
+    assert registered["register"] == [first.json()["id"]]
+
+
+async def test_too_long_for_bluesky_names_bluesky_only(client, session, registered):
+    # 260 characters of text: fine on its own, over 300 once the link joins it
+    # in the Bluesky text. Facebook and Threads carry the link in a comment.
+    text = "According to Reuters, " + "x" * 238
+    response = await client.post(
+        "/api/curator/posts", json=body(text=text, hashtags=[]), headers=AUTH
+    )
+    assert response.status_code == 422
+    verdicts = response.json()["platforms"]
+    assert verdicts["bluesky"]["ok"] is False
+    assert "300" in verdicts["bluesky"]["error"]
+    assert verdicts["facebook"]["ok"] is True
+    assert verdicts["threads"]["ok"] is True
+    await session.rollback()
+    assert (await session.scalars(select(ScheduledPost))).all() == []
+
+
+async def test_mastodon_counts_the_link_as_23(client):
+    long_link = "https://example.com/" + "a" * 200
+    text = "y" * 470  # + blank line + 23 for the link = 495
+    response = await client.post(
+        "/api/curator/posts",
+        json=body(text=text, link=long_link, hashtags=[], platforms={"mastodon": {}},
+                  validate_only=True),
+        headers=AUTH,
+    )
+    verdict = response.json()["platforms"]["mastodon"]
+    assert verdict["ok"] is True
+    assert verdict["length"] == 495
+
+
+@pytest.mark.parametrize("link", ["javascript:alert(1)", "ftp://example.com/x", "not a link"])
+async def test_a_non_web_link_is_refused(client, registered, link):
+    response = await client.post("/api/curator/posts", json=body(link=link), headers=AUTH)
+    assert response.status_code == 422
+    assert registered["register"] == []
+
+
+async def test_an_unknown_platform_is_refused(client, registered):
+    response = await client.post(
+        "/api/curator/posts", json=body(platforms={"myspace": {}}), headers=AUTH
+    )
+    assert response.status_code == 422
+    assert "myspace" in response.json()["platforms"]
+
+
+async def test_an_unconfigured_platform_is_refused_when_live(client, monkeypatch, registered):
+    # Live, a platform with no credentials would quietly become a dry run and
+    # the curator would think it posted.
+    monkeypatch.setattr(settings, "dry_run", False)
+    response = await client.post(
+        "/api/curator/posts", json=body(platforms={"bluesky": {}}), headers=AUTH
+    )
+    assert response.status_code == 422
+    assert "credentials" in response.json()["platforms"]["bluesky"]["error"]
+
+
+# --- link placement when sending ---
+
+
+def _content(**overrides):
+    values = {"text": "The Fed held rates, according to Reuters.", "link": LINK}
+    values.update(overrides)
+    return PostContent(**values)
+
+
+def test_link_goes_in_the_text_for_bluesky():
+    adapter = DryRunAdapter(BlueskyAdapter({}))
+    shaped = posting_service.shape_for_platform(_content(), adapter, {})
+    assert shaped.link_placement == "post"
+    assert shaped.content.text.endswith(f"\n\n{LINK}")
+
+
+def test_link_is_held_back_for_a_facebook_comment():
+    shaped = posting_service.shape_for_platform(
+        _content(), DryRunAdapter(FacebookAdapter({})), {}
+    )
+    assert shaped.link_placement == "comment"
+    assert LINK not in shaped.content.text
+    assert shaped.content.link is None  # so no link card is attached to the post
+
+
+def test_link_placement_post_restores_the_in_text_link():
+    shaped = posting_service.shape_for_platform(
+        _content(), DryRunAdapter(ThreadsAdapter({})), {"link_placement": "post"}
+    )
+    assert shaped.link_placement == "post"
+    assert LINK in shaped.content.text
+
+
+def test_hashtags_are_fitted_after_the_link_is_placed():
+    adapter = DryRunAdapter(BlueskyAdapter({}))
+    text = "z" * (300 - len(LINK) - 2 - 12)  # room for about one short tag
+    shaped = posting_service.shape_for_platform(
+        _content(text=text, hashtags=["Economy", "FederalReserve", "News"]), adapter, {}
+    )
+    assert adapter.text_length(shaped.content.text) <= 300
+    assert LINK in shaped.content.text
+    assert shaped.tags_added == ["#Economy"]
+
+
+def test_a_post_without_a_link_is_untouched():
+    content = PostContent(text="A quote.")
+    shaped = posting_service.shape_for_platform(content, DryRunAdapter(FacebookAdapter({})), {})
+    assert shaped.link_placement is None
+    assert shaped.content.text == "A quote."
+
+
+# --- end to end through execute_post (dry run) ---
+
+
+async def _news_post(session, platforms=None):
+    post = ScheduledPost(
+        source="news_curator",
+        content_type="news_link",
+        custom_text="The Fed held rates steady, according to Reuters.",
+        platforms=platforms or DEFAULTS,
+        options={
+            "link": LINK,
+            "hashtags": ["Economy", "FederalReserve"],
+            "topic": "Economy",
+            "news": {"link": LINK, "source": "Reuters"},
+        },
+        scheduled_time=utcnow(),
+        status="processing",
+        external_ref=uuid.uuid4().hex,
+    )
+    session.add(post)
+    await session.commit()
+    await session.refresh(post)
+    return post
+
+
+async def _history(session, post_id):
+    await session.rollback()
+    rows = (
+        await session.scalars(select(PublishedPost).where(PublishedPost.post_id == post_id))
+    ).all()
+    return {row.platform: row for row in rows}
+
+
+async def test_a_news_post_places_its_link_per_platform(session):
+    post = await _news_post(session)
+    post_id = post.id
+    outcome = await posting_service.execute_post(session, post)
+    assert outcome.status == "posted", outcome.message
+
+    rows = await _history(session, post_id)
+    assert set(rows) == {"bluesky", "mastodon", "facebook", "threads"}
+    assert LINK in rows["bluesky"].text_sent
+    assert LINK in rows["mastodon"].text_sent
+    assert LINK not in rows["facebook"].text_sent
+    assert LINK not in rows["threads"].text_sent
+    assert rows["facebook"].extra["link_comment"].startswith("ok")
+    assert rows["threads"].extra["link_comment"].startswith("ok")
+    assert "link_comment" not in (rows["bluesky"].extra or {})
+    assert rows["facebook"].extra["news"] == {"link": LINK, "source": "Reuters"}
+    # Hashtags where they are used; Threads gets the topic instead.
+    assert "#Economy" in rows["bluesky"].text_sent
+    assert "#" not in rows["threads"].text_sent
+    assert rows["threads"].topic == "Economy"
+    assert len(rows["bluesky"].text_sent) <= 300
+
+
+async def test_a_failed_link_comment_never_fails_the_post(session, monkeypatch):
+    async def refuse(self, result, link):
+        raise PlatformError("(#200) Permissions error")
+
+    monkeypatch.setattr(DryRunAdapter, "add_link_comment", refuse)
+    post = await _news_post(session, platforms={"facebook": {}})
+    post_id = post.id
+    outcome = await posting_service.execute_post(session, post)
+    assert outcome.status == "posted"
+
+    rows = await _history(session, post_id)
+    assert rows["facebook"].extra["link_comment"] == "failed: (#200) Permissions error"
+    log = await session.scalar(
+        select(PostLog).where(PostLog.post_id == post_id, PostLog.platform == "facebook")
+    )
+    assert log.status == "success"
+    assert json.loads(log.response_json)["link_comment"].startswith("failed")
+
+
+# --- status and cancel ---
+
+
+async def test_status_reports_permalinks_and_comment_outcome(client, session):
+    post = await _news_post(session)
+    post_id = post.id
+    await posting_service.execute_post(session, post)
+    other = ScheduledPost(
+        source="manual", content_type="custom_text", custom_text="x",
+        platforms={"bluesky": {}}, scheduled_time=utcnow(), status="pending",
+    )
+    session.add(other)
+    await session.commit()
+    other_id = other.id
+
+    response = await client.get(
+        f"/api/curator/posts?ids={post_id},{other_id},junk", headers=AUTH
+    )
+    posts = response.json()["posts"]
+    assert [p["id"] for p in posts] == [post_id]  # only curator posts
+    platforms = posts[0]["platforms"]
+    assert posts[0]["status"] == "posted"
+    assert platforms["facebook"]["status"] == "success"
+    assert platforms["facebook"]["external_id"].startswith("dryrun-")
+    assert platforms["facebook"]["link_comment"].startswith("ok")
+
+
+async def test_cancel_a_pending_curator_post(client, session, registered):
+    created = await client.post("/api/curator/posts", json=body(), headers=AUTH)
+    post_id = created.json()["id"]
+    response = await client.post(f"/api/curator/posts/{post_id}/cancel", headers=AUTH)
+    assert response.json()["status"] == "cancelled"
+    assert registered["unregister"] == [post_id]
+    again = await client.post(f"/api/curator/posts/{post_id}/cancel", headers=AUTH)
+    assert again.status_code == 409
+
+
+# --- the real Meta adapters, against a mocked Graph ---
+
+
+def _graph(monkeypatch, module, handler, base):
+    monkeypatch.setattr(
+        module,
+        "build_client",
+        lambda: httpx.AsyncClient(base_url=base, transport=httpx.MockTransport(handler)),
+    )
+
+
+def _form(request):
+    return {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
+
+
+async def test_facebook_comments_with_the_link(monkeypatch):
+    seen = []
+
+    def handler(request):
+        seen.append((request.method, request.url.path, _form(request)))
+        return httpx.Response(200, json={"id": "1122_99_c1"})
+
+    _graph(monkeypatch, facebook, handler, facebook.API_BASE)
+    adapter = FacebookAdapter({"page_id": "1122", "page_access_token": "tok"})
+    comment = await adapter.add_link_comment(PostResult(external_id="1122_99"), LINK)
+    assert comment == "1122_99_c1"
+    method, path, data = seen[0]
+    assert method == "POST" and path.endswith("/1122_99/comments")
+    assert data["message"] == LINK
+
+
+async def test_facebook_text_post_without_a_link_sends_no_link_card(monkeypatch):
+    seen = {}
+
+    def handler(request):
+        seen.update(_form(request))
+        return httpx.Response(200, json={"id": "1122_5"})
+
+    _graph(monkeypatch, facebook, handler, facebook.API_BASE)
+    adapter = FacebookAdapter({"page_id": "1122", "page_access_token": "tok"})
+    shaped = posting_service.shape_for_platform(_content(), adapter, {})
+    await adapter.post(shaped.content, shaped.options)
+    assert "link" not in seen
+    assert LINK not in seen["message"]
+
+
+async def test_threads_replies_with_the_link(monkeypatch):
+    monkeypatch.setattr(threads, "CONTAINER_POLL_SECONDS", 0)
+    calls = []
+
+    def handler(request):
+        calls.append((request.method, request.url.path, dict(request.url.params)))
+        if request.url.path.endswith("/threads"):
+            return httpx.Response(200, json={"id": "container-1"})
+        if request.url.path.endswith("/container-1"):
+            return httpx.Response(200, json={"status": "FINISHED"})
+        if request.url.path.endswith("/threads_publish"):
+            return httpx.Response(200, json={"id": "reply-1"})
+        return httpx.Response(404, json={})
+
+    _graph(monkeypatch, threads, handler, threads.HOST)
+    adapter = ThreadsAdapter({"access_token": "tok"})
+    reply = await adapter.add_link_comment(PostResult(external_id="post-7"), LINK)
+    assert reply == "reply-1"
+    created = next(params for method, path, params in calls if path.endswith("/threads"))
+    assert created["reply_to_id"] == "post-7"
+    assert created["text"] == LINK
+    assert created["media_type"] == "TEXT"
+
+
+async def test_facebook_verify_warns_without_the_comment_permission(monkeypatch):
+    def handler(request):
+        if request.url.path.endswith("/me/permissions"):
+            return httpx.Response(200, json={"data": [
+                {"permission": "pages_manage_posts", "status": "granted"},
+            ]})
+        return httpx.Response(200, json={"id": "1122", "name": "News Page"})
+
+    _graph(monkeypatch, facebook, handler, facebook.API_BASE)
+    result = await FacebookAdapter({"page_id": "1122", "page_access_token": "tok"}).verify()
+    assert result.ok
+    assert "pages_manage_engagement" in result.detail

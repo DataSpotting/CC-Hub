@@ -20,7 +20,8 @@ days, which the app then renews on its own every week.
 You are prompted for the app secret and the short-lived user token, so
 neither ends up in your shell history. Get the user token from Graph API
 Explorer with your app selected and these permissions ticked:
-pages_manage_posts, pages_read_engagement, pages_show_list.
+pages_manage_posts, pages_read_engagement, pages_show_list, and
+pages_manage_engagement (for the news curator's link-in-first-comment).
 """
 
 from __future__ import annotations

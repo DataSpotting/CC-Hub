@@ -40,6 +40,8 @@ class RedditAdapter(PlatformAdapter):
     supports_images = True
     #: One image per submission; a gallery only works in subreddits that allow it.
     max_images = 1
+    #: Reddit has no hashtags; the title and subreddit do that job.
+    uses_hashtags = False
     requires_headline = True
 
     credential_fields = (

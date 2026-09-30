@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 744 tests, real MySQL
+.venv/bin/python -m pytest                        # 786 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -297,6 +297,21 @@ against `httpx.MockTransport` -- verify on a real account, like the rest of Meta
 upload behind; `scripts/cleanup.py` (`services/housekeeping.py`) prunes those by
 age, but never a file that a `pending` or `processing` post still refers to, and
 failed/partial posts only past the age cutoff because `/retry` can revive them.
+
+**Quote hashtags are fitted per platform at send time, not baked into the text.**
+`PostContent.text` is shared, but limits are not (Bluesky 300 graphemes, Threads
+500 UTF-8 bytes, Instagram 2200), so `build_content` puts the candidates in
+`PostContent.hashtags` and `posting_service._fit_tags` builds each platform's copy
+with `services.hashtags.fit_hashtags` and that adapter's own `text_length`. Tags go
+in priority order and the first that does not fit ends the line -- never "#qotd but
+not #quote" -- and not even the blank line is added when none fit. The last tag is
+the quote's label (`label_hashtag(author.field)`). `uses_hashtags = False` on
+Reddit (no hashtags) and Threads, which honours one tag per post: it gets
+`PostContent.topic` in its `topic_tag` option instead, only when Compose left that
+blank. The list, the label switch and the Threads topic are `QuoteTags` in
+`app_settings` (Settings page); saving rejects bad input, loading heals. Only quote
+posts carry tags; `custom_text`, `image` and `news_link` posts are untouched.
+`DryRunAdapter` delegates `text_length` so a dry run fits the same tags.
 
 **`AUTHOR_FIELDS` is a fixed tuple in `app/models.py`, not an ENUM.** Fixed
 because free text means "draw from Self-Help" silently missing a typo'd

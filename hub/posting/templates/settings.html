@@ -15,6 +15,12 @@
 {% if theme_saved %}
 <div class="alert alert-success">Saved card appearance.</div>
 {% endif %}
+{% if tags_saved %}
+<div class="alert alert-success">Saved quote hashtags.</div>
+{% endif %}
+{% if tags_error %}
+<div class="alert alert-error">{{ tags_error }}</div>
+{% endif %}
 {% if preset_saved %}
 <div class="alert alert-success">Saved preset <strong>{{ preset_saved }}</strong>.</div>
 {% endif %}
@@ -98,6 +104,48 @@
       <button type="submit" class="btn" formaction="/settings/card-theme/presets"
               formnovalidate>Save as preset</button>
     </div>
+  </form>
+</div>
+
+<div class="card">
+  <h2>Quote hashtags</h2>
+  <p class="subtitle small">
+    Added to the end of every quote post, as many as fit. Each platform has its
+    own limit, so a long quote may get only some of them on Bluesky and all of
+    them on Instagram. They are added in the order below, then the quote's own
+    label (its author's field, such as #SelfHelp). Reddit gets none, and Threads
+    gets the topic below instead of tags, since it only honours one.
+  </p>
+
+  <form method="post" action="/settings/quote-tags">
+    <div class="field">
+      <label style="display:flex;align-items:center;gap:.5rem">
+        <input type="checkbox" name="enabled" style="width:auto;margin:0"
+               {{ 'checked' if quote_tags.enabled }}>
+        Add hashtags to quote posts
+      </label>
+    </div>
+    <div class="field">
+      <label for="hashtags">Hashtags</label>
+      <input type="text" id="hashtags" name="hashtags"
+             value="{{ quote_tags.hashtags|join(' ') }}"
+             placeholder="wordstoliveby quote qotd">
+      <p class="hint">Separated by spaces or commas; the # is optional. Up to 8, in priority order -- the last ones are dropped first when space is short.</p>
+    </div>
+    <div class="field">
+      <label style="display:flex;align-items:center;gap:.5rem">
+        <input type="checkbox" name="include_label" style="width:auto;margin:0"
+               {{ 'checked' if quote_tags.include_label }}>
+        Also add the quote's label as a tag (its author's field, e.g. #SelfHelp)
+      </label>
+    </div>
+    <div class="field">
+      <label for="threads_topic">Threads topic</label>
+      <input type="text" id="threads_topic" name="threads_topic" maxlength="50"
+             value="{{ quote_tags.threads_topic }}" placeholder="Quotes" style="max-width:20rem">
+      <p class="hint">Used on quote posts when you have not typed a topic in Compose. No #, period or &amp;. Leave blank for none.</p>
+    </div>
+    <button type="submit" class="btn btn-primary">Save quote hashtags</button>
   </form>
 </div>
 

@@ -215,6 +215,19 @@ async def _build_quote_content(
         # still attach their own photo the same way custom_text/news_link do.
         image_paths = _attached_images(post)
 
+    from services import settings_service
+    from services.hashtags import label_hashtag
+
+    tags = await settings_service.get_quote_tags(session)
+    hashtags: list[str] = []
+    topic: str | None = None
+    if tags.enabled:
+        hashtags = list(tags.hashtags)
+        label = label_hashtag(quote.author.field if quote.author else None)
+        if tags.include_label and label:
+            hashtags.append(label)
+        topic = tags.threads_topic or None
+
     return (
         PostContent(
             text=text,
@@ -222,6 +235,8 @@ async def _build_quote_content(
             headline=post.custom_headline or _quote_headline(quote.text, author_name),
             image_paths=image_paths,
             image_alt=f"{quote.text} — {author_name}" if author_name else quote.text,
+            hashtags=hashtags,
+            topic=topic,
         ),
         side_effects,
     )

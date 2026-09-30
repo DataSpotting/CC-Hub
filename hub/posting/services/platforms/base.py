@@ -70,6 +70,12 @@ class PostContent:
     # Alt text applied to every image. Accessibility, and Bluesky surfaces it.
     image_alt: str | None = None
     link: str | None = None
+    #: Hashtag candidates in priority order, without the "#". Not part of
+    #: ``text``: each platform gets as many as fit under its own limit, decided
+    #: per platform at send time (see services.hashtags).
+    hashtags: list[str] = field(default_factory=list)
+    #: A topic for platforms that have a field for one (Threads) instead of tags.
+    topic: str | None = None
 
     def has_images(self) -> bool:
         return bool(self.image_paths)
@@ -119,6 +125,11 @@ class PlatformAdapter(ABC):
     #: Hard character cap, or None if the platform has no meaningful one.
     max_text_length: int | None = None
     supports_images: bool = False
+    #: Whether hashtags belong at the end of this platform's text. False where
+    #: they do nothing (Reddit) or where the platform has its own mechanism.
+    uses_hashtags: bool = True
+    #: The per-post option a ``PostContent.topic`` fills, when blank (Threads).
+    topic_option: str | None = None
     #: Most images one post can carry here; None where nothing caps it. The
     #: poster trims a longer list to this rather than failing the platform.
     max_images: int | None = None

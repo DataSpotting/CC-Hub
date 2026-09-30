@@ -26,6 +26,7 @@ from app.models import AuthorImage, PostLog, Quote, ScheduledPost
 from app.timeutils import utcnow
 from app.uploads import discard
 from services.content_builder import ContentUnavailable, build_content, public_image_path
+from services.hashtags import fit_hashtags
 from services.platforms import registry
 from services.platforms.base import PlatformError, PostContent
 
@@ -238,6 +239,8 @@ async def _execute_post(
             continue
 
         sent, trim_note = _fit_images(content, adapter)
+        sent, tag_note = _fit_tags(sent, adapter)
+        options = _with_topic(options, content, adapter)
 
         try:
             result = await adapter.post(sent, options)
@@ -302,7 +305,9 @@ async def _execute_post(
                 post_external_id=result.external_id,
                 status="success",
                 http_status_code=result.http_status,
-                response_json=_as_json(_with_note(result.response, trim_note)),
+                response_json=_as_json(
+                    _with_note(_with_note(result.response, trim_note), tag_note, key="hashtags")
+                ),
                 attempt_number=attempt,
             )
         )
@@ -451,13 +456,48 @@ def _fit_images(content: PostContent, adapter: Any) -> tuple[PostContent, str | 
     return replace(content, image_paths=content.image_paths[:cap]), note
 
 
-def _with_note(response: Any, note: str | None) -> Any:
-    """Add the trim note to whatever the adapter returned, for the log row."""
+def _with_note(response: Any, note: str | None, *, key: str = "images_sent") -> Any:
+    """Add a note (images trimmed, hashtags added) to whatever the adapter
+    returned, for the log row."""
     if not note:
         return response
     if isinstance(response, dict):
-        return {**response, "images_sent": note}
-    return {"response": response, "images_sent": note}
+        return {**response, key: note}
+    return {"response": response, key: note}
+
+
+def _fit_tags(content: PostContent, adapter: Any) -> tuple[PostContent, str | None]:
+    """The content with as many hashtags as this platform has room for.
+
+    The limit and the count are the platform's own, so a 280-character quote
+    gets few or no tags on Bluesky (300) and all of them on Instagram (2200).
+    A copy, so the other platforms build from the untouched text.
+    """
+    if not content.hashtags or not getattr(adapter, "uses_hashtags", True):
+        return content, None
+
+    text = fit_hashtags(
+        content.text,
+        content.hashtags,
+        length=adapter.text_length,
+        limit=adapter.max_text_length,
+    )
+    if text == content.text:
+        return content, f"0 of {len(content.hashtags)}"
+
+    added = text[len(content.text) :].count("#")
+    return replace(content, text=text), f"{added} of {len(content.hashtags)}"
+
+
+def _with_topic(options: dict | None, content: PostContent, adapter: Any) -> dict | None:
+    """Fill a platform's topic option from the content, unless one was typed."""
+    option = getattr(adapter, "topic_option", None)
+    if not option or not content.topic:
+        return options
+    options = dict(options or {})
+    if not str(options.get(option) or "").strip():
+        options[option] = content.topic
+    return options
 
 
 def image_post_files(post: ScheduledPost) -> list[Path]:

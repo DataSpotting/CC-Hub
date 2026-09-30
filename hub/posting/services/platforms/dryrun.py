@@ -49,10 +49,18 @@ class DryRunAdapter(PlatformAdapter):
             self.max_text_length = wrapped.max_text_length
             self.supports_images = wrapped.supports_images
             self.max_images = wrapped.max_images
+            self.uses_hashtags = wrapped.uses_hashtags
+            self.topic_option = wrapped.topic_option
             self.supports_video = wrapped.supports_video
             self.requires_headline = wrapped.requires_headline
             self.credential_fields = wrapped.credential_fields
             self.post_option_fields = wrapped.post_option_fields
+
+    def text_length(self, text: str) -> int:
+        # Count as the real platform would, so a dry run fits the same tags.
+        if self.wrapped is not None:
+            return self.wrapped.text_length(text)
+        return super().text_length(text)
 
     @property
     def credential_fields_for_display(self) -> tuple[PlatformField, ...]:

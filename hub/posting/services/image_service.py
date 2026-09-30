@@ -126,6 +126,11 @@ class RenderedCard:
     cached: bool = False
     #: Whether the selected photo actually made it onto the card.
     background_used: bool = False
+    #: What it was rendered with, kept with the post so a later theme change
+    #: cannot rewrite history.
+    preset: str = ""
+    theme: str = ""
+    attribution: str | None = None
 
     @property
     def url(self) -> str:
@@ -656,6 +661,9 @@ async def render_quote_card(
             author_image_id=author_image_id,
             cached=True,
             background_used=author_image_id is not None,
+            preset=preset,
+            theme=theme_key,
+            attribution=photo_credit,
         )
 
     try:
@@ -689,6 +697,9 @@ async def render_quote_card(
         path=output_path,
         author_image_id=author_image_id,
         background_used=render.background_used,
+        preset=preset,
+        theme=theme_key,
+        attribution=photo_credit if render.background_used else None,
     )
 
 

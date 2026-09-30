@@ -75,6 +75,10 @@ class ThreadsAdapter(PlatformAdapter):
     max_text_length = MAX_CHARACTERS
     supports_images = True
     max_images = MAX_CAROUSEL_ITEMS
+    #: Threads honours one tag per post, and that is what Topic is -- a run of
+    #: #tags in the text would mostly show as plain words.
+    uses_hashtags = False
+    topic_option = "topic_tag"
     requires_headline = False
 
     credential_fields = (

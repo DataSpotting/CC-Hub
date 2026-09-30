@@ -38,6 +38,8 @@ async def settings_page(
     theme_error: str | None = None,
     preset_saved: str | None = None,
     preset_deleted: bool = False,
+    tags_saved: bool = False,
+    tags_error: str | None = None,
     db: AsyncSession = Depends(get_db),
     _user: str = Depends(require_login),
 ):
@@ -51,6 +53,9 @@ async def settings_page(
             "saved": saved,
             "card_theme": await settings_service.get_card_theme(db),
             "card_presets": await settings_service.list_card_presets(db),
+            "quote_tags": await settings_service.get_quote_tags(db),
+            "tags_saved": tags_saved,
+            "tags_error": tags_error,
             "theme_saved": theme_saved,
             "theme_error": theme_error,
             "preset_saved": preset_saved,
@@ -82,6 +87,26 @@ async def save_card_theme(
     logger.info("Saved card theme")
 
     return see_other("/settings", theme_saved=True)
+
+
+@router.post("/settings/quote-tags")
+async def save_quote_tags(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    form = await request.form()
+    submitted = settings_service.QuoteTags(
+        enabled=form.get("enabled") == "on",
+        hashtags=settings_service.parse_hashtag_list(str(form.get("hashtags") or "")),
+        include_label=form.get("include_label") == "on",
+        threads_topic=str(form.get("threads_topic") or ""),
+    )
+    try:
+        await settings_service.save_quote_tags(db, submitted)
+    except settings_service.TagsError as exc:
+        return see_other("/settings", tags_error=str(exc))
+    return see_other("/settings", tags_saved=True)
 
 
 @router.post("/settings/card-theme/presets")

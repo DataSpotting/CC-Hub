@@ -210,10 +210,37 @@ async def _build_quote_content(
         side_effects["generated_image_path"] = str(card.path)
         if card.author_image_id is not None:
             side_effects["author_image_id"] = card.author_image_id
+        side_effects["card"] = {
+            "preset": card.preset,
+            "theme": card.theme,
+            "attribution": card.attribution,
+        }
     else:
         # A plain quote post has no generated card, but the operator can
         # still attach their own photo the same way custom_text/news_link do.
         image_paths = _attached_images(post)
+
+    from services import settings_service
+    from services.hashtags import label_hashtag
+
+    # What was posted, as it was: the quote can be edited or deleted later, and
+    # the history row keeps this copy.
+    side_effects["snapshot"] = {
+        "quote_id": quote.id,
+        "quote_text": quote.text,
+        "author_name": author_name,
+        "author_field": quote.author.field if quote.author else None,
+    }
+
+    tags = await settings_service.get_quote_tags(session)
+    hashtags: list[str] = []
+    topic: str | None = None
+    if tags.enabled:
+        hashtags = list(tags.hashtags)
+        label = label_hashtag(quote.author.field if quote.author else None)
+        if tags.include_label and label:
+            hashtags.append(label)
+        topic = tags.threads_topic or None
 
     return (
         PostContent(
@@ -222,6 +249,8 @@ async def _build_quote_content(
             headline=post.custom_headline or _quote_headline(quote.text, author_name),
             image_paths=image_paths,
             image_alt=f"{quote.text} — {author_name}" if author_name else quote.text,
+            hashtags=hashtags,
+            topic=topic,
         ),
         side_effects,
     )

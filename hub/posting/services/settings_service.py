@@ -11,6 +11,7 @@ Deployment facts (database URL, secrets, timezone) stay in ``app.config``.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import asdict, dataclass, field
 from datetime import date
 from typing import Any
@@ -48,6 +49,7 @@ logger = logging.getLogger(__name__)
 QUOTE_AUTOMATION_KEY = "quote_automation"
 CARD_THEME_KEY = "card_theme"
 CARD_PRESETS_KEY = "card_theme_presets"
+QUOTE_TAGS_KEY = "quote_tags"
 MAX_PRESET_NAME = 40
 
 #: The spec's worked example: four quotes a day.
@@ -487,3 +489,109 @@ async def delete_card_preset(session: AsyncSession, name: str) -> bool:
     await _write_custom(session, kept)
     logger.info("Card preset deleted: %s", name)
     return True
+
+
+# --- Quote hashtags ---------------------------------------------------------
+
+DEFAULT_QUOTE_HASHTAGS = ["wordstoliveby", "quote", "qotd"]
+MAX_QUOTE_HASHTAGS = 8
+MAX_HASHTAG_LENGTH = 30
+DEFAULT_THREADS_TOPIC = "Quotes"
+MAX_THREADS_TOPIC = 50
+#: Threads rejects a topic containing these.
+_THREADS_TOPIC_FORBIDDEN = "#.&"
+
+
+class TagsError(ValueError):
+    """The hashtag settings submitted cannot be saved; the message says why."""
+
+
+@dataclass
+class QuoteTags:
+    """Hashtags added to the end of quote posts, as many as each platform fits.
+
+    ``hashtags`` are stored without the ``#``. The quote's own label (its
+    author's field) is added after them when ``include_label`` is on.
+    ``threads_topic`` is what Threads gets instead of tags: it only honours one
+    tag per post, which is what its Topic field is.
+    """
+
+    enabled: bool = True
+    hashtags: list[str] = field(default_factory=lambda: list(DEFAULT_QUOTE_HASHTAGS))
+    include_label: bool = True
+    threads_topic: str = DEFAULT_THREADS_TOPIC
+
+
+def parse_hashtag_list(raw: str) -> list[str]:
+    """Tags typed into one box: separated by spaces, commas or newlines, ``#``
+    optional. Cleaned, de-duplicated (any case) and in the order typed."""
+    from services.hashtags import clean_tag
+
+    seen: set[str] = set()
+    tags: list[str] = []
+    for piece in re.split(r"[\s,]+", raw or ""):
+        tag = clean_tag(piece)
+        if tag and tag.lower() not in seen:
+            seen.add(tag.lower())
+            tags.append(tag)
+    return tags
+
+
+def validate_quote_tags(tags: QuoteTags) -> QuoteTags:
+    """Return the settings tidied, or raise :class:`TagsError`.
+
+    Saving rejects bad input; loading (below) only heals old data.
+    """
+    cleaned = parse_hashtag_list(" ".join(tags.hashtags))
+    if len(cleaned) > MAX_QUOTE_HASHTAGS:
+        raise TagsError(f"Use at most {MAX_QUOTE_HASHTAGS} hashtags.")
+    too_long = [t for t in cleaned if len(t) > MAX_HASHTAG_LENGTH]
+    if too_long:
+        raise TagsError(
+            f"#{too_long[0][:20]}... is over {MAX_HASHTAG_LENGTH} characters."
+        )
+
+    topic = " ".join((tags.threads_topic or "").split())
+    if len(topic) > MAX_THREADS_TOPIC:
+        raise TagsError(f"The Threads topic is over {MAX_THREADS_TOPIC} characters.")
+    if any(char in topic for char in _THREADS_TOPIC_FORBIDDEN):
+        raise TagsError("A Threads topic cannot contain #, a period or &.")
+
+    return QuoteTags(
+        enabled=bool(tags.enabled),
+        hashtags=cleaned,
+        include_label=bool(tags.include_label),
+        threads_topic=topic,
+    )
+
+
+async def get_quote_tags(session: AsyncSession) -> QuoteTags:
+    """Current settings, falling back to the defaults for anything unusable."""
+    stored = await _read(session, QUOTE_TAGS_KEY)
+    if not stored:
+        return QuoteTags()
+
+    defaults = QuoteTags()
+    raw_tags = stored.get("hashtags")
+    tags = (
+        parse_hashtag_list(" ".join(str(t) for t in raw_tags))
+        if isinstance(raw_tags, list)
+        else defaults.hashtags
+    )
+    topic = stored.get("threads_topic")
+    if not isinstance(topic, str) or any(c in topic for c in _THREADS_TOPIC_FORBIDDEN):
+        topic = defaults.threads_topic
+
+    return QuoteTags(
+        enabled=bool(stored.get("enabled", defaults.enabled)),
+        hashtags=tags[:MAX_QUOTE_HASHTAGS],
+        include_label=bool(stored.get("include_label", defaults.include_label)),
+        threads_topic=topic[:MAX_THREADS_TOPIC],
+    )
+
+
+async def save_quote_tags(session: AsyncSession, tags: QuoteTags) -> QuoteTags:
+    tidy = validate_quote_tags(tags)
+    await _write(session, QUOTE_TAGS_KEY, asdict(tidy))
+    logger.info("Quote hashtags saved: %s", " ".join(tidy.hashtags))
+    return tidy

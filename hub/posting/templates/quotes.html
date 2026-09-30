@@ -98,6 +98,36 @@
       </select>
     </div>
     <div class="field">
+      <label for="posted">Posted</label>
+      <select id="posted" name="posted">
+        <option value="" {{ 'selected' if not posted }}>Any</option>
+        <option value="yes" {{ 'selected' if posted == 'yes' }}>Posted</option>
+        <option value="never" {{ 'selected' if posted == 'never' }}>Never posted</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="platform">On</label>
+      <select id="platform" name="platform">
+        <option value="">Any platform</option>
+        {% for name in platform_names %}
+        <option value="{{ name }}" {{ 'selected' if platform == name }}>{{ name|capitalize }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="last_days">Last (days)</label>
+      <input type="number" id="last_days" name="last_days" min="1" value="{{ last_days }}"
+             style="max-width:6rem" placeholder="any">
+    </div>
+    <div class="field">
+      <label for="posted_from">From</label>
+      <input type="date" id="posted_from" name="posted_from" value="{{ posted_from }}">
+    </div>
+    <div class="field">
+      <label for="posted_to">To</label>
+      <input type="date" id="posted_to" name="posted_to" value="{{ posted_to }}">
+    </div>
+    <div class="field">
       <label for="min_chars">Min chars</label>
       <input type="number" id="min_chars" name="min_chars" min="0" value="{{ min_chars }}"
              style="max-width:6rem">
@@ -114,6 +144,9 @@
         <option value="" {{ 'selected' if not sort }}>Newest</option>
         <option value="longest" {{ 'selected' if sort == 'longest' }}>Longest</option>
         <option value="shortest" {{ 'selected' if sort == 'shortest' }}>Shortest</option>
+        <option value="most_posted" {{ 'selected' if sort == 'most_posted' }}>Most posted</option>
+        <option value="least_posted" {{ 'selected' if sort == 'least_posted' }}>Least posted</option>
+        <option value="recently_posted" {{ 'selected' if sort == 'recently_posted' }}>Recently posted</option>
       </select>
     </div>
     <div class="field">
@@ -136,7 +169,7 @@
   <div class="table-wrap">
     <table>
       <thead>
-        <tr><th>Quote</th><th>Author</th><th>Field</th><th title="Characters in the quote text">Chars</th><th>Last posted</th><th>Used</th><th>Status</th><th></th></tr>
+        <tr><th>Quote</th><th>Author</th><th>Field</th><th title="Characters in the quote text">Chars</th><th title="Everything this app has published, from the history. Reset cooldown does not erase it.">History</th><th title="The rotation's cooldown state">Last posted</th><th>Used</th><th>Status</th><th></th></tr>
       </thead>
       <tbody>
         {% for quote in quotes %}
@@ -157,6 +190,15 @@
             {{ quote.char_count }}
             {% if text_limit and quote.char_count > text_limit %}
             <div class="muted" title="Over the tightest platform limit ({{ text_limit }})">over {{ text_limit }}</div>
+            {% endif %}
+          </td>
+          <td class="small">
+            {% set h = histories.get(quote.id) %}
+            {% if h %}
+              {{ h.times }}&times; &middot; {{ h.last|relative }}
+              <div>{% for name, count in h.platforms.items()|sort %}<span class="badge badge-neutral" title="{{ count }} post(s) on {{ name }}">{{ name }}</span> {% endfor %}</div>
+            {% else %}
+              <span class="muted">never</span>
             {% endif %}
           </td>
           <td class="small">
@@ -190,7 +232,7 @@
   </div>
   {% if total_pages > 1 %}
   {% macro page_href(target) -%}
-    /quotes?show={{ show|urlencode }}{% if q %}&q={{ q|urlencode }}{% endif %}{% if author_id %}&author_id={{ author_id }}{% endif %}{% if field %}&field={{ field|urlencode }}{% endif %}{% if min_chars != '' %}&min_chars={{ min_chars }}{% endif %}{% if max_chars != '' %}&max_chars={{ max_chars }}{% endif %}{% if sort %}&sort={{ sort|urlencode }}{% endif %}&page={{ target }}
+    /quotes?show={{ show|urlencode }}{% if q %}&q={{ q|urlencode }}{% endif %}{% if author_id %}&author_id={{ author_id }}{% endif %}{% if field %}&field={{ field|urlencode }}{% endif %}{% if min_chars != '' %}&min_chars={{ min_chars }}{% endif %}{% if max_chars != '' %}&max_chars={{ max_chars }}{% endif %}{% if sort %}&sort={{ sort|urlencode }}{% endif %}{% if posted %}&posted={{ posted }}{% endif %}{% if platform %}&platform={{ platform|urlencode }}{% endif %}{% if last_days %}&last_days={{ last_days }}{% endif %}{% if posted_from %}&posted_from={{ posted_from|urlencode }}{% endif %}{% if posted_to %}&posted_to={{ posted_to|urlencode }}{% endif %}&page={{ target }}
   {%- endmacro %}
   <div class="actions" style="justify-content:center;margin-top:1rem">
     {% if page > 1 %}

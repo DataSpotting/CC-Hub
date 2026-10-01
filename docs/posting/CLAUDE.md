@@ -583,6 +583,10 @@ how often that test failed.
 
 ## UI conventions
 
+**UI changes are merged to `main` once tests and ruff pass** (operator's standing
+instruction): push the branch, open the PR, merge it. This covers templates, CSS and
+front-end JS only; scheduler, posting, adapter and migration changes still need an ask.
+
 **The header is sticky and each page supplies its own "Jump to" row.** `base.html`
 renders `{% block jump %}` as a second row under the page links, and omits the row
 when a page leaves it empty (Settings). Every anchor must be an `id` on that page --

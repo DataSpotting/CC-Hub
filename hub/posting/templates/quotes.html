@@ -1,6 +1,13 @@
 {% extends "base.html" %}
 {% block title %}Quotes{% endblock %}
 
+{% block jump %}
+<a href="#filters">Search &amp; filter</a>
+<a href="#results">Quotes</a>
+<a href="#add-quotes">Add quotes</a>
+<a href="#import-csv">Import CSV</a>
+{% endblock %}
+
 {% block content %}
 <div class="page-head">
   <div>
@@ -13,66 +20,7 @@
 
 {% if message %}<div class="alert alert-info">{{ message }}</div>{% endif %}
 
-<div class="card">
-  <h2>Add quotes</h2>
-  <form method="post" action="/quotes/add">
-    <div class="field">
-      <label for="author_name">Author</label>
-      <input type="text" id="author_name" name="author_name" list="author-list" required
-             placeholder="Maya Angelou">
-      <datalist id="author-list">
-        {% for a in authors %}<option value="{{ a.name }}">{% endfor %}
-      </datalist>
-      <p class="hint">A new name creates the author.</p>
-    </div>
-    <div class="field">
-      <label for="text">Quote</label>
-      <textarea id="text" name="text" required
-                placeholder="Paste one quote, or tick bulk and paste one per line."></textarea>
-    </div>
-    <div class="field">
-      <label style="display:flex;align-items:center;gap:.5rem">
-        <input type="checkbox" name="bulk" style="width:auto;margin:0">
-        Bulk — treat each line as its own quote
-      </label>
-    </div>
-    <button type="submit" class="btn btn-primary">Add</button>
-  </form>
-</div>
-
-<div class="card">
-  <h2>Import a CSV</h2>
-  <p class="subtitle small">
-    Columns are matched by their header name, so a file exported from a
-    spreadsheet or a notebook imports as it is. Anything else in the file is
-    ignored. Re-importing the same file adds nothing.
-  </p>
-
-  <form method="post" action="/quotes/import" enctype="multipart/form-data">
-    <div class="field">
-      <label for="csv">File</label>
-      <input type="file" id="csv" name="file" accept=".csv,text/csv" required>
-      <p class="hint">
-        Needs a quote column (<code>quote</code>, <code>text</code> or
-        <code>body</code>) and an author column (<code>author</code>,
-        <code>author_name</code> or <code>name</code>). Optionally
-        <code>source</code> and <code>field</code>.
-      </p>
-    </div>
-
-    <div class="field">
-      <label style="display:flex;align-items:center;gap:.5rem">
-        <input type="checkbox" name="preview" checked style="width:auto;margin:0">
-        Preview only — report what would happen, save nothing
-      </label>
-      <p class="hint">Worth leaving ticked the first time, to check the columns were read the way you meant.</p>
-    </div>
-
-    <button type="submit" class="btn btn-primary">Import</button>
-  </form>
-</div>
-
-<div class="card">
+<div class="card" id="filters">
   <form method="get" action="/quotes" class="field-row" style="align-items:flex-end">
     <div class="field">
       <label for="q">Search</label>
@@ -157,13 +105,21 @@
         {% endfor %}
       </select>
     </div>
+    <div class="field">
+      <label for="per_page">Per page</label>
+      <select id="per_page" name="per_page">
+        {% for n in page_sizes %}
+        <option value="{{ n }}" {{ 'selected' if per_page == n }}>{{ n }}</option>
+        {% endfor %}
+      </select>
+    </div>
     <div class="field" style="flex:0">
       <button type="submit" class="btn">Filter</button>
     </div>
   </form>
 </div>
 
-<div class="card">
+<div class="card" id="results">
   <h2>{{ total }} quote{{ '' if total == 1 else 's' }}</h2>
   {% if quotes %}
   <div class="table-wrap">
@@ -232,7 +188,7 @@
   </div>
   {% if total_pages > 1 %}
   {% macro page_href(target) -%}
-    /quotes?show={{ show|urlencode }}{% if q %}&q={{ q|urlencode }}{% endif %}{% if author_id %}&author_id={{ author_id }}{% endif %}{% if field %}&field={{ field|urlencode }}{% endif %}{% if min_chars != '' %}&min_chars={{ min_chars }}{% endif %}{% if max_chars != '' %}&max_chars={{ max_chars }}{% endif %}{% if sort %}&sort={{ sort|urlencode }}{% endif %}{% if posted %}&posted={{ posted }}{% endif %}{% if platform %}&platform={{ platform|urlencode }}{% endif %}{% if last_days %}&last_days={{ last_days }}{% endif %}{% if posted_from %}&posted_from={{ posted_from|urlencode }}{% endif %}{% if posted_to %}&posted_to={{ posted_to|urlencode }}{% endif %}&page={{ target }}
+    /quotes?show={{ show|urlencode }}{% if q %}&q={{ q|urlencode }}{% endif %}{% if author_id %}&author_id={{ author_id }}{% endif %}{% if field %}&field={{ field|urlencode }}{% endif %}{% if min_chars != '' %}&min_chars={{ min_chars }}{% endif %}{% if max_chars != '' %}&max_chars={{ max_chars }}{% endif %}{% if sort %}&sort={{ sort|urlencode }}{% endif %}{% if posted %}&posted={{ posted }}{% endif %}{% if platform %}&platform={{ platform|urlencode }}{% endif %}{% if last_days %}&last_days={{ last_days }}{% endif %}{% if posted_from %}&posted_from={{ posted_from|urlencode }}{% endif %}{% if posted_to %}&posted_to={{ posted_to|urlencode }}{% endif %}&per_page={{ per_page }}&page={{ target }}
   {%- endmacro %}
   <div class="actions" style="justify-content:center;margin-top:1rem">
     {% if page > 1 %}
@@ -252,6 +208,83 @@
   <div class="empty">No quotes match.</div>
   {% endif %}
 </div>
+
+<div class="card" id="add-quotes">
+  <h2>Add quotes</h2>
+  <form method="post" action="/quotes/add">
+    <div class="field">
+      <label for="author_name">Author</label>
+      <input type="text" id="author_name" name="author_name" list="author-list" required
+             placeholder="Maya Angelou">
+      <datalist id="author-list">
+        {% for a in authors %}<option value="{{ a.name }}">{% endfor %}
+      </datalist>
+      <p class="hint" id="author-known" hidden>Existing author.</p>
+      <p class="hint" id="author-new-hint">A new name creates the author.</p>
+    </div>
+    <div class="field-row" id="new-author-fields" hidden>
+      <div class="field">
+        <label for="biography">Note about the author <span class="muted">(optional)</span></label>
+        <input type="text" id="biography" name="biography" placeholder="Civil rights leader, 1929-1968">
+      </div>
+      <div class="field">
+        <label for="author_field">Field <span class="muted">(optional)</span></label>
+        <select id="author_field" name="field">
+          <option value="">Not known</option>
+          {% for value in author_fields %}
+          <option value="{{ value }}">{{ value }}</option>
+          {% endfor %}
+        </select>
+        <p class="hint">What they are known for. Saved with the new author.</p>
+      </div>
+    </div>
+    <div class="field">
+      <label for="text">Quote</label>
+      <textarea id="text" name="text" required
+                placeholder="Paste one quote, or tick bulk and paste one per line."></textarea>
+    </div>
+    <div class="field">
+      <label style="display:flex;align-items:center;gap:.5rem">
+        <input type="checkbox" name="bulk" style="width:auto;margin:0">
+        Bulk — treat each line as its own quote
+      </label>
+    </div>
+    <button type="submit" class="btn btn-primary">Add</button>
+  </form>
+</div>
+
+<div class="card" id="import-csv">
+  <h2>Import a CSV</h2>
+  <p class="subtitle small">
+    Columns are matched by their header name, so a file exported from a
+    spreadsheet or a notebook imports as it is. Anything else in the file is
+    ignored. Re-importing the same file adds nothing.
+  </p>
+
+  <form method="post" action="/quotes/import" enctype="multipart/form-data">
+    <div class="field">
+      <label for="csv">File</label>
+      <input type="file" id="csv" name="file" accept=".csv,text/csv" required>
+      <p class="hint">
+        Needs a quote column (<code>quote</code>, <code>text</code> or
+        <code>body</code>) and an author column (<code>author</code>,
+        <code>author_name</code> or <code>name</code>). Optionally
+        <code>source</code> and <code>field</code>.
+      </p>
+    </div>
+
+    <div class="field">
+      <label style="display:flex;align-items:center;gap:.5rem">
+        <input type="checkbox" name="preview" checked style="width:auto;margin:0">
+        Preview only — report what would happen, save nothing
+      </label>
+      <p class="hint">Worth leaving ticked the first time, to check the columns were read the way you meant.</p>
+    </div>
+
+    <button type="submit" class="btn btn-primary">Import</button>
+  </form>
+</div>
+
 
 <dialog id="card-preview" class="card" style="max-width:640px;width:92%;border:1px solid var(--border)">
   <div class="page-head" style="margin-bottom:.75rem">
@@ -280,6 +313,29 @@ async function send(url, body) {
   if (!response.ok) { alert(data.error || 'Request failed'); return false; }
   return true;
 }
+
+// A name that is not an author yet creates one, so ask for the author's details
+// only then. Matching ignores case because the database does.
+(function () {
+  const input = document.getElementById('author_name');
+  const known = new Set(Array.from(document.querySelectorAll('#author-list option'))
+    .map(function (o) { return o.value.trim().toLowerCase(); }));
+  const fields = document.getElementById('new-author-fields');
+  const knownHint = document.getElementById('author-known');
+  const newHint = document.getElementById('author-new-hint');
+  function sync() {
+    const name = input.value.trim().toLowerCase();
+    const isNew = name !== '' && !known.has(name);
+    fields.hidden = !isNew;
+    knownHint.hidden = !name || isNew;
+    newHint.hidden = !!name && !isNew;
+    // Hidden fields are still submitted; blank them so a stale entry for a name
+    // that has since become a known author cannot ride along.
+    if (!isNew) fields.querySelectorAll('input, select').forEach(function (el) { el.value = ''; });
+  }
+  input.addEventListener('input', sync);
+  sync();
+})();
 
 document.querySelectorAll('[data-status]').forEach(function (b) {
   b.addEventListener('click', async function () {

@@ -42,18 +42,30 @@ async def _make_quotes(session, author, count, **overrides):
     return rows
 
 
-async def test_more_than_fifty_quotes_are_paginated_not_truncated(client, session, author):
+async def test_quotes_are_paginated_twenty_at_a_time_not_truncated(client, session, author):
     """The pool itself is unbounded; only the page shown at once is capped."""
     await _make_quotes(session, author, 60)
 
     page1 = await client.get("/quotes")
     assert page1.status_code == 200
     assert "60 quotes" in page1.text
-    assert "Page 1 of 2" in page1.text
+    assert "Page 1 of 3" in page1.text
+    assert page1.text.count("Paginated quote") == 20
 
-    page2 = await client.get("/quotes", params={"page": 2})
+    page2 = await client.get("/quotes", params={"page": 3})
     assert page2.status_code == 200
-    assert "Page 2 of 2" in page2.text
+    assert "Page 3 of 3" in page2.text
+
+
+async def test_per_page_can_be_raised_and_junk_falls_back_to_twenty(client, session, author):
+    await _make_quotes(session, author, 60)
+
+    fifty = await client.get("/quotes", params={"per_page": 50})
+    assert "Page 1 of 2" in fifty.text
+    assert fifty.text.count("Paginated quote") == 50
+
+    junk = await client.get("/quotes", params={"per_page": 7})
+    assert "Page 1 of 3" in junk.text
 
 
 async def test_a_page_past_the_end_clamps_to_the_last_page(client, session, author):
@@ -225,3 +237,68 @@ async def test_the_filter_form_as_a_browser_submits_it(client, session, author):
     author_id = author.id
     picked = await client.get("/quotes", params={"author_id": str(author_id)})
     assert "3 quotes" in picked.text
+
+
+async def test_adding_a_quote_for_a_new_author_saves_their_details(client, session):
+    from sqlalchemy import select
+
+    from app.models import Author
+
+    response = await client.post(
+        "/quotes/add",
+        data={
+            "text": "A brand new line.",
+            "author_name": "Brand New Person",
+            "biography": "Wrote things",
+            "field": "Poetry",
+            "bulk": "",
+        },
+    )
+    assert response.status_code == 303
+
+    await session.rollback()
+    author = (
+        await session.execute(select(Author).where(Author.name == "Brand New Person"))
+    ).scalar_one()
+    assert author.biography == "Wrote things"
+    assert author.field == "Poetry"
+
+
+async def test_details_sent_for_an_existing_author_are_ignored(client, session, author):
+    from app.models import AUTHOR_FIELDS
+
+    await client.post(
+        "/quotes/add",
+        data={
+            "text": "Another line.",
+            "author_name": author.name,
+            "biography": "Overwritten?",
+            "field": AUTHOR_FIELDS[0],
+            "bulk": "",
+        },
+    )
+    await session.rollback()
+    await session.refresh(author)
+    assert author.biography == "For tests"
+    assert author.field is None
+
+
+async def test_an_unknown_field_is_rejected_before_anything_is_created(client, session):
+    from sqlalchemy import select
+
+    from app.models import Author
+
+    response = await client.post(
+        "/quotes/add",
+        data={"text": "x", "author_name": "Nobody Yet", "field": "Astrology", "bulk": ""},
+    )
+    assert response.status_code == 303
+    await session.rollback()
+    assert (
+        await session.execute(select(Author).where(Author.name == "Nobody Yet"))
+    ).first() is None
+
+
+async def test_the_add_and_import_cards_sit_below_the_quotes(client, session, author):
+    page = (await client.get("/quotes")).text
+    assert page.index('id="results"') < page.index('id="add-quotes"') < page.index('id="import-csv"')

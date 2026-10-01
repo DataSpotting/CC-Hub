@@ -1,6 +1,12 @@
 {% extends "base.html" %}
 {% block title %}Authors{% endblock %}
 
+{% block jump %}
+<a href="#filters">Filter</a>
+<a href="#author-list">Authors</a>
+<a href="/quotes#add-quotes">Add an author (Quotes)</a>
+{% endblock %}
+
 {% block content %}
 <div class="page-head">
   <div>
@@ -8,39 +14,63 @@
     <p class="subtitle">
       Each author has a pool of photos. Quote cards cycle through them
       least-recently-used first, so the same face does not keep reappearing.
+      New authors are created when you add a quote on the
+      <a href="/quotes#add-quotes">Quotes</a> page.
     </p>
   </div>
 </div>
 
 {% if message %}<div class="alert alert-info">{{ message }}</div>{% endif %}
 
-<div class="card">
-  <h2>Add or update an author</h2>
-  <form method="post" action="/authors/add">
-    <div class="field-row">
-      <div class="field">
-        <label for="name">Name</label>
-        <input type="text" id="name" name="name" required placeholder="Martin Luther King Jr.">
-      </div>
-      <div class="field">
-        <label for="biography">Note <span class="muted">(optional)</span></label>
-        <input type="text" id="biography" name="biography" placeholder="Civil rights leader, 1929-1968">
-      </div>
-      <div class="field">
-        <label for="field">Field <span class="muted">(optional)</span></label>
-        <select id="field" name="field">
-          <option value="">Not known</option>
-          {% for value in author_fields %}
-          <option value="{{ value }}">{{ value }}</option>
-          {% endfor %}
-        </select>
-        <p class="hint">What they are known for. Saving an existing author updates it.</p>
-      </div>
+<div class="card" id="filters">
+  <form method="get" action="/authors" class="field-row" style="align-items:flex-end">
+    <div class="field">
+      <label for="f-author">Author</label>
+      <select id="f-author" name="author_id">
+        <option value="">All</option>
+        {% for a in all_authors %}
+        <option value="{{ a.id }}" {{ 'selected' if author_id == a.id }}>{{ a.name }}</option>
+        {% endfor %}
+      </select>
     </div>
-    <button type="submit" class="btn btn-primary">Save</button>
+    <div class="field">
+      <label for="f-field">Field</label>
+      <select id="f-field" name="field">
+        <option value="">All</option>
+        {% for value in author_fields %}
+        <option value="{{ value }}" {{ 'selected' if field == value }}>{{ value }}</option>
+        {% endfor %}
+        <option value="none" {{ 'selected' if field == 'none' }}>Not set</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="f-photos">Photos</label>
+      <select id="f-photos" name="photos">
+        <option value="">Any</option>
+        <option value="yes" {{ 'selected' if photos == 'yes' }}>Has a photo</option>
+        <option value="no" {{ 'selected' if photos == 'no' }}>No photo</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="f-attribution">Attribution</label>
+      <select id="f-attribution" name="attribution">
+        <option value="">Any</option>
+        <option value="required" {{ 'selected' if attribution == 'required' }}>Photo needs attribution</option>
+        <option value="none" {{ 'selected' if attribution == 'none' }}>Photo needs none</option>
+      </select>
+    </div>
+    <div class="field actions" style="flex:0">
+      <button type="submit" class="btn">Filter</button>
+      {% if filtered %}<a href="/authors" class="btn btn-ghost">Clear</a>{% endif %}
+    </div>
   </form>
+  <p class="hint">
+    {{ authors|length }} of {{ all_authors|length }} author{{ '' if all_authors|length == 1 else 's' }}.
+    An attribution filter lists only the photos that match.
+  </p>
 </div>
 
+<div id="author-list">
 {% for author in authors %}
 <div class="card">
   <div class="page-head" style="margin-bottom:.75rem">
@@ -66,9 +96,9 @@
     </div>
   </div>
 
-  {% if author.images %}
+  {% if shown_images[author.id] %}
   <div style="display:flex;gap:.75rem;flex-wrap:wrap;margin-bottom:1rem">
-    {% for image in author.images %}
+    {% for image in shown_images[author.id] %}
     <figure style="margin:0;width:140px">
       <img src="/media/authors/{{ author.id }}/{{ image.image_path.split('/')[-1] }}"
            alt="{{ author.name }}" loading="lazy" data-focus-thumb="{{ image.id }}"
@@ -77,34 +107,23 @@
         used {{ image.times_used }}×<br>
         {% if image.last_used %}{{ image.last_used|relative }}{% else %}never used{% endif %}
         {% if image.license %}<br>{{ image.license }}{% endif %}
+        {% if needs_attribution(image.license) %}<br><span class="badge badge-partial" title="CC BY / CC BY-SA: the card prints a credit line">attribution</span>{% endif %}
         {% if image.credit %}<br><span title="{{ image.credit }}">by {{ image.credit[:40] }}{{ '…' if image.credit|length > 40 }}</span>{% endif %}
-        {% if image.focus_x is not none %}<br>crop {{ image.focus_x }} / {{ image.focus_y }}{% endif %}
+        <br><span data-crop-text="{{ image.id }}">{% if image.focus_x is not none %}crop {{ image.focus_x }} / {{ image.focus_y }}{% endif %}</span>
         <br>
-        <button class="btn btn-sm" data-crop-toggle="{{ image.id }}" style="margin-top:.25rem">Crop</button>
+        <button class="btn btn-sm" data-adjust="{{ image.id }}" data-author="{{ author.name }}"
+                data-src="/media/authors/{{ author.id }}/{{ image.image_path.split('/')[-1] }}"
+                data-fx="{{ '' if image.focus_x is none else image.focus_x }}"
+                data-fy="{{ '' if image.focus_y is none else image.focus_y }}"
+                style="margin-top:.25rem">Adjust</button>
         <button class="btn btn-sm btn-danger" data-delete-image="{{ image.id }}"
                 style="margin-top:.25rem">Remove</button>
       </figcaption>
-      <div data-crop-panel="{{ image.id }}" hidden style="margin-top:.4rem">
-        <label class="small">Left ↔ right
-          <input type="range" min="0" max="100" data-focus-axis="x"
-                 value="{{ 50 if image.focus_x is none else image.focus_x }}">
-        </label>
-        <label class="small">Top ↕ bottom
-          <input type="range" min="0" max="100" data-focus-axis="y"
-                 value="{{ 50 if image.focus_y is none else image.focus_y }}">
-        </label>
-        <div class="actions" style="margin-top:.3rem">
-          <button class="btn btn-sm btn-primary" data-crop-save="{{ image.id }}">Save</button>
-          <button class="btn btn-sm" data-crop-preview="{{ image.id }}">Card</button>
-          <button class="btn btn-sm" data-crop-reset="{{ image.id }}">Centre</button>
-        </div>
-        <img data-crop-card="{{ image.id }}" alt="Sample card with this photo" hidden
-             style="width:140px;margin-top:.4rem;border-radius:6px;border:1px solid var(--border)">
-        <p class="small muted" data-crop-note="{{ image.id }}"></p>
-      </div>
     </figure>
     {% endfor %}
   </div>
+  {% elif author.images %}
+  <p class="muted small" style="margin-bottom:1rem">No photos match the attribution filter.</p>
   {% else %}
   <p class="muted small" style="margin-bottom:1rem">
     No photos yet — quote cards for {{ author.name }} will use a plain dark background.
@@ -125,11 +144,75 @@
   </form>
 </div>
 {% else %}
-<div class="card"><div class="empty">No authors yet. Add one above.</div></div>
+<div class="card"><div class="empty">
+  {% if filtered %}No authors match. <a href="/authors">Clear the filter</a>.
+  {% else %}No authors yet. Add a quote on the <a href="/quotes#add-quotes">Quotes</a> page and its author is created.{% endif %}
+</div></div>
 {% endfor %}
+</div>
+
+<dialog id="adjust-dialog" class="card" style="max-width:820px;width:94%;border:1px solid var(--border)">
+  <div class="page-head" style="margin-bottom:.75rem">
+    <h2 style="margin:0">Adjust photo <span class="muted small" id="adjust-author"></span></h2>
+    <button type="button" class="btn btn-sm" id="adjust-close">Close</button>
+  </div>
+
+  <div class="adjust-grid">
+    <div>
+      <div class="adjust-frame"><img id="adjust-img" alt="Photo to reposition"></div>
+      <p class="hint">Drag the photo to choose which part is kept. The frame is shaped like the photo's box on the chosen layout.</p>
+      <label class="small">Left ↔ right <span class="muted" id="adjust-x-val"></span>
+        <input type="range" id="adjust-x" min="0" max="100"></label>
+      <label class="small">Top ↕ bottom <span class="muted" id="adjust-y-val"></span>
+        <input type="range" id="adjust-y" min="0" max="100"></label>
+    </div>
+    <div>
+      <div class="field-row">
+        <div class="field">
+          <label for="adjust-layout">Style</label>
+          <select id="adjust-layout">
+            {% for value, label in [
+              ("split_left", "Photo left, quote right"),
+              ("split_right", "Quote left, photo right"),
+              ("split_top", "Photo on top, quote below"),
+              ("split_bottom", "Quote on top, photo below"),
+              ("overlay", "Overlay — photo fills the card"),
+              ("whole", "Whole photo, nothing cropped"),
+            ] %}
+            <option value="{{ value }}">{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label for="adjust-shape">Shape</label>
+          <select id="adjust-shape">
+            <option value="square">Square</option>
+            <option value="portrait">Portrait</option>
+          </select>
+        </div>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn btn-primary" id="adjust-preview">Preview card</button>
+        <button type="button" class="btn" id="adjust-all">Compare all styles</button>
+      </div>
+      <p class="small muted" id="adjust-note" style="min-height:1.2rem"></p>
+      <img id="adjust-card" alt="Sample card with this photo" hidden
+           style="max-width:100%;max-height:340px;border-radius:8px;border:1px solid var(--border)">
+    </div>
+  </div>
+
+  <div class="style-gallery" id="adjust-gallery" hidden></div>
+
+  <div class="actions" style="margin-top:1rem">
+    <button type="button" class="btn btn-primary" id="adjust-save">Save position</button>
+    <button type="button" class="btn" id="adjust-centre">Centre</button>
+    <span class="small muted" id="adjust-saved"></span>
+  </div>
+</dialog>
 {% endblock %}
 
 {% block scripts %}
+<script src="/static/js/card_style.js"></script>
 <script>
 async function remove(url, confirmText) {
   if (!confirm(confirmText)) return;
@@ -169,75 +252,149 @@ document.querySelectorAll('[data-wikipedia-image]').forEach(function (button) {
   });
 });
 
-// Where each photo's crop window sits on a card. The thumbnail follows the
-// sliders (object-position is the same idea); "Card" draws a real one.
-function cropValues(id) {
-  const panel = document.querySelector('[data-crop-panel="' + id + '"]');
-  return {
-    x: panel.querySelector('[data-focus-axis="x"]').value,
-    y: panel.querySelector('[data-focus-axis="y"]').value,
-  };
+// --- Adjust a photo: drag it to set the crop, and see it in each card style ---
+const LAYOUT_LABELS = {
+  split_left: 'Photo left', split_right: 'Photo right', split_top: 'Photo top',
+  split_bottom: 'Photo bottom', overlay: 'Overlay', whole: 'Whole photo',
+};
+// Shape of the photo's box on a card, width / height, by layout and card shape.
+const FRAME_ASPECT = {
+  square:   { split_left: 1 / 2, split_right: 1 / 2, split_top: 2, split_bottom: 2, overlay: 1, whole: 1 },
+  portrait: { split_left: 2 / 5, split_right: 2 / 5, split_top: 8 / 5, split_bottom: 8 / 5, overlay: 4 / 5, whole: 4 / 5 },
+};
+
+const adj = {
+  dialog: document.getElementById('adjust-dialog'),
+  img: document.getElementById('adjust-img'),
+  x: document.getElementById('adjust-x'),
+  y: document.getElementById('adjust-y'),
+  layout: document.getElementById('adjust-layout'),
+  shape: document.getElementById('adjust-shape'),
+  note: document.getElementById('adjust-note'),
+  card: document.getElementById('adjust-card'),
+  gallery: document.getElementById('adjust-gallery'),
+  saved: document.getElementById('adjust-saved'),
+  state: { id: null, x: 50, y: 50, button: null },
+};
+
+function adjustSync(fromSliders) {
+  if (fromSliders) { adj.state.x = Number(adj.x.value); adj.state.y = Number(adj.y.value); }
+  adj.x.value = adj.state.x;
+  adj.y.value = adj.state.y;
+  adj.img.style.objectPosition = adj.state.x + '% ' + adj.state.y + '%';
+  document.getElementById('adjust-x-val').textContent = '(' + adj.state.x + ')';
+  document.getElementById('adjust-y-val').textContent = '(' + adj.state.y + ')';
+  adj.saved.textContent = '';
 }
 
-document.querySelectorAll('[data-crop-toggle]').forEach(function (b) {
+function adjustFrame() {
+  adj.img.parentElement.style.aspectRatio = FRAME_ASPECT[adj.shape.value][adj.layout.value];
+}
+
+initDragFocus(adj.img, function () { return [adj.state.x, adj.state.y]; }, function (x, y) {
+  adj.state.x = x; adj.state.y = y; adjustSync(false);
+});
+adj.x.addEventListener('input', function () { adjustSync(true); });
+adj.y.addEventListener('input', function () { adjustSync(true); });
+adj.layout.addEventListener('change', adjustFrame);
+adj.shape.addEventListener('change', adjustFrame);
+
+document.querySelectorAll('[data-adjust]').forEach(function (b) {
   b.addEventListener('click', function () {
-    const panel = document.querySelector('[data-crop-panel="' + b.dataset.cropToggle + '"]');
-    panel.hidden = !panel.hidden;
+    adj.state = {
+      id: b.dataset.adjust, button: b,
+      x: b.dataset.fx === '' ? 50 : Number(b.dataset.fx),
+      y: b.dataset.fy === '' ? 50 : Number(b.dataset.fy),
+    };
+    document.getElementById('adjust-author').textContent = b.dataset.author;
+    adj.img.src = b.dataset.src;
+    adj.card.hidden = true;
+    adj.gallery.hidden = true;
+    adj.gallery.replaceChildren();
+    adj.note.textContent = '';
+    adjustFrame();
+    adjustSync(false);
+    adj.dialog.showModal();
   });
 });
+document.getElementById('adjust-close').addEventListener('click', function () { adj.dialog.close(); });
 
-document.querySelectorAll('[data-crop-panel]').forEach(function (panel) {
-  const id = panel.dataset.cropPanel;
-  panel.addEventListener('input', function () {
-    const v = cropValues(id);
-    document.querySelector('[data-focus-thumb="' + id + '"]').style.objectPosition = v.x + '% ' + v.y + '%';
+// One real card, through the same renderer a post uses.
+async function renderSample(layout) {
+  const response = await fetch('/api/cards/quote-preview', {
+    method: 'POST',
+    headers: { 'Accept': 'application/json' },
+    body: new URLSearchParams({
+      image_id: adj.state.id, image_preset: adj.shape.value, card_layout: layout,
+      card_adjust_crop: 'on', card_focus_x: adj.state.x, card_focus_y: adj.state.y,
+    }),
   });
+  const data = await response.json().catch(function () { return {}; });
+  if (!response.ok) throw new Error(data.error || 'Could not render.');
+  return data.url;
+}
+
+document.getElementById('adjust-preview').addEventListener('click', async function () {
+  adj.note.textContent = 'Rendering…';
+  try {
+    adj.card.src = await renderSample(adj.layout.value);
+    adj.card.hidden = false;
+    adj.note.textContent = '';
+  } catch (err) { adj.note.textContent = err.message; }
+});
+
+// All six layouts at once, one after another (the server renders one at a time).
+document.getElementById('adjust-all').addEventListener('click', async function () {
+  adj.gallery.replaceChildren();
+  adj.gallery.hidden = false;
+  adj.note.textContent = 'Rendering all styles…';
+  for (const layout of Object.keys(LAYOUT_LABELS)) {
+    const cell = document.createElement('figure');
+    cell.className = 'style-cell';
+    const caption = document.createElement('figcaption');
+    caption.textContent = LAYOUT_LABELS[layout];
+    cell.appendChild(caption);
+    adj.gallery.appendChild(cell);
+    try {
+      const img = document.createElement('img');
+      img.alt = LAYOUT_LABELS[layout] + ' card';
+      img.src = await renderSample(layout);
+      cell.insertBefore(img, caption);
+      cell.addEventListener('click', function () {
+        adj.layout.value = layout; adjustFrame();
+        adj.card.src = img.src; adj.card.hidden = false;
+      });
+    } catch (err) {
+      caption.textContent = LAYOUT_LABELS[layout] + ': ' + err.message;
+    }
+  }
+  adj.note.textContent = 'Click a style to select it.';
+});
+
+document.getElementById('adjust-save').addEventListener('click', async function () {
+  if (await postCrop(adj.state.id, new URLSearchParams({ focus_x: adj.state.x, focus_y: adj.state.y }))) {
+    const b = adj.state.button;
+    b.dataset.fx = adj.state.x; b.dataset.fy = adj.state.y;
+    const thumb = document.querySelector('[data-focus-thumb="' + adj.state.id + '"]');
+    thumb.style.objectPosition = adj.state.x + '% ' + adj.state.y + '%';
+    document.querySelector('[data-crop-text="' + adj.state.id + '"]').textContent =
+      'crop ' + adj.state.x + ' / ' + adj.state.y;
+    adj.saved.textContent = 'Saved.';
+  }
+});
+
+document.getElementById('adjust-centre').addEventListener('click', async function () {
+  if (await postCrop(adj.state.id, new URLSearchParams({ reset: 'on' }))) location.reload();
 });
 
 async function postCrop(id, body) {
-  const note = document.querySelector('[data-crop-note="' + id + '"]');
   const response = await fetch('/api/author-images/' + id + '/focus', {
     method: 'POST', body: body, headers: { 'Accept': 'application/json' },
   });
   const data = await response.json().catch(function () { return {}; });
-  note.textContent = response.ok ? 'Saved.' : (data.error || 'Could not save.');
+  if (!response.ok) adj.saved.textContent = data.error || 'Could not save.';
   return response.ok;
 }
-
-document.querySelectorAll('[data-crop-save]').forEach(function (b) {
-  b.addEventListener('click', function () {
-    const v = cropValues(b.dataset.cropSave);
-    postCrop(b.dataset.cropSave, new URLSearchParams({ focus_x: v.x, focus_y: v.y }));
-  });
-});
-
-document.querySelectorAll('[data-crop-reset]').forEach(function (b) {
-  b.addEventListener('click', async function () {
-    if (await postCrop(b.dataset.cropReset, new URLSearchParams({ reset: 'on' }))) location.reload();
-  });
-});
-
-document.querySelectorAll('[data-crop-preview]').forEach(function (b) {
-  b.addEventListener('click', async function () {
-    const id = b.dataset.cropPreview;
-    const v = cropValues(id);
-    const note = document.querySelector('[data-crop-note="' + id + '"]');
-    note.textContent = 'Rendering…';
-    const response = await fetch('/api/cards/quote-preview', {
-      method: 'POST',
-      headers: { 'Accept': 'application/json' },
-      body: new URLSearchParams({
-        image_id: id, card_adjust_crop: 'on', card_focus_x: v.x, card_focus_y: v.y,
-      }),
-    });
-    const data = await response.json().catch(function () { return {}; });
-    if (!response.ok) { note.textContent = data.error || 'Could not render.'; return; }
-    const img = document.querySelector('[data-crop-card="' + id + '"]');
-    img.src = data.url;
-    img.hidden = false;
-    note.textContent = '';
-  });
-});
 
 document.querySelectorAll('[data-delete-image]').forEach(function (b) {
   b.addEventListener('click', function () {

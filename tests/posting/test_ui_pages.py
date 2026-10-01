@@ -32,7 +32,8 @@ async def client(engine, monkeypatch):
 async def test_every_page_has_a_sticky_header_with_jump_links(client):
     expected = {
         "/": "#recent",
-        "/compose": "#platforms",
+        "/compose": "#content",
+        "/settings": "#card-appearance",
         "/quotes": "#add-quotes",
         "/authors": "#filters",
         "/automation": "#turn-on",
@@ -44,16 +45,10 @@ async def test_every_page_has_a_sticky_header_with_jump_links(client):
         assert f'href="{anchor}"' in html, path
 
 
-async def test_settings_has_the_header_but_no_jump_row(client):
-    html = (await client.get("/settings")).text
-    assert 'class="site-header"' in html
-    assert 'class="subnav"' not in html
-
-
 async def test_jump_targets_exist_on_each_page(client):
     import re
 
-    for path in ["/", "/compose", "/quotes", "/authors", "/automation"]:
+    for path in ["/", "/compose", "/quotes", "/authors", "/automation", "/settings"]:
         html = (await client.get(path)).text
         nav = html[html.index('class="subnav"'):]
         nav = nav[: nav.index("</nav>")]
@@ -111,33 +106,62 @@ async def test_dashboard_log_is_capped_and_expands(client, session):
     assert (await client.get("/", params={"full": "logs"})).text.count("ref-") == 7
 
 
-async def test_compose_puts_when_first_and_platforms_in_one_row(client):
+async def test_compose_keeps_platforms_and_their_fields_in_the_post_block(client):
     html = (await client.get("/compose")).text
-    assert html.index('id="when"') < html.index('id="content"') < html.index('id="platforms"')
+    assert html.index('id="when"') < html.index('id="content"')
+    # One block: chips first, then the message, then the per-platform boxes,
+    # then the images -- no separate "Where to send it" card to scroll to.
+    assert 'id="platforms"' not in html
+    order = [html.index(x) for x in (
+        'id="content"', 'id="platform-list"', 'id="custom_text"',
+        'id="platform-details"', 'id="images"',
+    )]
+    assert order == sorted(order)
     assert 'class="platform-grid"' in html
-    assert 'class="platform-chip"' in html
     # The limit is in the chip itself, where the live count goes.
     assert 'data-counter="bluesky" data-limit="300"' in html
 
 
-async def test_platform_fields_are_on_the_page_with_nothing_ticked(client):
-    """They used to sit in a panel that only opened once a platform was ticked."""
+async def test_every_platform_chip_has_an_icon(client):
+    import re
+
     html = (await client.get("/compose")).text
-    assert 'id="platform-details"' in html
-    for name in ("opt__reddit__subreddit", "opt__instagram__description",
-                 "opt__mastodon__visibility", "opt__threads__topic_tag"):
-        assert f'name="{name}"' in html
-    # Not hidden, and tied to the platform that reads them.
-    assert "data-platform-options" not in html
-    assert 'data-detail-platform="reddit"' in html
-    # Inside What to post, ahead of the platform picker.
-    assert html.index('id="content"') < html.index('id="platform-details"') < html.index('id="platforms"')
+    chips = re.findall(r'<label class="platform-chip".*?</label>', html, flags=re.S)
+    assert len(chips) >= 6
+    for chip in chips:
+        assert "<svg" in chip, chip[:80]
 
 
-async def test_automation_keeps_saved_platform_options(client):
+async def test_platform_fields_are_grouped_into_one_box_per_platform(client):
+    import re
+
+    html = (await client.get("/compose")).text
+    boxes = dict(
+        re.findall(
+            r'<div class="detail-box" data-detail-platform="(\w+)"[^>]*>(.*?)\n    </div>\n',
+            html, flags=re.S,
+        )
+    )
+    # All of Reddit's inputs, the title included, live in Reddit's box ...
+    for name in ("opt__reddit__subreddit", "opt__reddit__flair_id", "custom_headline"):
+        assert f'name="{name}"' in boxes["reddit"]
+    assert 'name="opt__instagram__description"' in boxes["instagram"]
+    assert 'name="opt__mastodon__visibility"' in boxes["mastodon"]
+    assert 'name="opt__mastodon__spoiler_text"' in boxes["mastodon"]
+    assert 'name="opt__threads__topic_tag"' in boxes["threads"]
+    # ... and nothing leaks across platforms.
+    assert "reddit" not in boxes["instagram"]
+    # Platforms with nothing to ask get no box. Nothing is ticked, so the
+    # group starts hidden.
+    assert "bluesky" not in boxes and "facebook" not in boxes
+    assert 'id="platform-details" hidden' in html
+
+
+async def test_automation_uses_the_same_grouped_boxes(client):
     html = (await client.get("/automation")).text
-    assert 'id="platform-details"' in html
     assert 'class="platform-grid"' in html
+    assert 'data-detail-platform="reddit"' in html
+    assert html.index('id="platform-list"') < html.index('id="platform-details"')
 
 
 async def test_static_files_are_linked_with_a_version(client):

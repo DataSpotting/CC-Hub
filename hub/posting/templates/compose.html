@@ -5,8 +5,7 @@
 
 {% block jump %}
 <a href="#when">When</a>
-<a href="#content">Message</a>
-<a href="#platforms">Where to send</a>
+<a href="#content">What &amp; where</a>
 {% endblock %}
 
 {% block content %}
@@ -62,7 +61,9 @@
   </div>
 
   <div class="card" id="content">
-    <h2>What to post</h2>
+    <h2>What to post, and where</h2>
+
+    {{ platform_picker(platforms) }}
 
     <div class="field">
       <label for="content_type">Type</label>
@@ -111,6 +112,8 @@
         </select>
       </div>
     </div>
+
+    {{ platform_details(platforms, "opt", true) }}
 
     <div data-when-type="custom_card" hidden id="card-designer">
       <div class="field">
@@ -206,23 +209,6 @@
       <p class="hint">Alt text for screen readers, on the platforms that take it.</p>
     </div>
 
-    {% call platform_details(platforms, "opt") %}
-    <div class="detail-row dim" data-detail-platform="reddit">
-      <span class="platform-tag">Reddit</span>
-      <div class="field" style="margin:0">
-        <label for="custom_headline">Title <span class="muted">(Reddit needs one)</span></label>
-        <input type="text" id="custom_headline" name="custom_headline" maxlength="280"
-               placeholder="Used as the Reddit submission title">
-        <p class="hint">For quote posts, one is generated from the quote if you leave this blank.</p>
-      </div>
-    </div>
-    {% endcall %}
-  </div>
-
-  <div class="card" id="platforms">
-    <h2>Where to send it</h2>
-    {{ platform_picker(platforms) }}
-    <p class="hint" id="count-hint">The number on each platform is its character limit.</p>
   </div>
 
   <button type="submit" class="btn btn-primary">Schedule post</button>
@@ -283,15 +269,23 @@ function updateCounters() {
   });
 }
 
-// A platform's own fields dim until it is ticked; a required one (Reddit's
-// subreddit) becomes required only while it is ticked.
+// A platform's extra fields show only while it is ticked. Inputs in a hidden box
+// are disabled so a half-typed subreddit is not submitted for a platform that is
+// not selected; a required one is required only while ticked. The whole group
+// goes when no ticked platform has any.
 function syncPlatformDetails() {
   const chosen = selectedPlatforms();
-  document.querySelectorAll('[data-detail-platform]').forEach(function (row) {
-    const on = chosen.includes(row.dataset.detailPlatform);
-    row.classList.toggle('dim', !on);
-    row.querySelectorAll('[data-required]').forEach(function (input) { input.required = on; });
+  let any = false;
+  document.querySelectorAll('[data-detail-platform]').forEach(function (box) {
+    const on = chosen.includes(box.dataset.detailPlatform);
+    box.hidden = !on;
+    any = any || on;
+    box.querySelectorAll('input, select, textarea').forEach(function (input) {
+      input.disabled = !on;
+      if (input.hasAttribute('data-required')) input.required = on;
+    });
   });
+  document.getElementById('platform-details').hidden = !any;
 }
 
 document.querySelectorAll('[data-platform-toggle]').forEach(function (box) {

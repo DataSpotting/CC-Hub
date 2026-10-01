@@ -565,3 +565,8 @@ input:focus, select:focus, textarea:focus {
 .style-cell img { width: 100%; border-radius: 6px; border: 1px solid var(--border); display: block; }
 .style-cell:hover img { border-color: var(--accent); }
 .style-cell figcaption { font-size: .78rem; color: var(--muted); margin-top: .25rem; text-align: center; }
+
+/* --- A card holding several sections (Automation's schedule block) --- */
+
+.card-section { margin-top: 1.1rem; padding-top: 1rem; border-top: 1px solid var(--border); }
+.card-section > h3 { margin: 0 0 .5rem; font-size: 1rem; }

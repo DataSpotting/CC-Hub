@@ -4,11 +4,8 @@
 {% block title %}Automation{% endblock %}
 
 {% block jump %}
-<a href="#turn-on">Turn it on</a>
-<a href="#how-often">How often</a>
-<a href="#time-slots">Time slots</a>
-<a href="#what-posts">What gets posted</a>
-<a href="#platforms">Where it posts</a>
+<a href="#schedule">Schedule</a>
+<a href="#what-posts">What &amp; where</a>
 <a href="#scheduled">Scheduled</a>
 <a href="#other-recurring">Other recurring</a>
 {% endblock %}
@@ -48,8 +45,9 @@
 
 <form method="post" action="/automation" id="automation-form">
 
-  <div class="card" id="turn-on">
-    <h2>Turn it on</h2>
+  <div class="card" id="schedule">
+    <h2>Schedule</h2>
+
     <div class="field">
       <label style="display:flex;align-items:center;gap:.5rem">
         <input type="checkbox" name="enabled" style="width:auto;margin:0"
@@ -62,145 +60,141 @@
       </p>
     </div>
 
-    <div class="actions">
-      <button type="submit" class="btn btn-primary">Save schedule</button>
-      <button type="button" class="btn" id="preview-btn">Preview next 6</button>
-    </div>
-
-    <div id="preview-out" style="margin-top:1rem"></div>
-  </div>
-
-  <div class="card" id="how-often">
-    <h2>How often</h2>
-    <p class="subtitle small">
-      Which days the schedule runs on. The times of day are set below, and the
-      two combine — “the third Monday of the month, at 9am and 6pm”.
-    </p>
-
-    <div class="field">
-      <label for="frequency">Repeat</label>
-      <select id="frequency" name="frequency">
-        {% for value, label in frequencies %}
-        <option value="{{ value }}" {{ 'selected' if config.frequency == value }}>{{ label }}</option>
-        {% endfor %}
-      </select>
-    </div>
-
-    <div class="field-row" data-when-freq="interval" hidden>
+    <div class="card-section">
+      <h3>How often</h3>
+      <p class="hint" style="margin-top:0">Which days it runs. Combines with the time slots: &ldquo;the third Monday of the month, at 9am and 6pm&rdquo;.</p>
       <div class="field">
-        <label for="interval_days">Every … days</label>
-        <input type="number" id="interval_days" name="interval_days"
-               min="1" max="365" value="{{ config.interval_days }}">
+        <label for="frequency">Repeat</label>
+        <select id="frequency" name="frequency">
+          {% for value, label in frequencies %}
+          <option value="{{ value }}" {{ 'selected' if config.frequency == value }}>{{ label }}</option>
+          {% endfor %}
+        </select>
       </div>
-      <div class="field">
-        <label for="start_date">Counting from</label>
-        <input type="date" id="start_date" name="start_date"
-               value="{{ config.start_date or today }}">
+
+      <div class="field-row" data-when-freq="interval" hidden>
+        <div class="field">
+          <label for="interval_days">Every … days</label>
+          <input type="number" id="interval_days" name="interval_days"
+                 min="1" max="365" value="{{ config.interval_days }}">
+        </div>
+        <div class="field">
+          <label for="start_date">Counting from</label>
+          <input type="date" id="start_date" name="start_date"
+                 value="{{ config.start_date or today }}">
+          <p class="hint">
+            Fixes which days it lands on. Cron has no way to say this:
+            <code>*/3</code> restarts at each month boundary, so it skips a beat
+            every February.
+          </p>
+        </div>
+      </div>
+
+      <div class="field" data-when-freq="weekly" hidden>
+        <label>Days of the week</label>
+        <div class="check-grid">
+          {% for code, name in weekdays %}
+          <label class="check-chip">
+            <input type="checkbox" name="weekdays" value="{{ code }}"
+                   {{ 'checked' if code in config.weekdays }}>
+            {{ name[:3] }}
+          </label>
+          {% endfor %}
+        </div>
+      </div>
+
+      <div class="field" data-when-freq="monthly" hidden>
+        <label>Days of the month</label>
+        <div class="check-grid">
+          {% for n in month_day_numbers %}
+          <label class="check-chip">
+            <input type="checkbox" name="month_days" value="{{ n }}"
+                   {{ 'checked' if n|string in config.month_days }}>
+            {{ n }}
+          </label>
+          {% endfor %}
+          <label class="check-chip">
+            <input type="checkbox" name="month_days" value="last"
+                   {{ 'checked' if 'last' in config.month_days }}>
+            Last
+          </label>
+        </div>
         <p class="hint">
-          Fixes which days it lands on. Cron has no way to say this:
-          <code>*/3</code> restarts at each month boundary, so it skips a beat
-          every February.
+          “Last” means the last day whatever its number, so short months work too.
+          A 31 on its own simply skips the months that have no 31st.
         </p>
       </div>
-    </div>
 
-    <div class="field" data-when-freq="weekly" hidden>
-      <label>Days of the week</label>
-      <div class="check-grid">
-        {% for code, name in weekdays %}
-        <label class="check-chip">
-          <input type="checkbox" name="weekdays" value="{{ code }}"
-                 {{ 'checked' if code in config.weekdays }}>
-          {{ name[:3] }}
-        </label>
-        {% endfor %}
+      <div class="field-row" data-when-freq="nth" hidden>
+        <div class="field">
+          <label for="nth">Which one</label>
+          <select id="nth" name="nth">
+            {% for value, label in nth_choices %}
+            <option value="{{ value }}" {{ 'selected' if config.nth == value }}>The {{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label for="nth_weekday">Weekday of each month</label>
+          <select id="nth_weekday" name="nth_weekday">
+            {% for code, name in weekdays %}
+            <option value="{{ code }}" {{ 'selected' if config.nth_weekday == code }}>{{ name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+
+      <div class="field" data-when-freq="quarterly" hidden>
+        <label for="quarter_day">Which day of the quarter</label>
+        <select id="quarter_day" name="quarter_day">
+          <option value="first" {{ 'selected' if config.quarter_day == 'first' }}>
+            First day — 1 Jan, 1 Apr, 1 Jul, 1 Oct
+          </option>
+          <option value="last" {{ 'selected' if config.quarter_day == 'last' }}>
+            Last day — 31 Mar, 30 Jun, 30 Sep, 31 Dec
+          </option>
+        </select>
       </div>
     </div>
 
-    <div class="field" data-when-freq="monthly" hidden>
-      <label>Days of the month</label>
-      <div class="check-grid">
-        {% for n in month_day_numbers %}
-        <label class="check-chip">
-          <input type="checkbox" name="month_days" value="{{ n }}"
-                 {{ 'checked' if n|string in config.month_days }}>
-          {{ n }}
-        </label>
+    <div class="card-section">
+      <h3>Time slots</h3>
+      <p class="hint" style="margin-top:0">
+        One post per slot, on each run day, in {{ app_timezone }}. A list rather than cron, which
+        cannot say an arbitrary set of times (<code>0,30 9,12 * * *</code> is 9:00, 9:30, 12:00 <em>and</em> 12:30).
+      </p>
+    <div id="slot-list">
+        {% for slot in config.slots %}
+        <div class="slot-row">
+          <input type="time" name="slots" value="{{ slot }}" required>
+          <button type="button" class="btn btn-sm btn-danger" data-remove-slot>Remove</button>
+        </div>
         {% endfor %}
-        <label class="check-chip">
-          <input type="checkbox" name="month_days" value="last"
-                 {{ 'checked' if 'last' in config.month_days }}>
-          Last
-        </label>
       </div>
-      <p class="hint">
-        “Last” means the last day whatever its number, so short months work too.
-        A 31 on its own simply skips the months that have no 31st.
+
+      <div class="actions" style="margin-top:.75rem">
+        <button type="button" class="btn btn-sm" id="add-slot">+ Add a slot</button>
+        <span class="muted small" id="slot-count"></span>
+      </div>
+
+      <p class="hint" id="slot-empty" hidden>
+        No slots yet — add at least one, or the schedule has nothing to do.
       </p>
     </div>
 
-    <div class="field-row" data-when-freq="nth" hidden>
-      <div class="field">
-        <label for="nth">Which one</label>
-        <select id="nth" name="nth">
-          {% for value, label in nth_choices %}
-          <option value="{{ value }}" {{ 'selected' if config.nth == value }}>The {{ label }}</option>
-          {% endfor %}
-        </select>
+    <div class="card-section">
+      <div class="actions">
+        <button type="submit" class="btn btn-primary">Save schedule</button>
+        <button type="button" class="btn" id="preview-btn">Preview next 6</button>
       </div>
-      <div class="field">
-        <label for="nth_weekday">Weekday of each month</label>
-        <select id="nth_weekday" name="nth_weekday">
-          {% for code, name in weekdays %}
-          <option value="{{ code }}" {{ 'selected' if config.nth_weekday == code }}>{{ name }}</option>
-          {% endfor %}
-        </select>
-      </div>
+      <div id="preview-out" style="margin-top:1rem"></div>
     </div>
-
-    <div class="field" data-when-freq="quarterly" hidden>
-      <label for="quarter_day">Which day of the quarter</label>
-      <select id="quarter_day" name="quarter_day">
-        <option value="first" {{ 'selected' if config.quarter_day == 'first' }}>
-          First day — 1 Jan, 1 Apr, 1 Jul, 1 Oct
-        </option>
-        <option value="last" {{ 'selected' if config.quarter_day == 'last' }}>
-          Last day — 31 Mar, 30 Jun, 30 Sep, 31 Dec
-        </option>
-      </select>
-    </div>
-  </div>
-
-  <div class="card" id="time-slots">
-    <h2>Time slots</h2>
-    <p class="subtitle small">
-      One post per slot, on each day the schedule runs, in {{ app_timezone }}.
-      A slot list is used rather than a cron expression because cron cannot
-      express an arbitrary set of times — <code>0,30 9,12 * * *</code> means
-      9:00, 9:30, 12:00 <em>and</em> 12:30, not just the two you wanted.
-    </p>
-
-    <div id="slot-list">
-      {% for slot in config.slots %}
-      <div class="slot-row">
-        <input type="time" name="slots" value="{{ slot }}" required>
-        <button type="button" class="btn btn-sm btn-danger" data-remove-slot>Remove</button>
-      </div>
-      {% endfor %}
-    </div>
-
-    <div class="actions" style="margin-top:.75rem">
-      <button type="button" class="btn btn-sm" id="add-slot">+ Add a slot</button>
-      <span class="muted small" id="slot-count"></span>
-    </div>
-
-    <p class="hint" id="slot-empty" hidden>
-      No slots yet — add at least one, or the schedule has nothing to do.
-    </p>
   </div>
 
   <div class="card" id="what-posts">
-    <h2>What gets posted</h2>
+    <h2>What gets posted, and where</h2>
+
+    {{ platform_picker(platforms) }}
 
     <div class="field-row">
       <div class="field">
@@ -224,22 +218,6 @@
       </div>
     </div>
 
-    <div id="card-style-block">
-      <h3 style="margin:.4rem 0 .6rem">Card design</h3>
-      {{ card_style_fields(config.card_style) }}
-      <div class="field">
-        <button type="button" id="card-preview-btn" class="btn">Preview a card</button>
-        <button type="button" id="card-another-btn" class="btn btn-sm">Another quote</button>
-        <span id="card-preview-status" class="hint" style="margin-left:.5rem"></span>
-        <div id="card-preview-box" style="margin-top:.75rem" hidden>
-          <img id="card-preview-img" src="" alt="Preview of a scheduled card"
-               style="max-width:min(100%,420px);border-radius:8px;display:block;border:1px solid var(--border)">
-        </div>
-        <div id="card-preview-error" class="alert alert-error small" style="margin-top:.5rem" hidden></div>
-        <p class="hint">A sample quote with its author's next photo. Colours come from Settings.</p>
-      </div>
-    </div>
-
     <div class="field-row">
       <div class="field">
         <label for="author_id">Author</label>
@@ -259,12 +237,25 @@
         <p class="hint">A quote posted inside this window will not be picked again.</p>
       </div>
     </div>
-  </div>
 
-  <div class="card" id="platforms">
-    <h2>Where it posts</h2>
-    {{ platform_picker(platforms) }}
     {{ platform_details(platforms, "auto") }}
+
+    <div id="card-style-block">
+      <h3 style="margin:.4rem 0 .6rem">Card design</h3>
+      {{ card_style_fields(config.card_style) }}
+      <div class="field">
+        <button type="button" id="card-preview-btn" class="btn">Preview a card</button>
+        <button type="button" id="card-another-btn" class="btn btn-sm">Another quote</button>
+        <span id="card-preview-status" class="hint" style="margin-left:.5rem"></span>
+        <div id="card-preview-box" style="margin-top:.75rem" hidden>
+          <img id="card-preview-img" src="" alt="Preview of a scheduled card"
+               style="max-width:min(100%,420px);border-radius:8px;display:block;border:1px solid var(--border)">
+        </div>
+        <div id="card-preview-error" class="alert alert-error small" style="margin-top:.5rem" hidden></div>
+        <p class="hint">A sample quote with its author's next photo. Colours come from Settings.</p>
+      </div>
+    </div>
+
   </div>
 
   <button type="submit" class="btn btn-primary">Save schedule</button>

@@ -36,7 +36,7 @@ async def test_every_page_has_a_sticky_header_with_jump_links(client):
         "/settings": "#card-appearance",
         "/quotes": "#add-quotes",
         "/authors": "#filters",
-        "/automation": "#turn-on",
+        "/automation": "#schedule",
     }
     for path, anchor in expected.items():
         html = (await client.get(path)).text
@@ -235,3 +235,22 @@ async def test_no_page_repeats_an_element_id(client):
         ids = re.findall(r'\sid="([^"]+)"', html)
         dupes = [k for k, v in collections.Counter(ids).items() if v > 1]
         assert not dupes, f"{path} repeats ids {dupes}"
+
+
+async def test_automation_is_two_blocks_mirroring_compose(client):
+    """Turn it on, how often and time slots share one card; the platforms sit in
+    the what-gets-posted card, as on Compose, with no card of their own."""
+    html = (await client.get("/automation")).text
+    assert 'id="platforms"' not in html
+    for old in ('id="turn-on"', 'id="how-often"', 'id="time-slots"'):
+        assert old not in html
+    schedule_end = html.index('id="what-posts"')
+    schedule = html[html.index('id="schedule"'):schedule_end]
+    for name in ('name="enabled"', 'name="frequency"', 'name="slots"', 'id="preview-btn"'):
+        assert name in schedule, name
+    what = html[schedule_end:]
+    order = [what.index(x) for x in (
+        'id="platform-list"', 'id="content_type"', 'id="author_id"',
+        'id="platform-details"', 'id="card-style-block"',
+    )]
+    assert order == sorted(order)

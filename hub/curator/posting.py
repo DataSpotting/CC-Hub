@@ -5,7 +5,9 @@ Several posts sent together share one wake. What happens to a post depends on
 what went wrong, if anything:
 
 - the droplet took it: ``queued``, with its id there, and ``sync`` later
-  reads how each platform went;
+  reads how each platform went -- or ``scheduled``, when the operator picked a
+  later time: the droplet holds it and posts it then, whether or not this PC
+  is on;
 - the droplet refused it (too long for a platform, no credentials there): back
   to ``draft``, with each platform's reason, for the operator to edit;
 - the droplet could not be reached: ``approved``, waiting -- the next cycle
@@ -17,14 +19,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from curator.droplet import DropletClient, DropletRejected, DropletUnavailable
+from curator.models import LIVE_STATUSES as ON_DROPLET
 from curator.models import ArticleRating, PublishedPost
 from curator.timeutils import utcnow
 
@@ -40,6 +44,11 @@ _DROPLET_STATUS = {
     "cancelled": "cancelled",
     "skipped": "skipped",
 }
+#: The droplet takes "now" to mean within the next minute; a scheduled time has
+#: to clear that, or the post would simply go out at once.
+MIN_LEAD = timedelta(minutes=1)
+#: The droplet refuses anything further out than a year.
+MAX_AHEAD = timedelta(days=366)
 #: A post stuck in ``sending`` this long was interrupted (the page or PC was
 #: closed mid-send); the next sync sends it again.
 STALE_SENDING = timedelta(minutes=10)
@@ -53,6 +62,29 @@ MAX_TAGS = 5
 
 class EditRejected(ValueError):
     pass
+
+
+def check_schedule_time(when: datetime | None, now: datetime | None = None) -> datetime:
+    """A time the operator picked, checked before anything is sent. Raises EditRejected."""
+    now = now or utcnow()
+    if when is None:
+        raise EditRejected("Pick a date and time.")
+    if when < now + MIN_LEAD:
+        raise EditRejected("That time has already passed -- pick one at least a minute ahead.")
+    if when > now + MAX_AHEAD:
+        raise EditRejected("That is more than a year away.")
+    return when
+
+
+def status_for(post: PublishedPost, now: datetime | None = None) -> str:
+    """``scheduled`` while the post's time is still ahead, else ``queued``."""
+    if post.scheduled_for is not None and post.scheduled_for > (now or utcnow()):
+        return "scheduled"
+    return "queued"
+
+
+def _iso_utc(dt: datetime) -> str:
+    return dt.replace(tzinfo=UTC).isoformat()
 
 
 def payload_for(post: PublishedPost) -> dict[str, Any]:
@@ -69,6 +101,8 @@ def payload_for(post: PublishedPost) -> dict[str, Any]:
         "topic": post.topic or None,
         "platforms": dict(post.platforms or {}),
         "source": article.source.credit,
+        # Sent with an offset, so the droplet cannot read it as its own zone.
+        "scheduled_time": _iso_utc(post.scheduled_for) if post.scheduled_for else None,
     }
 
 
@@ -111,6 +145,7 @@ def apply_edits(
 
 @dataclass
 class SendReport:
+    #: Handed over: to go out now, or at its scheduled time.
     queued: list[int] = field(default_factory=list)
     refused: list[int] = field(default_factory=list)
     waiting: list[int] = field(default_factory=list)
@@ -123,6 +158,7 @@ async def send_posts(
     post_ids: list[int],
     *,
     follow_up: bool = True,
+    now: datetime | None = None,
 ) -> SendReport:
     """Wake the droplet once, then hand over each post in turn."""
     report = SendReport()
@@ -166,14 +202,15 @@ async def send_posts(
                     await _wait_for_droplet(session, later, str(exc))
                 report.waiting.extend(post_ids[index:])
                 break
-            post.status = "queued"
+            post.status = status_for(post, now)
             post.droplet_post_id = submitted.droplet_post_id
             post.last_error = None
             post.results = {"check": submitted.platforms}
             await session.commit()
             report.queued.append(post_id)
 
-    if follow_up and report.queued:
+    # Only worth waiting for a post that is going out now.
+    if follow_up and report.queued and await _any_queued(maker, report.queued):
         for _ in range(FOLLOW_UP_POLLS):
             await client.sleep(FOLLOW_UP_SECONDS)
             async with maker() as session:
@@ -181,6 +218,16 @@ async def send_posts(
             if not still:
                 break
     return report
+
+
+async def _any_queued(maker: async_sessionmaker[AsyncSession], post_ids: list[int]) -> bool:
+    async with maker() as session:
+        found = await session.scalar(
+            select(PublishedPost.id)
+            .where(PublishedPost.id.in_(post_ids), PublishedPost.status == "queued")
+            .limit(1)
+        )
+    return found is not None
 
 
 async def _wait_for_droplet(session: AsyncSession, post_id: int, reason: str) -> None:
@@ -191,33 +238,44 @@ async def _wait_for_droplet(session: AsyncSession, post_id: int, reason: str) ->
         await session.commit()
 
 
-async def refresh_statuses(session: AsyncSession, client: DropletClient) -> int:
-    """Read back queued posts' outcomes. Returns how many are still queued."""
-    queued = list(
+async def refresh_statuses(
+    session: AsyncSession, client: DropletClient, *, now: datetime | None = None
+) -> int:
+    """Read back the outcomes of posts on the droplet.
+
+    Returns how many are still going out now (``queued``); a post whose time
+    is still ahead is not waited for.
+    """
+    now = now or utcnow()
+    waiting = list(
         (
             await session.scalars(
                 select(PublishedPost).where(
-                    PublishedPost.status == "queued",
+                    PublishedPost.status.in_(ON_DROPLET),
                     PublishedPost.droplet_post_id.is_not(None),
                 )
             )
         ).all()
     )
-    if not queued:
+    if not waiting:
         return 0
-    by_droplet_id = {post.droplet_post_id: post for post in queued}
+    by_droplet_id = {post.droplet_post_id: post for post in waiting}
     for remote in await client.statuses(list(by_droplet_id)):
         post = by_droplet_id.get(remote.get("id"))
         if post is None:
             continue
-        post.status = _DROPLET_STATUS.get(str(remote.get("status")), "queued")
+        # The droplet's time wins: it is the one that will act on it.
+        if remote.get("scheduled_time"):
+            post.scheduled_for = _parse_time(remote["scheduled_time"]) or post.scheduled_for
+        status = _DROPLET_STATUS.get(str(remote.get("status")), "queued")
+        post.status = status_for(post, now) if status == "queued" else status
         post.results = {**(post.results or {}), "platforms": remote.get("platforms") or {}}
         if remote.get("posted_at"):
             post.posted_at = _parse_time(remote["posted_at"])
         if post.status in ("failed", "partial", "skipped"):
             post.last_error = remote.get("error") or post.last_error
     await session.commit()
-    return sum(1 for post in queued if post.status == "queued")
+    return sum(1 for post in waiting if post.status == "queued")
 
 
 @dataclass
@@ -252,10 +310,10 @@ async def sync(
         # With the follow-up: the droplet posts within seconds of accepting,
         # and a cycle that reported "still posting" would leave the outcome
         # unread for an hour.
-        report.sent = await send_posts(maker, client, waiting)
+        report.sent = await send_posts(maker, client, waiting, now=now)
     try:
         async with maker() as session:
-            report.still_queued = await refresh_statuses(session, client)
+            report.still_queued = await refresh_statuses(session, client, now=now)
     except DropletUnavailable as exc:
         report.error = str(exc)
     return report
@@ -295,11 +353,50 @@ async def reject(
     await session.commit()
 
 
+async def reschedule(
+    session: AsyncSession,
+    client: DropletClient,
+    post: PublishedPost,
+    when: datetime,
+    *,
+    now: datetime | None = None,
+) -> None:
+    """Move a scheduled post. The droplet first: it is the one that will post it.
+
+    Raises EditRejected for a bad time, DropletRejected when the droplet will
+    not move it (it has started sending), DropletUnavailable when it cannot be
+    reached -- in every case nothing changes here.
+    """
+    if post.status != "scheduled" or not post.droplet_post_id:
+        raise EditRejected("Only a scheduled post can be moved.")
+    when = check_schedule_time(when, now)
+    confirmed = await client.reschedule(post.droplet_post_id, _iso_utc(when))
+    post.scheduled_for = _parse_time(confirmed) if confirmed else when
+    post.status = status_for(post, now)
+    post.last_error = None
+    await session.commit()
+
+
 async def cancel(session: AsyncSession, client: DropletClient, post: PublishedPost) -> None:
-    """Withdraw a post. On the droplet too, if it is queued there."""
-    if post.status == "queued" and post.droplet_post_id:
+    """Withdraw a post. On the droplet too, if it is there.
+
+    A scheduled post comes back to Drafts, so it can be edited and approved
+    again -- with a new idempotency key, because the old one now names a
+    cancelled post on the droplet, and sending it again would only hand that
+    back.
+    """
+    if post.status in ON_DROPLET and post.droplet_post_id:
         await client.cancel(post.droplet_post_id)
-    post.status = "cancelled"
+    if post.status == "scheduled":
+        post.status = "draft"
+        post.idempotency_key = uuid.uuid4().hex
+        post.droplet_post_id = None
+        post.scheduled_for = None
+        post.approved_at = None
+        post.results = None
+        post.last_error = None
+    else:
+        post.status = "cancelled"
     await session.commit()
 
 

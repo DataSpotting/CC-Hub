@@ -100,7 +100,10 @@ restricted to http(s) at ingest because they are rendered as `href`, which
 Jinja's escaping does not make safe.
 
 **Time formatting avoids `%-I`.** It is glibc-only and raises on Windows;
-`curator.timeutils.format_local` builds the hour by hand.
+`curator.timeutils.format_local` builds the hour by hand. Times the operator
+types or picks go through `timeutils` too: `parse_local_input` and
+`quick_pick` work in `APP_TIMEZONE` wall-clock time, then convert to UTC.
+"Tomorrow 8am" across a clock change is 8am local, not 24 hours on.
 
 **`requirements.txt` uses ranges, not exact pins -- do not "tidy" them back.**
 This installs on whatever Python the operator's PC has, and exact pins broke
@@ -139,6 +142,28 @@ hand-off whose answer was lost is simply sent again; the droplet's unique
 `approved` (droplet unreachable) is always safe to retry, from `sync` or the
 Send now button. `sending` older than `STALE_SENDING` counts as interrupted
 and is retried the same way.
+
+**A scheduled post waits on the droplet, not here** (`/posts/{id}/schedule`).
+Scheduling hands the post over at once, with `scheduled_time`, and the
+droplet's own one-shot job posts it then; the operator asked for this so the
+PC can be off. The wake and pause happen at hand-off, so there is nothing to
+wake at post time. `scheduled` means the droplet holds it and its time is still
+ahead, and `queued` means it is going out now. `status_for()` decides which,
+from `scheduled_for`, on every send and refresh, and `sync` reads both back.
+The follow-up polling after a send only waits for `queued` posts. A scheduled
+post that could not be handed over stays `approved` and is retried like any
+other: if the droplet is unreachable until after its time, the droplet posts
+it at once when it is less than 5 minutes late. Any later than that, the
+droplet refuses it ("already passed") and it comes back as a draft. The time is
+sent with `+00:00`, so the droplet cannot read it in its own zone.
+
+**Cancelling a scheduled post makes it a draft again, with a new idempotency
+key.** That is the only way to change its words, per the operator. The old key
+now names a cancelled post on the droplet, and the droplet answers a repeated
+key with the existing row, so re-approving it under the old key would silently
+"succeed" as that cancelled post. Moving the time (`posting.reschedule`) asks
+the droplet first and changes nothing here if it refuses, for example once
+the droplet has started sending it.
 
 **A refusal goes back to draft; unreachable waits.** `DropletRejected` (a 422:
 too long for a platform, no credentials there) returns the post to `draft` with

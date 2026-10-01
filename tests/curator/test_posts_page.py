@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import select
@@ -11,6 +12,7 @@ from curator import posting
 from curator.models import ArticleRating, PublishedPost
 from curator.tests.conftest import make_article, make_source
 from curator.tests.fakes import FakeDroplet
+from curator.timeutils import format_local_input, utcnow
 
 LOCAL = {"origin": "http://127.0.0.1:8001"}
 
@@ -170,3 +172,116 @@ async def test_sent_tab_shows_a_failed_link_comment(web, session):
     page = await web.get("/posts?tab=sent")
     assert "link comment failed, add it by hand" in page.text
     assert "https://facebook.test/1" in page.text
+
+
+# --- scheduling ---------------------------------------------------------------
+
+
+async def test_a_draft_offers_the_schedule_picker(web, session):
+    await _draft(session)
+    page = await web.get("/posts")
+    assert 'type="datetime-local" name="scheduled_for"' in page.text
+    for label in ("In 1 hour", "Tonight 7pm", "Tomorrow 8am"):
+        assert label in page.text
+
+
+async def test_schedule_with_a_quick_pick(web, session, droplet):
+    post = await _draft(session, text="<i>Rates</i> held, according to Reuters.")
+    post_id = post.id
+    response = await web.post(f"/posts/{post_id}/schedule",
+                              data=form(text="<i>Rates</i> held, according to Reuters.",
+                                        when="tomorrow"),
+                              headers=LOCAL)
+    assert response.status_code == 303
+    assert "moves+to+Scheduled" in response.headers["location"]
+
+    from curator.web import app
+
+    await posting.wait_for(app.state.send_tasks)
+    assert droplet.calls == ["GET /health", "sleep 10", "POST /api/curator/posts"]
+    assert droplet.submitted[0]["scheduled_time"].endswith(":00+00:00")
+    post = await fresh(session, post_id)
+    assert post.status == "scheduled"
+    assert format_local_input(post.scheduled_for).endswith("T08:00")
+
+    page = await web.get("/posts?tab=scheduled")
+    assert "Goes out" in page.text
+    assert "&lt;i&gt;Rates" in page.text and "<i>Rates" not in page.text
+    assert f'action="/posts/{post_id}/reschedule"' in page.text
+
+
+async def test_schedule_at_an_exact_time(web, session, droplet):
+    post = await _draft(session)
+    post_id = post.id
+    picked = format_local_input(utcnow() + timedelta(days=2))
+    await web.post(f"/posts/{post_id}/schedule",
+                   data=form(when="exact", scheduled_for=picked), headers=LOCAL)
+    from curator.web import app
+
+    await posting.wait_for(app.state.send_tasks)
+    post = await fresh(session, post_id)
+    assert post.status == "scheduled"
+    assert format_local_input(post.scheduled_for) == picked
+
+
+async def test_a_past_time_keeps_the_draft_and_its_edits(web, session, droplet):
+    post = await _draft(session)
+    post_id = post.id
+    past = format_local_input(utcnow() - timedelta(hours=1))
+    response = await web.post(f"/posts/{post_id}/schedule",
+                              data=form(text="Edited, according to Reuters.", when="exact",
+                                        scheduled_for=past),
+                              headers=LOCAL)
+    assert "passed" in response.headers["location"]
+    post = await fresh(session, post_id)
+    assert post.status == "draft"
+    assert post.text == "Edited, according to Reuters."
+    assert droplet.calls == []
+
+
+async def test_a_missing_time_is_refused(web, session, droplet):
+    post = await _draft(session)
+    response = await web.post(f"/posts/{post.id}/schedule", data=form(when="exact"),
+                              headers=LOCAL)
+    assert "Pick+a+date" in response.headers["location"]
+    assert droplet.calls == []
+
+
+async def _schedule(web, session, droplet):
+    post = await _draft(session)
+    post_id = post.id
+    await web.post(f"/posts/{post_id}/schedule", data=form(when="tomorrow"), headers=LOCAL)
+    from curator.web import app
+
+    await posting.wait_for(app.state.send_tasks)
+    return post_id
+
+
+async def test_change_the_time_from_the_scheduled_tab(web, session, droplet):
+    post_id = await _schedule(web, session, droplet)
+    picked = format_local_input(utcnow() + timedelta(days=3))
+    response = await web.post(f"/posts/{post_id}/reschedule",
+                              data={"when": "exact", "scheduled_for": picked}, headers=LOCAL)
+    assert "Moved+to" in response.headers["location"]
+    post = await fresh(session, post_id)
+    assert format_local_input(post.scheduled_for) == picked
+    assert droplet.calls[-1] == f"POST /api/curator/posts/{post.droplet_post_id}/reschedule"
+
+
+async def test_cancel_from_the_scheduled_tab_returns_it_to_drafts(web, session, droplet):
+    post_id = await _schedule(web, session, droplet)
+    response = await web.post(f"/posts/{post_id}/cancel", headers=LOCAL)
+    assert "draft+again" in response.headers["location"]
+    post = await fresh(session, post_id)
+    assert post.status == "draft"
+    assert droplet.posts[100]["status"] == "cancelled"
+    page = await web.get("/posts")
+    assert f'id="p{post_id}"' in page.text
+
+
+async def test_cross_site_schedule_is_refused(web, session, droplet):
+    post = await _draft(session)
+    response = await web.post(f"/posts/{post.id}/schedule", data=form(when="1h"),
+                              headers={"origin": "https://evil.example"})
+    assert response.status_code == 403
+    assert (await fresh(session, post.id)).status == "draft"

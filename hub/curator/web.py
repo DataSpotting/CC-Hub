@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -32,7 +33,14 @@ from curator.ingest import normalise_url
 from curator.jobs import ALL_STAGES, CuratorScheduler
 from curator.models import Article, PublishedPost, Source, Topic
 from curator.scoring import OllamaClient
-from curator.timeutils import format_local, utcnow
+from curator.timeutils import (
+    QUICK_PICKS,
+    format_local,
+    format_local_input,
+    parse_local_input,
+    quick_pick,
+    utcnow,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +56,7 @@ RUN_STAGES = {
 }
 POST_TABS = {
     "drafts": ("draft", "sending", "approved"),
+    "scheduled": ("scheduled",),
     "sent": ("queued", "posted", "partial", "failed", "cancelled", "skipped"),
     "rejected": ("rejected",),
 }
@@ -434,11 +443,17 @@ def _platform_choices(rules: dict[str, drafting.PlatformRule], post: PublishedPo
 async def posts_page(request: Request, db: AsyncSession = Depends(database.get_db)):
     tab = request.query_params.get("tab")
     tab = tab if tab in POST_TABS else "drafts"
+    # Scheduled posts read as a timetable: soonest first.
+    order = (
+        (PublishedPost.scheduled_for, PublishedPost.id)
+        if tab == "scheduled"
+        else (PublishedPost.approved_at.desc(), PublishedPost.id.desc())
+    )
     rows = (
         await db.scalars(
             select(PublishedPost)
             .where(PublishedPost.status.in_(POST_TABS[tab]))
-            .order_by(PublishedPost.approved_at.desc(), PublishedPost.id.desc())
+            .order_by(*order)
             .limit(100)
         )
     ).unique().all()
@@ -476,6 +491,10 @@ async def posts_page(request: Request, db: AsyncSession = Depends(database.get_d
             "posting_configured": settings.posting_configured,
             "wake_seconds": settings.droplet_wake_seconds,
             "threshold": settings.suggest_threshold,
+            "quick_picks": QUICK_PICKS,
+            # The picker's floor; the server checks again, since min is advice.
+            "schedule_min": format_local_input(utcnow() + posting.MIN_LEAD),
+            "local_input": format_local_input,
             "msg": request.query_params.get("msg"),
             "error": request.query_params.get("error"),
         },
@@ -565,6 +584,73 @@ async def approve_post(post_id: int, request: Request,
     )
 
 
+def _picked_time(form) -> datetime:
+    """The time from a schedule form: a quick pick, else the date and time.
+
+    Raises posting.EditRejected for no time, a malformed one, or one too soon.
+    """
+    pick = form.get("when")
+    if pick in QUICK_PICKS:
+        when = quick_pick(pick)
+    else:
+        try:
+            when = parse_local_input(form.get("scheduled_for"))
+        except ValueError as exc:
+            raise posting.EditRejected("That is not a date and time.") from exc
+    return posting.check_schedule_time(when)
+
+
+@app.post("/posts/{post_id}/schedule")
+async def schedule_post(post_id: int, request: Request,
+                        db: AsyncSession = Depends(database.get_db)):
+    """Approve for later: the droplet is handed the post now and holds it till then."""
+    post = await _post_or_none(db, post_id)
+    if post is None or post.status != "draft":
+        return _redirect("/posts", error="That draft can no longer be scheduled.")
+    if not get_settings().posting_configured:
+        return _redirect("/posts", error="Posting is not set up: add DROPLET_URL and "
+                                         "CURATOR_API_TOKEN to curator/.env.")
+    form = await request.form()
+    try:
+        await _save_form(db, post, form)
+        when = _picked_time(form)
+    except posting.EditRejected as exc:
+        # The edits are kept even when the time is wrong.
+        await db.commit()
+        return _redirect("/posts", error=str(exc), anchor=f"p{post_id}")
+    post.scheduled_for = when
+    post.status = "sending"
+    post.approved_at = utcnow()
+    post.last_error = None
+    await db.commit()
+    _start_send(request, [post_id])
+    # It stays here, "Sending", for the wake pause; Scheduled would be empty.
+    return _redirect(
+        "/posts",
+        msg=f"Handing it to the droplet to post {format_local(when)}. "
+            "Refresh shortly and it moves to Scheduled.",
+        anchor=f"p{post_id}",
+    )
+
+
+@app.post("/posts/{post_id}/reschedule")
+async def reschedule_post(post_id: int, request: Request,
+                          db: AsyncSession = Depends(database.get_db)):
+    post = await _post_or_none(db, post_id)
+    if post is None or post.status != "scheduled":
+        return _redirect("/posts?tab=scheduled", error="Only a scheduled post can be moved.")
+    try:
+        when = _picked_time(await request.form())
+        await posting.reschedule(db, make_droplet(), post, when)
+    except posting.EditRejected as exc:
+        return _redirect("/posts?tab=scheduled", error=str(exc), anchor=f"p{post_id}")
+    except DropletError as exc:
+        return _redirect("/posts?tab=scheduled", error=f"Could not move it: {exc}",
+                         anchor=f"p{post_id}")
+    return _redirect("/posts?tab=scheduled", msg=f"Moved to {format_local(when)}.",
+                     anchor=f"p{post_id}")
+
+
 @app.post("/posts/{post_id}/redraft")
 async def redraft_post(post_id: int, db: AsyncSession = Depends(database.get_db)):
     post = await _post_or_none(db, post_id)
@@ -608,22 +694,29 @@ async def retry_post(post_id: int, request: Request, db: AsyncSession = Depends(
 @app.post("/posts/{post_id}/cancel")
 async def cancel_post(post_id: int, db: AsyncSession = Depends(database.get_db)):
     post = await _post_or_none(db, post_id)
-    if post is None or post.status not in ("approved", "queued"):
+    if post is None or post.status not in ("approved", "queued", "scheduled"):
         return _redirect("/posts?tab=sent", error="That post can no longer be cancelled.")
+    scheduled = post.status == "scheduled"
+    back = "/posts?tab=scheduled" if scheduled else "/posts?tab=sent"
     try:
         await posting.cancel(db, make_droplet(), post)
     except DropletError as exc:
-        return _redirect("/posts?tab=sent", error=f"Could not cancel: {exc}")
-    return _redirect("/posts?tab=sent", msg="Cancelled.")
+        return _redirect(back, error=f"Could not cancel: {exc}")
+    if scheduled:
+        return _redirect("/posts", msg="Cancelled on the droplet; it is a draft again.",
+                         anchor=f"p{post_id}")
+    return _redirect(back, msg="Cancelled.")
 
 
 @app.post("/posts/refresh")
-async def refresh_posts(db: AsyncSession = Depends(database.get_db)):
+async def refresh_posts(request: Request, db: AsyncSession = Depends(database.get_db)):
+    tab = (await request.form()).get("tab")
+    back = f"/posts?tab={tab}" if tab in POST_TABS else "/posts?tab=sent"
     try:
         still = await posting.refresh_statuses(db, make_droplet())
     except DropletError as exc:
-        return _redirect("/posts?tab=sent", error=str(exc))
-    return _redirect("/posts?tab=sent", msg=f"Updated. {still} still posting.")
+        return _redirect(back, error=str(exc))
+    return _redirect(back, msg=f"Updated. {still} still posting.")
 
 
 @app.post("/articles/{article_id}/draft")

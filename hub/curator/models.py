@@ -223,12 +223,14 @@ class Trend(Base):
 #: ``sending`` -> ``queued`` -> ``posted`` / ``partial`` / ``failed`` /
 #: ``cancelled``; ``sending`` falls back to ``approved`` (waiting for the
 #: droplet) when it cannot be reached, and a refused post goes back to draft.
+#: A post given a later time is ``scheduled`` instead of ``queued`` until that
+#: time comes; cancelling it sends it back to ``draft``.
 POST_STATUSES: tuple[str, ...] = (
-    "draft", "rejected", "sending", "approved", "queued",
+    "draft", "rejected", "sending", "approved", "scheduled", "queued",
     "posted", "partial", "failed", "cancelled", "skipped",
 )
-#: Statuses the droplet still has an opinion about.
-LIVE_STATUSES: tuple[str, ...] = ("queued",)
+#: On the droplet, outcome not known yet: ``sync`` reads these back.
+LIVE_STATUSES: tuple[str, ...] = ("queued", "scheduled")
 
 
 class PublishedPost(Base):
@@ -270,6 +272,9 @@ class PublishedPost(Base):
     #: not be reached. Cleared on success.
     last_error: Mapped[str | None] = mapped_column(Text)
     approved_at: Mapped[datetime | None] = mapped_column(DateTime)
+    #: When the operator asked for it to go out; None means as soon as it is
+    #: approved. The droplet holds the post until then, so the PC can be off.
+    scheduled_for: Mapped[datetime | None] = mapped_column(DateTime)
     posted_at: Mapped[datetime | None] = mapped_column(DateTime)
     #: The droplet's answer per platform: status, permalink, link-comment note.
     results: Mapped[dict | None] = mapped_column(JSON)

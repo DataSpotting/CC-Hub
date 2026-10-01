@@ -82,7 +82,7 @@ All run from the repository root.
 | `python -m curator trends` | Fetch Google Trends |
 | `python -m curator score --limit 50` | Score unscored articles |
 | `python -m curator draft` | Write draft posts for articles scoring `SUGGEST_THRESHOLD`+ |
-| `python -m curator sync` | Send approved posts waiting for the droplet; read back results |
+| `python -m curator sync` | Send approved posts waiting for the droplet; read back results, scheduled posts included |
 | `python -m curator prune` | Remove unrated articles older than `PRUNE_AFTER_DAYS` |
 | `python -m curator seed` | Add the starting topics and sources (safe to re-run) |
 
@@ -118,7 +118,16 @@ and restart `serve`. The **Posts** page says so if either is missing.
    within a second or two, and the **Sent** tab shows each platform's result.
    If the droplet can't be reached, the post waits and is sent on the next
    cycle, and it can never be posted twice.
-4. **Reject** takes a reason. Tick "not worth posting" to also record a low
+4. **Or schedule it.** Under the draft, pick a date and time (in
+   `APP_TIMEZONE`) and press **Schedule**, or use a quick pick: **In 1 hour**,
+   **Tonight 7pm** (tomorrow's, once 7pm has passed) or **Tomorrow 8am**. The
+   post is handed to the droplet straight away, with the same wake and pause,
+   and the droplet posts it at that time. Your PC can be off by then. The
+   **Scheduled** tab lists what is coming, soonest first. There you can
+   **change the time**, or **cancel**, which withdraws the post from the
+   droplet and puts it back in Drafts. To change the words, cancel, edit,
+   and schedule again.
+5. **Reject** takes a reason. Tick "not worth posting" to also record a low
    rating for the story; leave it unticked if it was only the wording.
 
 **What a post looks like on each platform:**

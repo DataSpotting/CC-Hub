@@ -160,7 +160,12 @@ fieldset.platforms { flex: 1 1 100%; border: 1px solid var(--border); border-rad
 fieldset.platforms legend { font-size: .82rem; color: var(--muted); }
 .outcomes { margin: .3rem 0; padding-left: 1.2rem; font-size: .9rem; }
 .status-draft { background: var(--bg); }
-.status-sending, .status-approved, .status-queued { color: var(--warn); background: var(--warn-bg); border-color: transparent; }
+.status-sending, .status-approved, .status-queued, .status-scheduled { color: var(--warn); background: var(--warn-bg); border-color: transparent; }
 .status-posted { color: var(--ok); background: var(--ok-bg); border-color: transparent; }
 .status-failed, .status-partial, .status-skipped { color: var(--err); background: var(--err-bg); border-color: transparent; }
 .draft-edit input[name=hashtags] { min-width: 18rem; }
+
+.schedule { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin: .4rem 0 0; }
+.draft-edit fieldset.schedule { flex: 1 1 100%; }
+fieldset.schedule { border: 1px solid var(--border); border-radius: 6px; padding: .4rem .6rem .6rem; }
+.goes-out { margin: .2rem 0; }

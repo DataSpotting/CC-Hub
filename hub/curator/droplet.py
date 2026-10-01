@@ -159,6 +159,18 @@ class DropletClient:
             raise DropletUnavailable(f"Status: HTTP {response.status_code}.")
         return _json(response).get("posts") or []
 
+    async def reschedule(self, droplet_id: int, scheduled_time: str) -> str | None:
+        """Move a pending post. Returns the time the droplet now holds (ISO)."""
+        response = await self._request(
+            "POST",
+            f"/api/curator/posts/{droplet_id}/reschedule",
+            json={"scheduled_time": scheduled_time},
+        )
+        body = _json(response)
+        if response.status_code == 200:
+            return body.get("scheduled_time")
+        raise DropletRejected(body.get("error") or f"Reschedule: HTTP {response.status_code}.")
+
     async def cancel(self, droplet_id: int) -> str:
         response = await self._request("POST", f"/api/curator/posts/{droplet_id}/cancel")
         body = _json(response)

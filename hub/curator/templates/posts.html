@@ -6,16 +6,17 @@
   <p class="muted">
     Drafts are written for articles scoring {{ '%g' % threshold }} or more (or from <em>Draft a post</em> on Articles).
     Approving wakes the droplet, waits {{ '%g' % wake_seconds }}s, then posts.
+    Scheduling hands the post over the same way, and the droplet holds it until its time &mdash; this PC can be off by then.
   </p>
   {% if not posting_configured %}
   <div class="flash flash-err">Posting is not set up: add <code>DROPLET_URL</code> and <code>CURATOR_API_TOKEN</code> to <code>curator/.env</code> and restart. You can still edit drafts.</div>
   {% endif %}
   <nav class="tabs">
-    {% for name, label in [("drafts", "Drafts"), ("sent", "Sent"), ("rejected", "Rejected")] %}
+    {% for name, label in [("drafts", "Drafts"), ("scheduled", "Scheduled"), ("sent", "Sent"), ("rejected", "Rejected")] %}
     <a href="/posts?tab={{ name }}" class="{{ 'active' if tab == name }}">{{ label }} <span class="muted">{{ tab_counts[name] }}</span></a>
     {% endfor %}
-    {% if tab == 'sent' %}
-    <form method="post" action="/posts/refresh" class="inline-form"><button type="submit" class="btn btn-ghost btn-sm">Refresh status</button></form>
+    {% if tab in ('sent', 'scheduled') %}
+    <form method="post" action="/posts/refresh" class="inline-form"><input type="hidden" name="tab" value="{{ tab }}"><button type="submit" class="btn btn-ghost btn-sm">Refresh status</button></form>
     {% endif %}
   </nav>
 </div>
@@ -70,8 +71,16 @@
           <button type="submit" class="btn btn-ghost btn-sm">Save</button>
           <button type="submit" formaction="/posts/{{ post.id }}/check" class="btn btn-ghost btn-sm">Check</button>
           <button type="submit" formaction="/posts/{{ post.id }}/redraft" class="btn btn-ghost btn-sm" formnovalidate>Redraft</button>
-          <button type="submit" formaction="/posts/{{ post.id }}/approve" class="btn btn-primary btn-sm">Approve &amp; post</button>
+          <button type="submit" formaction="/posts/{{ post.id }}/approve" class="btn btn-primary btn-sm">Approve &amp; post now</button>
         </div>
+        <fieldset class="schedule wide">
+          <legend>Or schedule it <span class="muted">— approves it for later</span></legend>
+          <input type="datetime-local" name="scheduled_for" min="{{ schedule_min }}" aria-label="Date and time">
+          <button type="submit" formaction="/posts/{{ post.id }}/schedule" name="when" value="exact" class="btn btn-sm">Schedule</button>
+          {% for key, label in quick_picks.items() %}
+          <button type="submit" formaction="/posts/{{ post.id }}/schedule" name="when" value="{{ key }}" class="btn btn-ghost btn-sm" formnovalidate>{{ label }}</button>
+          {% endfor %}
+        </fieldset>
       </form>
       <details class="rate">
         <summary>Reject</summary>
@@ -83,6 +92,11 @@
       </details>
 
       {% else %}
+      {% if post.status == 'scheduled' %}
+      <p class="goes-out">Goes out <strong>{{ post.scheduled_for | local }}</strong></p>
+      {% elif post.scheduled_for and post.status in ('sending', 'approved') %}
+      <p class="goes-out">To go out {{ post.scheduled_for | local }}</p>
+      {% endif %}
       <p class="summary">{{ post.text }}</p>
       <p class="meta">
         {% if post.hashtags %}#{{ post.hashtags | join(' #') }} · {% endif %}
@@ -117,6 +131,16 @@
         <form method="post" action="/posts/{{ post.id }}/cancel"><button type="submit" class="btn btn-ghost btn-sm">Cancel</button></form>
         {% endif %}
       </div>
+      {% if post.status == 'scheduled' %}
+      <form method="post" action="/posts/{{ post.id }}/reschedule" class="schedule">
+        <input type="datetime-local" name="scheduled_for" value="{{ local_input(post.scheduled_for) }}" min="{{ schedule_min }}" aria-label="New date and time">
+        <button type="submit" name="when" value="exact" class="btn btn-sm">Change time</button>
+        {% for key, label in quick_picks.items() %}
+        <button type="submit" name="when" value="{{ key }}" class="btn btn-ghost btn-sm" formnovalidate>{{ label }}</button>
+        {% endfor %}
+        <button type="submit" formaction="/posts/{{ post.id }}/cancel" class="btn btn-ghost btn-sm" title="Withdraws it from the droplet and puts it back in Drafts">Cancel &amp; back to drafts</button>
+      </form>
+      {% endif %}
       {% endif %}
     </div>
   </li>

@@ -226,7 +226,7 @@ async def approved_examples(session: AsyncSession) -> list[str]:
         await session.scalars(
             select(PublishedPost.text)
             .where(
-                PublishedPost.status.in_(("queued", "posted", "partial")),
+                PublishedPost.status.in_(("scheduled", "queued", "posted", "partial")),
                 PublishedPost.text.is_not(None),
             )
             .order_by(PublishedPost.approved_at.desc(), PublishedPost.id.desc())

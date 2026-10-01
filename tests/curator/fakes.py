@@ -63,6 +63,14 @@ class FakeDroplet:
             self.next_id += 1
             self.by_key[body["idempotency_key"]] = post_id
             self.submitted.append(body)
+            if body.get("scheduled_time"):
+                # Held until its time, as the real droplet does; a test moves
+                # it on with ``post_it``.
+                self.posts[post_id] = {"id": post_id, "status": "pending",
+                                       "scheduled_time": _naive(body["scheduled_time"]),
+                                       "posted_at": None, "platforms": {}}
+                return httpx.Response(201, json={"id": post_id, "status": "pending",
+                                                  "platforms": verdicts})
             self.posts[post_id] = {"id": post_id, "status": "posted",
                                    "posted_at": "2026-09-30T15:00:00", "platforms": {
                                        name: {"status": "success", "permalink": f"https://{name}.test/1",
@@ -74,11 +82,25 @@ class FakeDroplet:
             ids = [int(i) for i in request.url.params["ids"].split(",")]
             return httpx.Response(200, json={"posts": [self.posts[i] for i in ids
                                                         if i in self.posts]})
+        if path.endswith("/reschedule"):
+            post_id = int(path.split("/")[-2])
+            if self.posts[post_id]["status"] != "pending":
+                return httpx.Response(409, json={"error": "Post is posted; only a pending post can be moved."})
+            self.posts[post_id]["scheduled_time"] = _naive(json.loads(request.content)["scheduled_time"])
+            return httpx.Response(200, json={"id": post_id, "status": "pending",
+                                              "scheduled_time": self.posts[post_id]["scheduled_time"]})
         if path.endswith("/cancel"):
             post_id = int(path.split("/")[-2])
+            if self.posts[post_id]["status"] != "pending":
+                return httpx.Response(409, json={"error": "Post is posted; only a pending post can be cancelled."})
             self.posts[post_id]["status"] = "cancelled"
             return httpx.Response(200, json={"id": post_id, "status": "cancelled"})
         return httpx.Response(404, json={})
+
+    def post_it(self, post_id: int) -> None:
+        """The droplet's scheduler firing: the held post goes out."""
+        self.posts[post_id].update(status="posted", posted_at="2026-10-02T13:00:00", platforms={
+            "bluesky": {"status": "success", "permalink": "https://bluesky.test/1"}})
 
     def client(self, settings):
         from curator.droplet import DropletClient
@@ -86,6 +108,16 @@ class FakeDroplet:
         return DropletClient(
             settings, transport=httpx.MockTransport(self.handler), sleep=self.sleep
         )
+
+
+def _naive(raw: str) -> str:
+    """What the droplet stores and reports back: naive UTC, ISO."""
+    from datetime import UTC, datetime
+
+    when = datetime.fromisoformat(raw)
+    if when.tzinfo is not None:
+        when = when.astimezone(UTC).replace(tzinfo=None)
+    return when.isoformat()
 
 
 def ollama_json(*replies):

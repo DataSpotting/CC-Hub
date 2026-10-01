@@ -83,7 +83,7 @@ def _print_cycle(report, *, dry_run: bool = False) -> None:
         s = report.sync
         if s.sent is not None:
             print(
-                f"Sent: {len(s.sent.queued)} queued, {len(s.sent.refused)} refused, "
+                f"Sent: {len(s.sent.queued)} handed over, {len(s.sent.refused)} refused, "
                 f"{len(s.sent.waiting)} waiting for the droplet."
             )
         print(f"Still posting on the droplet: {s.still_queued}.")

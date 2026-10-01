@@ -64,6 +64,28 @@ async def settings_page(
     )
 
 
+def _theme_from_form(form) -> settings_service.CardTheme:
+    """The theme as submitted, validated. Raises ValueError for the form.
+
+    The gradient fields fall back to their defaults when absent, so a form or
+    a script that only sends the two duotone colours still works.
+    """
+    defaults = settings_service.CardTheme()
+    try:
+        strength = int(str(form.get("strength") or defaults.strength))
+    except ValueError:
+        raise ValueError("Gradient strength is a number from 0 to 100.") from None
+    theme = settings_service.CardTheme(
+        shadow_hex=(form.get("shadow_hex") or "").strip(),
+        highlight_hex=(form.get("highlight_hex") or "").strip(),
+        end_hex=(form.get("end_hex") or defaults.end_hex).strip(),
+        direction=(form.get("direction") or defaults.direction).strip(),
+        strength=strength,
+    )
+    theme.validate()
+    return theme
+
+
 @router.post("/settings/card-theme")
 async def save_card_theme(
     request: Request,
@@ -71,18 +93,11 @@ async def save_card_theme(
     _user: str = Depends(require_login),
 ):
     form = await request.form()
-    shadow_hex = (form.get("shadow_hex") or "").strip()
-    highlight_hex = (form.get("highlight_hex") or "").strip()
-
-    from services.image_service import hex_to_rgb
-
     try:
-        hex_to_rgb(shadow_hex)
-        hex_to_rgb(highlight_hex)
+        theme = _theme_from_form(form)
     except ValueError as exc:
         return see_other("/settings", theme_error=str(exc))
 
-    theme = settings_service.CardTheme(shadow_hex=shadow_hex, highlight_hex=highlight_hex)
     await settings_service.save_card_theme(db, theme)
     logger.info("Saved card theme")
 
@@ -158,8 +173,7 @@ async def preview_card_theme(
 
     form = await request.form()
     try:
-        shadow = image_service.hex_to_rgb((form.get("shadow_hex") or "").strip())
-        highlight = image_service.hex_to_rgb((form.get("highlight_hex") or "").strip())
+        theme = _theme_from_form(form)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -181,8 +195,9 @@ async def preview_card_theme(
             background_path=background,
             output_path=output_path,
             preset="square",
-            tint_shadow=shadow,
-            tint_highlight=highlight,
+            tint_shadow=theme.shadow_rgb,
+            tint_highlight=theme.highlight_rgb,
+            style=theme.style_defaults(),
         )
     except Exception as exc:
         logger.exception("Card theme preview render failed")

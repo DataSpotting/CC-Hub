@@ -54,7 +54,7 @@ async def build_content(
             PostContent(
                 text=post.custom_text or "",
                 headline=post.custom_headline,
-                image_paths=_attached_images(post),
+                image_paths=await _attached_public_copies(post),
             ),
             side_effects,
         )
@@ -76,7 +76,7 @@ async def build_content(
                 text=post.custom_text or "",
                 headline=post.custom_headline,
                 link=link,
-                image_paths=_attached_images(post),
+                image_paths=await _attached_public_copies(post),
                 hashtags=[str(t) for t in options.get("hashtags") or []],
                 topic=(options.get("topic") or None),
             ),
@@ -85,6 +85,9 @@ async def build_content(
 
     if content_type == "image":
         return await _build_image_content(post, side_effects)
+
+    if content_type == "custom_card":
+        return await _build_custom_card_content(session, post, side_effects)
 
     if content_type == "video":
         raise ContentUnavailable(
@@ -96,17 +99,40 @@ async def build_content(
     raise ContentUnavailable(f"Unknown content type: {content_type!r}")
 
 
-def _attached_images(post: ScheduledPost) -> list[Path]:
-    """Images explicitly attached to the post by the operator."""
-    options = post.options or {}
-    paths: list[Path] = []
-    for raw in options.get("image_paths", []) or []:
-        path = Path(raw)
-        if path.is_file():
-            paths.append(path)
-        else:
+async def _public_copy(original: Path, target: Path) -> None:
+    """Make the sendable JPEG of one photo, unless a retry already made it."""
+    import asyncio
+
+    from services import image_service
+
+    if not target.is_file():
+        await asyncio.to_thread(image_service.make_public_jpeg, original, target)
+
+
+async def _attached_public_copies(post: ScheduledPost) -> list[Path]:
+    """The operator's photos on a text, quote or link post, as public copies.
+
+    Sent from ``generated/post-<id>.jpg`` exactly as an image post is, never
+    from the upload: uploads are private, and Instagram and Threads fetch by
+    URL, so a raw upload path was refused by both. Unlike an image post the
+    photo is an extra here -- one that is missing or unreadable is logged and
+    left out rather than stopping the post. Named by the photo's position in
+    ``image_paths`` so ``image_post_files`` can find every copy again.
+    """
+    copies: list[Path] = []
+    for index, raw in enumerate((post.options or {}).get("image_paths", []) or []):
+        original = Path(raw)
+        target = public_image_path(post.id, index)
+        if not original.is_file() and not target.is_file():
             logger.warning("Post %s references a missing image: %s", post.id, raw)
-    return paths
+            continue
+        try:
+            await _public_copy(original, target)
+        except (OSError, ValueError) as exc:
+            logger.warning("Post %s: image %s could not be read: %s", post.id, raw, exc)
+            continue
+        copies.append(target)
+    return copies
 
 
 def public_image_path(post_id: int, index: int = 0) -> Path:
@@ -123,14 +149,81 @@ def public_image_path(post_id: int, index: int = 0) -> Path:
     return settings.generated_dir / f"post-{post_id}{suffix}.jpg"
 
 
+async def _build_custom_card_content(
+    session: AsyncSession, post: ScheduledPost, side_effects: dict
+) -> tuple[PostContent, dict]:
+    """A card drawn from the operator's own photo and a quote they typed.
+
+    The card is rendered here, at send time, from the stored upload and the
+    options saved with the post -- the same function the Compose preview calls,
+    so what was previewed is what goes out. It lands at ``post-<id>.jpg``, the
+    name image posts use, which is what makes the public URL, the Instagram
+    crop, retry reuse and the delete-after-posting all work unchanged.
+    """
+    import asyncio
+
+    from services import image_service, settings_service
+
+    options = post.options or {}
+    card = image_service.normalise_card_options(options.get("card"))
+    sources = [Path(p) for p in options.get("image_paths", []) or []]
+
+    target = public_image_path(post.id)
+    if not target.is_file():
+        if not sources or not sources[0].is_file():
+            raise ContentUnavailable(
+                "The photo for this card is missing from disk, so there is "
+                "nothing to draw it on. Compose it again."
+            )
+        try:
+            await asyncio.to_thread(
+                image_service.render_custom_card_sync, sources[0], card, target
+            )
+        except image_service.ImageRenderError as exc:
+            raise ContentUnavailable(str(exc)) from exc
+
+    theme = f"{card['shadow']}|{card['highlight']}" if card["duotone"] else ""
+    side_effects["generated_image_path"] = str(target)
+    side_effects["card"] = {"preset": card["shape"], "theme": theme, "attribution": None}
+    side_effects["card_extra"] = {
+        key: card[key] for key in ("duotone", *image_service.DEFAULT_CARD_STYLE)
+    }
+    # No quote row: the words live only on the card, and the history keeps them.
+    side_effects["snapshot"] = {
+        "quote_id": None,
+        "quote_text": card["text"],
+        "author_name": card["attribution"] or None,
+        "author_field": None,
+    }
+
+    hashtags: list[str] = []
+    topic: str | None = None
+    if card["add_hashtags"]:
+        # Opt-in per post. The standard tags, without the label tag: a card of
+        # your own has no author field to make one from.
+        tags = await settings_service.get_quote_tags(session)
+        if tags.enabled:
+            hashtags = list(tags.hashtags)
+            topic = tags.threads_topic or None
+
+    alt = card["text"] + (f" \u2014 {card['attribution']}" if card["attribution"] else "")
+    return (
+        PostContent(
+            text=post.custom_text or "",
+            headline=post.custom_headline,
+            image_paths=[target],
+            image_alt=alt[:1000],
+            hashtags=hashtags,
+            topic=topic,
+        ),
+        side_effects,
+    )
+
+
 async def _build_image_content(
     post: ScheduledPost, side_effects: dict
 ) -> tuple[PostContent, dict]:
     """Photos with an optional caption, each sent from a normalised JPEG copy."""
-    import asyncio
-
-    from services import image_service
-
     raw_paths = [Path(p) for p in (post.options or {}).get("image_paths", []) or []]
     if not raw_paths:
         raise ContentUnavailable(
@@ -148,7 +241,7 @@ async def _build_image_content(
                     "there is nothing to send. Compose it again."
                 )
             try:
-                await asyncio.to_thread(image_service.make_public_jpeg, original, target)
+                await _public_copy(original, target)
             except (OSError, ValueError) as exc:
                 raise ContentUnavailable(
                     f"Photo {index + 1} could not be read: {exc}"
@@ -211,10 +304,12 @@ async def _build_quote_content(
     if post.content_type == "quote_image":
         from services import image_service
 
+        options = post.options or {}
         card = await image_service.render_quote_card(
             session,
             quote=quote,
-            preset=(post.options or {}).get("image_preset", "square"),
+            preset=options.get("image_preset", "square"),
+            style=options.get("card_style"),
         )
         image_paths = [card.path]
         side_effects["generated_image_path"] = str(card.path)
@@ -225,10 +320,12 @@ async def _build_quote_content(
             "theme": card.theme,
             "attribution": card.attribution,
         }
+        if card.style:
+            side_effects["card_extra"] = card.style
     else:
         # A plain quote post has no generated card, but the operator can
         # still attach their own photo the same way custom_text/news_link do.
-        image_paths = _attached_images(post)
+        image_paths = await _attached_public_copies(post)
 
     from services import settings_service
     from services.hashtags import label_hashtag

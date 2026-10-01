@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 859 tests, real MySQL
+.venv/bin/python -m pytest                        # 942 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -195,9 +195,9 @@ split. Both are deleted, not just superseded, because the underlying
 approach was wrong, not just the proportions: `_gradient()` fills the *whole*
 canvas first (a blue duotone, left highlight to right dark), and the photo
 is composited on top of it, cover-cropped to fill its left-half box exactly.
-The text column is the fixed right half of the canvas regardless of photo
-size or presence -- nothing here grows or shrinks the photo's box based on
-the quote; only the font size adapts, same shrink-to-fit loop as always.
+The text box is fixed by the layout regardless of photo size or presence --
+nothing here grows or shrinks the photo's box based on the quote; only the
+font size adapts, same shrink-to-fit loop as always.
 Text sits over the gradient's dark side, never over the photo, so there is
 nothing to dim or hunt for a quiet spot on. Pillow only -- numpy is not a
 dependency and this does not justify making it one.
@@ -237,6 +237,28 @@ falls back to the default instead of crashing the render. `_cache_key()`
 now folds the two hex strings in too, or changing the theme would keep
 serving the old cached JPEG for every quote already rendered once.
 
+**A card's layout is a style dict, read only through `normalise_card_style`.**
+Six layouts: four splits (`split_left` is the original card, `split_right`,
+`split_top`, `split_bottom`), `overlay` (photo fills the card) and `whole` (the
+entire photo, uncropped, feathered only where it meets the gradient). The
+last two place the words on a 5x5 grid (`text_cell` "row,col"; the outer
+rows and columns push the block to the margin, the rest centre it on the
+cell); `"auto"` falls back to `position`, which reproduces the old overlay
+exactly. One renderer, `render_card_sync(style=...)`, draws all of them for
+database quotes, custom cards and the Automation schedule alike --
+`style=None` is byte-identical to the card before styles existed, and a
+style equal to the default is left out of `_cache_key` and the history row so
+old cached cards stay valid. `focus_*`, `direction`, `strength` and `end` may
+be None, meaning inherit: `render_quote_card` lays a post's style over the
+Settings theme's gradient (`CardTheme.style_defaults()`) and over the photo's
+own saved crop (`author_images.focus_x/y`). The crop is per photo because a
+scheduled card draws from the author's whole pool. A custom card resolves
+every inherited value at Compose time, like its colours. The negative is
+applied to the photo *before* the duotone, so a duotone card stays in the
+theme's two colours; the gradient and the words are never inverted. The old
+stored layout name `split` reads as `split_left`. `app/card_form.py` is the
+one reader of the style form fields (`templates/_card_style.html`).
+
 **The Settings page previews the theme by rendering a real card, not a CSS
 swatch.** `/api/settings/card-theme/preview` takes the colours currently
 typed into the form -- unsaved -- and renders one sample card through the
@@ -261,6 +283,13 @@ the length of the *posted* form -- text plus the wrapper and the author's name
 gives the cap from the platforms a post targets. Without it the rotation hands
 a 700-character quote to Bluesky and the adapter rejects it at send time.
 
+**A photo on any post type is sent from a public copy.** `custom_text`,
+`news_link` and plain `quote` posts used to send the raw upload path, which
+Instagram and Threads refused: they fetch by URL and uploads are private.
+`_attached_public_copies` makes the same `generated/post-<id>[-n].jpg` an
+image post uses. Unlike an image post, a missing or unreadable attachment is
+logged and left out rather than failing the post.
+
 **A plain `quote` post can carry an uploaded photo; `quote_image` cannot.**
 `_build_quote_content` only pulled `image_paths` from the rendered card, so
 Compose's own upload field -- already wired for `custom_text`/`news_link` --
@@ -278,11 +307,20 @@ white, long side capped) -- and `post-<id>-2.jpg`, `-3` ... for further photos -
 and every platform is sent those files. The names are fixed per post and position
 so a retry reuses them and so they can be found again to delete (built by name,
 never globbed, so `post-1` cannot match `post-12`).
+**They are deleted a minute after the post, not at once.** `_finish` queues
+`scheduler_service.schedule_media_cleanup` (`POST_MEDIA_DELETE_DELAY_SECONDS`,
+60) -- slack for a Meta fetch that lands after the publish call returned --
+and `clear_post_media` then removes the files and the row's `image_paths` /
+`generated_image_path`, so nothing points at a file that is gone. The job is
+in memory like every other, so `sweep_posted_media` at startup catches one a
+restart lost; it skips posts younger than the delay, so a second process
+starting cannot cut another's minute short. A recurring post keeps its
+uploads (the next occurrence sends them) and loses only its own copies.
 The Instagram aspect-ratio crop (4:5 to 1.91:1) lives in `InstagramAdapter.post`
 and writes `post-<id>[-n]-ig.jpg`, because no other platform has that rule and they
 should get the whole photo. Files are removed by `_finish` only when the post is
-`posted` -- never on `partial`/`failed`, where a retry needs them -- and when a
-pending post is cancelled. An image post cannot recur, since its photos are gone
+`posted` (a minute later, see above) -- never on `partial`/`failed`, where a
+retry needs them -- and when a pending post is cancelled. An image post cannot recur, since its photos are gone
 after the first send.
 
 **A post with more images than a platform takes is trimmed, not failed.**
@@ -354,6 +392,34 @@ folded on both the query and the stored text (a `REPLACE` chain), and `%`, `_` a
 FULLTEXT ignores words under three letters and stop words and matches whole words
 only, which makes partial typing feel broken; a few tens of thousands of quotes do
 not need it.
+
+**A `custom_card` post is a quote card from the operator's own photo and words, and
+is not in the quotes table.** No author, field, cooldown or rotation counters --
+`quote_id` is NULL and the words live in `options["card"]`, with the caption in
+`custom_text`. Every card layout is available (see the card style entry); it
+renders through `render_card_sync(duotone=..., upright=True, style=options)`. Duotone is per post. Colours are
+resolved to hex **at Compose time** and stored with the post, so a later Settings
+change cannot restyle a scheduled card. `normalise_card_options` is the only reader
+of these options (whitelists, clamps, strict for a submitted form, healing for a
+stored row). Unlike a database card there is no plain-gradient fallback: an
+unreadable photo is refused, because the photo is the point. `upright=True` applies
+the photo's EXIF rotation, which author photos never needed but phone photos do.
+`CardRender.fits` is False for text that cannot fit -- height *or* a single word
+wider than the box (height alone called that a fit).
+
+**The Compose preview is the same render as the send, so it can be trusted.**
+`POST /api/compose/card-preview` calls `render_custom_card_sync` with the same photo
+and options the post will send, and a test asserts the preview and the posted card
+are byte-identical in both layouts (rendering is deterministic). The photo goes up
+once and waits under a 32-hex token in `uploads/previews/` (private); later tweaks
+send the token, and the submit clears the file input so it is not uploaded twice. The
+token is matched against a strict regex before it touches a path, and only the
+scratch folder is searched. Renders take a per-event-loop lock so typing cannot pile
+them up on a one-CPU droplet. Preview scratch (the photo and `generated/preview-*.jpg`)
+is pruned by `cleanup.py` after a day whatever `--days` says. Sending renders
+`generated/post-<id>.jpg` -- the name image posts use -- so the public URL, the
+Instagram crop, retry reuse and delete-after-posting need no special case.
+"Add the standard hashtags" is opt-in per card and has no label tag (no author field).
 
 **`AUTHOR_FIELDS` is a fixed tuple in `app/models.py`, not an ENUM.** Fixed
 because free text means "draw from Self-Help" silently missing a typo'd
@@ -448,6 +514,11 @@ language, and a German bullet under an English author is worse than a lost quote
 - Jinja: do not name a template context key `values`, `items` or `keys` —
   Jinja resolves `obj.values` to the dict method before the key. That cost a
   500 once.
+- Pasted and dropped photos go into the ordinary file input through a
+  `DataTransfer` (`static/js/image_drop.js`), so the server sees a normal
+  upload and applies the same checks; there is no second upload endpoint.
+  Thumbnails are built with elements, not `innerHTML` -- a file name is
+  whatever the operator's computer called it.
 - Show/hide in templates is `el.hidden = …`, which works only because
   `app.css` carries `[hidden] { display: none !important }`. The UA rule is
   plain `display: none`, so anything with a display of its own — `.field-row`

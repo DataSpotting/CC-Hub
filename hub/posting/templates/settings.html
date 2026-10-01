@@ -84,7 +84,41 @@
                  value="{{ card_theme.shadow_hex }}" pattern="^#?[0-9a-fA-F]{6}$"
                  maxlength="7" style="max-width:9rem" required>
         </div>
-        <p class="hint">The dark side, behind the quote text.</p>
+        <p class="hint">The dark side of the photo's duotone.</p>
+      </div>
+    </div>
+
+    <div class="field-row">
+      <div class="field">
+        <label for="end_hex">Gradient end</label>
+        <div style="display:flex;align-items:center;gap:.5rem">
+          <input type="color" id="end_hex_picker" value="{{ card_theme.end_hex }}"
+                 style="width:2.5rem;height:2.5rem;padding:0;border:1px solid var(--border);border-radius:6px">
+          <input type="text" id="end_hex" name="end_hex"
+                 value="{{ card_theme.end_hex }}" pattern="^#?[0-9a-fA-F]{6}$"
+                 maxlength="7" style="max-width:9rem" required>
+        </div>
+        <p class="hint">Where the backdrop gradient ends, behind the quote text. The highlight is where it starts.</p>
+      </div>
+      <div class="field">
+        <label for="direction">Gradient direction</label>
+        <select id="direction" name="direction">
+          {% for value, label in [
+            ("auto", "From the photo toward the text"),
+            ("lr", "Left to right"), ("rl", "Right to left"),
+            ("tb", "Top to bottom"), ("bt", "Bottom to top"),
+            ("diag_down", "Diagonal ↘"), ("diag_up", "Diagonal ↗"),
+            ("radial", "Radial — out from the middle"),
+          ] %}
+          <option value="{{ value }}" {{ 'selected' if card_theme.direction == value }}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label for="strength">Gradient strength <span class="muted" id="strength-value">({{ card_theme.strength }})</span></label>
+        <input type="range" id="strength" name="strength" min="0" max="100" step="5"
+               value="{{ card_theme.strength }}">
+        <p class="hint">100 fades all the way to the end colour; 0 is one solid highlight colour.</p>
       </div>
     </div>
 
@@ -241,7 +275,7 @@
 {% block scripts %}
 <script>
 // Keep each color's picker and hex text field in sync, whichever one changes.
-[['highlight_hex_picker', 'highlight_hex'], ['shadow_hex_picker', 'shadow_hex']].forEach(
+[['highlight_hex_picker', 'highlight_hex'], ['shadow_hex_picker', 'shadow_hex'], ['end_hex_picker', 'end_hex']].forEach(
   function (pair) {
     const picker = document.getElementById(pair[0]);
     const text = document.getElementById(pair[1]);
@@ -252,6 +286,13 @@
     });
   }
 );
+
+const strengthInput = document.getElementById('strength');
+if (strengthInput) {
+  strengthInput.addEventListener('input', function () {
+    document.getElementById('strength-value').textContent = '(' + strengthInput.value + ')';
+  });
+}
 
 document.querySelectorAll('[data-preset]').forEach(function (button) {
   button.addEventListener('click', function () {
@@ -282,6 +323,9 @@ if (themePreviewBtn) {
       const body = new URLSearchParams({
         shadow_hex: document.getElementById('shadow_hex').value,
         highlight_hex: document.getElementById('highlight_hex').value,
+        end_hex: document.getElementById('end_hex').value,
+        direction: document.getElementById('direction').value,
+        strength: document.getElementById('strength').value,
       });
       const response = await fetch('/api/settings/card-theme/preview', {
         method: 'POST',

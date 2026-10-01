@@ -9,6 +9,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import card_form
 from app.database import get_db
 from app.models import Author, ScheduledPost
 from app.redirects import see_other
@@ -108,6 +109,7 @@ def _config_from_form(form) -> QuoteAutomation:
         cooldown_days=number("cooldown_days", DEFAULT_COOLDOWN_DAYS),
         content_type=form.get("content_type") or "quote_image",
         image_preset=form.get("image_preset") or "square",
+        card_style=card_form.raw_style_from_form(form),
         platforms=_collect_platforms(form),
         author_id=optional_int("author_id"),
         max_retries=3,

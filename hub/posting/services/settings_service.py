@@ -23,10 +23,13 @@ from app.models import AppSetting
 from app.timeutils import to_local, utcnow
 from services.image_service import (
     DEFAULT_PRESET,
+    GRADIENT_DIRECTIONS,
+    GRADIENT_END_COLOR,
     PHOTO_TINT_HIGHLIGHT,
     PHOTO_TINT_SHADOW,
     PRESETS,
     hex_to_rgb,
+    normalise_card_style,
     rgb_to_hex,
 )
 from services.recurrence import (
@@ -89,6 +92,10 @@ class QuoteAutomation:
     cooldown_days: int = DEFAULT_COOLDOWN_DAYS
     content_type: str = "quote_image"
     image_preset: str = "square"
+    #: The card's layout and backdrop, as ``image_service.normalise_card_style``
+    #: reads it. Colours still follow the Settings theme, and a photo's crop
+    #: its own saved position, unless this sets them.
+    card_style: dict = field(default_factory=dict)
     #: {"bluesky": {}, "reddit": {"subreddit": "quotes"}}
     platforms: dict[str, dict] = field(default_factory=dict)
     #: None means draw from every author.
@@ -220,6 +227,11 @@ class QuoteAutomation:
         if self.image_preset not in PRESETS:
             problems.append("Unknown card shape.")
 
+        try:
+            normalise_card_style(self.card_style, strict=True)
+        except ValueError as exc:
+            problems.append(str(exc))
+
         if self.enabled and not self.platforms:
             problems.append("Choose at least one platform before turning this on.")
 
@@ -303,12 +315,17 @@ async def get_quote_automation(session: AsyncSession) -> QuoteAutomation:
         )
         config.image_preset = DEFAULT_PRESET
 
+    # Loading forgives: a style from an older version, or hand-edited, heals.
+    config.card_style = normalise_card_style(
+        config.card_style if isinstance(config.card_style, dict) else None
+    )
     return config
 
 
 async def save_quote_automation(
     session: AsyncSession, config: QuoteAutomation
 ) -> None:
+    config.card_style = normalise_card_style(config.card_style)
     await _write(session, QUOTE_AUTOMATION_KEY, asdict(config))
     logger.info(
         "Quote automation saved: enabled=%s schedule=%r cooldown=%s platforms=%s",
@@ -335,6 +352,12 @@ class CardTheme:
 
     shadow_hex: str = rgb_to_hex(PHOTO_TINT_SHADOW)
     highlight_hex: str = rgb_to_hex(PHOTO_TINT_HIGHLIGHT)
+    #: The backdrop gradient: where it ends, which way it runs, and how far
+    #: it travels toward the end colour (0 is a solid highlight colour). The
+    #: defaults are the card as it always was.
+    end_hex: str = rgb_to_hex(GRADIENT_END_COLOR)
+    direction: str = "auto"
+    strength: int = 100
 
     @property
     def shadow_rgb(self) -> tuple[int, int, int]:
@@ -343,6 +366,20 @@ class CardTheme:
     @property
     def highlight_rgb(self) -> tuple[int, int, int]:
         return hex_to_rgb(self.highlight_hex)
+
+    def style_defaults(self) -> dict:
+        """The gradient keys of a card style, for a card that does not set its
+        own -- ``render_quote_card`` lays a post's style over these."""
+        return {"direction": self.direction, "strength": self.strength, "end": self.end_hex}
+
+    def validate(self) -> None:
+        """Raise ValueError for a theme the form should refuse."""
+        for value in (self.shadow_hex, self.highlight_hex, self.end_hex):
+            hex_to_rgb(value)
+        if self.direction != "auto" and self.direction not in GRADIENT_DIRECTIONS:
+            raise ValueError("Unknown gradient direction.")
+        if not 0 <= int(self.strength) <= 100:
+            raise ValueError("Gradient strength is a number from 0 to 100.")
 
 
 async def get_card_theme(session: AsyncSession) -> CardTheme:
@@ -356,7 +393,15 @@ async def get_card_theme(session: AsyncSession) -> CardTheme:
     allowed = set(CardTheme.__dataclass_fields__)
     theme = CardTheme(**{k: v for k, v in stored.items() if k in allowed})
 
-    for name in ("shadow_hex", "highlight_hex"):
+    defaults = CardTheme()
+    if theme.direction != "auto" and theme.direction not in GRADIENT_DIRECTIONS:
+        theme.direction = defaults.direction
+    try:
+        theme.strength = min(max(int(theme.strength), 0), 100)
+    except (TypeError, ValueError):
+        theme.strength = defaults.strength
+
+    for name in ("shadow_hex", "highlight_hex", "end_hex"):
         try:
             hex_to_rgb(getattr(theme, name))
         except ValueError:
@@ -375,7 +420,12 @@ async def get_card_theme(session: AsyncSession) -> CardTheme:
 async def save_card_theme(session: AsyncSession, theme: CardTheme) -> None:
     await _write(session, CARD_THEME_KEY, asdict(theme))
     logger.info(
-        "Card theme saved: shadow=%s highlight=%s", theme.shadow_hex, theme.highlight_hex
+        "Card theme saved: shadow=%s highlight=%s end=%s direction=%s strength=%s",
+        theme.shadow_hex,
+        theme.highlight_hex,
+        theme.end_hex,
+        theme.direction,
+        theme.strength,
     )
 
 

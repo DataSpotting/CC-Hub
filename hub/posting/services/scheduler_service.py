@@ -42,6 +42,9 @@ from services.recurrence import next_occurrence
 logger = logging.getLogger(__name__)
 
 JOB_PREFIX = "post:"
+#: Deliberately not under JOB_PREFIX: these are not posts, and the stale-job
+#: sweep in rehydrate() would cancel them.
+MEDIA_JOB_PREFIX = "media-cleanup:"
 REFILL_JOB_ID = "horizon-refill"
 
 #: How long shutdown waits for posts that are mid-send. Comfortably inside the
@@ -123,6 +126,17 @@ class SchedulerService:
             await self.reclaim_abandoned()
 
         await self.rehydrate()
+
+        # A delete job that a restart lost. Not behind the lock: deleting the
+        # photos of a post that is already posted is safe in any process.
+        try:
+            async with SessionLocal() as session:
+                await posting_service.sweep_posted_media(
+                    session, older_than_seconds=settings.post_media_delete_delay_seconds
+                )
+        except Exception:
+            logger.exception("Could not sweep posted media at startup.")
+
         logger.info(
             "Scheduler started: %d post job(s) registered, next wake %s",
             self.heartbeat.scheduled_jobs,
@@ -299,6 +313,28 @@ class SchedulerService:
         )
         self._refresh_heartbeat()
         logger.debug("Post %s scheduled for %s", post_id, run_date)
+
+    def schedule_media_cleanup(self, post_id: int, delay: float | None = None) -> None:
+        """Delete a posted post's photos ``delay`` seconds from now."""
+        if delay is None:
+            delay = settings.post_media_delete_delay_seconds
+        self.scheduler.add_job(
+            self._cleanup_media,
+            DateTrigger(run_date=aware_utcnow() + timedelta(seconds=delay)),
+            args=[post_id],
+            id=f"{MEDIA_JOB_PREFIX}{post_id}",
+            replace_existing=True,
+            misfire_grace_time=3600,
+        )
+        logger.debug("Post %s: photos will be deleted in %ss", post_id, delay)
+
+    async def _cleanup_media(self, post_id: int) -> None:
+        """Never raises: a file that cannot be deleted is housekeeping's."""
+        try:
+            async with SessionLocal() as session:
+                await posting_service.clear_post_media(session, post_id)
+        except Exception:
+            logger.exception("Could not remove the photos of post %s", post_id)
 
     def unregister(self, post_id: int) -> None:
         try:

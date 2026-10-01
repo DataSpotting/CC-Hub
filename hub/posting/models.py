@@ -35,6 +35,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -77,6 +78,7 @@ ContentType = Enum(
     "quote_image",
     "news_link",
     "image",
+    "custom_card",
     name="content_type",
     native_enum=True,
 )
@@ -174,6 +176,11 @@ class AuthorImage(Base):
     #: for attribution. NULL for photos the operator uploaded.
     credit: Mapped[str | None] = mapped_column(String(500))
     license: Mapped[str | None] = mapped_column(String(100))
+    #: Where the crop window sits when the photo is cut to fit a card, 0-100
+    #: across and down. NULL is the centre. Per photo, because a scheduled card
+    #: draws from the author's whole pool and no one setting suits every face.
+    focus_x: Mapped[int | None] = mapped_column(SmallInteger)
+    focus_y: Mapped[int | None] = mapped_column(SmallInteger)
     # Rotation state: pick least-recently-used, then least-used.
     last_used: Mapped[datetime | None] = mapped_column(DateTime)
     times_used: Mapped[int] = mapped_column(

@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import SessionLocal
 from app.models import ScheduledPost
+from services.image_service import normalise_card_style
 from services.recurrence import next_occurrence
 from services.scheduler_service import scheduler_service
 from services.settings_service import QuoteAutomation, get_quote_automation
@@ -31,6 +32,8 @@ AUTOMATION_FLAG = "automation"
 
 def _options_for(config: QuoteAutomation) -> dict:
     options: dict = {AUTOMATION_FLAG: True, "image_preset": config.image_preset}
+    if config.content_type == "quote_image":
+        options["card_style"] = normalise_card_style(config.card_style)
     if config.author_id is not None:
         options["author_id"] = config.author_id
     return options

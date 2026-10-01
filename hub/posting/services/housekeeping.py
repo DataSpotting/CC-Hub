@@ -36,6 +36,10 @@ logger = logging.getLogger(__name__)
 #: A post in one of these may still send its files.
 ACTIVE_STATUSES = frozenset({"pending", "processing"})
 
+#: Where Compose keeps the photo of a card still being designed, under uploads/.
+PREVIEW_DIR = "previews"
+PREVIEW_MAX_AGE_SECONDS = 24 * 3600
+
 #: post-<id>.jpg, post-<id>-<n>.jpg and either of those with an -ig suffix.
 _COPY_NAME = re.compile(r"^post-(\d+)(?:-\d+)?(?:-ig)?\.jpg$")
 
@@ -51,6 +55,8 @@ class CleanupPlan:
     cards: list[Candidate] = field(default_factory=list)
     uploads: list[Candidate] = field(default_factory=list)
     copies: list[Candidate] = field(default_factory=list)
+    #: Compose previews of custom cards: the uploaded photo and the render.
+    previews: list[Candidate] = field(default_factory=list)
     #: Files past the cutoff that were kept because a live post refers to them.
     protected: int = 0
 
@@ -60,6 +66,7 @@ class CleanupPlan:
             "cached cards": self.cards,
             "old uploads": self.uploads,
             "image-post copies": self.copies,
+            "compose previews": self.previews,
         }
 
     @property
@@ -119,6 +126,15 @@ async def plan_cleanup(
             plan.protected += 1
         else:
             plan.uploads.append(Candidate(path, size))
+
+    # Previews of cards being designed in Compose. Nothing refers to them once
+    # the page is closed, so they go after a day whatever ``days`` is.
+    preview_cutoff = (now if now is not None else time.time()) - PREVIEW_MAX_AGE_SECONDS
+    scratch = [
+        *_old_files(settings.uploads_dir / PREVIEW_DIR, "*", preview_cutoff),
+        *_old_files(settings.generated_dir, "preview-*.jpg", preview_cutoff),
+    ]
+    plan.previews = [Candidate(path, size) for path, size in scratch]
 
     # Sendable copies carry their post id in the name.
     old_copies = [

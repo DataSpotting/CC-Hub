@@ -71,17 +71,37 @@
     {% for image in author.images %}
     <figure style="margin:0;width:140px">
       <img src="/media/authors/{{ author.id }}/{{ image.image_path.split('/')[-1] }}"
-           alt="{{ author.name }}" loading="lazy"
-           style="width:140px;height:140px;object-fit:cover;border-radius:8px;border:1px solid var(--border)">
+           alt="{{ author.name }}" loading="lazy" data-focus-thumb="{{ image.id }}"
+           style="width:140px;height:140px;object-fit:cover;border-radius:8px;border:1px solid var(--border);object-position:{{ 50 if image.focus_x is none else image.focus_x }}% {{ 50 if image.focus_y is none else image.focus_y }}%">
       <figcaption class="small muted" style="margin-top:.3rem">
         used {{ image.times_used }}×<br>
         {% if image.last_used %}{{ image.last_used|relative }}{% else %}never used{% endif %}
         {% if image.license %}<br>{{ image.license }}{% endif %}
         {% if image.credit %}<br><span title="{{ image.credit }}">by {{ image.credit[:40] }}{{ '…' if image.credit|length > 40 }}</span>{% endif %}
+        {% if image.focus_x is not none %}<br>crop {{ image.focus_x }} / {{ image.focus_y }}{% endif %}
         <br>
+        <button class="btn btn-sm" data-crop-toggle="{{ image.id }}" style="margin-top:.25rem">Crop</button>
         <button class="btn btn-sm btn-danger" data-delete-image="{{ image.id }}"
                 style="margin-top:.25rem">Remove</button>
       </figcaption>
+      <div data-crop-panel="{{ image.id }}" hidden style="margin-top:.4rem">
+        <label class="small">Left ↔ right
+          <input type="range" min="0" max="100" data-focus-axis="x"
+                 value="{{ 50 if image.focus_x is none else image.focus_x }}">
+        </label>
+        <label class="small">Top ↕ bottom
+          <input type="range" min="0" max="100" data-focus-axis="y"
+                 value="{{ 50 if image.focus_y is none else image.focus_y }}">
+        </label>
+        <div class="actions" style="margin-top:.3rem">
+          <button class="btn btn-sm btn-primary" data-crop-save="{{ image.id }}">Save</button>
+          <button class="btn btn-sm" data-crop-preview="{{ image.id }}">Card</button>
+          <button class="btn btn-sm" data-crop-reset="{{ image.id }}">Centre</button>
+        </div>
+        <img data-crop-card="{{ image.id }}" alt="Sample card with this photo" hidden
+             style="width:140px;margin-top:.4rem;border-radius:6px;border:1px solid var(--border)">
+        <p class="small muted" data-crop-note="{{ image.id }}"></p>
+      </div>
     </figure>
     {% endfor %}
   </div>
@@ -146,6 +166,76 @@ document.querySelectorAll('[data-wikipedia-image]').forEach(function (button) {
       button.disabled = false;
       button.textContent = original;
     }
+  });
+});
+
+// Where each photo's crop window sits on a card. The thumbnail follows the
+// sliders (object-position is the same idea); "Card" draws a real one.
+function cropValues(id) {
+  const panel = document.querySelector('[data-crop-panel="' + id + '"]');
+  return {
+    x: panel.querySelector('[data-focus-axis="x"]').value,
+    y: panel.querySelector('[data-focus-axis="y"]').value,
+  };
+}
+
+document.querySelectorAll('[data-crop-toggle]').forEach(function (b) {
+  b.addEventListener('click', function () {
+    const panel = document.querySelector('[data-crop-panel="' + b.dataset.cropToggle + '"]');
+    panel.hidden = !panel.hidden;
+  });
+});
+
+document.querySelectorAll('[data-crop-panel]').forEach(function (panel) {
+  const id = panel.dataset.cropPanel;
+  panel.addEventListener('input', function () {
+    const v = cropValues(id);
+    document.querySelector('[data-focus-thumb="' + id + '"]').style.objectPosition = v.x + '% ' + v.y + '%';
+  });
+});
+
+async function postCrop(id, body) {
+  const note = document.querySelector('[data-crop-note="' + id + '"]');
+  const response = await fetch('/api/author-images/' + id + '/focus', {
+    method: 'POST', body: body, headers: { 'Accept': 'application/json' },
+  });
+  const data = await response.json().catch(function () { return {}; });
+  note.textContent = response.ok ? 'Saved.' : (data.error || 'Could not save.');
+  return response.ok;
+}
+
+document.querySelectorAll('[data-crop-save]').forEach(function (b) {
+  b.addEventListener('click', function () {
+    const v = cropValues(b.dataset.cropSave);
+    postCrop(b.dataset.cropSave, new URLSearchParams({ focus_x: v.x, focus_y: v.y }));
+  });
+});
+
+document.querySelectorAll('[data-crop-reset]').forEach(function (b) {
+  b.addEventListener('click', async function () {
+    if (await postCrop(b.dataset.cropReset, new URLSearchParams({ reset: 'on' }))) location.reload();
+  });
+});
+
+document.querySelectorAll('[data-crop-preview]').forEach(function (b) {
+  b.addEventListener('click', async function () {
+    const id = b.dataset.cropPreview;
+    const v = cropValues(id);
+    const note = document.querySelector('[data-crop-note="' + id + '"]');
+    note.textContent = 'Rendering…';
+    const response = await fetch('/api/cards/quote-preview', {
+      method: 'POST',
+      headers: { 'Accept': 'application/json' },
+      body: new URLSearchParams({
+        image_id: id, card_adjust_crop: 'on', card_focus_x: v.x, card_focus_y: v.y,
+      }),
+    });
+    const data = await response.json().catch(function () { return {}; });
+    if (!response.ok) { note.textContent = data.error || 'Could not render.'; return; }
+    const img = document.querySelector('[data-crop-card="' + id + '"]');
+    img.src = data.url;
+    img.hidden = false;
+    note.textContent = '';
   });
 });
 

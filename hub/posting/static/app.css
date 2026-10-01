@@ -570,3 +570,20 @@ input:focus, select:focus, textarea:focus {
 
 .card-section { margin-top: 1.1rem; padding-top: 1rem; border-top: 1px solid var(--border); }
 .card-section > h3 { margin: 0 0 .5rem; font-size: 1rem; }
+
+/* The schedule card's three sections side by side; stacked again when narrow. */
+.schedule-grid {
+  display: grid;
+  grid-template-columns: minmax(170px, .8fr) minmax(250px, 1.5fr) minmax(250px, 1.1fr);
+  gap: 0;
+  margin-top: .5rem;
+}
+.schedule-col { padding: 0 1.1rem; border-left: 1px solid var(--border); min-width: 0; }
+.schedule-col:first-child { padding-left: 0; border-left: 0; }
+.schedule-col:last-child { padding-right: 0; }
+.schedule-col > h3 { margin: 0 0 .5rem; font-size: 1rem; }
+@media (max-width: 900px) {
+  .schedule-grid { grid-template-columns: 1fr; }
+  .schedule-col { padding: 1rem 0 0; margin-top: 1rem; border-left: 0; border-top: 1px solid var(--border); }
+  .schedule-col:first-child { padding-top: 0; margin-top: 0; border-top: 0; }
+}

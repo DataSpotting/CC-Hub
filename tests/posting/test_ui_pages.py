@@ -246,6 +246,12 @@ async def test_automation_is_two_blocks_mirroring_compose(client):
         assert old not in html
     schedule_end = html.index('id="what-posts"')
     schedule = html[html.index('id="schedule"'):schedule_end]
+    # The three options sit side by side in one grid, with save/preview below it.
+    grid = schedule[schedule.index('class="schedule-grid"'):schedule.index('id="preview-btn"')]
+    assert grid.count('class="schedule-col"') == 3
+    for name in ('name="enabled"', 'name="frequency"', 'name="slots"'):
+        assert name in grid, name
+    assert 'id="preview-btn"' not in grid.split('id="slot-empty"')[0]
     for name in ('name="enabled"', 'name="frequency"', 'name="slots"', 'id="preview-btn"'):
         assert name in schedule, name
     what = html[schedule_end:]

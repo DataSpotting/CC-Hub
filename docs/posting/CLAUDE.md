@@ -607,8 +607,8 @@ script *disables* the inputs in a hidden box so a half-typed subreddit is not
 submitted for an unselected platform; `required` applies only while ticked. The Reddit
 title is the one input in a box that is not an adapter option (`headline=true`).
 Field names stay `opt__<platform>__<key>`, so the server is unchanged. Automation
-mirrors Compose: one "Schedule" card (turn it on, how often, time slots, save and
-preview) and one "What gets posted, and where" card (chips, type and author fields,
+mirrors Compose: one "Schedule" card (turn it on, how often and time slots side by side, stacking
+below 900px, then save and preview) and one "What gets posted, and where" card (chips, type and author fields,
 platform boxes, then the card design), using the same macros. `p.selected` /
 `p.option_values` exist only there. Help text is a tooltip, to keep the boxes short.
 

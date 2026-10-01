@@ -114,8 +114,40 @@ async def test_dashboard_log_is_capped_and_expands(client, session):
 async def test_compose_puts_when_first_and_platforms_in_one_row(client):
     html = (await client.get("/compose")).text
     assert html.index('id="when"') < html.index('id="content"') < html.index('id="platforms"')
-    assert 'class="platform-row"' in html
+    assert 'class="platform-grid"' in html
     assert 'class="platform-chip"' in html
+    # The limit is in the chip itself, where the live count goes.
+    assert 'data-counter="bluesky" data-limit="300"' in html
+
+
+async def test_platform_fields_are_on_the_page_with_nothing_ticked(client):
+    """They used to sit in a panel that only opened once a platform was ticked."""
+    html = (await client.get("/compose")).text
+    assert 'id="platform-details"' in html
+    for name in ("opt__reddit__subreddit", "opt__instagram__description",
+                 "opt__mastodon__visibility", "opt__threads__topic_tag"):
+        assert f'name="{name}"' in html
+    # Not hidden, and tied to the platform that reads them.
+    assert "data-platform-options" not in html
+    assert 'data-detail-platform="reddit"' in html
+    # Inside What to post, ahead of the platform picker.
+    assert html.index('id="content"') < html.index('id="platform-details"') < html.index('id="platforms"')
+
+
+async def test_automation_keeps_saved_platform_options(client):
+    html = (await client.get("/automation")).text
+    assert 'id="platform-details"' in html
+    assert 'class="platform-grid"' in html
+
+
+async def test_static_files_are_linked_with_a_version(client):
+    """nginx caches /static/ for a week; an unversioned URL keeps the old CSS."""
+    import re
+
+    for path in ["/", "/compose", "/authors", "/automation"]:
+        html = (await client.get(path)).text
+        assert re.search(r'/static/app\.css\?v=\d+', html), path
+    assert re.search(r'/static/js/card_style\.js\?v=\d+', (await client.get("/compose")).text)
 
 
 async def test_authors_page_has_no_add_form_and_the_route_is_gone(client):

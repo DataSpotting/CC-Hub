@@ -92,10 +92,10 @@ html { scroll-padding-top: 7rem; scroll-behavior: smooth; }
 .subnav {
   display: flex;
   align-items: center;
-  gap: .35rem;
-  padding: .35rem 1.5rem;
+  gap: .25rem;
+  /* At least 10px from the page edge at any width. */
+  padding: .3rem max(1.5rem, 10px);
   border-top: 1px solid var(--border);
-  background: var(--bg);
   overflow-x: auto;
   white-space: nowrap;
 }
@@ -104,18 +104,8 @@ html { scroll-padding-top: 7rem; scroll-behavior: smooth; }
   font-size: .75rem;
   text-transform: uppercase;
   letter-spacing: .04em;
-  margin-right: .25rem;
+  margin-right: .35rem;
 }
-.subnav a {
-  padding: .2rem .65rem;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--surface);
-  color: var(--text);
-  font-size: .82rem;
-  text-decoration: none;
-}
-.subnav a:hover { border-color: var(--accent); color: var(--accent); }
 
 .topbar {
   display: flex;
@@ -139,7 +129,8 @@ html { scroll-padding-top: 7rem; scroll-behavior: smooth; }
   flex-wrap: wrap;
 }
 
-.nav a {
+.nav a,
+.subnav a {
   padding: .4rem .7rem;
   border-radius: var(--radius);
   text-decoration: none;
@@ -147,10 +138,21 @@ html { scroll-padding-top: 7rem; scroll-behavior: smooth; }
   font-weight: 500;
 }
 
-.nav a:hover { background: rgba(127, 127, 127, .12); color: var(--text); }
+.nav a:hover,
+.subnav a:hover { background: rgba(127, 127, 127, .12); color: var(--text); }
 .nav a.active { background: var(--accent); color: #fff; }
 
 .logout { margin: 0; }
+
+/* Phones: brand and log out share one row, the page links scroll sideways on
+   the next. Pinned, the old wrapped layout took 316px of an 800px screen. */
+@media (max-width: 700px) {
+  .topbar { gap: .25rem .75rem; padding: .4rem 10px; }
+  .brand { flex: 1; }
+  .nav { order: 3; flex: 0 0 100%; flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; }
+  .subnav { padding-inline: 10px; }
+  html { scroll-padding-top: 6.5rem; }
+}
 
 /* --- Layout --- */
 
@@ -481,11 +483,15 @@ input:focus, select:focus, textarea:focus {
 }
 .select-all { display: flex; gap: .5rem; margin-bottom: .7rem; }
 
-/* --- Platform picker: one row of toggle chips --- */
+/* --- Platform picker: a grid of toggle chips --- */
 
-.platform-row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.platform-head { display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin-bottom: .6rem; }
+.platform-head .select-all { margin: 0; }
+.platform-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: .5rem; }
+@media (max-width: 760px) { .platform-grid { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 460px) { .platform-grid { grid-template-columns: 1fr; } }
 .platform-chip {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: .4rem;
   margin: 0;
@@ -503,30 +509,48 @@ input:focus, select:focus, textarea:focus {
 .platform-chip input { position: absolute; opacity: 0; width: 0; height: 0; margin: 0; }
 .platform-chip .tick { width: .9rem; text-align: center; visibility: hidden; }
 .platform-chip:has(input:checked) .tick { visibility: visible; }
-.platform-chip .chip-meta { font-weight: 400; font-size: .75rem; color: var(--muted); }
+.platform-chip .chip-name { white-space: nowrap; }
 .platform-chip .chip-dry { font-weight: 600; font-size: .7rem; color: var(--warn); }
-.platform-row .select-all { margin: 0 0 0 auto; }
-.platform-options {
-  margin-top: .75rem;
-  padding: .75rem .9rem 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-}
-.platform-options > h3 { margin: 0 0 .5rem; font-size: .9rem; }
-
-/* --- Character counters --- */
-
-.counter-row { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .4rem; }
-.counter {
-  padding: .15rem .55rem;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  font-size: .8rem;
+/* The count sits at the right edge of the chip: "212/300". */
+.platform-chip .chip-count {
+  margin-left: auto;
+  font-weight: 400;
+  font-size: .78rem;
+  color: var(--muted);
   font-variant-numeric: tabular-nums;
-  background: var(--surface);
+  padding: .05rem .4rem;
+  border-radius: 6px;
 }
-.counter.warn { background: var(--warn-bg); color: var(--warn); border-color: var(--warn); }
-.counter.over { background: var(--err-bg); color: var(--err); border-color: var(--err); font-weight: 600; }
+.platform-chip.warn .chip-count { background: var(--warn-bg); color: var(--warn); font-weight: 600; }
+.platform-chip.over { border-color: var(--err); }
+.platform-chip.over .chip-count { background: var(--err-bg); color: var(--err); font-weight: 600; }
+
+/* --- Platform details: inputs only one platform reads --- */
+
+.platform-details { margin-top: 1.25rem; padding-top: .9rem; border-top: 1px solid var(--border); }
+.platform-details > h3 { margin: 0 0 .4rem; font-size: 1rem; }
+.detail-row {
+  display: grid;
+  grid-template-columns: 7.5rem 1fr;
+  gap: .75rem;
+  align-items: start;
+  margin-bottom: .7rem;
+  transition: opacity .15s;
+}
+.detail-row.dim { opacity: .5; }
+.detail-row.dim:focus-within { opacity: 1; }
+@media (max-width: 560px) { .detail-row { grid-template-columns: 1fr; gap: .25rem; } }
+.platform-tag {
+  display: inline-block;
+  justify-self: start;
+  margin-top: .2rem;
+  padding: .15rem .55rem;
+  border-radius: 999px;
+  background: var(--info-bg);
+  color: var(--accent);
+  font-size: .75rem;
+  font-weight: 600;
+}
 
 /* --- Dragging a photo to reposition it --- */
 

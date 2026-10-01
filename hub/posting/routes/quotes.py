@@ -21,6 +21,7 @@ from app.templating import templates
 from app.timeutils import to_utc, utcnow
 from app.uploads import UploadRejected, save_upload
 from services import (
+    image_service,
     quote_history,
     quote_import,
     quote_search,
@@ -44,7 +45,10 @@ ALLOWED_IMAGE_TYPES = {
 # --- Quotes -----------------------------------------------------------------
 
 
-QUOTES_PAGE_SIZE = 50
+QUOTES_PAGE_SIZE = 20
+
+#: What the "per page" box offers. Anything else falls back to the default.
+QUOTES_PAGE_SIZES = (20, 50, 100)
 
 
 #: Sorts that need the history aggregate joined in.
@@ -85,6 +89,7 @@ async def quotes_page(
     posted_to: str = "",
     show: str = "active",
     page: int = 1,
+    per_page: int = QUOTES_PAGE_SIZE,
     message: str | None = None,
     db: AsyncSession = Depends(get_db),
     _user: str = Depends(require_login),
@@ -162,8 +167,9 @@ async def quotes_page(
     # drives how many pages the pager offers.
     total = (await db.execute(count_query)).scalar_one()
 
+    per_page = per_page if per_page in QUOTES_PAGE_SIZES else QUOTES_PAGE_SIZE
     page = max(1, page)
-    total_pages = max(1, -(-total // QUOTES_PAGE_SIZE))  # ceiling division
+    total_pages = max(1, -(-total // per_page))  # ceiling division
     page = min(page, total_pages)
 
     times = func.coalesce(history.c.times, 0) if history is not None else None
@@ -184,8 +190,8 @@ async def quotes_page(
         (
             await db.execute(
                 list_query.order_by(*order)
-                .limit(QUOTES_PAGE_SIZE)
-                .offset((page - 1) * QUOTES_PAGE_SIZE)
+                .limit(per_page)
+                .offset((page - 1) * per_page)
             )
         )
         .unique()
@@ -222,6 +228,8 @@ async def quotes_page(
             "text_limit": registry.tightest_text_limit(list(registry.ADAPTERS)),
             "show": show,
             "page": page,
+            "per_page": per_page,
+            "page_sizes": QUOTES_PAGE_SIZES,
             "total_pages": total_pages,
             "total": total,
             "pool": pool,
@@ -235,6 +243,8 @@ async def quotes_page(
 async def add_quotes(
     text: str = Form(...),
     author_name: str = Form(...),
+    biography: str = Form(""),
+    field: str = Form(""),
     bulk: str = Form(""),
     db: AsyncSession = Depends(get_db),
     _user: str = Depends(require_login),
@@ -242,12 +252,26 @@ async def add_quotes(
     """Add one quote, or several at once.
 
     In bulk mode each non-empty line becomes its own quote, which is how a
-    pasted list of quotes actually arrives.
+    pasted list of quotes actually arrives. A name that is not an author yet
+    creates one, with the note and field from the same form -- the Authors page
+    no longer has an add form of its own. An author who already exists is left
+    as it is: the form hides those boxes for a known name, so anything sent is
+    stale, and quietly overwriting a curated author would be worse than
+    ignoring it.
     """
+    chosen_field = field.strip()
+    if chosen_field and chosen_field not in AUTHOR_FIELDS:
+        # The loader forgives old data; a submitted value must be a known one.
+        return see_other("/quotes", message=f"{chosen_field!r} is not a known field.")
+
     try:
-        author = await quote_service.get_or_create_author(db, author_name)
+        author, created = await quote_service.get_or_create_author_flagged(db, author_name)
     except ValueError as exc:
         return see_other("/quotes", message=str(exc))
+
+    if created:
+        author.biography = biography.strip() or None
+        author.field = chosen_field or None
 
     lines = (
         [line.strip() for line in text.splitlines() if line.strip()]
@@ -277,6 +301,8 @@ async def add_quotes(
     await db.commit()
 
     message = f"Added {added} quote(s) for {author.name}."
+    if created:
+        message += " New author created."
     if skipped:
         message += f" Skipped {skipped} already present."
 
@@ -367,8 +393,6 @@ async def preview_card(
     returning the cached file. Rotation counters are untouched: previewing
     must not consume an author photo's turn.
     """
-    from services import image_service
-
     quote = (
         await db.execute(
             select(Quote).options(joinedload(Quote.author)).where(Quote.id == quote_id)
@@ -441,11 +465,15 @@ async def delete_quote(
 @router.get("/authors", response_class=HTMLResponse)
 async def authors_page(
     request: Request,
+    author_id: str = "",
+    field: str = "",
+    photos: str = "",
+    attribution: str = "",
     message: str | None = None,
     db: AsyncSession = Depends(get_db),
     _user: str = Depends(require_login),
 ):
-    authors = (
+    everyone = (
         (
             await db.execute(
                 select(Author).options(joinedload(Author.images)).order_by(Author.name)
@@ -455,6 +483,45 @@ async def authors_page(
         .scalars()
         .all()
     )
+
+    # Blank or unknown values mean "no filter", never an error: these arrive
+    # from a GET form and a stale bookmark should still load the page.
+    author_filter = _optional_int(author_id) or None
+    if field != "none" and field not in AUTHOR_FIELDS:
+        field = ""
+    photos = photos if photos in ("yes", "no") else ""
+    attribution = attribution if attribution in ("required", "none") else ""
+
+    def owed(image: AuthorImage) -> bool:
+        return image_service.needs_attribution(image.license)
+
+    authors = []
+    shown: dict[int, list[AuthorImage]] = {}
+    for author in everyone:
+        if author_filter and author.id != author_filter:
+            continue
+        if field == "none" and author.field:
+            continue
+        if field and field != "none" and author.field != field:
+            continue
+        if photos == "yes" and not author.images:
+            continue
+        if photos == "no" and author.images:
+            continue
+
+        images = list(author.images)
+        if attribution == "required":
+            images = [image for image in images if owed(image)]
+            if not images:
+                continue
+        elif attribution == "none":
+            # "No attribution" is about photos, so an author with none has
+            # nothing to say here.
+            images = [image for image in images if not owed(image)]
+            if not images:
+                continue
+        authors.append(author)
+        shown[author.id] = images
 
     counts = dict(
         (
@@ -471,39 +538,20 @@ async def authors_page(
         "authors.html",
         {
             "authors": authors,
+            "all_authors": everyone,
+            "shown_images": shown,
             "quote_counts": counts,
             "message": message,
             "author_fields": AUTHOR_FIELDS,
+            "author_id": author_filter,
+            "field": field,
+            "photos": photos,
+            "attribution": attribution,
+            "filtered": bool(author_filter or field or photos or attribution),
+            "needs_attribution": image_service.needs_attribution,
+            "layouts": image_service.CARD_LAYOUTS,
         },
     )
-
-
-@router.post("/authors/add")
-async def add_author(
-    name: str = Form(...),
-    biography: str = Form(""),
-    field: str = Form(""),
-    db: AsyncSession = Depends(get_db),
-    _user: str = Depends(require_login),
-):
-    try:
-        author = await quote_service.get_or_create_author(db, name)
-    except ValueError as exc:
-        return see_other("/authors", message=str(exc))
-
-    if biography.strip():
-        author.biography = biography.strip()
-
-    chosen = field.strip()
-    if chosen in AUTHOR_FIELDS:
-        author.field = chosen
-    elif not chosen:
-        # An empty submission clears it; "not known" is a normal state.
-        author.field = None
-
-    await db.commit()
-
-    return see_other("/authors", message=f"Saved {author.name}.")
 
 
 @router.post("/authors/{author_id}/field")

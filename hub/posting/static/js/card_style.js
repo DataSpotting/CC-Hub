@@ -58,3 +58,98 @@ function initSelectAll(container) {
     });
   });
 }
+
+// Drag a rendered card preview to reposition the photo inside its frame.
+// Dragging right moves the photo right, which reveals more of its left side,
+// so the crop position (0 = keep the left/top) goes down. The preview is a
+// finished card, not the photo, so the true pixel overflow is unknown here;
+// DRAG_GAIN stands in for it. Whatever is dragged ends up in the same two
+// sliders as before, which stay available for fine adjustment.
+const DRAG_GAIN = 1.6;
+
+function initCardDrag(img, styleRoot) {
+  if (!img || !styleRoot) return;
+  const adjust = styleRoot.querySelector('[name="card_adjust_crop"]');
+  const fx = styleRoot.querySelector('[name="card_focus_x"]');
+  const fy = styleRoot.querySelector('[name="card_focus_y"]');
+  if (!adjust || !fx || !fy) return;
+
+  img.classList.add('drag-focus');
+  img.draggable = false;
+  img.title = 'Drag to move the photo inside its frame';
+  let start = null;
+
+  const clamp = function (v) { return Math.min(100, Math.max(0, v)); };
+
+  img.addEventListener('pointerdown', function (event) {
+    if (event.button !== undefined && event.button !== 0) return;
+    start = {
+      x: event.clientX, y: event.clientY,
+      fx: Number(fx.value), fy: Number(fy.value),
+      w: img.clientWidth || 1, h: img.clientHeight || 1,
+    };
+    img.setPointerCapture(event.pointerId);
+    img.classList.add('dragging');
+    event.preventDefault();
+  });
+
+  img.addEventListener('pointermove', function (event) {
+    if (!start) return;
+    if (!adjust.checked) {
+      // Dragging is asking to move the photo; turn the controls on for it.
+      adjust.checked = true;
+      adjust.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    fx.value = Math.round(clamp(start.fx - (event.clientX - start.x) / start.w * 100 * DRAG_GAIN));
+    fy.value = Math.round(clamp(start.fy - (event.clientY - start.y) / start.h * 100 * DRAG_GAIN));
+    // `input` on a range is what initCardStyle listens to: it refreshes the
+    // labels and asks the page for a new preview.
+    fx.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+
+  function end() {
+    start = null;
+    img.classList.remove('dragging');
+  }
+  img.addEventListener('pointerup', end);
+  img.addEventListener('pointercancel', end);
+}
+
+// Drag a photo inside its frame (an <img> with object-fit: cover) to set its
+// crop position. With the box and the photo's natural size known the mapping is
+// exact: the photo follows the pointer one to one. `onChange(x, y)` gets the
+// new 0-100 position after every move.
+function initDragFocus(img, getXY, onChange) {
+  img.classList.add('drag-focus');
+  img.draggable = false;
+  let start = null;
+
+  img.addEventListener('pointerdown', function (event) {
+    if (event.button !== undefined && event.button !== 0) return;
+    const [x, y] = getXY();
+    const box = { w: img.clientWidth, h: img.clientHeight };
+    const nat = { w: img.naturalWidth || box.w, h: img.naturalHeight || box.h };
+    const scale = Math.max(box.w / nat.w, box.h / nat.h);
+    start = {
+      px: event.clientX, py: event.clientY, x: x, y: y,
+      // How far the photo overhangs its frame on each axis, in screen pixels.
+      ox: nat.w * scale - box.w, oy: nat.h * scale - box.h,
+    };
+    img.setPointerCapture(event.pointerId);
+    img.classList.add('dragging');
+    event.preventDefault();
+  });
+
+  img.addEventListener('pointermove', function (event) {
+    if (!start) return;
+    const clamp = function (v) { return Math.round(Math.min(100, Math.max(0, v))); };
+    // An axis with no overhang has nothing to move.
+    const x = start.ox > 0.5 ? clamp(start.x - (event.clientX - start.px) / start.ox * 100) : start.x;
+    const y = start.oy > 0.5 ? clamp(start.y - (event.clientY - start.py) / start.oy * 100) : start.y;
+    onChange(x, y);
+  });
+
+  function end() { start = null; img.classList.remove('dragging'); }
+  img.addEventListener('pointerup', end);
+  img.addEventListener('pointercancel', end);
+}

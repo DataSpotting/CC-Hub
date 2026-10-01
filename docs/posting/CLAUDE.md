@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 942 tests, real MySQL
+.venv/bin/python -m pytest                        # ~990 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -580,6 +580,29 @@ with it. Assert on the *delta*, since the staged rows no longer start at zero.
 decode to nothing and four different characters give identical bytes.
 Flipping the last character was a no-op 5.6% of the time, which is exactly
 how often that test failed.
+
+## UI conventions
+
+**The header is sticky and each page supplies its own "Jump to" row.** `base.html`
+renders `{% block jump %}` as a second row under the page links, and omits the row
+when a page leaves it empty (Settings). Every anchor must be an `id` on that page --
+`tests/test_ui_pages.py` checks it, and checks no page repeats an id (a pasted
+section once left two `#card-preview-img`). `html { scroll-padding-top }` in
+`app.css` keeps a jumped-to card out from under the header; raise it if the header grows.
+
+**Platform pickers are one macro** (`templates/_platforms.html`), shared by Compose
+and Automation: a row of toggle chips, with a ticked platform's own options in a
+panel underneath. `p.selected` / `p.option_values` exist only on Automation.
+
+**Dragging a photo to reposition it has two exact-ness levels.** `initDragFocus`
+(Authors dialog) drags the real `object-fit: cover` photo, so the mapping is exact.
+`initCardDrag` (Compose, Automation) drags the *rendered card*, where the photo's
+true overhang is unknown, so `DRAG_GAIN` approximates it. Both write the same 0-100
+crop values the sliders do.
+
+**The Authors page cannot add authors.** An author is created by adding a quote for
+a new name on Quotes, which then also takes the note and field. An existing author
+is never overwritten by that form.
 
 ## Meta platforms
 

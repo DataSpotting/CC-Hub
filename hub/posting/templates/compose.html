@@ -1,6 +1,13 @@
 {% extends "base.html" %}
 {% from "_card_style.html" import card_style_fields %}
+{% from "_platforms.html" import platform_picker %}
 {% block title %}Compose{% endblock %}
+
+{% block jump %}
+<a href="#when">When</a>
+<a href="#content">Message</a>
+<a href="#platforms">Where to send</a>
+{% endblock %}
 
 {% block content %}
 <div class="page-head">
@@ -15,7 +22,46 @@
 {% endif %}
 
 <form method="post" action="/compose" enctype="multipart/form-data">
-  <div class="card">
+  <div class="card" id="when">
+    <h2>When to post it</h2>
+
+    <div class="field">
+      <label style="display:flex;align-items:center;gap:.5rem">
+        <input type="checkbox" name="post_now" id="post_now" style="width:auto;margin:0">
+        Post immediately
+      </label>
+    </div>
+
+    <div class="field-row" data-when-now="hide">
+      <div class="field">
+        <label for="scheduled_time">Date and time <span class="muted">({{ app_timezone }})</span></label>
+        <input type="datetime-local" id="scheduled_time" name="scheduled_time">
+      </div>
+      <div class="field">
+        <label for="recurrence">Repeat <span class="muted">(optional)</span></label>
+        <input type="text" id="recurrence" name="recurrence"
+               placeholder="0 9,12,15,18 * * *">
+        <p class="hint">
+          Leave blank for a one-off. A cron expression works —
+          <code>0 9,12,15,18 * * *</code> is four a day at 9am, noon, 3pm and
+          6pm — and so does a pattern for the things cron cannot say:
+          <code>@every month on 3rd mon at 09:00</code>,
+          <code>@every 10 days from 2026-01-01 at 08:00</code>,
+          <code>@every quarter on first at 09:00</code>.
+          <a href="/automation">Automation</a> has a picker for all of these.
+        </p>
+      </div>
+    </div>
+
+    <div class="field">
+      <label style="display:flex;align-items:center;gap:.5rem">
+        <input type="checkbox" name="force_dry_run" style="width:auto;margin:0">
+        Dry run this one — log it, do not send it
+      </label>
+    </div>
+  </div>
+
+  <div class="card" id="content">
     <h2>What to post</h2>
 
     <div class="field">
@@ -34,7 +80,7 @@
         <label for="custom_text">Message <span class="muted" data-when-type="image custom_card" hidden>(caption sent with the image, optional)</span></label>
         <textarea id="custom_text" name="custom_text"
                   placeholder="What do you want to say?"></textarea>
-        <div id="counters" class="hint"></div>
+        <div id="counters" class="counter-row" aria-live="polite"></div>
       </div>
     </div>
 
@@ -169,85 +215,13 @@
     </div>
   </div>
 
-  <div class="card" id="platform-list">
+  <div class="card" id="platforms">
     <h2>Where to send it</h2>
-    <div class="select-all">
-      <button type="button" class="btn btn-sm" data-select-all="on">Select all</button>
-      <button type="button" class="btn btn-sm" data-select-all="off">Clear</button>
-    </div>
-    {% for p in platforms %}
-    <div class="field" style="border:1px solid var(--border);border-radius:8px;padding:.8rem">
-      <label style="display:flex;align-items:center;gap:.5rem;font-weight:600">
-        <input type="checkbox" name="platforms" value="{{ p.key }}"
-               data-platform-toggle="{{ p.key }}" style="width:auto;margin:0">
-        {{ p.display_name }}
-        {% if p.max_text_length %}
-        <span class="badge badge-neutral">{{ p.max_text_length }} chars</span>
-        {% endif %}
-        {% if not p.configured %}
-        <span class="badge badge-partial">no credentials — will dry run</span>
-        {% endif %}
-      </label>
-      {% if p.notes %}<p class="hint">{{ p.notes }}</p>{% endif %}
-
-      {% if p.options %}
-      <div data-platform-options="{{ p.key }}" hidden style="margin-top:.7rem">
-        {% for f in p.options %}
-        <div class="field" style="margin-bottom:.6rem">
-          <label for="opt-{{ p.key }}-{{ f.key }}">
-            {{ f.label }}{% if not f.required %} <span class="muted">(optional)</span>{% endif %}
-          </label>
-          <input type="text" id="opt-{{ p.key }}-{{ f.key }}"
-                 name="opt__{{ p.key }}__{{ f.key }}" placeholder="{{ f.placeholder }}">
-          {% if f.help_text %}<p class="hint">{{ f.help_text }}</p>{% endif %}
-        </div>
-        {% endfor %}
-      </div>
-      {% endif %}
-    </div>
-    {% endfor %}
+    {{ platform_picker(platforms, "opt", true) }}
+    <p class="hint">Numbers are each platform's character limit.</p>
   </div>
 
-  <div class="card">
-    <h2>When</h2>
-
-    <div class="field">
-      <label style="display:flex;align-items:center;gap:.5rem">
-        <input type="checkbox" name="post_now" id="post_now" style="width:auto;margin:0">
-        Post immediately
-      </label>
-    </div>
-
-    <div class="field-row" data-when-now="hide">
-      <div class="field">
-        <label for="scheduled_time">Date and time <span class="muted">({{ app_timezone }})</span></label>
-        <input type="datetime-local" id="scheduled_time" name="scheduled_time">
-      </div>
-      <div class="field">
-        <label for="recurrence">Repeat <span class="muted">(optional)</span></label>
-        <input type="text" id="recurrence" name="recurrence"
-               placeholder="0 9,12,15,18 * * *">
-        <p class="hint">
-          Leave blank for a one-off. A cron expression works —
-          <code>0 9,12,15,18 * * *</code> is four a day at 9am, noon, 3pm and
-          6pm — and so does a pattern for the things cron cannot say:
-          <code>@every month on 3rd mon at 09:00</code>,
-          <code>@every 10 days from 2026-01-01 at 08:00</code>,
-          <code>@every quarter on first at 09:00</code>.
-          <a href="/automation">Automation</a> has a picker for all of these.
-        </p>
-      </div>
-    </div>
-
-    <div class="field">
-      <label style="display:flex;align-items:center;gap:.5rem">
-        <input type="checkbox" name="force_dry_run" style="width:auto;margin:0">
-        Dry run this one — log it, do not send it
-      </label>
-    </div>
-
-    <button type="submit" class="btn btn-primary">Schedule post</button>
-  </div>
+  <button type="submit" class="btn btn-primary">Schedule post</button>
 </form>
 {% endblock %}
 
@@ -282,25 +256,40 @@ function selectedPlatforms() {
               .map(el => el.value);
 }
 
+// A pill per ticked platform: "Bluesky 212/300". Yellow from WARN_AT of the
+// limit, red once over it.
+const WARN_AT = 0.85;
+
+function counterPill(label, length, limit) {
+  const pill = document.createElement('span');
+  pill.className = 'counter';
+  if (limit) {
+    if (length > limit) pill.classList.add('over');
+    else if (length >= limit * WARN_AT) pill.classList.add('warn');
+    pill.textContent = label + ' ' + length + '/' + limit;
+    pill.title = length > limit
+      ? (length - limit) + ' over the limit'
+      : (limit - length) + ' left';
+  } else {
+    pill.textContent = label + ' ' + length;
+  }
+  return pill;
+}
+
 function updateCounters() {
   if (!textarea || !counters) return;
   const length = countGraphemes(textarea.value);
   const chosen = selectedPlatforms().filter(p => LIMITS[p]);
+  counters.replaceChildren();
 
   if (!chosen.length) {
-    counters.textContent = length + ' characters';
-    counters.style.color = '';
+    counters.appendChild(counterPill('', length, 0));
+    counters.firstChild.textContent = length + ' characters';
     return;
   }
-
-  let over = false;
-  const parts = chosen.map(function (p) {
-    const { name, limit } = LIMITS[p];
-    if (length > limit) over = true;
-    return name + ': ' + length + '/' + limit;
+  chosen.forEach(function (p) {
+    counters.appendChild(counterPill(LIMITS[p].name, length, LIMITS[p].limit));
   });
-  counters.textContent = parts.join('  ·  ');
-  counters.style.color = over ? 'var(--err)' : '';
 }
 
 // Reveal per-platform option inputs only for checked platforms.
@@ -430,6 +419,7 @@ document.querySelectorAll('#card-designer [data-card-field], #image_preset, #aut
 document.getElementById('author_id').addEventListener('change', function () { previewQuote.value = ''; });
 layoutSelect.addEventListener('change', function () { layoutTouched = true; });
 initCardStyle(document.getElementById('card-style-block'), scheduleCardPreview);
+initCardDrag(cardImg, document.getElementById('card-style-block'));
 
 // A card from your own photo is usually an overlay, a database card the
 // side-by-side it always was -- until the layout is picked by hand.
@@ -469,7 +459,9 @@ form.addEventListener('submit', function () {
 
 initSelectAll(document.getElementById('platform-list'));
 
-if (textarea) textarea.addEventListener('input', updateCounters);
+if (textarea) ['input', 'change'].forEach(function (name) {
+  textarea.addEventListener(name, updateCounters);
+});
 updateType();
 syncCardControls();
 updateCounters();

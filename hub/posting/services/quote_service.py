@@ -168,8 +168,14 @@ async def select_author_image(
     ).scalar_one_or_none()
 
 
-async def get_or_create_author(session: AsyncSession, name: str) -> Author:
-    """Look up an author by name, creating them if needed."""
+async def get_or_create_author_flagged(
+    session: AsyncSession, name: str
+) -> tuple[Author, bool]:
+    """Look up an author by name, creating them if needed.
+
+    The flag is True when this call created the author, for callers that have
+    details to give a new author and must not overwrite an existing one's.
+    """
     clean = name.strip()
     if not clean:
         raise ValueError("Author name cannot be blank")
@@ -178,9 +184,15 @@ async def get_or_create_author(session: AsyncSession, name: str) -> Author:
         await session.execute(select(Author).where(Author.name == clean))
     ).scalar_one_or_none()
 
+    created = author is None
     if author is None:
         author = Author(name=clean)
         session.add(author)
         await session.flush()
 
-    return author
+    return author, created
+
+
+async def get_or_create_author(session: AsyncSession, name: str) -> Author:
+    """Look up an author by name, creating them if needed."""
+    return (await get_or_create_author_flagged(session, name))[0]

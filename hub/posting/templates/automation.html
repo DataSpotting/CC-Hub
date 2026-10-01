@@ -1,6 +1,17 @@
 {% extends "base.html" %}
 {% from "_card_style.html" import card_style_fields %}
+{% from "_platforms.html" import platform_picker %}
 {% block title %}Automation{% endblock %}
+
+{% block jump %}
+<a href="#turn-on">Turn it on</a>
+<a href="#how-often">How often</a>
+<a href="#time-slots">Time slots</a>
+<a href="#what-posts">What gets posted</a>
+<a href="#platforms">Where it posts</a>
+<a href="#scheduled">Scheduled</a>
+<a href="#other-recurring">Other recurring</a>
+{% endblock %}
 
 {% block content %}
 <div class="page-head">
@@ -37,7 +48,29 @@
 
 <form method="post" action="/automation" id="automation-form">
 
-  <div class="card">
+  <div class="card" id="turn-on">
+    <h2>Turn it on</h2>
+    <div class="field">
+      <label style="display:flex;align-items:center;gap:.5rem">
+        <input type="checkbox" name="enabled" style="width:auto;margin:0"
+               {{ 'checked' if config.enabled }}>
+        Run this schedule
+      </label>
+      <p class="hint">
+        Turning it off cancels the next scheduled post. Quotes already sent are
+        kept, and the settings here are remembered.
+      </p>
+    </div>
+
+    <div class="actions">
+      <button type="submit" class="btn btn-primary">Save schedule</button>
+      <button type="button" class="btn" id="preview-btn">Preview next 6</button>
+    </div>
+
+    <div id="preview-out" style="margin-top:1rem"></div>
+  </div>
+
+  <div class="card" id="how-often">
     <h2>How often</h2>
     <p class="subtitle small">
       Which days the schedule runs on. The times of day are set below, and the
@@ -138,7 +171,7 @@
     </div>
   </div>
 
-  <div class="card">
+  <div class="card" id="time-slots">
     <h2>Time slots</h2>
     <p class="subtitle small">
       One post per slot, on each day the schedule runs, in {{ app_timezone }}.
@@ -166,7 +199,7 @@
     </p>
   </div>
 
-  <div class="card">
+  <div class="card" id="what-posts">
     <h2>What gets posted</h2>
 
     <div class="field-row">
@@ -228,71 +261,16 @@
     </div>
   </div>
 
-  <div class="card" id="platform-list">
+  <div class="card" id="platforms">
     <h2>Where it posts</h2>
-    <div class="select-all">
-      <button type="button" class="btn btn-sm" data-select-all="on">Select all</button>
-      <button type="button" class="btn btn-sm" data-select-all="off">Clear</button>
-    </div>
-    {% for p in platforms %}
-    <div class="field" style="border:1px solid var(--border);border-radius:8px;padding:.8rem">
-      <label style="display:flex;align-items:center;gap:.5rem;font-weight:600">
-        <input type="checkbox" name="platforms" value="{{ p.key }}"
-               data-platform-toggle="{{ p.key }}" style="width:auto;margin:0"
-               {{ 'checked' if p.selected }}>
-        {{ p.display_name }}
-        {% if not p.configured %}
-        <span class="badge badge-partial">no credentials — will dry run</span>
-        {% endif %}
-      </label>
-      {% if p.notes %}<p class="hint">{{ p.notes }}</p>{% endif %}
-
-      {% if p.options %}
-      <div data-platform-options="{{ p.key }}" {{ '' if p.selected else 'hidden' }}
-           style="margin-top:.7rem">
-        {% for f in p.options %}
-        <div class="field" style="margin-bottom:.6rem">
-          <label for="auto-{{ p.key }}-{{ f.key }}">
-            {{ f.label }}{% if not f.required %} <span class="muted">(optional)</span>{% endif %}
-          </label>
-          <input type="text" id="auto-{{ p.key }}-{{ f.key }}"
-                 name="opt__{{ p.key }}__{{ f.key }}"
-                 value="{{ p.option_values.get(f.key, '') }}"
-                 placeholder="{{ f.placeholder }}">
-          {% if f.help_text %}<p class="hint">{{ f.help_text }}</p>{% endif %}
-        </div>
-        {% endfor %}
-      </div>
-      {% endif %}
-    </div>
-    {% endfor %}
+    {{ platform_picker(platforms, "auto") }}
   </div>
 
-  <div class="card">
-    <h2>Turn it on</h2>
-    <div class="field">
-      <label style="display:flex;align-items:center;gap:.5rem">
-        <input type="checkbox" name="enabled" style="width:auto;margin:0"
-               {{ 'checked' if config.enabled }}>
-        Run this schedule
-      </label>
-      <p class="hint">
-        Turning it off cancels the next scheduled post. Quotes already sent are
-        kept, and the settings here are remembered.
-      </p>
-    </div>
-
-    <div class="actions">
-      <button type="submit" class="btn btn-primary">Save schedule</button>
-      <button type="button" class="btn" id="preview-btn">Preview next 6</button>
-    </div>
-
-    <div id="preview-out" style="margin-top:1rem"></div>
-  </div>
+  <button type="submit" class="btn btn-primary">Save schedule</button>
 </form>
 
 {% if upcoming %}
-<div class="card">
+<div class="card" id="scheduled">
   <h2>Currently scheduled</h2>
   <p class="subtitle small">{{ summary }} — as saved. Editing above does not take effect until you save.</p>
   <div class="table-wrap">
@@ -311,7 +289,7 @@
 </div>
 {% endif %}
 
-<div class="card">
+<div class="card" id="other-recurring">
   <h2>Other recurring posts</h2>
   <p class="subtitle small">
     Series created by hand from Compose. The quote schedule above does not touch these.
@@ -530,6 +508,7 @@ function scheduleCardPreview() {
 }
 
 initCardStyle(document.getElementById('card-style-block'), scheduleCardPreview);
+initCardDrag(document.getElementById('card-preview-img'), document.getElementById('card-style-block'));
 document.getElementById('image_preset').addEventListener('change', scheduleCardPreview);
 document.getElementById('author_id').addEventListener('change', function () {
   previewQuoteId = '';

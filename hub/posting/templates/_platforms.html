@@ -1,43 +1,60 @@
-{#- "Where to send it": one row of toggle chips, with each ticked platform's own
-    options (a subreddit, a topic tag) in a small panel underneath. Shared by
-    Compose and Automation. `p.selected` and `p.option_values` exist only on
-    Automation, where the choice is saved; Compose starts empty. -#}
-{% macro platform_picker(platforms, prefix, show_limits=false) %}
+{#- "Where to send it": the platforms as a grid of toggle chips, three across.
+    Each chip carries its platform's text limit (Compose turns it into a live
+    "n/limit"). The per-platform inputs live in platform_details(), which sits
+    with the rest of the message, not behind a tick. Shared by Compose and
+    Automation. `p.selected` and `p.option_values` exist only on Automation,
+    where the choice is saved; Compose starts empty. -#}
+{% macro platform_picker(platforms) %}
 <div id="platform-list">
-  <div class="platform-row" role="group" aria-label="Platforms">
-    {% for p in platforms %}
-    <label class="platform-chip"
-           {% if p.notes %}title="{{ p.notes }}"{% endif %}>
-      <input type="checkbox" name="platforms" value="{{ p.key }}"
-             data-platform-toggle="{{ p.key }}" {{ 'checked' if p.selected }}>
-      <span class="tick" aria-hidden="true">✓</span>
-      {{ p.display_name }}
-      {% if show_limits and p.max_text_length %}<span class="chip-meta">{{ p.max_text_length }}</span>{% endif %}
-      {% if not p.configured %}<span class="chip-dry" title="No credentials saved, so this will be a dry run">dry run</span>{% endif %}
-    </label>
-    {% endfor %}
+  <div class="platform-head">
+    <span class="muted small">Tick every platform this goes to.</span>
     <span class="select-all">
       <button type="button" class="btn btn-sm" data-select-all="on">All</button>
       <button type="button" class="btn btn-sm" data-select-all="off">None</button>
     </span>
   </div>
+  <div class="platform-grid" role="group" aria-label="Platforms">
+    {% for p in platforms %}
+    <label class="platform-chip" {% if p.notes %}title="{{ p.notes }}"{% endif %}>
+      <input type="checkbox" name="platforms" value="{{ p.key }}"
+             data-platform-toggle="{{ p.key }}" {{ 'checked' if p.selected }}>
+      <span class="tick" aria-hidden="true">✓</span>
+      <span class="chip-name">{{ p.display_name }}</span>
+      {% if not p.configured %}<span class="chip-dry" title="No credentials saved, so this will be a dry run">dry run</span>{% endif %}
+      {% if p.max_text_length %}
+      <span class="chip-count" data-counter="{{ p.key }}" data-limit="{{ p.max_text_length }}">{{ p.max_text_length }}</span>
+      {% endif %}
+    </label>
+    {% endfor %}
+  </div>
+</div>
+{% endmacro %}
 
-  {% for p in platforms %}{% if p.options %}
-  <div class="platform-options" data-platform-options="{{ p.key }}" {{ '' if p.selected else 'hidden' }}>
-    <h3>{{ p.display_name }}</h3>
-    {% for f in p.options %}
-    <div class="field" style="margin-bottom:.6rem">
+{#- The inputs that only one platform reads (a subreddit, a content warning).
+    Always on the page, each tagged with its platform; rows for platforms that
+    are not ticked are dimmed rather than hidden. `required` is switched on by
+    the page's script only while the platform is ticked, so a Reddit-only field
+    cannot block a Bluesky post. Field names are opt__<platform>__<key>. -#}
+{% macro platform_details(platforms, prefix) %}
+<div class="platform-details" id="platform-details">
+  <h3>Platform details</h3>
+  <p class="hint" style="margin-top:0">Each field is read only by the platform named beside it, and dims when that platform is not ticked.</p>
+  {{ caller() if caller else '' }}
+  {% for p in platforms %}{% for f in p.options %}
+  <div class="detail-row {{ '' if p.selected else 'dim' }}" data-detail-platform="{{ p.key }}">
+    <span class="platform-tag">{{ p.display_name }}</span>
+    <div class="field" style="margin:0">
       <label for="{{ prefix }}-{{ p.key }}-{{ f.key }}">
-        {{ f.label }}{% if not f.required %} <span class="muted">(optional)</span>{% endif %}
+        {{ f.label }}{% if f.required %} <span class="muted">(required)</span>{% else %} <span class="muted">(optional)</span>{% endif %}
       </label>
       <input type="text" id="{{ prefix }}-{{ p.key }}-{{ f.key }}"
              name="opt__{{ p.key }}__{{ f.key }}"
              value="{{ (p.option_values or {}).get(f.key, '') }}"
-             placeholder="{{ f.placeholder }}">
+             placeholder="{{ f.placeholder }}"
+             {% if f.required %}data-required="1"{% endif %}>
       {% if f.help_text %}<p class="hint">{{ f.help_text }}</p>{% endif %}
     </div>
-    {% endfor %}
   </div>
-  {% endif %}{% endfor %}
+  {% endfor %}{% endfor %}
 </div>
 {% endmacro %}

@@ -212,7 +212,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/card_style.js"></script>
+<script src="{{ static_url('js/card_style.js') }}"></script>
 <script>
 async function remove(url, confirmText) {
   if (!confirm(confirmText)) return;

@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_card_style.html" import card_style_fields %}
-{% from "_platforms.html" import platform_picker %}
+{% from "_platforms.html" import platform_picker, platform_details %}
 {% block title %}Automation{% endblock %}
 
 {% block jump %}
@@ -263,7 +263,8 @@
 
   <div class="card" id="platforms">
     <h2>Where it posts</h2>
-    {{ platform_picker(platforms, "auto") }}
+    {{ platform_picker(platforms) }}
+    {{ platform_details(platforms, "auto") }}
   </div>
 
   <button type="submit" class="btn btn-primary">Save schedule</button>
@@ -326,7 +327,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/card_style.js"></script>
+<script src="{{ static_url('js/card_style.js') }}"></script>
 <script>
 const MAX_SLOTS = {{ max_slots }};
 const slotList = document.getElementById('slot-list');
@@ -395,11 +396,18 @@ function refreshType() {
 }
 typeSelect.addEventListener('change', refreshType);
 
-document.querySelectorAll('[data-platform-toggle]').forEach(function (box) {
-  box.addEventListener('change', function () {
-    const panel = document.querySelector('[data-platform-options="' + box.value + '"]');
-    if (panel) panel.hidden = !box.checked;
+// A platform's own fields dim until it is ticked.
+function syncPlatformDetails() {
+  const chosen = Array.from(document.querySelectorAll('input[name="platforms"]:checked'))
+    .map(function (el) { return el.value; });
+  document.querySelectorAll('[data-detail-platform]').forEach(function (row) {
+    const on = chosen.includes(row.dataset.detailPlatform);
+    row.classList.toggle('dim', !on);
+    row.querySelectorAll('[data-required]').forEach(function (input) { input.required = on; });
   });
+}
+document.querySelectorAll('[data-platform-toggle]').forEach(function (box) {
+  box.addEventListener('change', syncPlatformDetails);
 });
 
 // Quote text and author names are operator-supplied and arrive as JSON, so
@@ -522,6 +530,7 @@ document.getElementById('card-another-btn').addEventListener('click', function (
 initSelectAll(document.getElementById('platform-list'));
 
 refreshType();
+syncPlatformDetails();
 refreshSlots();
 refreshFrequency();
 </script>

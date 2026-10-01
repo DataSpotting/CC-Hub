@@ -583,6 +583,10 @@ how often that test failed.
 
 ## UI conventions
 
+**UI changes are merged to `main` once tests and ruff pass** (operator's standing
+instruction): push the branch, open the PR, merge it. This covers templates, CSS and
+front-end JS only; scheduler, posting, adapter and migration changes still need an ask.
+
 **The header is sticky and each page supplies its own "Jump to" row.** `base.html`
 renders `{% block jump %}` as a second row under the page links, and omits the row
 when a page leaves it empty (Settings). Every anchor must be an `id` on that page --
@@ -590,9 +594,25 @@ when a page leaves it empty (Settings). Every anchor must be an `id` on that pag
 section once left two `#card-preview-img`). `html { scroll-padding-top }` in
 `app.css` keeps a jumped-to card out from under the header; raise it if the header grows.
 
-**Platform pickers are one macro** (`templates/_platforms.html`), shared by Compose
-and Automation: a row of toggle chips, with a ticked platform's own options in a
-panel underneath. `p.selected` / `p.option_values` exist only on Automation.
+**Platform choice is one macro, and platform-only inputs are not behind it.**
+`templates/_platforms.html` has `platform_picker` (a three-across grid of chips, each
+carrying the platform's text limit -- Compose turns it into a live `n/limit`, yellow
+at 85%, red over, coloured only for ticked platforms) and `platform_details` (the
+inputs only one platform reads: subreddit, photo description, content warning, topic).
+Details are always on the page, tagged with their platform and dimmed -- not hidden --
+until it is ticked; `required` is switched on by script only while ticked, so a
+Reddit-only field cannot block a Bluesky post. Field names stay
+`opt__<platform>__<key>`, so the server is unchanged. `p.selected` /
+`p.option_values` exist only on Automation.
+
+**Static files are linked through `static_url()`, which adds `?v=<mtime>`.** Nginx
+serves `/static/` with `expires 7d`, so an unversioned `app.css` stays in a browser
+for a week after a deploy: new HTML, old styles (no pinned header, unstyled jump
+links). Use `static_url('...')` for any new CSS/JS link.
+
+**The pinned header must stay short on phones.** `.site-header` is sticky; at
+narrow widths the page links scroll sideways in one row (a wrapped nav was 316px of an
+800px screen). Keep `scroll-padding-top` roughly equal to the header height.
 
 **Dragging a photo to reposition it has two exact-ness levels.** `initDragFocus`
 (Authors dialog) drags the real `object-fit: cover` photo, so the mapping is exact.

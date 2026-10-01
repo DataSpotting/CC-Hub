@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import UTC
 from urllib.parse import parse_qs
 
 import httpx
@@ -474,3 +475,141 @@ async def test_facebook_verify_warns_without_the_comment_permission(monkeypatch)
     result = await FacebookAdapter({"page_id": "1122", "page_access_token": "tok"}).verify()
     assert result.ok
     assert "pages_manage_engagement" in result.detail
+
+
+# --- scheduling ---
+
+
+def _iso(dt):
+    return dt.replace(microsecond=0).isoformat()
+
+
+async def test_a_post_can_be_scheduled_for_later(client, session, monkeypatch):
+    from datetime import timedelta
+
+    from app.routes import curator as curator_routes
+
+    calls = []
+    monkeypatch.setattr(curator_routes.scheduler_service, "register",
+                        lambda post_id, when: calls.append((post_id, when)))
+    when = utcnow().replace(microsecond=0) + timedelta(hours=3)
+    response = await client.post(
+        "/api/curator/posts", json=body(scheduled_time=_iso(when) + "Z"), headers=AUTH
+    )
+    assert response.status_code == 201, response.text
+    post_id = response.json()["id"]
+    await session.rollback()
+    post = await session.get(ScheduledPost, post_id)
+    assert post.scheduled_time == when
+    assert post.status == "pending"
+    assert calls == [(post_id, when)]
+
+
+async def test_an_aware_time_is_converted_to_utc(client, session, registered):
+    from datetime import timedelta, timezone
+
+    when_utc = utcnow().replace(microsecond=0) + timedelta(days=1)
+    chicago = when_utc.replace(tzinfo=UTC).astimezone(timezone(timedelta(hours=-5)))
+    response = await client.post(
+        "/api/curator/posts", json=body(scheduled_time=chicago.isoformat()), headers=AUTH
+    )
+    post_id = response.json()["id"]
+    await session.rollback()
+    assert (await session.get(ScheduledPost, post_id)).scheduled_time == when_utc
+
+
+async def test_no_time_means_now(client, session, registered):
+    before = utcnow().replace(microsecond=0)
+    response = await client.post("/api/curator/posts", json=body(), headers=AUTH)
+    await session.rollback()
+    post = await session.get(ScheduledPost, response.json()["id"])
+    assert post.scheduled_time >= before
+    assert post.scheduled_time <= utcnow()
+
+
+async def test_a_past_time_is_refused(client, session, registered):
+    from datetime import timedelta
+
+    past = utcnow() - timedelta(hours=1)
+    response = await client.post(
+        "/api/curator/posts", json=body(scheduled_time=_iso(past)), headers=AUTH
+    )
+    assert response.status_code == 422
+    assert "passed" in response.json()["error"]
+    await session.rollback()
+    assert (await session.scalars(select(ScheduledPost))).all() == []
+    assert registered["register"] == []
+
+
+async def test_a_time_more_than_a_year_away_is_refused(client, registered):
+    from datetime import timedelta
+
+    far = utcnow() + timedelta(days=400)
+    response = await client.post(
+        "/api/curator/posts", json=body(scheduled_time=_iso(far)), headers=AUTH
+    )
+    assert response.status_code == 422
+
+
+async def test_a_duplicate_key_keeps_the_original_time(client, session, registered):
+    from datetime import timedelta
+
+    first_time = utcnow().replace(microsecond=0) + timedelta(hours=2)
+    payload = body(scheduled_time=_iso(first_time))
+    first = await client.post("/api/curator/posts", json=payload, headers=AUTH)
+    payload["scheduled_time"] = _iso(first_time + timedelta(hours=5))
+    again = await client.post("/api/curator/posts", json=payload, headers=AUTH)
+    assert again.json()["duplicate"] is True
+    await session.rollback()
+    post = await session.get(ScheduledPost, first.json()["id"])
+    assert post.scheduled_time == first_time
+
+
+async def test_reschedule_moves_the_post_and_its_job(client, session, registered):
+    from datetime import timedelta
+
+    created = await client.post("/api/curator/posts", json=body(
+        scheduled_time=_iso(utcnow() + timedelta(hours=1))), headers=AUTH)
+    post_id = created.json()["id"]
+    new_time = utcnow().replace(microsecond=0) + timedelta(hours=6)
+    response = await client.post(
+        f"/api/curator/posts/{post_id}/reschedule",
+        json={"scheduled_time": _iso(new_time)}, headers=AUTH,
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["scheduled_time"] == new_time.isoformat()
+    await session.rollback()
+    assert (await session.get(ScheduledPost, post_id)).scheduled_time == new_time
+    assert registered["register"] == [post_id, post_id]
+
+
+async def test_reschedule_refuses_a_past_time_a_sent_post_and_other_posts(
+    client, session, registered
+):
+    from datetime import timedelta
+
+    created = await client.post("/api/curator/posts", json=body(), headers=AUTH)
+    post_id = created.json()["id"]
+    later = {"scheduled_time": _iso(utcnow() + timedelta(hours=2))}
+
+    past = await client.post(f"/api/curator/posts/{post_id}/reschedule",
+                             json={"scheduled_time": _iso(utcnow() - timedelta(hours=2))},
+                             headers=AUTH)
+    assert past.status_code == 422
+
+    await session.rollback()
+    post = await session.get(ScheduledPost, post_id)
+    post.status = "posted"
+    other = ScheduledPost(source="manual", content_type="custom_text", custom_text="x",
+                          platforms={"bluesky": {}}, scheduled_time=utcnow(),
+                          status="pending")
+    session.add(other)
+    await session.commit()
+    other_id = other.id
+
+    sent = await client.post(f"/api/curator/posts/{post_id}/reschedule", json=later,
+                             headers=AUTH)
+    assert sent.status_code == 409
+    manual = await client.post(f"/api/curator/posts/{other_id}/reschedule", json=later,
+                               headers=AUTH)
+    assert manual.status_code == 404

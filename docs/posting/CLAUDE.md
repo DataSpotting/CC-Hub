@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 942 tests, real MySQL
+.venv/bin/python -m pytest                        # 980 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -666,6 +666,15 @@ runs unattended on another machine, and its token must not open Settings.
 column.** The curator retries on a timeout with the same key; a JSON lookup in
 `options` could not stop two racing requests both inserting, the unique
 constraint can. The loser of a race gets the existing row back.
+
+**A scheduled curator post waits here, not on the operator's PC.** The hand-off
+carries an optional `scheduled_time` (UTC); the post is registered with the
+ordinary one-shot scheduler at that time, so it goes out with the PC off, and a
+droplet that was down then is covered by the same `MISFIRE_GRACE_HOURS` rule as any
+post. `resolve_time` treats a missing or within-a-minute time as now, refuses one
+more than five minutes past (a request for a time must not quietly post at once)
+or over a year ahead. `/reschedule` moves a `pending` post and calls `register()`
+again, which replaces the job. Changing the text is cancel and re-send, by design.
 
 **Validation runs the same shaping as a send** (`posting_service.shape_for_platform`),
 so a 422 from the API names exactly the platform that would have rejected the post,

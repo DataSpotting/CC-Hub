@@ -14,6 +14,7 @@ platform's own way of counting characters.
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -44,6 +45,13 @@ router = APIRouter(
 SOURCE = "news_curator"
 MAX_TEXT = 5_000
 MAX_LINK = 2_048
+#: A requested time this close (either way) means "now". A little either side
+#: absorbs clock drift between the operator's PC and the droplet.
+NOW_TOLERANCE = timedelta(minutes=1)
+#: Further in the past than this is refused rather than posted at once: the
+#: operator asked for a time, and "it already went out" would be a surprise.
+PAST_TOLERANCE = timedelta(minutes=5)
+MAX_AHEAD = timedelta(days=366)
 
 
 class CuratorPost(BaseModel):
@@ -57,7 +65,32 @@ class CuratorPost(BaseModel):
     platforms: dict[str, dict[str, Any]] = Field(min_length=1)
     #: Which article and outlet this is about, kept in the post's history.
     source: str | None = Field(default=None, max_length=255)
+    #: When to post; omitted means now. The post then waits here, on the
+    #: droplet's own scheduler, so the operator's PC can be off by then.
+    scheduled_time: datetime | None = None
     validate_only: bool = False
+
+
+class Reschedule(BaseModel):
+    scheduled_time: datetime
+
+
+def resolve_time(raw: datetime | None, now: datetime) -> tuple[datetime | None, str | None]:
+    """A requested time as naive UTC, or why it cannot be used.
+
+    Naive input is read as UTC (the curator sends UTC); aware input is
+    converted. Missing or within a minute of now is now.
+    """
+    if raw is None:
+        return now, None
+    when = raw.astimezone(UTC).replace(tzinfo=None) if raw.tzinfo else raw
+    if when < now - PAST_TOLERANCE:
+        return None, "That time has already passed."
+    if when > now + MAX_AHEAD:
+        return None, "That time is more than a year away."
+    if when < now + NOW_TOLERANCE:
+        return now, None
+    return when.replace(microsecond=0), None
 
 
 def _is_web_link(link: str) -> bool:
@@ -162,6 +195,10 @@ async def create_post(body: CuratorPost, db: AsyncSession = Depends(get_db)):
     if existing is not None and not body.validate_only:
         return JSONResponse({**_summary(existing), "duplicate": True}, status_code=200)
 
+    when, time_error = resolve_time(body.scheduled_time, utcnow())
+    if time_error:
+        return JSONResponse({"error": time_error, "platforms": {}}, status_code=422)
+
     verdicts, platforms = await _check(db, body)
     ok = all(v["ok"] for v in verdicts.values())
     if body.validate_only:
@@ -186,7 +223,7 @@ async def create_post(body: CuratorPost, db: AsyncSession = Depends(get_db)):
         custom_headline=(body.headline or None),
         platforms=platforms,
         options=options,
-        scheduled_time=utcnow(),
+        scheduled_time=when,
         status="pending",
         external_ref=body.idempotency_key,
     )
@@ -278,6 +315,27 @@ async def post_statuses(
             }
         )
     return {"posts": answer}
+
+
+@router.post("/posts/{post_id}/reschedule")
+async def reschedule(post_id: int, body: Reschedule, db: AsyncSession = Depends(get_db)):
+    """Move a curator post that has not gone out yet."""
+    post = await db.get(ScheduledPost, post_id)
+    if post is None or post.source != SOURCE:
+        return JSONResponse({"error": "No such curator post."}, status_code=404)
+    if post.status != "pending":
+        return JSONResponse(
+            {"error": f"Post is {post.status}; only a pending post can be moved."},
+            status_code=409,
+        )
+    when, time_error = resolve_time(body.scheduled_time, utcnow())
+    if time_error:
+        return JSONResponse({"error": time_error}, status_code=422)
+    post.scheduled_time = when
+    await db.commit()
+    # Moves the existing job rather than adding a second one.
+    scheduler_service.register(post_id, when)
+    return _summary(post)
 
 
 @router.post("/posts/{post_id}/cancel")

@@ -48,6 +48,9 @@
   <div class="card" id="schedule">
     <h2>Schedule</h2>
 
+    <div class="schedule-grid">
+    <div class="schedule-col">
+      <h3>Turn it on</h3>
     <div class="field">
       <label style="display:flex;align-items:center;gap:.5rem">
         <input type="checkbox" name="enabled" style="width:auto;margin:0"
@@ -59,8 +62,9 @@
         kept, and the settings here are remembered.
       </p>
     </div>
+    </div>
 
-    <div class="card-section">
+    <div class="schedule-col">
       <h3>How often</h3>
       <p class="hint" style="margin-top:0">Which days it runs. Combines with the time slots: &ldquo;the third Monday of the month, at 9am and 6pm&rdquo;.</p>
       <div class="field">
@@ -157,7 +161,7 @@
       </div>
     </div>
 
-    <div class="card-section">
+    <div class="schedule-col">
       <h3>Time slots</h3>
       <p class="hint" style="margin-top:0">
         One post per slot, on each run day, in {{ app_timezone }}. A list rather than cron, which
@@ -180,6 +184,7 @@
       <p class="hint" id="slot-empty" hidden>
         No slots yet — add at least one, or the schedule has nothing to do.
       </p>
+    </div>
     </div>
 
     <div class="card-section">

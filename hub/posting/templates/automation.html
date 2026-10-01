@@ -396,15 +396,22 @@ function refreshType() {
 }
 typeSelect.addEventListener('change', refreshType);
 
-// A platform's own fields dim until it is ticked.
+// A platform's extra fields show only while it is ticked; hidden ones are
+// disabled so they are not submitted.
 function syncPlatformDetails() {
   const chosen = Array.from(document.querySelectorAll('input[name="platforms"]:checked'))
     .map(function (el) { return el.value; });
-  document.querySelectorAll('[data-detail-platform]').forEach(function (row) {
-    const on = chosen.includes(row.dataset.detailPlatform);
-    row.classList.toggle('dim', !on);
-    row.querySelectorAll('[data-required]').forEach(function (input) { input.required = on; });
+  let any = false;
+  document.querySelectorAll('[data-detail-platform]').forEach(function (box) {
+    const on = chosen.includes(box.dataset.detailPlatform);
+    box.hidden = !on;
+    any = any || on;
+    box.querySelectorAll('input, select, textarea').forEach(function (input) {
+      input.disabled = !on;
+      if (input.hasAttribute('data-required')) input.required = on;
+    });
   });
+  document.getElementById('platform-details').hidden = !any;
 }
 document.querySelectorAll('[data-platform-toggle]').forEach(function (box) {
   box.addEventListener('change', syncPlatformDetails);

@@ -589,21 +589,30 @@ front-end JS only; scheduler, posting, adapter and migration changes still need 
 
 **The header is sticky and each page supplies its own "Jump to" row.** `base.html`
 renders `{% block jump %}` as a second row under the page links, and omits the row
-when a page leaves it empty (Settings). Every anchor must be an `id` on that page --
+when a page leaves it empty. Every anchor must be an `id` on that page --
 `tests/test_ui_pages.py` checks it, and checks no page repeats an id (a pasted
 section once left two `#card-preview-img`). `html { scroll-padding-top }` in
 `app.css` keeps a jumped-to card out from under the header; raise it if the header grows.
 
-**Platform choice is one macro, and platform-only inputs are not behind it.**
-`templates/_platforms.html` has `platform_picker` (a three-across grid of chips, each
-carrying the platform's text limit -- Compose turns it into a live `n/limit`, yellow
-at 85%, red over, coloured only for ticked platforms) and `platform_details` (the
-inputs only one platform reads: subreddit, photo description, content warning, topic).
-Details are always on the page, tagged with their platform and dimmed -- not hidden --
-until it is ticked; `required` is switched on by script only while ticked, so a
-Reddit-only field cannot block a Bluesky post. Field names stay
-`opt__<platform>__<key>`, so the server is unchanged. `p.selected` /
-`p.option_values` exist only on Automation.
+**Platform choice lives inside the post block, not in a card of its own.**
+`templates/_platforms.html` has `platform_picker` (compact chips with an icon and the
+platform's text limit -- Compose turns it into a live `n/limit`, yellow at 85%, red
+over, coloured only for ticked platforms) and `platform_details` (the inputs only one
+platform reads, grouped into **one box per platform**: all of Reddit's together, all
+of Instagram's together). On Compose both sit in the "What to post, and where" card --
+chips above Type, boxes directly under the message and ahead of the tall Images
+drop zone -- because the operator's complaint was scrolling between writing a post
+and choosing where it goes. A box is shown only while its platform is ticked, and the
+script *disables* the inputs in a hidden box so a half-typed subreddit is not
+submitted for an unselected platform; `required` applies only while ticked. The Reddit
+title is the one input in a box that is not an adapter option (`headline=true`).
+Field names stay `opt__<platform>__<key>`, so the server is unchanged. Automation
+uses the same macros in its own card. `p.selected` / `p.option_values` exist only
+there. Help text is a tooltip, to keep the boxes short.
+
+**Platform icons are vendored inline** (`templates/_platform_icons.html`, Simple
+Icons, CC0, `currentColor`). A platform with no entry shows no icon, so a new adapter
+does not break a page; add its path there to give it one.
 
 **Static files are linked through `static_url()`, which adds `?v=<mtime>`.** Nginx
 serves `/static/` with `expires 7d`, so an unversioned `app.css` stays in a browser

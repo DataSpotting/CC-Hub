@@ -1,6 +1,13 @@
 {% extends "base.html" %}
 {% block title %}Settings{% endblock %}
 
+{% block jump %}
+<a href="#card-appearance">Card appearance</a>
+<a href="#quote-hashtags">Quote hashtags</a>
+{% for key, p in platforms.items() %}<a href="#{{ key }}">{{ p.display_name }}</a>
+{% endfor %}
+{% endblock %}
+
 {% block content %}
 <div class="page-head">
   <div>
@@ -31,7 +38,7 @@
 <div class="alert alert-error">{{ theme_error }}</div>
 {% endif %}
 
-<div class="card">
+<div class="card" id="card-appearance">
   <h2>Card appearance</h2>
   <p class="subtitle small">
     The duotone tint quote cards are rendered in -- the author's photo and the
@@ -141,7 +148,7 @@
   </form>
 </div>
 
-<div class="card">
+<div class="card" id="quote-hashtags">
   <h2>Quote hashtags</h2>
   <p class="subtitle small">
     Added to the end of every quote post, as many as fit. Each platform has its
@@ -184,7 +191,7 @@
 </div>
 
 {% for key, p in platforms.items() %}
-<div class="card">
+<div class="card" id="{{ key }}">
   <div class="page-head" style="margin-bottom:.75rem">
     <div>
       <h2 style="margin:0">

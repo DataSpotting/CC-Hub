@@ -730,6 +730,20 @@ more than five minutes past (a request for a time must not quietly post at once)
 or over a year ahead. `/reschedule` moves a `pending` post and calls `register()`
 again, which replaces the job. Changing the text is cancel and re-send, by design.
 
+**Curator photos arrive ahead of the post** (`POST /api/curator/media`, one image
+per request, stored by `save_upload` in `uploads/` like a Compose photo). The answer
+is a `media_id` -- the generated file name -- which the hand-off lists in `images`;
+`resolve_images` accepts a bare name only, so no id can reach outside `uploads/`.
+Uploading separately keeps the hand-off JSON and its idempotency key as they were: a
+retried hand-off names the same files rather than sending them twice. Unknown ids
+are a 422 with `unknown_images`, so the curator re-uploads: housekeeping clears
+uploads nothing refers to, and a hand-off can come long after the upload. The files
+go in `options.image_paths`, where `news_link` already reads Compose photos from,
+and are deleted with the post's other media once it has gone out. The check judges
+photos as a send would, from throwaway public JPEGs under `generated/`
+(`curator-check-*`, removed straight after): Threads and Instagram refuse a private
+upload path, and the real copies are named after a post that does not exist yet.
+
 **Validation runs the same shaping as a send** (`posting_service.shape_for_platform`),
 so a 422 from the API names exactly the platform that would have rejected the post,
 with its own character counting. **A platform with no stored credentials is refused

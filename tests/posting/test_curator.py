@@ -613,3 +613,94 @@ async def test_reschedule_refuses_a_past_time_a_sent_post_and_other_posts(
     manual = await client.post(f"/api/curator/posts/{other_id}/reschedule", json=later,
                                headers=AUTH)
     assert manual.status_code == 404
+
+
+# --- images ---
+
+
+def _png_bytes() -> bytes:
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), "red").save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+@pytest.fixture
+def media_root(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "media_root", tmp_path)
+    # Threads and Instagram fetch photos by URL, so they need a public one.
+    monkeypatch.setattr(settings, "public_base_url", "https://posts.example.com")
+    return tmp_path
+
+
+async def _upload(client, data=None, content_type="image/png", headers=AUTH):
+    files = {"image": ("shot.png", data if data is not None else _png_bytes(), content_type)}
+    return await client.post("/api/curator/media", files=files, headers=headers)
+
+
+async def test_media_upload_needs_the_token(client, media_root):
+    response = await _upload(client, headers={})
+    assert response.status_code == 401
+    assert not settings.uploads_dir.exists() or not any(settings.uploads_dir.iterdir())
+
+
+async def test_media_upload_stores_an_image_and_names_it(client, media_root):
+    response = await _upload(client)
+    assert response.status_code == 201, response.text
+    media_id = response.json()["media_id"]
+    assert media_id.endswith(".png") and "/" not in media_id
+    assert (settings.uploads_dir / media_id).is_file()
+
+
+@pytest.mark.parametrize(
+    ("data", "content_type"),
+    [(b"not an image at all", "image/png"), (b"%PDF-1.4", "application/pdf")],
+)
+async def test_media_upload_refuses_what_is_not_an_image(client, media_root, data, content_type):
+    response = await _upload(client, data, content_type)
+    assert response.status_code == 422
+    assert not any(settings.uploads_dir.glob("*"))
+
+
+async def test_a_post_carries_its_uploaded_images(client, session, registered, media_root):
+    media_id = (await _upload(client)).json()["media_id"]
+    response = await client.post(
+        "/api/curator/posts", json=body(images=[media_id]), headers=AUTH
+    )
+    assert response.status_code == 201, response.text
+    await session.rollback()
+    post = await session.get(ScheduledPost, response.json()["id"])
+    assert post.options["image_paths"] == [str(settings.uploads_dir / media_id)]
+    # The check's throwaway public copies are gone again.
+    assert not list(settings.generated_dir.glob("curator-check-*"))
+
+
+@pytest.mark.parametrize("media_id", ["missing.png", "../secrets.png", "/etc/passwd", ".hidden"])
+async def test_unknown_or_pathlike_images_are_refused(client, session, registered, media_root,
+                                                      media_id):
+    response = await client.post(
+        "/api/curator/posts", json=body(images=[media_id]), headers=AUTH
+    )
+    assert response.status_code == 422
+    assert response.json()["unknown_images"] == [media_id]
+    await session.rollback()
+    assert (await session.scalars(select(ScheduledPost))).all() == []
+
+
+async def test_more_images_than_bluesky_takes_are_trimmed_for_it(client, registered,
+                                                                  media_root):
+    ids = [(await _upload(client)).json()["media_id"] for _ in range(5)]
+    response = await client.post(
+        "/api/curator/posts", json=body(images=ids, validate_only=True), headers=AUTH
+    )
+    # As from Compose: each platform sends the first photos it has room for.
+    assert all(v["ok"] for v in response.json()["platforms"].values()), response.text
+
+
+async def test_platforms_report_their_image_limit(client):
+    response = await client.get("/api/curator/platforms", headers=AUTH)
+    by_name = {p["name"]: p for p in response.json()["platforms"]}
+    assert by_name["bluesky"]["max_images"] == 4

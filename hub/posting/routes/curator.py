@@ -97,15 +97,18 @@ def resolve_time(raw: datetime | None, now: datetime) -> tuple[datetime | None, 
     Naive input is read as UTC (the curator sends UTC); aware input is
     converted. Missing or within a minute of now is now.
     """
+    # Whole seconds: MySQL's DATETIME rounds microseconds, which can put
+    # "now" half a second into the future.
+    current = now.replace(microsecond=0)
     if raw is None:
-        return now, None
+        return current, None
     when = raw.astimezone(UTC).replace(tzinfo=None) if raw.tzinfo else raw
     if when < now - PAST_TOLERANCE:
         return None, "That time has already passed."
     if when > now + MAX_AHEAD:
         return None, "That time is more than a year away."
     if when < now + NOW_TOLERANCE:
-        return now, None
+        return current, None
     return when.replace(microsecond=0), None
 
 
@@ -237,7 +240,11 @@ async def platforms(db: AsyncSession = Depends(get_db)):
                 "max_images": cls.max_images,
                 "uses_hashtags": cls.uses_hashtags,
                 "requires_headline": cls.requires_headline,
-                "link_placement": "comment" if cls.link_in_comment_default else "post",
+                "link_placement": (
+                    "comment" if cls.link_in_comment_default
+                    else "card" if cls.supports_link_card else "post"
+                ),
+                "supports_link_card": cls.supports_link_card,
                 "supports_link_comment": cls.supports_link_comment,
                 "options": [f.key for f in cls.post_option_fields],
             }

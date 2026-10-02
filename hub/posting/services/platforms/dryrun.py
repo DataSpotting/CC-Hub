@@ -53,6 +53,7 @@ class DryRunAdapter(PlatformAdapter):
             self.topic_option = wrapped.topic_option
             self.supports_link_comment = wrapped.supports_link_comment
             self.link_in_comment_default = wrapped.link_in_comment_default
+            self.supports_link_card = wrapped.supports_link_card
             self.supports_video = wrapped.supports_video
             self.requires_headline = wrapped.requires_headline
             self.credential_fields = wrapped.credential_fields

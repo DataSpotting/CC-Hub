@@ -14,8 +14,13 @@ import io
 import logging
 import re
 import unicodedata
+from dataclasses import dataclass
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin, urlsplit
+
+import httpx
 
 from services.platforms.base import (
     CredentialsMissing,
@@ -49,6 +54,135 @@ AUTH_ERROR_NAMES = frozenset(
         "InvalidToken",
     }
 )
+
+
+#: Bluesky's own link-preview service -- what the app calls when a link is
+#: pasted. Its servers never fetch a page for a post; the card is data the
+#: poster attaches, so an API post has to look it up the same way.
+CARD_SERVICE = "https://cardyb.bsky.app/v1/extract"
+CARD_TIMEOUT = 10.0
+MAX_PAGE_BYTES = 512 * 1024
+
+
+@dataclass
+class LinkCard:
+    title: str
+    description: str = ""
+    image_url: str | None = None
+
+
+class _OpenGraph(HTMLParser):
+    """og:title / og:description / og:image, and <title> as a fallback."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.meta: dict[str, str] = {}
+        self._in_title = False
+        self.title = ""
+
+    def handle_starttag(self, tag, attrs):
+        values = {k.lower(): (v or "") for k, v in attrs}
+        if tag == "meta":
+            key = (values.get("property") or values.get("name") or "").lower()
+            if key in ("og:title", "og:description", "og:image", "description",
+                       "twitter:image") and key not in self.meta:
+                self.meta[key] = values.get("content", "").strip()
+        elif tag == "title":
+            self._in_title = True
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self._in_title = False
+
+    def handle_data(self, data):
+        if self._in_title:
+            self.title += data
+
+
+def _web(url: str | None) -> bool:
+    try:
+        parts = urlsplit(url or "")
+    except ValueError:
+        return False
+    return parts.scheme in ("http", "https") and bool(parts.hostname)
+
+
+async def _limited(response: httpx.Response, limit: int) -> bytes | None:
+    body = b""
+    async for chunk in response.aiter_bytes():
+        body += chunk
+        if len(body) > limit:
+            return None
+    return body
+
+
+async def fetch_link_card(
+    link: str, title: str | None, transport: httpx.AsyncBaseTransport | None = None
+) -> LinkCard:
+    """What a card for ``link`` shows. Never raises: a card always goes out.
+
+    Bluesky's preview service first, then the page's own Open Graph tags,
+    then just the title we were given.
+    """
+    fallback = LinkCard(title=(title or "").strip() or link)
+    async with httpx.AsyncClient(
+        timeout=CARD_TIMEOUT, follow_redirects=True, transport=transport,
+        headers={"User-Agent": "Mozilla/5.0 (compatible; social-posting link preview)"},
+    ) as client:
+        try:
+            response = await client.get(CARD_SERVICE, params={"url": link})
+            data = response.json() if response.status_code == 200 else {}
+            if isinstance(data, dict) and not data.get("error") and (
+                data.get("title") or data.get("image")
+            ):
+                return LinkCard(
+                    title=(title or "").strip() or str(data.get("title") or "") or link,
+                    description=str(data.get("description") or ""),
+                    image_url=data.get("image") if _web(data.get("image")) else None,
+                )
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.info("Bluesky preview service failed for %s: %s", link, exc)
+
+        try:
+            async with client.stream("GET", link) as response:
+                ok = response.status_code == 200
+                page = await _limited(response, MAX_PAGE_BYTES) if ok else None
+        except httpx.HTTPError as exc:
+            logger.info("Could not fetch %s for its card: %s", link, exc)
+            page = None
+    if not page:
+        return fallback
+
+    parser = _OpenGraph()
+    try:
+        parser.feed(page.decode("utf-8", errors="replace"))
+    except Exception:
+        # Whatever a malformed page does to the parser, the post still goes.
+        return fallback
+    image = parser.meta.get("og:image") or parser.meta.get("twitter:image")
+    image = urljoin(link, image) if image else None
+    return LinkCard(
+        title=fallback.title if title else (parser.meta.get("og:title") or parser.title.strip() or link),
+        description=parser.meta.get("og:description") or parser.meta.get("description") or "",
+        image_url=image if _web(image) else None,
+    )
+
+
+async def fetch_thumbnail(
+    url: str, transport: httpx.AsyncBaseTransport | None = None
+) -> bytes | None:
+    """The card's image, if it is an image under Bluesky's blob limit."""
+    try:
+        async with httpx.AsyncClient(
+            timeout=CARD_TIMEOUT, follow_redirects=True, transport=transport
+        ) as client, client.stream("GET", url) as response:
+            kind = response.headers.get("content-type", "")
+            if response.status_code != 200 or not kind.startswith("image/"):
+                return None
+            return await _limited(response, MAX_BLOB_BYTES)
+    except httpx.HTTPError as exc:
+        logger.info("Could not fetch the card image %s: %s", url, exc)
+        return None
 
 
 def count_graphemes(text: str) -> int:
@@ -101,6 +235,12 @@ class BlueskyAdapter(PlatformAdapter):
     supports_images = True
     max_images = MAX_IMAGES
     requires_headline = False
+    # The link goes in a preview card (no characters); with photos, which a
+    # post cannot carry alongside a card, in the first reply.
+    supports_link_card = True
+    supports_link_comment = True
+    #: Tests point the card lookups at a mock transport.
+    card_transport: httpx.AsyncBaseTransport | None = None
 
     credential_fields = (
         PlatformField(
@@ -131,8 +271,9 @@ class BlueskyAdapter(PlatformAdapter):
     )
 
     notes = (
-        "300 characters. Up to 4 images. Links and #hashtags are made "
-        "clickable/searchable automatically."
+        "300 characters. Up to 4 images. A post's link goes in a preview card, "
+        "costing no characters -- or, with photos, in the first reply. "
+        "#hashtags are made searchable automatically."
     )
 
     def text_length(self, text: str) -> int:
@@ -341,7 +482,55 @@ class BlueskyAdapter(PlatformAdapter):
             invalid_content=True,
         )
 
+    async def _card_embed(self, client, content: PostContent):
+        """The external embed for ``content.card_link``.
+
+        A card that cannot get its image still goes out with its title: the
+        post must never fail over a preview.
+        """
+        from atproto import models
+        from atproto_client.exceptions import AtProtocolError
+
+        card = await fetch_link_card(content.card_link, content.headline, self.card_transport)
+        thumb = None
+        if card.image_url:
+            data = await fetch_thumbnail(card.image_url, self.card_transport)
+            if data:
+                try:
+                    thumb = (await client.upload_blob(data)).blob
+                except AtProtocolError as exc:
+                    logger.info("Bluesky refused the card image: %s", exc)
+        return models.AppBskyEmbedExternal.Main(
+            external=models.AppBskyEmbedExternal.External(
+                uri=content.card_link,
+                title=card.title[:300],
+                description=card.description[:1000],
+                thumb=thumb,
+            )
+        )
+
     # --- Interface ---
+
+    async def add_link_comment(self, result: PostResult, link: str) -> str | None:
+        """Reply to the post with its link -- used when photos took the embed."""
+        from atproto import models
+        from atproto_client.exceptions import AtProtocolError
+
+        response = result.response or {}
+        uri, cid = response.get("uri"), response.get("cid")
+        if not uri or not cid:
+            raise PlatformError("Bluesky: the post's id was not recorded, so it cannot be replied to.")
+        client, _profile = await self._client()
+        parent = models.ComAtprotoRepoStrongRef.Main(uri=uri, cid=cid)
+        try:
+            reply = await client.send_post(
+                text=self._build_text(PostContent(text=link)),
+                reply_to=models.AppBskyFeedPost.ReplyRef(parent=parent, root=parent),
+                langs=["en"],
+            )
+        except AtProtocolError as exc:
+            raise self._classify(exc, "Bluesky rejected the link reply") from exc
+        return getattr(reply, "uri", None)
 
     async def verify(self) -> VerifyResult:
         try:
@@ -384,6 +573,8 @@ class BlueskyAdapter(PlatformAdapter):
                     )
                 )
             embed = models.AppBskyEmbedImages.Main(images=images)
+        elif content.card_link:
+            embed = await self._card_embed(client, content)
 
         try:
             response = await client.send_post(

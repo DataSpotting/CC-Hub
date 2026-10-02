@@ -122,7 +122,7 @@ async def test_platforms_lists_link_placement(client):
     by_name = {p["name"]: p for p in response.json()["platforms"]}
     assert by_name["facebook"]["link_placement"] == "comment"
     assert by_name["threads"]["link_placement"] == "comment"
-    assert by_name["bluesky"]["link_placement"] == "post"
+    assert by_name["bluesky"]["link_placement"] == "card"
     assert by_name["bluesky"]["max_text_length"] == 300
 
 
@@ -137,7 +137,7 @@ async def test_validate_only_writes_nothing(client, session, registered):
     verdicts = response.json()["platforms"]
     assert all(v["ok"] for v in verdicts.values())
     assert verdicts["facebook"]["link_placement"] == "comment"
-    assert verdicts["bluesky"]["link_placement"] == "post"
+    assert verdicts["bluesky"]["link_placement"] == "card"
     await session.rollback()
     assert (await session.scalars(select(ScheduledPost))).all() == []
     assert registered["register"] == []
@@ -174,9 +174,9 @@ async def test_the_same_key_twice_makes_one_post(client, session, registered):
 
 
 async def test_too_long_for_bluesky_names_bluesky_only(client, session, registered):
-    # 260 characters of text: fine on its own, over 300 once the link joins it
-    # in the Bluesky text. Facebook and Threads carry the link in a comment.
-    text = "According to Reuters, " + "x" * 238
+    # 310 characters: over Bluesky's 300 by the text alone (its link is a
+    # card, costing nothing). Facebook and Threads have room to spare.
+    text = "According to Reuters, " + "x" * 288
     response = await client.post(
         "/api/curator/posts", json=body(text=text, hashtags=[]), headers=AUTH
     )
@@ -239,9 +239,17 @@ def _content(**overrides):
     return PostContent(**values)
 
 
-def test_link_goes_in_the_text_for_bluesky():
+def test_link_goes_in_a_card_for_bluesky():
     adapter = DryRunAdapter(BlueskyAdapter({}))
     shaped = posting_service.shape_for_platform(_content(), adapter, {})
+    assert shaped.link_placement == "card"
+    assert shaped.content.card_link == LINK
+    assert LINK not in shaped.content.text
+
+
+def test_link_placement_post_keeps_the_link_in_bluesky_text():
+    adapter = DryRunAdapter(BlueskyAdapter({}))
+    shaped = posting_service.shape_for_platform(_content(), adapter, {"link_placement": "post"})
     assert shaped.link_placement == "post"
     assert shaped.content.text.endswith(f"\n\n{LINK}")
 
@@ -267,7 +275,8 @@ def test_hashtags_are_fitted_after_the_link_is_placed():
     adapter = DryRunAdapter(BlueskyAdapter({}))
     text = "z" * (300 - len(LINK) - 2 - 12)  # room for about one short tag
     shaped = posting_service.shape_for_platform(
-        _content(text=text, hashtags=["Economy", "FederalReserve", "News"]), adapter, {}
+        _content(text=text, hashtags=["Economy", "FederalReserve", "News"]), adapter,
+        {"link_placement": "post"},
     )
     assert adapter.text_length(shaped.content.text) <= 300
     assert LINK in shaped.content.text
@@ -322,7 +331,7 @@ async def test_a_news_post_places_its_link_per_platform(session):
 
     rows = await _history(session, post_id)
     assert set(rows) == {"bluesky", "mastodon", "facebook", "threads"}
-    assert LINK in rows["bluesky"].text_sent
+    assert LINK not in rows["bluesky"].text_sent  # in its card
     assert LINK in rows["mastodon"].text_sent
     assert LINK not in rows["facebook"].text_sent
     assert LINK not in rows["threads"].text_sent
@@ -704,3 +713,11 @@ async def test_platforms_report_their_image_limit(client):
     response = await client.get("/api/curator/platforms", headers=AUTH)
     by_name = {p["name"]: p for p in response.json()["platforms"]}
     assert by_name["bluesky"]["max_images"] == 4
+
+
+async def test_platforms_report_bluesky_s_link_card(client):
+    response = await client.get("/api/curator/platforms", headers=AUTH)
+    by_name = {p["name"]: p for p in response.json()["platforms"]}
+    assert by_name["bluesky"]["supports_link_card"] is True
+    assert by_name["bluesky"]["link_placement"] == "card"
+    assert by_name["mastodon"]["supports_link_card"] is False

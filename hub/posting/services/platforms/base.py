@@ -76,6 +76,9 @@ class PostContent:
     hashtags: list[str] = field(default_factory=list)
     #: A topic for platforms that have a field for one (Threads) instead of tags.
     topic: str | None = None
+    #: A link to show as a preview card under the post rather than in its
+    #: text (Bluesky). Set by posting_service when the link is placed.
+    card_link: str | None = None
 
     def has_images(self) -> bool:
         return bool(self.image_paths)
@@ -138,6 +141,10 @@ class PlatformAdapter(ABC):
     #: down, and Facebook has tested capping link posts for Pages -- links in
     #: comments are not capped. A per-post ``link_placement`` option overrides.
     link_in_comment_default: bool = False
+    #: Whether this platform can carry the link as a preview card attached to
+    #: the post, costing no characters (Bluesky's external embed). Where it
+    #: can, that is its default placement.
+    supports_link_card: bool = False
     #: Most images one post can carry here; None where nothing caps it. The
     #: poster trims a longer list to this rather than failing the platform.
     max_images: int | None = None

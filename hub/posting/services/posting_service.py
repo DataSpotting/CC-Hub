@@ -648,15 +648,22 @@ def shape_for_platform(content: PostContent, adapter: Any, options: dict | None)
 
 
 def link_placement_for(adapter: Any, options: dict | None) -> str:
-    """"post" or "comment" for this platform: the post's option, else its default.
+    """"post", "comment" or "card" for this platform: the post's option, else
+    its default.
 
-    "comment" falls back to "post" where the platform cannot comment, so a
-    link is never silently dropped.
+    Each falls back to one the platform can do -- a card to a comment, either
+    to the text -- so a link is never silently dropped.
     """
     wanted = str((options or {}).get("link_placement") or "").strip().lower()
     can_comment = getattr(adapter, "supports_link_comment", False)
-    if wanted not in ("post", "comment"):
-        wanted = "comment" if getattr(adapter, "link_in_comment_default", False) else "post"
+    can_card = getattr(adapter, "supports_link_card", False)
+    if wanted not in ("post", "comment", "card"):
+        if getattr(adapter, "link_in_comment_default", False):
+            wanted = "comment"
+        else:
+            wanted = "card" if can_card else "post"
+    if wanted == "card" and not can_card:
+        wanted = "comment"
     if wanted == "comment" and not can_comment:
         return "post"
     return wanted
@@ -665,7 +672,8 @@ def link_placement_for(adapter: Any, options: dict | None) -> str:
 def _place_link(
     content: PostContent, adapter: Any, options: dict | None
 ) -> tuple[PostContent, str | None]:
-    """Put the link in the text, or take it out for a first comment.
+    """Put the link in the text, take it out for a first comment, or move it
+    to ``card_link`` for a preview card that costs no characters.
 
     In the text, it is appended here rather than left to the adapter, because
     the adapter appends *after* hashtags were fitted -- a Bluesky post with
@@ -676,6 +684,12 @@ def _place_link(
     if not content.link:
         return content, None
     placement = link_placement_for(adapter, options)
+    if placement == "card" and content.has_images():
+        # A Bluesky post carries photos or a link card, not both: the photos
+        # stay, and the link goes in the first reply instead.
+        placement = "comment" if getattr(adapter, "supports_link_comment", False) else "post"
+    if placement == "card":
+        return replace(content, link=None, card_link=content.link), "card"
     if placement == "comment":
         return replace(content, link=None), "comment"
     text = content.text or ""

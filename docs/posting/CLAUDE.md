@@ -583,9 +583,10 @@ how often that test failed.
 
 ## UI conventions
 
-**UI changes are merged to `main` once tests and ruff pass** (operator's standing
-instruction): push the branch, open the PR, merge it. This covers templates, CSS and
-front-end JS only; scheduler, posting, adapter and migration changes still need an ask.
+**Changes go to `main` once the operator has approved the plan and tests and ruff
+pass** (operator's standing instruction, which replaced the UI-only rule): no side
+branches. Nothing deploys by itself -- the droplet updates on a manual `git pull`
+(deploy/DEPLOY.md, "Updating") -- and git keeps every step reversible.
 
 **The header is sticky and each page supplies its own "Jump to" row.** `base.html`
 renders `{% block jump %}` as a second row under the page links, and omits the row
@@ -756,7 +757,16 @@ platform's copy of the text, or clears `content.link` so it goes in a first comm
 Facebook and Threads default to the comment (`link_in_comment_default`): Facebook has
 tested capping link posts for Pages that do not pay for Meta Verified while links in
 comments are uncapped, and both are widely reported to rank link posts down.
-Bluesky and Mastodon keep it in the post. A per-post `link_placement` option overrides.
+Mastodon keeps it in the post (a link always counts 23 there, and Mastodon builds its
+own preview from it). **Bluesky puts it in a preview card** (`supports_link_card`,
+`PostContent.card_link`): an external embed costs none of the 300 characters, where the
+link in the text cost its full length. Bluesky's servers never fetch a link -- the card
+is data the poster attaches -- so `bluesky.fetch_link_card` asks Bluesky's own preview
+service (`cardyb.bsky.app`, what the app uses when a link is pasted), then the page's
+Open Graph tags, then settles for the title alone: a card never fails a post. A Bluesky
+post carries photos *or* a card, so with photos the link goes in the first reply
+(`add_link_comment`). This applies to Compose posts too. A per-post `link_placement`
+option (`post`, `comment`, `card`) overrides, falling back to what the platform can do.
 This rests on industry reports, not documentation -- hence an option, not a rule.
 
 **`_place_link` runs before `_fit_tags`.** The adapters used to append the link

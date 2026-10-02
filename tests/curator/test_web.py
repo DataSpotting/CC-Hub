@@ -291,7 +291,7 @@ async def test_seed_is_idempotent(session, settings):
 
     first = await seed(session, settings)
     second = await seed(session, settings)
-    assert first["topics"] == 3 and first["sources"] >= 5
+    assert first["topics"] == 10 and first["sources"] >= 16
     assert second == {"topics": 0, "sources": 0}
     newsapi = (await session.scalars(
         select(Source).where(Source.source_type == "newsapi"))).all()

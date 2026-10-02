@@ -50,11 +50,11 @@ class CuratorSettings(BaseSettings):
     score_batch_size: int = 25
 
     # --- Schedule (inside `serve`) ---
-    collect_interval_minutes: int = 60
+    collect_interval_minutes: int = 240
     run_jobs_in_server: bool = True
 
     # --- Housekeeping ---
-    prune_after_days: int = 60
+    prune_after_days: int = 14
 
     # --- Drafting posts ---
     #: Articles scoring at least this (0-100) get a draft post.

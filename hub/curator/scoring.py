@@ -367,21 +367,64 @@ class ScoringReport:
     results: list[tuple[str, float]] = field(default_factory=list)
 
 
-async def unscored_articles(session: AsyncSession, limit: int) -> list[Article]:
-    """Newest first: news goes stale, and a backlog should not bury today's."""
-    return list(
+def keyword_matches(text: str, keywords: list | None) -> bool:
+    """Whether any keyword appears in ``text``; a phrase needs all its words."""
+    words = _tokens(text)
+    for keyword in keywords or []:
+        needed = _tokens(str(keyword))
+        if needed and needed <= words:
+            return True
+    return False
+
+
+async def unscored_articles(
+    session: AsyncSession, limit: int, topics: list[Topic] | None = None
+) -> list[Article]:
+    """Up to ``limit`` unscored articles: one per topic first, then newest first.
+
+    An unscored article has no topic yet -- the model assigns it -- so the
+    topic pass guesses from the topic's keywords. The guess only chooses the
+    batch; the model still files each article. Topics are served fewest
+    candidates first, so an article matching both a rare and a common topic
+    goes to the rare one.
+    """
+    pool = list(
         (
             await session.scalars(
                 select(Article)
                 .outerjoin(ArticleScore, ArticleScore.article_id == Article.id)
                 .where(ArticleScore.id.is_(None), Article.duplicate_of_id.is_(None))
                 .order_by(Article.fetched_at.desc(), Article.id.desc())
-                .limit(limit)
             )
         )
         .unique()
         .all()
     )
+
+    texts = {a.id: f"{a.title} {a.summary or ''}" for a in pool}
+    candidates = {
+        topic.name: [a for a in pool if keyword_matches(texts[a.id], topic.keywords)]
+        for topic in topics or []
+    }
+    picked: list[Article] = []
+    taken: set[int] = set()
+    for name, matches in sorted(candidates.items(), key=lambda item: len(item[1])):
+        if len(picked) >= limit:
+            break
+        choice = next((a for a in matches if a.id not in taken), None)
+        if choice is None:
+            logger.info("No unscored article matched topic %r this batch.", name)
+            continue
+        picked.append(choice)
+        taken.add(choice.id)
+
+    for article in pool:
+        if len(picked) >= limit:
+            break
+        if article.id not in taken:
+            picked.append(article)
+            taken.add(article.id)
+    return picked
 
 
 async def score_pending(
@@ -405,7 +448,7 @@ async def score_pending(
     examples = await rating_examples(session)
     trends = await recent_trends(session, now)
 
-    for article in await unscored_articles(session, limit):
+    for article in await unscored_articles(session, limit, topics):
         messages = build_messages(article, topics, examples)
         try:
             raw = await ollama.chat(messages, schema)

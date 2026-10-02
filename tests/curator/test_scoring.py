@@ -13,11 +13,13 @@ from curator.scoring import (
     OllamaClient,
     build_messages,
     combined_score,
+    keyword_matches,
     parse_reply,
     rating_examples,
     reply_schema,
     score_pending,
     trend_boost_for,
+    unscored_articles,
 )
 from curator.tests.conftest import NOW, make_article, make_source, mock_client
 
@@ -271,3 +273,62 @@ async def test_score_dry_run_writes_nothing(session, settings):
         )
     assert report.scored == 1
     assert await session.scalar(select(func.count(ArticleScore.id))) == 0
+
+
+# --- Choosing the batch ------------------------------------------------------
+
+
+def test_keyword_phrase_needs_every_word():
+    assert keyword_matches("Jerome Powell speaks", ["jerome powell"])
+    assert not keyword_matches("Powell's Books opens", ["jerome powell"])
+    assert keyword_matches("The Fed holds", ["fed"])
+    assert not keyword_matches("Nothing here", None)
+
+
+def _topic(name, *keywords):
+    return Topic(name=name, keywords=list(keywords), is_active=True)
+
+
+async def test_batch_includes_every_topic_with_a_candidate(session):
+    source = await make_source(session)
+    for i in range(5):
+        await make_article(session, source, f"Fed decision {i}",
+                           fetched_at=NOW - timedelta(minutes=i))
+    texas = await make_article(session, source, "Austin council votes",
+                               fetched_at=NOW - timedelta(days=3))
+    topics = [_topic("Fed", "fed"), _topic("Texas", "austin"), _topic("Space", "nasa")]
+
+    batch = await unscored_articles(session, 3, topics)
+
+    assert len(batch) == 3
+    assert texas.id in {a.id for a in batch}
+
+
+async def test_rare_topic_is_not_starved_by_a_shared_match(session):
+    source = await make_source(session)
+    both = await make_article(session, source, "Weird fed story",
+                              fetched_at=NOW - timedelta(days=1))
+    fed = await make_article(session, source, "Fed holds rates")
+    topics = [_topic("Fed", "fed"), _topic("Weird News", "weird")]
+
+    batch = await unscored_articles(session, 2, topics)
+
+    assert {a.id for a in batch} == {both.id, fed.id}
+
+
+async def test_topics_without_candidates_leave_slots_to_the_newest(session):
+    source = await make_source(session)
+    old = await make_article(session, source, "Old", fetched_at=NOW - timedelta(days=2))
+    new = await make_article(session, source, "New", fetched_at=NOW)
+
+    batch = await unscored_articles(session, 2, [_topic("Space", "nasa")])
+
+    assert [a.id for a in batch] == [new.id, old.id]
+
+
+async def test_batch_never_exceeds_the_limit(session):
+    source = await make_source(session)
+    await make_article(session, source, "Fed news")
+    await make_article(session, source, "Austin news")
+    topics = [_topic("Fed", "fed"), _topic("Texas", "austin")]
+    assert len(await unscored_articles(session, 1, topics)) == 1

@@ -74,6 +74,23 @@ An invented score would be trained on later.
 `rating_examples` puts the operator's recent high- and low-interest ratings,
 with their written reasons, into every prompt. Ratings are append-only -- the
 history is the training set -- and rated or posted articles are never pruned.
+Everything else goes after `PRUNE_AFTER_DAYS` (14): an unrated backlog is not
+training data, and a two-week-old story will not be posted.
+
+**A scoring batch covers every topic** (`scoring.unscored_articles`). Topics
+belong to articles, not sources -- local outlets report world news -- and the
+model only assigns one while scoring, so an unscored article has none yet.
+The batch is chosen by keyword-matching each topic first (newest match, topics
+with the fewest candidates served first), then filled newest first. The
+match only picks the batch; the model still files each article, so a wrong
+guess costs nothing. Without it one busy feed fills all 25 slots.
+
+**Collection runs every 4 hours, not hourly.** Each run spends one NewsAPI
+request per query: 10 queries hourly is 240 a day against the free plan's
+100, gone by early morning; every 4 hours is 60, with room for a few "Run
+now" clicks. Hourly gained nothing -- free-plan articles are 24 hours late --
+and each query asks for everything since `last_checked` (up to 100), so a
+longer gap loses nothing.
 
 **Duplicates are matched on a title hash, not title + URL.** The spec's hash
 differed whenever the source did, the one case a duplicate check is for.
@@ -174,6 +191,16 @@ operator's config can.
 **Rejecting a draft is not a rating unless the operator says so.** Turning down
 the wording says nothing about the story; the "not worth posting" tick is what
 adds a low `ArticleRating` (interest 2, the reason as feedback).
+
+## Not built yet
+
+**Influencer topic.** Wanted, but news feeds rarely cover influencers, so it
+needs its own source: a `youtube` source type (channel RSS at
+`youtube.com/feeds/videos.xml?channel_id=...`, or the YouTube Data API for
+search), added to `SOURCE_TYPES` and `Source.is_fetchable` and fetched in
+`collection._fetch` like the others. Video titles and descriptions then score
+like articles. Add the topic only once that source exists, or it is a topic
+nothing can ever match.
 
 ## House style
 

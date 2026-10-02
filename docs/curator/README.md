@@ -48,7 +48,7 @@ copy curator\.env.example curator\.env
 ```
 
 Open <http://127.0.0.1:8001> and press **Run everything now**. While
-`serve` is running it collects, fetches trends and scores every hour on its
+`serve` is running it collects, fetches trends and scores every 4 hours on its
 own (`COLLECT_INTERVAL_MINUTES`).
 
 On macOS or Linux the same steps work with `python3` and `.venv-curator/bin/...`.

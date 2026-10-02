@@ -76,13 +76,42 @@ code {
 
 /* --- Top bar --- */
 
+/* The page links and the jump-to-section row stay put while scrolling. */
+.site-header {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  box-shadow: var(--shadow);
+}
+
+/* Anchors must land below the sticky header, not under it. */
+html { scroll-padding-top: 7rem; scroll-behavior: smooth; }
+
+.subnav {
+  display: flex;
+  align-items: center;
+  gap: .25rem;
+  /* At least 10px from the page edge at any width. */
+  padding: .3rem max(1.5rem, 10px);
+  border-top: 1px solid var(--border);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.subnav-label {
+  color: var(--muted);
+  font-size: .75rem;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  margin-right: .35rem;
+}
+
 .topbar {
   display: flex;
   align-items: center;
   gap: 1.5rem;
   padding: .75rem 1.5rem;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
   flex-wrap: wrap;
 }
 
@@ -100,7 +129,8 @@ code {
   flex-wrap: wrap;
 }
 
-.nav a {
+.nav a,
+.subnav a {
   padding: .4rem .7rem;
   border-radius: var(--radius);
   text-decoration: none;
@@ -108,10 +138,21 @@ code {
   font-weight: 500;
 }
 
-.nav a:hover { background: rgba(127, 127, 127, .12); color: var(--text); }
+.nav a:hover,
+.subnav a:hover { background: rgba(127, 127, 127, .12); color: var(--text); }
 .nav a.active { background: var(--accent); color: #fff; }
 
 .logout { margin: 0; }
+
+/* Phones: brand and log out share one row, the page links scroll sideways on
+   the next. Pinned, the old wrapped layout took 316px of an 800px screen. */
+@media (max-width: 700px) {
+  .topbar { gap: .25rem .75rem; padding: .4rem 10px; }
+  .brand { flex: 1; }
+  .nav { order: 3; flex: 0 0 100%; flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; }
+  .subnav { padding-inline: 10px; }
+  html { scroll-padding-top: 6.5rem; }
+}
 
 /* --- Layout --- */
 
@@ -441,3 +482,108 @@ input:focus, select:focus, textarea:focus {
   background: rgba(0, 0, 0, .65); color: #fff; cursor: pointer; line-height: 1;
 }
 .select-all { display: flex; gap: .5rem; margin-bottom: .7rem; }
+
+/* --- Platform picker: a compact grid of toggle chips --- */
+
+.platform-head { display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin-bottom: .5rem; }
+.platform-head .select-all { margin: 0; }
+.select-all { display: flex; gap: .5rem; }
+.platform-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: .4rem; margin-bottom: 1rem; }
+.platform-chip {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  margin: 0;
+  padding: .3rem .65rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: .85rem;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+}
+.platform-chip:hover { border-color: var(--accent); }
+.platform-chip:has(input:checked) { border-color: var(--accent); background: var(--info-bg); color: var(--accent); }
+.platform-chip:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.platform-chip input { position: absolute; opacity: 0; width: 0; height: 0; margin: 0; }
+.platform-icon { flex: none; }
+.platform-chip:not(:has(input:checked)) .platform-icon { color: var(--muted); }
+.platform-chip .chip-name { white-space: nowrap; }
+.platform-chip .chip-dry { font-size: .6rem; color: var(--warn); line-height: 1; }
+/* The count sits at the right edge of the chip: "212/300". */
+.platform-chip .chip-count {
+  flex: none;
+  margin-left: auto;
+  font-weight: 400;
+  font-size: .75rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  padding: .05rem .35rem;
+  border-radius: 6px;
+}
+.platform-chip.warn .chip-count { background: var(--warn-bg); color: var(--warn); font-weight: 600; }
+.platform-chip.over { border-color: var(--err); }
+.platform-chip.over .chip-count { background: var(--err-bg); color: var(--err); font-weight: 600; }
+
+/* --- Platform details: one box per platform, all of its fields together --- */
+
+.platform-details { margin-bottom: 1rem; }
+.details-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: .6rem; align-items: start; }
+.detail-box { padding: .6rem .75rem .15rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); }
+.detail-box > h3 { display: flex; align-items: center; gap: .4rem; margin: 0 0 .5rem; font-size: .85rem; color: var(--accent); }
+.detail-box .field { margin-bottom: .55rem; }
+.detail-box label { font-size: .8rem; margin-bottom: .15rem; }
+.detail-box input[type=text] { padding: .35rem .55rem; }
+
+/* --- Dragging a photo to reposition it --- */
+
+.drag-focus { cursor: grab; touch-action: none; user-select: none; -webkit-user-drag: none; }
+.drag-focus.dragging { cursor: grabbing; }
+
+/* --- Authors: the adjust-photo dialog --- */
+
+.adjust-grid { display: grid; grid-template-columns: auto 1fr; gap: 1.25rem; align-items: start; }
+@media (max-width: 700px) { .adjust-grid { grid-template-columns: 1fr; } }
+.adjust-frame {
+  display: inline-block;
+  height: 300px;
+  max-width: 100%;
+  overflow: hidden;
+  border: 2px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+.adjust-frame img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.style-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: .75rem;
+  margin-top: 1rem;
+}
+.style-cell { margin: 0; cursor: pointer; }
+.style-cell img { width: 100%; border-radius: 6px; border: 1px solid var(--border); display: block; }
+.style-cell:hover img { border-color: var(--accent); }
+.style-cell figcaption { font-size: .78rem; color: var(--muted); margin-top: .25rem; text-align: center; }
+
+/* --- A card holding several sections (Automation's schedule block) --- */
+
+.card-section { margin-top: 1.1rem; padding-top: 1rem; border-top: 1px solid var(--border); }
+.card-section > h3 { margin: 0 0 .5rem; font-size: 1rem; }
+
+/* The schedule card's three sections side by side; stacked again when narrow. */
+.schedule-grid {
+  display: grid;
+  grid-template-columns: minmax(170px, .8fr) minmax(250px, 1.5fr) minmax(250px, 1.1fr);
+  gap: 0;
+  margin-top: .5rem;
+}
+.schedule-col { padding: 0 1.1rem; border-left: 1px solid var(--border); min-width: 0; }
+.schedule-col:first-child { padding-left: 0; border-left: 0; }
+.schedule-col:last-child { padding-right: 0; }
+.schedule-col > h3 { margin: 0 0 .5rem; font-size: 1rem; }
+@media (max-width: 900px) {
+  .schedule-grid { grid-template-columns: 1fr; }
+  .schedule-col { padding: 1rem 0 0; margin-top: 1rem; border-left: 0; border-top: 1px solid var(--border); }
+  .schedule-col:first-child { padding-top: 0; margin-top: 0; border-top: 0; }
+}

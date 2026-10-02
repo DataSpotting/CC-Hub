@@ -21,6 +21,9 @@ from services.scheduler_service import scheduler_service
 
 router = APIRouter(tags=["pages"])
 
+#: Rows shown in "Recently finished" and "Delivery log" until asked for more.
+RECENT_LIMIT = 5
+
 
 @router.get("/api/scheduler/status")
 async def scheduler_status(_user: str = Depends(require_login)):
@@ -54,10 +57,13 @@ async def scheduler_status(_user: str = Depends(require_login)):
 async def dashboard(
     request: Request,
     created: int | None = None,
+    full: str = "",
     db: AsyncSession = Depends(get_db),
     _user: str = Depends(require_login),
 ):
     now = utcnow()
+    # "recent" / "logs" (comma separated) lift the cap on that table.
+    expanded = {part for part in full.split(",") if part in ("recent", "logs")}
     day_ago = now - timedelta(hours=24)
 
     upcoming = (
@@ -75,34 +81,37 @@ async def dashboard(
         .all()
     )
 
-    recent = (
-        (
-            await db.execute(
-                select(ScheduledPost)
-                .options(joinedload(ScheduledPost.quote).joinedload(Quote.author))
-                .where(
-                    ScheduledPost.status.in_(
-                        ("posted", "partial", "failed", "skipped", "cancelled")
-                    )
-                )
-                .order_by(ScheduledPost.id.desc())
-                .limit(15)
-            )
-        )
-        .unique()
-        .scalars()
-        .all()
+    finished = ScheduledPost.status.in_(
+        ("posted", "partial", "failed", "skipped", "cancelled")
     )
+    recent_query = (
+        select(ScheduledPost)
+        .options(joinedload(ScheduledPost.quote).joinedload(Quote.author))
+        .where(finished)
+        .order_by(ScheduledPost.id.desc())
+    )
+    logs_query = select(PostLog).order_by(PostLog.id.desc())
+    if "recent" not in expanded:
+        recent_query = recent_query.limit(RECENT_LIMIT)
+    if "logs" not in expanded:
+        logs_query = logs_query.limit(RECENT_LIMIT)
 
-    logs = (
-        (
+    recent = (await db.execute(recent_query)).unique().scalars().all()
+    logs = (await db.execute(logs_query)).scalars().all()
+
+    # Only counted when the table is capped: the button says how many more
+    # there are, and a full view has no use for the number.
+    recent_total = log_total = None
+    if "recent" not in expanded:
+        recent_total = (
             await db.execute(
-                select(PostLog).order_by(PostLog.id.desc()).limit(20)
+                select(func.count()).select_from(ScheduledPost).where(finished)
             )
-        )
-        .scalars()
-        .all()
-    )
+        ).scalar_one()
+    if "logs" not in expanded:
+        log_total = (
+            await db.execute(select(func.count()).select_from(PostLog))
+        ).scalar_one()
 
     pending_count = (
         await db.execute(
@@ -138,6 +147,10 @@ async def dashboard(
             "upcoming": upcoming,
             "recent": recent,
             "logs": logs,
+            "recent_total": recent_total,
+            "log_total": log_total,
+            "expanded": expanded,
+            "recent_limit": RECENT_LIMIT,
             "pending_count": pending_count,
             "sent_24h": sent_24h,
             "failed_24h": failed_24h,

@@ -1,0 +1,72 @@
+{#- "Where to send it": the platforms as a grid of toggle chips, three across.
+    Each chip carries its platform's text limit (Compose turns it into a live
+    "n/limit"). The per-platform inputs live in platform_details(), which sits
+    with the rest of the message, not behind a tick. Shared by Compose and
+    Automation. `p.selected` and `p.option_values` exist only on Automation,
+    where the choice is saved; Compose starts empty. -#}
+{% from "_platform_icons.html" import platform_icon %}
+{% macro platform_picker(platforms) %}
+<div id="platform-list">
+  <div class="platform-head">
+    <span class="muted small">Tick every platform this goes to.</span>
+    <span class="select-all">
+      <button type="button" class="btn btn-sm" data-select-all="on">All</button>
+      <button type="button" class="btn btn-sm" data-select-all="off">None</button>
+    </span>
+  </div>
+  <div class="platform-grid" role="group" aria-label="Platforms">
+    {% for p in platforms %}
+    <label class="platform-chip" {% if p.notes %}title="{{ p.notes }}"{% endif %}>
+      <input type="checkbox" name="platforms" value="{{ p.key }}"
+             data-platform-toggle="{{ p.key }}" {{ 'checked' if p.selected }}>
+      {{ platform_icon(p.key) }}
+      <span class="chip-name">{{ p.display_name }}</span>
+      {% if not p.configured %}<span class="chip-dry" title="No credentials saved, so this will be a dry run" role="img" aria-label="dry run">●</span>{% endif %}
+      {% if p.max_text_length %}
+      <span class="chip-count" data-counter="{{ p.key }}" data-limit="{{ p.max_text_length }}">{{ p.max_text_length }}</span>
+      {% endif %}
+    </label>
+    {% endfor %}
+  </div>
+</div>
+{% endmacro %}
+
+{#- The inputs that only one platform reads (a subreddit, a content warning),
+    grouped into one box per platform so all of Reddit's sit together. A box is
+    shown only while its platform is ticked, and the script disables the inputs
+    in a hidden box so a stale value is never submitted; `required` applies only
+    while ticked, so a Reddit-only field cannot block a Bluesky post. Field
+    names are opt__<platform>__<key>. `headline=true` (Compose) adds the Reddit
+    title -- the one per-platform input that is not an adapter option. Help
+    text is a tooltip so the boxes stay short. -#}
+{% macro platform_details(platforms, prefix, headline=false) %}
+<div class="platform-details" id="platform-details" hidden>
+  <div class="details-grid">
+    {% for p in platforms %}{% if p.options or (headline and p.key == 'reddit') %}
+    <div class="detail-box" data-detail-platform="{{ p.key }}" {{ '' if p.selected else 'hidden' }}>
+      <h3>{{ platform_icon(p.key) }} {{ p.display_name }}</h3>
+      {% if headline and p.key == 'reddit' %}
+      <div class="field">
+        <label for="custom_headline" title="Used as the Reddit submission title. For quote posts one is made from the quote if you leave this blank.">Title <span class="muted">(Reddit needs one)</span></label>
+        <input type="text" id="custom_headline" name="custom_headline" maxlength="280"
+               placeholder="Reddit submission title">
+      </div>
+      {% endif %}
+      {% for f in p.options %}
+      <div class="field">
+        <label for="{{ prefix }}-{{ p.key }}-{{ f.key }}" {% if f.help_text %}title="{{ f.help_text }}"{% endif %}>
+          {{ f.label }} <span class="muted">({{ 'required' if f.required else 'optional' }})</span>
+        </label>
+        <input type="text" id="{{ prefix }}-{{ p.key }}-{{ f.key }}"
+               name="opt__{{ p.key }}__{{ f.key }}"
+               value="{{ (p.option_values or {}).get(f.key, '') }}"
+               placeholder="{{ f.placeholder }}"
+               {% if f.help_text %}title="{{ f.help_text }}"{% endif %}
+               {% if f.required %}data-required="1"{% endif %}>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}{% endfor %}
+  </div>
+</div>
+{% endmacro %}

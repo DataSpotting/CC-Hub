@@ -7,7 +7,7 @@ See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
 
 ```bash
 docker compose up -d                              # MySQL 8 on :3307
-.venv/bin/python -m pytest                        # 980 tests, real MySQL
+.venv/bin/python -m pytest                        # ~990 tests, real MySQL
 .venv/bin/ruff check app services scripts
 scripts/devserver.sh restart                      # start/stop/restart/log
 ```
@@ -580,6 +580,60 @@ with it. Assert on the *delta*, since the staged rows no longer start at zero.
 decode to nothing and four different characters give identical bytes.
 Flipping the last character was a no-op 5.6% of the time, which is exactly
 how often that test failed.
+
+## UI conventions
+
+**UI changes are merged to `main` once tests and ruff pass** (operator's standing
+instruction): push the branch, open the PR, merge it. This covers templates, CSS and
+front-end JS only; scheduler, posting, adapter and migration changes still need an ask.
+
+**The header is sticky and each page supplies its own "Jump to" row.** `base.html`
+renders `{% block jump %}` as a second row under the page links, and omits the row
+when a page leaves it empty. Every anchor must be an `id` on that page --
+`tests/test_ui_pages.py` checks it, and checks no page repeats an id (a pasted
+section once left two `#card-preview-img`). `html { scroll-padding-top }` in
+`app.css` keeps a jumped-to card out from under the header; raise it if the header grows.
+
+**Platform choice lives inside the post block, not in a card of its own.**
+`templates/_platforms.html` has `platform_picker` (compact chips with an icon and the
+platform's text limit -- Compose turns it into a live `n/limit`, yellow at 85%, red
+over, coloured only for ticked platforms) and `platform_details` (the inputs only one
+platform reads, grouped into **one box per platform**: all of Reddit's together, all
+of Instagram's together). On Compose both sit in the "What to post, and where" card --
+chips above Type, boxes directly under the message and ahead of the tall Images
+drop zone -- because the operator's complaint was scrolling between writing a post
+and choosing where it goes. A box is shown only while its platform is ticked, and the
+script *disables* the inputs in a hidden box so a half-typed subreddit is not
+submitted for an unselected platform; `required` applies only while ticked. The Reddit
+title is the one input in a box that is not an adapter option (`headline=true`).
+Field names stay `opt__<platform>__<key>`, so the server is unchanged. Automation
+mirrors Compose: one "Schedule" card (turn it on, how often and time slots side by side, stacking
+below 900px, then save and preview) and one "What gets posted, and where" card (chips, type and author fields,
+platform boxes, then the card design), using the same macros. `p.selected` /
+`p.option_values` exist only there. Help text is a tooltip, to keep the boxes short.
+
+**Platform icons are vendored inline** (`templates/_platform_icons.html`, Simple
+Icons, CC0, `currentColor`). A platform with no entry shows no icon, so a new adapter
+does not break a page; add its path there to give it one.
+
+**Static files are linked through `static_url()`, which adds `?v=<mtime>`.** Nginx
+serves `/static/` with `expires 7d`, so an unversioned `app.css` stays in a browser
+for a week after a deploy: new HTML, old styles (no pinned header, unstyled jump
+links). Use `static_url('...')` for any new CSS/JS link.
+
+**The pinned header must stay short on phones.** `.site-header` is sticky; at
+narrow widths the page links scroll sideways in one row (a wrapped nav was 316px of an
+800px screen). Keep `scroll-padding-top` roughly equal to the header height.
+
+**Dragging a photo to reposition it has two exact-ness levels.** `initDragFocus`
+(Authors dialog) drags the real `object-fit: cover` photo, so the mapping is exact.
+`initCardDrag` (Compose, Automation) drags the *rendered card*, where the photo's
+true overhang is unknown, so `DRAG_GAIN` approximates it. Both write the same 0-100
+crop values the sliders do.
+
+**The Authors page cannot add authors.** An author is created by adding a quote for
+a new name on Quotes, which then also takes the note and field. An existing author
+is never overwritten by that form.
 
 ## Meta platforms
 

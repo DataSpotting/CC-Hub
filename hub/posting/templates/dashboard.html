@@ -1,6 +1,23 @@
 {% extends "base.html" %}
 {% block title %}Dashboard{% endblock %}
 
+{% block jump %}
+<a href="#scheduler">Scheduler</a>
+<a href="#upcoming">Coming up</a>
+<a href="#recent">Recently finished</a>
+<a href="#logs">Delivery log</a>
+{% endblock %}
+
+{% macro show_all(key, total) -%}
+{#- A link back to this page with that table uncapped (or capped again). -#}
+{% set others = expanded|reject('equalto', key)|sort|join(',') %}
+{% if key in expanded %}
+<a class="btn btn-sm" href="/{{ '?full=' ~ others if others }}#{{ key }}">Show latest {{ recent_limit }} only</a>
+{% elif total > recent_limit %}
+<a class="btn btn-sm" href="/?full={{ ((expanded | list) + [key])|sort|join(',') }}#{{ key }}">Show all {{ total }}</a>
+{% endif %}
+{%- endmacro %}
+
 {% block content %}
 <div class="page-head">
   <div>
@@ -53,7 +70,7 @@
   </div>
 </div>
 
-<div class="card">
+<div class="card" id="scheduler">
   <h2>Scheduler</h2>
   <p class="small">
     {% if heartbeat.running %}
@@ -76,7 +93,7 @@
   </p>
 </div>
 
-<div class="card">
+<div class="card" id="upcoming">
   <h2>Coming up</h2>
   {% if upcoming %}
   <div class="table-wrap">
@@ -126,8 +143,8 @@
   {% endif %}
 </div>
 
-<div class="card">
-  <h2>Recently finished</h2>
+<div class="card" id="recent">
+  <div class="page-head" style="margin-bottom:.5rem"><h2 style="margin:0">Recently finished</h2>{{ show_all('recent', recent_total) }}</div>
   {% if recent %}
   <div class="table-wrap">
     <table>
@@ -167,8 +184,8 @@
   {% endif %}
 </div>
 
-<div class="card">
-  <h2>Delivery log</h2>
+<div class="card" id="logs">
+  <div class="page-head" style="margin-bottom:.5rem"><h2 style="margin:0">Delivery log</h2>{{ show_all('logs', log_total) }}</div>
   {% if logs %}
   <div class="table-wrap">
     <table>

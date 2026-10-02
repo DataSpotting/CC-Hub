@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Dashboard{% endblock %} · Social Posting</title>
-  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="{{ static_url('app.css') }}">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📮</text></svg>">
 </head>
 <body>
@@ -15,21 +15,32 @@
   </div>
   {% endif %}
 
-  <header class="topbar">
-    <a class="brand" href="/">📮 Social Posting</a>
-    <nav class="nav">
-      {% set current = request.url.path %}
-      <a href="/" class="{{ 'active' if current == '/' }}">Dashboard</a>
-      <a href="/compose" class="{{ 'active' if current.startswith('/compose') }}">Compose</a>
-      <a href="/quotes" class="{{ 'active' if current.startswith('/quotes') }}">Quotes</a>
-      <a href="/authors" class="{{ 'active' if current.startswith('/authors') }}">Authors</a>
-      <a href="/automation" class="{{ 'active' if current.startswith('/automation') }}">Automation</a>
-      <a href="/settings" class="{{ 'active' if current.startswith('/settings') }}">Settings</a>
+  <div class="site-header">
+    <header class="topbar">
+      <a class="brand" href="/">📮 Social Posting</a>
+      <nav class="nav" aria-label="Pages">
+        {% set current = request.url.path %}
+        <a href="/" class="{{ 'active' if current == '/' }}">Dashboard</a>
+        <a href="/compose" class="{{ 'active' if current.startswith('/compose') }}">Compose</a>
+        <a href="/quotes" class="{{ 'active' if current.startswith('/quotes') }}">Quotes</a>
+        <a href="/authors" class="{{ 'active' if current.startswith('/authors') }}">Authors</a>
+        <a href="/automation" class="{{ 'active' if current.startswith('/automation') }}">Automation</a>
+        <a href="/settings" class="{{ 'active' if current.startswith('/settings') }}">Settings</a>
+      </nav>
+      <form class="logout" method="post" action="/logout">
+        <button type="submit" class="btn btn-ghost btn-sm">Log out</button>
+      </form>
+    </header>
+    {# Jump-to-section links. Each page fills this in with anchors to its own
+       cards, so the row changes with the page. #}
+    {% set jump_html %}{% block jump %}{% endblock %}{% endset %}
+    {% if jump_html.strip() %}
+    <nav class="subnav" aria-label="On this page">
+      <span class="subnav-label">Jump to</span>
+      {{ jump_html }}
     </nav>
-    <form class="logout" method="post" action="/logout">
-      <button type="submit" class="btn btn-ghost btn-sm">Log out</button>
-    </form>
-  </header>
+    {% endif %}
+  </div>
 
   <main class="container">
     {% block content %}{% endblock %}

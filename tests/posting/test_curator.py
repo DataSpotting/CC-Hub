@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import UTC
 from urllib.parse import parse_qs
 
 import httpx
@@ -474,3 +475,232 @@ async def test_facebook_verify_warns_without_the_comment_permission(monkeypatch)
     result = await FacebookAdapter({"page_id": "1122", "page_access_token": "tok"}).verify()
     assert result.ok
     assert "pages_manage_engagement" in result.detail
+
+
+# --- scheduling ---
+
+
+def _iso(dt):
+    return dt.replace(microsecond=0).isoformat()
+
+
+async def test_a_post_can_be_scheduled_for_later(client, session, monkeypatch):
+    from datetime import timedelta
+
+    from app.routes import curator as curator_routes
+
+    calls = []
+    monkeypatch.setattr(curator_routes.scheduler_service, "register",
+                        lambda post_id, when: calls.append((post_id, when)))
+    when = utcnow().replace(microsecond=0) + timedelta(hours=3)
+    response = await client.post(
+        "/api/curator/posts", json=body(scheduled_time=_iso(when) + "Z"), headers=AUTH
+    )
+    assert response.status_code == 201, response.text
+    post_id = response.json()["id"]
+    await session.rollback()
+    post = await session.get(ScheduledPost, post_id)
+    assert post.scheduled_time == when
+    assert post.status == "pending"
+    assert calls == [(post_id, when)]
+
+
+async def test_an_aware_time_is_converted_to_utc(client, session, registered):
+    from datetime import timedelta, timezone
+
+    when_utc = utcnow().replace(microsecond=0) + timedelta(days=1)
+    chicago = when_utc.replace(tzinfo=UTC).astimezone(timezone(timedelta(hours=-5)))
+    response = await client.post(
+        "/api/curator/posts", json=body(scheduled_time=chicago.isoformat()), headers=AUTH
+    )
+    post_id = response.json()["id"]
+    await session.rollback()
+    assert (await session.get(ScheduledPost, post_id)).scheduled_time == when_utc
+
+
+async def test_no_time_means_now(client, session, registered):
+    before = utcnow().replace(microsecond=0)
+    response = await client.post("/api/curator/posts", json=body(), headers=AUTH)
+    await session.rollback()
+    post = await session.get(ScheduledPost, response.json()["id"])
+    assert post.scheduled_time >= before
+    assert post.scheduled_time <= utcnow()
+
+
+async def test_a_past_time_is_refused(client, session, registered):
+    from datetime import timedelta
+
+    past = utcnow() - timedelta(hours=1)
+    response = await client.post(
+        "/api/curator/posts", json=body(scheduled_time=_iso(past)), headers=AUTH
+    )
+    assert response.status_code == 422
+    assert "passed" in response.json()["error"]
+    await session.rollback()
+    assert (await session.scalars(select(ScheduledPost))).all() == []
+    assert registered["register"] == []
+
+
+async def test_a_time_more_than_a_year_away_is_refused(client, registered):
+    from datetime import timedelta
+
+    far = utcnow() + timedelta(days=400)
+    response = await client.post(
+        "/api/curator/posts", json=body(scheduled_time=_iso(far)), headers=AUTH
+    )
+    assert response.status_code == 422
+
+
+async def test_a_duplicate_key_keeps_the_original_time(client, session, registered):
+    from datetime import timedelta
+
+    first_time = utcnow().replace(microsecond=0) + timedelta(hours=2)
+    payload = body(scheduled_time=_iso(first_time))
+    first = await client.post("/api/curator/posts", json=payload, headers=AUTH)
+    payload["scheduled_time"] = _iso(first_time + timedelta(hours=5))
+    again = await client.post("/api/curator/posts", json=payload, headers=AUTH)
+    assert again.json()["duplicate"] is True
+    await session.rollback()
+    post = await session.get(ScheduledPost, first.json()["id"])
+    assert post.scheduled_time == first_time
+
+
+async def test_reschedule_moves_the_post_and_its_job(client, session, registered):
+    from datetime import timedelta
+
+    created = await client.post("/api/curator/posts", json=body(
+        scheduled_time=_iso(utcnow() + timedelta(hours=1))), headers=AUTH)
+    post_id = created.json()["id"]
+    new_time = utcnow().replace(microsecond=0) + timedelta(hours=6)
+    response = await client.post(
+        f"/api/curator/posts/{post_id}/reschedule",
+        json={"scheduled_time": _iso(new_time)}, headers=AUTH,
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["scheduled_time"] == new_time.isoformat()
+    await session.rollback()
+    assert (await session.get(ScheduledPost, post_id)).scheduled_time == new_time
+    assert registered["register"] == [post_id, post_id]
+
+
+async def test_reschedule_refuses_a_past_time_a_sent_post_and_other_posts(
+    client, session, registered
+):
+    from datetime import timedelta
+
+    created = await client.post("/api/curator/posts", json=body(), headers=AUTH)
+    post_id = created.json()["id"]
+    later = {"scheduled_time": _iso(utcnow() + timedelta(hours=2))}
+
+    past = await client.post(f"/api/curator/posts/{post_id}/reschedule",
+                             json={"scheduled_time": _iso(utcnow() - timedelta(hours=2))},
+                             headers=AUTH)
+    assert past.status_code == 422
+
+    await session.rollback()
+    post = await session.get(ScheduledPost, post_id)
+    post.status = "posted"
+    other = ScheduledPost(source="manual", content_type="custom_text", custom_text="x",
+                          platforms={"bluesky": {}}, scheduled_time=utcnow(),
+                          status="pending")
+    session.add(other)
+    await session.commit()
+    other_id = other.id
+
+    sent = await client.post(f"/api/curator/posts/{post_id}/reschedule", json=later,
+                             headers=AUTH)
+    assert sent.status_code == 409
+    manual = await client.post(f"/api/curator/posts/{other_id}/reschedule", json=later,
+                               headers=AUTH)
+    assert manual.status_code == 404
+
+
+# --- images ---
+
+
+def _png_bytes() -> bytes:
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), "red").save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+@pytest.fixture
+def media_root(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "media_root", tmp_path)
+    # Threads and Instagram fetch photos by URL, so they need a public one.
+    monkeypatch.setattr(settings, "public_base_url", "https://posts.example.com")
+    return tmp_path
+
+
+async def _upload(client, data=None, content_type="image/png", headers=AUTH):
+    files = {"image": ("shot.png", data if data is not None else _png_bytes(), content_type)}
+    return await client.post("/api/curator/media", files=files, headers=headers)
+
+
+async def test_media_upload_needs_the_token(client, media_root):
+    response = await _upload(client, headers={})
+    assert response.status_code == 401
+    assert not settings.uploads_dir.exists() or not any(settings.uploads_dir.iterdir())
+
+
+async def test_media_upload_stores_an_image_and_names_it(client, media_root):
+    response = await _upload(client)
+    assert response.status_code == 201, response.text
+    media_id = response.json()["media_id"]
+    assert media_id.endswith(".png") and "/" not in media_id
+    assert (settings.uploads_dir / media_id).is_file()
+
+
+@pytest.mark.parametrize(
+    ("data", "content_type"),
+    [(b"not an image at all", "image/png"), (b"%PDF-1.4", "application/pdf")],
+)
+async def test_media_upload_refuses_what_is_not_an_image(client, media_root, data, content_type):
+    response = await _upload(client, data, content_type)
+    assert response.status_code == 422
+    assert not any(settings.uploads_dir.glob("*"))
+
+
+async def test_a_post_carries_its_uploaded_images(client, session, registered, media_root):
+    media_id = (await _upload(client)).json()["media_id"]
+    response = await client.post(
+        "/api/curator/posts", json=body(images=[media_id]), headers=AUTH
+    )
+    assert response.status_code == 201, response.text
+    await session.rollback()
+    post = await session.get(ScheduledPost, response.json()["id"])
+    assert post.options["image_paths"] == [str(settings.uploads_dir / media_id)]
+    # The check's throwaway public copies are gone again.
+    assert not list(settings.generated_dir.glob("curator-check-*"))
+
+
+@pytest.mark.parametrize("media_id", ["missing.png", "../secrets.png", "/etc/passwd", ".hidden"])
+async def test_unknown_or_pathlike_images_are_refused(client, session, registered, media_root,
+                                                      media_id):
+    response = await client.post(
+        "/api/curator/posts", json=body(images=[media_id]), headers=AUTH
+    )
+    assert response.status_code == 422
+    assert response.json()["unknown_images"] == [media_id]
+    await session.rollback()
+    assert (await session.scalars(select(ScheduledPost))).all() == []
+
+
+async def test_more_images_than_bluesky_takes_are_trimmed_for_it(client, registered,
+                                                                  media_root):
+    ids = [(await _upload(client)).json()["media_id"] for _ in range(5)]
+    response = await client.post(
+        "/api/curator/posts", json=body(images=ids, validate_only=True), headers=AUTH
+    )
+    # As from Compose: each platform sends the first photos it has room for.
+    assert all(v["ok"] for v in response.json()["platforms"].values()), response.text
+
+
+async def test_platforms_report_their_image_limit(client):
+    response = await client.get("/api/curator/platforms", headers=AUTH)
+    by_name = {p["name"]: p for p in response.json()["platforms"]}
+    assert by_name["bluesky"]["max_images"] == 4

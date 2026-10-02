@@ -319,8 +319,9 @@ Ordered by what it costs to get working, not by preference.
    [CC-news-curator](https://github.com/DataSpotting/CC-news-curator): a
    program for your own PC that collects RSS, NewsAPI and Google Trends,
    scores articles with a local Ollama model, learns from your ratings and
-   drafts posts for you to approve. Approved stories arrive here through a
-   token-guarded API (`/api/curator/*`) as `news_link` posts. On Facebook and
+   drafts posts for you to approve, now or at a time you choose. Approved
+   stories arrive here through a token-guarded API (`/api/curator/*`) as
+   `news_link` posts, and scheduled ones wait on this app's scheduler. On Facebook and
    Threads their link goes in the first comment; see CLAUDE.md for why. Next:
    engagement metrics flowing back to the curator as training data.
 

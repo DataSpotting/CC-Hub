@@ -13,11 +13,15 @@ platform's own way of counting characters.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import uuid
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, File, Query, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -29,7 +33,8 @@ from app.database import get_db
 from app.models import PostLog, PublishedPost, ScheduledPost
 from app.security import require_curator_token
 from app.timeutils import utcnow
-from services import posting_service
+from app.uploads import UploadRejected, discard, save_upload
+from services import image_service, posting_service
 from services.platforms import registry
 from services.platforms.base import PlatformError, PostContent
 from services.scheduler_service import scheduler_service
@@ -44,6 +49,23 @@ router = APIRouter(
 SOURCE = "news_curator"
 MAX_TEXT = 5_000
 MAX_LINK = 2_048
+#: A requested time this close (either way) means "now". A little either side
+#: absorbs clock drift between the operator's PC and the droplet.
+NOW_TOLERANCE = timedelta(minutes=1)
+#: Further in the past than this is refused rather than posted at once: the
+#: operator asked for a time, and "it already went out" would be a surprise.
+PAST_TOLERANCE = timedelta(minutes=5)
+MAX_AHEAD = timedelta(days=366)
+#: Instagram and Facebook stop at ten; each platform's own limit is checked
+#: by its adapter, as for a Compose post.
+MAX_IMAGES = 10
+#: Same types Compose takes, so a curator photo goes out by the same code.
+ALLOWED_IMAGE_TYPES = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+}
 
 
 class CuratorPost(BaseModel):
@@ -57,7 +79,34 @@ class CuratorPost(BaseModel):
     platforms: dict[str, dict[str, Any]] = Field(min_length=1)
     #: Which article and outlet this is about, kept in the post's history.
     source: str | None = Field(default=None, max_length=255)
+    #: When to post; omitted means now. The post then waits here, on the
+    #: droplet's own scheduler, so the operator's PC can be off by then.
+    scheduled_time: datetime | None = None
+    #: media_ids from POST /api/curator/media, in the order they should show.
+    images: list[str] = Field(default_factory=list, max_length=MAX_IMAGES)
     validate_only: bool = False
+
+
+class Reschedule(BaseModel):
+    scheduled_time: datetime
+
+
+def resolve_time(raw: datetime | None, now: datetime) -> tuple[datetime | None, str | None]:
+    """A requested time as naive UTC, or why it cannot be used.
+
+    Naive input is read as UTC (the curator sends UTC); aware input is
+    converted. Missing or within a minute of now is now.
+    """
+    if raw is None:
+        return now, None
+    when = raw.astimezone(UTC).replace(tzinfo=None) if raw.tzinfo else raw
+    if when < now - PAST_TOLERANCE:
+        return None, "That time has already passed."
+    if when > now + MAX_AHEAD:
+        return None, "That time is more than a year away."
+    if when < now + NOW_TOLERANCE:
+        return now, None
+    return when.replace(microsecond=0), None
 
 
 def _is_web_link(link: str) -> bool:
@@ -68,11 +117,34 @@ def _is_web_link(link: str) -> bool:
     return parts.scheme in ("http", "https") and bool(parts.hostname)
 
 
-async def _check(
-    db: AsyncSession, body: CuratorPost
+def resolve_images(media_ids: list[str]) -> tuple[list[Path], list[str]]:
+    """The uploaded files these ids name, and the ids that name nothing.
+
+    An id is the bare file name ``save_upload`` generated. Anything with a
+    path in it is refused outright rather than resolved, so an id can never
+    reach outside the uploads directory.
+    """
+    found: list[Path] = []
+    unknown: list[str] = []
+    for media_id in media_ids:
+        name = str(media_id)
+        if not name or name != Path(name).name or name.startswith("."):
+            unknown.append(name)
+            continue
+        path = settings.uploads_dir / name
+        if path.is_file():
+            found.append(path)
+        else:
+            unknown.append(name)
+    return found, unknown
+
+
+async def _check_with(
+    db: AsyncSession, body: CuratorPost, images: list[Path]
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     """Each platform's verdict on this post, and the platforms mapping to store."""
     content = PostContent(
+        image_paths=list(images or []),
         text=body.text.strip(),
         headline=(body.headline or None),
         link=body.link.strip(),
@@ -116,6 +188,32 @@ async def _check(
     return verdicts, platforms
 
 
+async def _check(
+    db: AsyncSession, body: CuratorPost, images: list[Path] | None = None
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    """Each platform's verdict on this post, and the platforms mapping to store.
+
+    Photos are judged as they will be sent: a send never uses the private
+    upload but a public JPEG made from it (``content_builder``), and Threads
+    and Instagram refuse anything else. Those copies are named after the post,
+    which does not exist yet, so the check makes throwaway ones and removes
+    them again.
+    """
+    if not images:
+        return await _check_with(db, body, [])
+
+    stand_ins = [
+        settings.generated_dir / f"curator-check-{uuid.uuid4().hex}-{index}.jpg"
+        for index in range(len(images))
+    ]
+    try:
+        for original, copy in zip(images, stand_ins, strict=True):
+            await asyncio.to_thread(image_service.make_public_jpeg, original, copy)
+        return await _check_with(db, body, stand_ins)
+    finally:
+        discard([str(path) for path in stand_ins])
+
+
 def _summary(post: ScheduledPost) -> dict[str, Any]:
     return {
         "id": post.id,
@@ -136,6 +234,7 @@ async def platforms(db: AsyncSession = Depends(get_db)):
                 "display_name": cls.display_name,
                 "configured": configured or settings.dry_run,
                 "max_text_length": cls.max_text_length,
+                "max_images": cls.max_images,
                 "uses_hashtags": cls.uses_hashtags,
                 "requires_headline": cls.requires_headline,
                 "link_placement": "comment" if cls.link_in_comment_default else "post",
@@ -162,7 +261,24 @@ async def create_post(body: CuratorPost, db: AsyncSession = Depends(get_db)):
     if existing is not None and not body.validate_only:
         return JSONResponse({**_summary(existing), "duplicate": True}, status_code=200)
 
-    verdicts, platforms = await _check(db, body)
+    when, time_error = resolve_time(body.scheduled_time, utcnow())
+    if time_error:
+        return JSONResponse({"error": time_error, "platforms": {}}, status_code=422)
+
+    images, unknown = resolve_images(body.images)
+    if unknown:
+        # Named so the curator can upload those again: housekeeping clears
+        # uploads no post refers to, and a hand-off can come long after.
+        return JSONResponse(
+            {
+                "error": "Some images are not here any more; upload them again.",
+                "unknown_images": unknown,
+                "platforms": {},
+            },
+            status_code=422,
+        )
+
+    verdicts, platforms = await _check(db, body, images)
     ok = all(v["ok"] for v in verdicts.values())
     if body.validate_only:
         return JSONResponse({"ok": ok, "platforms": verdicts}, status_code=200)
@@ -178,6 +294,10 @@ async def create_post(body: CuratorPost, db: AsyncSession = Depends(get_db)):
     if body.topic:
         options["topic"] = body.topic
     options["news"] = {"link": body.link.strip(), "source": body.source}
+    if images:
+        # Where news_link posts read their photos from, as from Compose; the
+        # post deletes them once it has gone out.
+        options["image_paths"] = [str(path) for path in images]
 
     post = ScheduledPost(
         source=SOURCE,
@@ -186,7 +306,7 @@ async def create_post(body: CuratorPost, db: AsyncSession = Depends(get_db)):
         custom_headline=(body.headline or None),
         platforms=platforms,
         options=options,
-        scheduled_time=utcnow(),
+        scheduled_time=when,
         status="pending",
         external_ref=body.idempotency_key,
     )
@@ -207,6 +327,28 @@ async def create_post(body: CuratorPost, db: AsyncSession = Depends(get_db)):
     scheduler_service.register(post.id, post.scheduled_time)
     logger.info("Curator post %s accepted for %s", post.id, ", ".join(platforms))
     return JSONResponse({**_summary(post), "platforms": verdicts}, status_code=201)
+
+
+@router.post("/media")
+async def upload_media(image: UploadFile = File(...)):
+    """Store one photo for a post to come. Returns the id the post names it by.
+
+    Uploaded on its own, ahead of the post, so the JSON hand-off and its
+    idempotency key stay as they were and a retried hand-off sends no photo
+    twice.
+    """
+    settings.ensure_media_dirs()
+    try:
+        target = await save_upload(
+            image,
+            directory=settings.uploads_dir,
+            allowed_types=ALLOWED_IMAGE_TYPES,
+            max_bytes=settings.max_upload_mb * 1024 * 1024,
+        )
+    except UploadRejected as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
+    logger.info("Curator image stored as %s", target.name)
+    return JSONResponse({"media_id": target.name}, status_code=201)
 
 
 @router.get("/posts")
@@ -278,6 +420,27 @@ async def post_statuses(
             }
         )
     return {"posts": answer}
+
+
+@router.post("/posts/{post_id}/reschedule")
+async def reschedule(post_id: int, body: Reschedule, db: AsyncSession = Depends(get_db)):
+    """Move a curator post that has not gone out yet."""
+    post = await db.get(ScheduledPost, post_id)
+    if post is None or post.source != SOURCE:
+        return JSONResponse({"error": "No such curator post."}, status_code=404)
+    if post.status != "pending":
+        return JSONResponse(
+            {"error": f"Post is {post.status}; only a pending post can be moved."},
+            status_code=409,
+        )
+    when, time_error = resolve_time(body.scheduled_time, utcnow())
+    if time_error:
+        return JSONResponse({"error": time_error}, status_code=422)
+    post.scheduled_time = when
+    await db.commit()
+    # Moves the existing job rather than adding a second one.
+    scheduler_service.register(post_id, when)
+    return _summary(post)
 
 
 @router.post("/posts/{post_id}/cancel")

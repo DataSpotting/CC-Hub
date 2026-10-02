@@ -84,7 +84,8 @@
             <input type="checkbox" name="platforms" value="{{ name }}" {{ 'checked' if name in card.chosen }} data-platform-toggle>
             {{ platform_icon(name) }}
             <span class="chip-name">{{ platform_names.get(name, name | title) }}</span>
-            <span class="chip-note muted">link {{ 'in first comment' if card.placement.get(name) == 'comment' else 'in post' }}</span>
+            {% set placed = card.placement.get(name) %}
+            <span class="chip-note muted">link {{ 'in first comment' if placed == 'comment' else 'as preview card' if placed == 'card' else 'in post' }}</span>
             {% if verdict %}
               {% if verdict.ok %}<span class="ok-text chip-verdict" title="The droplet's last check">✓ checked</span>
               {% else %}<span class="error-text chip-verdict">✗ {{ verdict.error }}</span>{% endif %}

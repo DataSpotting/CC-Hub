@@ -430,3 +430,16 @@ async def test_an_older_droplet_without_photos_leaves_the_post_waiting(web, sess
     assert post.status == "approved"
     assert "cannot take photos yet" in post.last_error
     assert droplet.submitted == []
+
+
+async def test_a_bluesky_card_link_costs_nothing_on_its_chip(web, session, settings):
+    from curator import drafting
+
+    await drafting.platform_rules(session, settings, {"platforms": [
+        {"name": "bluesky", "max_text_length": 300, "supports_link_card": True},
+    ]})
+    post = await _draft(session)
+    page = await web.get("/posts")
+    assert "link as preview card" in page.text
+    assert 'data-counter="bluesky" data-limit="300" data-link-cost="0"' in page.text
+    assert f"{len(post.text)}/300" in page.text

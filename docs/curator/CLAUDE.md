@@ -41,6 +41,13 @@ never meet; `droplet_post_id` is the link.
 with no MySQL driver, Pillow or platform SDKs. Anything both need to agree on
 -- the Phase 2 request shape -- is a small HTTP contract, not an import.
 
+## Working practice
+
+**Approved changes go straight to `main`** (operator's standing instruction):
+no side branches. Nothing deploys by itself -- the operator pulls on their PC,
+and the droplet updates on a manual `git pull` -- and git keeps every step
+reversible.
+
 ## Decisions that will look odd without the reason
 
 **SQLite, although the posting app forbids it.** That app's rule exists
@@ -138,8 +145,8 @@ wheels alone.
 Hashtags and the Threads topic come from the article's topic (`post_tags`,
 falling back to #News / "News") so they describe the kind of story predictably.
 The length budget is the tightest platform whose link sits *in* the post
-(`text_budget`: Bluesky counts it in full, Mastodon as 23; on Facebook and
-Threads it goes in the first comment and costs nothing). The attribution --
+(`text_budget`: Mastodon counts it as 23; on Facebook and Threads it goes in
+the first comment and on Bluesky in a preview card, and costs nothing). The attribution --
 "according to <Source.credit>" -- is checked in code: one correction round,
 then the draft is kept with a `draft_note` for the operator. Never patched in
 and never truncated: the operator's approved text is what later drafts learn
@@ -190,8 +197,12 @@ operator's config can.
 
 **Each platform chip counts the text plus the link, against that platform's
 limit** (`web._counters`, `drafting.link_cost` -- the arithmetic `text_budget`
-uses). The link costs nothing where it goes in the first comment and 23 on
-Mastodon; hashtags are not counted, as the droplet fits what has room.
+uses). The link costs nothing where it goes in the first comment or a preview
+card, and 23 on Mastodon; hashtags are not counted, as the droplet fits what
+has room. Bluesky's card (`LINK_CARD_PLATFORMS`) is used only once the
+droplet's `/platforms` reports `supports_link_card`: until then -- an older
+droplet, or rules cached before it learnt cards -- the link stays in the text
+and is counted, so nothing is drafted to a budget the droplet would refuse.
 Rendered by the server, kept live by `posts.js` (Bluesky in graphemes).
 
 **Photos are stored here and uploaded to the droplet only when sent**

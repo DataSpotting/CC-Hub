@@ -76,6 +76,9 @@ class CuratorSettings(BaseSettings):
     post_platforms: str = "bluesky,mastodon,facebook,threads"
     #: Platforms whose link goes in the first comment rather than the post.
     link_in_comment_platforms: str = "facebook,threads"
+    #: Platforms whose link goes in a preview card attached to the post,
+    #: costing no characters -- where the droplet says it can (Bluesky).
+    link_card_platforms: str = "bluesky"
 
     @field_validator("app_timezone")
     @classmethod
@@ -107,6 +110,10 @@ class CuratorSettings(BaseSettings):
     @property
     def comment_link_platforms(self) -> set[str]:
         return set(_names(self.link_in_comment_platforms))
+
+    @property
+    def card_link_platforms(self) -> set[str]:
+        return set(_names(self.link_card_platforms))
 
     @property
     def posting_configured(self) -> bool:

@@ -86,6 +86,26 @@ async def test_link_in_comment_only_where_configured_and_supported(session, sett
     assert got["threads"].link_placement == "post"  # not asked for
 
 
+async def test_bluesky_link_card_only_once_the_droplet_offers_it(session, settings):
+    # Nothing fetched yet, or a droplet from before cards: the link stays in
+    # the text and is counted there.
+    before = await drafting.platform_rules(session, settings)
+    assert before["bluesky"].link_placement == "post"
+
+    fetched = {"platforms": [{"name": "bluesky", "max_text_length": 300,
+                              "supports_link_comment": True, "supports_link_card": True}]}
+    after = await drafting.platform_rules(session, settings, fetched)
+    assert after["bluesky"].link_placement == "card"
+    link = "https://example.com/" + "x" * 80
+    assert drafting.link_cost("bluesky", link, after["bluesky"]) == 0
+    assert drafting.text_budget(link, ["bluesky"], after) == 300
+    # Cached for the next page load, which has no fresh answer.
+    assert (await drafting.platform_rules(session, settings))["bluesky"].link_placement == "card"
+
+    off = settings.model_copy(update={"link_card_platforms": ""})
+    assert (await drafting.platform_rules(session, off))["bluesky"].link_placement == "post"
+
+
 @pytest.mark.parametrize(
     ("reply", "problem"),
     [

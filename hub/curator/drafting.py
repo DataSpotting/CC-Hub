@@ -97,7 +97,7 @@ def post_tags(topic: Topic | None) -> tuple[list[str], str]:
 class PlatformRule:
     name: str
     limit: int | None
-    link_placement: str  # "post" or "comment"
+    link_placement: str  # "post", "comment" or "card"
 
 
 async def platform_rules(
@@ -121,6 +121,9 @@ async def platform_rules(
 
     limits: dict[str, int | None] = dict(FALLBACK_LIMITS)
     comment_capable = {"facebook", "threads"}
+    # Only what the droplet says: an older droplet, or rules cached before it
+    # learnt cards, would put the link in the text and count it there.
+    card_capable: set[str] = set()
     for item in known:
         if isinstance(item, dict) and item.get("name"):
             limits[item["name"]] = item.get("max_text_length")
@@ -128,11 +131,18 @@ async def platform_rules(
                 comment_capable.discard(item["name"])
             elif item.get("supports_link_comment"):
                 comment_capable.add(item["name"])
+            if item.get("supports_link_card"):
+                card_capable.add(item["name"])
 
     rules = {}
     for name, limit in limits.items():
-        wants_comment = name in settings.comment_link_platforms and name in comment_capable
-        rules[name] = PlatformRule(name, limit, "comment" if wants_comment else "post")
+        if name in settings.comment_link_platforms and name in comment_capable:
+            placement = "comment"
+        elif name in settings.card_link_platforms and name in card_capable:
+            placement = "card"
+        else:
+            placement = "post"
+        rules[name] = PlatformRule(name, limit, placement)
     return rules
 
 

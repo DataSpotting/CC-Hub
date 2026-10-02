@@ -47,6 +47,16 @@ async def db(tmp_path) -> AsyncIterator:
         await database.dispose()
 
 
+@pytest.fixture(autouse=True)
+def media_folder(tmp_path, monkeypatch):
+    """Photos go to the test's own folder, never the developer's data/media."""
+    from curator import media
+
+    folder = tmp_path / "media"
+    monkeypatch.setattr(media, "media_dir", lambda: folder)
+    return folder
+
+
 @pytest_asyncio.fixture
 async def session(db) -> AsyncIterator:
     async with db() as s:

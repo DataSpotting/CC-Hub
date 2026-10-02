@@ -23,6 +23,10 @@ class FakeDroplet:
         self.down = down
         self.next_id = 100
         self.submitted: list[dict[str, Any]] = []
+        #: media_id -> bytes, as POST /api/curator/media stored them.
+        self.media: dict[str, bytes] = {}
+        #: An older droplet, from before photos: no media route at all.
+        self.no_media = False
 
     async def sleep(self, seconds: float) -> None:
         self.calls.append(f"sleep {seconds:g}")
@@ -43,8 +47,18 @@ class FakeDroplet:
                 {"name": "facebook", "max_text_length": None, "supports_link_comment": True},
                 {"name": "threads", "max_text_length": 500, "supports_link_comment": True},
             ]})
+        if path == "/api/curator/media" and request.method == "POST":
+            if self.no_media:
+                return httpx.Response(404, json={"detail": "Not Found"})
+            media_id = f"m{len(self.media) + 1}.png"
+            self.media[media_id] = request.content
+            return httpx.Response(201, json={"media_id": media_id})
         if path == "/api/curator/posts" and request.method == "POST":
             body = json.loads(request.content)
+            unknown = [m for m in body.get("images", []) if m not in self.media]
+            if unknown:
+                return httpx.Response(422, json={"error": "upload them again",
+                                                  "unknown_images": unknown, "platforms": {}})
             verdicts = {
                 name: ({"ok": False, "error": self.refuse[name]} if name in self.refuse
                        else {"ok": True})

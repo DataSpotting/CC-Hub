@@ -27,6 +27,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from curator import media
 from curator.droplet import DropletClient, DropletRejected, DropletUnavailable
 from curator.models import LIVE_STATUSES as ON_DROPLET
 from curator.models import ArticleRating, PublishedPost
@@ -103,7 +104,50 @@ def payload_for(post: PublishedPost) -> dict[str, Any]:
         "source": article.source.credit,
         # Sent with an offset, so the droplet cannot read it as its own zone.
         "scheduled_time": _iso_utc(post.scheduled_for) if post.scheduled_for else None,
+        **({"images": media.media_ids(post)} if post.images else {}),
     }
+
+
+async def upload_images(session: AsyncSession, client: DropletClient, post: PublishedPost) -> None:
+    """Upload each photo the droplet does not have yet, keeping its id at once.
+
+    Committed photo by photo: if the third upload fails, the first two are
+    not sent again next time.
+    """
+    for entry in media.images_of(post):
+        if entry.get("media_id"):
+            continue
+        name = str(entry.get("file") or "")
+        path = media.path_of(name)
+        if path is None:
+            raise EditRejected(f"The photo {name} is missing from curator/data/media; "
+                               "remove it and add it again.")
+        media_id = await client.upload_media(path, media.CONTENT_TYPES[path.suffix])
+        entries = media.images_of(post)
+        for stored in entries:
+            if stored.get("file") == name:
+                stored["media_id"] = media_id
+        post.images = entries
+        await session.commit()
+
+
+async def with_images(session: AsyncSession, client: DropletClient, post: PublishedPost, call):
+    """``call(payload)`` once the post's photos are on the droplet.
+
+    The droplet clears uploads no post refers to, so a photo uploaded long
+    ago may be gone by the hand-off; it says which, and those go up again,
+    once.
+    """
+    for attempt in (1, 2):
+        await upload_images(session, client, post)
+        try:
+            return await call(payload_for(post))
+        except DropletRejected as exc:
+            if attempt == 2 or not exc.unknown_images:
+                raise
+            media.forget_uploads(post, exc.unknown_images)
+            await session.commit()
+    raise AssertionError("unreachable")
 
 
 def parse_hashtags(raw: str) -> list[str]:
@@ -181,8 +225,7 @@ async def send_posts(
             if post is None or post.status not in ("sending", "approved"):
                 continue
             try:
-                payload = payload_for(post)
-                submitted = await client.submit(payload)
+                submitted = await with_images(session, client, post, client.submit)
             except EditRejected as exc:
                 post.status, post.last_error = "draft", str(exc)
                 await session.commit()

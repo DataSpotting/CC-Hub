@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -35,9 +36,16 @@ class DropletUnavailable(DropletError):
 class DropletRejected(DropletError):
     """The droplet refused this post. ``platforms`` says why, per platform."""
 
-    def __init__(self, message: str, platforms: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        platforms: dict[str, Any] | None = None,
+        unknown_images: list[str] | None = None,
+    ) -> None:
         super().__init__(message)
         self.platforms = platforms or {}
+        #: Photo ids the droplet no longer has; uploading again fixes those.
+        self.unknown_images = list(unknown_images or [])
 
     def reasons(self) -> list[str]:
         out = []
@@ -130,8 +138,7 @@ class DropletClient:
             "POST", "/api/curator/posts", json={**payload, "validate_only": True}
         )
         if response.status_code == 422:
-            body = _json(response)
-            raise DropletRejected(body.get("error") or "Refused.", body.get("platforms"))
+            raise _rejected(_json(response))
         if response.status_code != 200:
             raise DropletUnavailable(f"Validation: HTTP {response.status_code}.")
         return _json(response)
@@ -140,7 +147,7 @@ class DropletClient:
         response = await self._request("POST", "/api/curator/posts", json=payload)
         body = _json(response)
         if response.status_code == 422:
-            raise DropletRejected(body.get("error") or "Refused.", body.get("platforms"))
+            raise _rejected(body)
         if response.status_code not in (200, 201) or "id" not in body:
             raise DropletUnavailable(f"Submit: HTTP {response.status_code}.")
         return Submitted(
@@ -149,6 +156,26 @@ class DropletClient:
             duplicate=bool(body.get("duplicate")),
             platforms=body.get("platforms") or {},
         )
+
+    async def upload_media(self, path: Path, content_type: str) -> str:
+        """Hand one photo to the droplet ahead of its post. Returns its media id."""
+        response = await self._request(
+            "POST",
+            "/api/curator/media",
+            files={"image": (path.name, path.read_bytes(), content_type)},
+        )
+        body = _json(response)
+        if response.status_code in (404, 405):
+            # Only an older droplet has no such route; the post waits for it.
+            raise DropletUnavailable(
+                "The droplet cannot take photos yet: deploy the CC-SocialPosting "
+                "update that adds /api/curator/media."
+            )
+        if response.status_code == 422:
+            raise DropletRejected(f"Photo refused: {body.get('error') or 'unreadable'}")
+        if response.status_code != 201 or not body.get("media_id"):
+            raise DropletUnavailable(f"Photo upload: HTTP {response.status_code}.")
+        return str(body["media_id"])
 
     async def statuses(self, droplet_ids: list[int]) -> list[dict[str, Any]]:
         if not droplet_ids:
@@ -177,6 +204,12 @@ class DropletClient:
         if response.status_code == 200:
             return str(body.get("status") or "cancelled")
         raise DropletRejected(body.get("error") or f"Cancel: HTTP {response.status_code}.")
+
+
+def _rejected(body: dict[str, Any]) -> DropletRejected:
+    return DropletRejected(
+        body.get("error") or "Refused.", body.get("platforms"), body.get("unknown_images")
+    )
 
 
 def _json(response: httpx.Response) -> dict[str, Any]:

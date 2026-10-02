@@ -18,14 +18,19 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 from fastapi import Depends, FastAPI, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    PlainTextResponse,
+    RedirectResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from curator import articles as article_service
-from curator import database, drafting, posting
+from curator import database, drafting, media, posting
 from curator.collection import NEWSAPI_USAGE_KEY, TRENDS_STATUS_KEY, get_state
 from curator.config import get_settings
 from curator.droplet import DropletClient, DropletError, DropletRejected
@@ -430,6 +435,32 @@ async def _rules(db: AsyncSession) -> dict[str, drafting.PlatformRule]:
     return await drafting.platform_rules(db, get_settings())
 
 
+PLATFORM_NAMES = {
+    "bluesky": "Bluesky",
+    "facebook": "Facebook Page",
+    "instagram": "Instagram",
+    "mastodon": "Mastodon",
+    "reddit": "Reddit",
+    "threads": "Threads",
+}
+
+
+def _counters(rules: dict[str, drafting.PlatformRule], names: list[str], link: str) -> dict:
+    """Per platform: what its counter starts from and counts up to.
+
+    Same arithmetic as ``drafting.text_budget``: the link's cost when it sits
+    in the post, nothing when it goes in a comment. Hashtags are left out --
+    the droplet fits as many as there is room for.
+    """
+    counters = {}
+    for name in names:
+        rule = rules.get(name)
+        if rule is None or rule.limit is None:
+            continue
+        counters[name] = {"limit": rule.limit, "link_cost": drafting.link_cost(name, link, rule)}
+    return counters
+
+
 def _platform_choices(rules: dict[str, drafting.PlatformRule], post: PublishedPost) -> list[str]:
     """The defaults, plus anything this post already targets."""
     names = list(get_settings().default_platforms)
@@ -465,10 +496,13 @@ async def posts_page(request: Request, db: AsyncSession = Depends(database.get_d
     for post in rows:
         platforms = list(post.platforms or {})
         link = post.article.url if post.article else ""
+        choices = _platform_choices(rules, post)
         cards.append(
             {
                 "post": post,
-                "choices": _platform_choices(rules, post),
+                "choices": choices,
+                "counters": _counters(rules, choices, link),
+                "images": media.images_of(post),
                 "chosen": set(platforms),
                 "budget": drafting.text_budget(link, platforms, rules) if platforms else None,
                 "length": len(post.text or ""),
@@ -492,6 +526,8 @@ async def posts_page(request: Request, db: AsyncSession = Depends(database.get_d
             "wake_seconds": settings.droplet_wake_seconds,
             "threshold": settings.suggest_threshold,
             "quick_picks": QUICK_PICKS,
+            "platform_names": PLATFORM_NAMES,
+            "max_images": media.MAX_IMAGES,
             # The picker's floor; the server checks again, since min is advice.
             "schedule_min": format_local_input(utcnow() + posting.MIN_LEAD),
             "local_input": format_local_input,
@@ -506,7 +542,11 @@ async def _post_or_none(db: AsyncSession, post_id: int) -> PublishedPost | None:
 
 
 async def _save_form(db: AsyncSession, post: PublishedPost, form) -> None:
-    """Apply the draft form. Raises posting.EditRejected."""
+    """Apply the draft form, photos included. Raises posting.EditRejected.
+
+    Every button on a draft submits the whole form, so a photo pasted in and
+    then approved straight away is stored here like one saved first.
+    """
     rules = await _rules(db)
     platforms = [p for p in form.getlist("platforms") if isinstance(p, str)]
     posting.apply_edits(
@@ -517,6 +557,10 @@ async def _save_form(db: AsyncSession, post: PublishedPost, form) -> None:
         platforms=platforms,
         link_placement={name: rules[name].link_placement for name in platforms if name in rules},
     )
+    try:
+        await media.add_images(post, form.getlist("images"))
+    except media.ImageRejected as exc:
+        raise posting.EditRejected(str(exc)) from exc
 
 
 @app.post("/posts/{post_id}/save")
@@ -532,6 +576,34 @@ async def save_post(post_id: int, request: Request, db: AsyncSession = Depends(d
     return _redirect("/posts", msg="Saved.", anchor=f"p{post_id}")
 
 
+@app.get("/posts/{post_id}/images/{name}")
+async def post_image(post_id: int, name: str, db: AsyncSession = Depends(database.get_db)):
+    post = await _post_or_none(db, post_id)
+    listed = post is not None and any(e.get("file") == name for e in media.images_of(post))
+    path = media.path_of(name) if listed else None
+    if path is None:
+        return PlainTextResponse("No such photo.", status_code=404)
+    return FileResponse(path, media_type=media.CONTENT_TYPES.get(path.suffix))
+
+
+@app.post("/posts/{post_id}/images/{name}/delete")
+async def delete_post_image(post_id: int, name: str, request: Request,
+                            db: AsyncSession = Depends(database.get_db)):
+    post = await _post_or_none(db, post_id)
+    if post is None or post.status != "draft":
+        return _redirect("/posts", error="Photos can only be removed from a draft.")
+    # The remove button sits inside the draft form, so this request carries the rest of
+    # it too: keep those edits rather than throw them away.
+    try:
+        await _save_form(db, post, await request.form())
+    except posting.EditRejected as exc:
+        return _redirect("/posts", error=str(exc), anchor=f"p{post_id}")
+    if not media.remove_image(post, name):
+        return _redirect("/posts", error="That photo is not on this post.", anchor=f"p{post_id}")
+    await db.commit()
+    return _redirect("/posts", msg="Photo removed.", anchor=f"p{post_id}")
+
+
 @app.post("/posts/{post_id}/check")
 async def check_post(post_id: int, request: Request, db: AsyncSession = Depends(database.get_db)):
     """Save the edits and ask the droplet whether every platform would take it."""
@@ -541,7 +613,8 @@ async def check_post(post_id: int, request: Request, db: AsyncSession = Depends(
     try:
         await _save_form(db, post, await request.form())
         await db.commit()
-        verdict = await make_droplet().validate(posting.payload_for(post))
+        client = make_droplet()
+        verdict = await posting.with_images(db, client, post, client.validate)
     except posting.EditRejected as exc:
         return _redirect("/posts", error=str(exc), anchor=f"p{post_id}")
     except DropletRejected as exc:

@@ -14,6 +14,7 @@
   --warn-bg: #fef3c7;
   --err: #b91c1c;
   --err-bg: #fee2e2;
+  --info-bg: #dbeafe;
   --radius: 8px;
   --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 1px 3px rgba(16, 24, 40, .1);
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -34,6 +35,7 @@
     --warn-bg: #3a2e0c;
     --err: #f87171;
     --err-bg: #3b1616;
+    --info-bg: #1e2a3d;
   }
 }
 
@@ -169,3 +171,50 @@ fieldset.platforms legend { font-size: .82rem; color: var(--muted); }
 .draft-edit fieldset.schedule { flex: 1 1 100%; }
 fieldset.schedule { border: 1px solid var(--border); border-radius: 6px; padding: .4rem .6rem .6rem; }
 .goes-out { margin: .2rem 0; }
+
+/* --- Post to: platform chips, after the posting dashboard's Compose page --- */
+fieldset.platforms { gap: .35rem; }
+.platform-chip {
+  display: flex; flex-direction: row; align-items: center; gap: .45rem; margin: 0;
+  padding: .35rem .7rem; border: 1px solid var(--border); border-radius: 999px;
+  background: var(--surface); font-size: .88rem; font-weight: 600;
+  cursor: pointer; user-select: none; flex-wrap: wrap;
+}
+.platform-chip:hover { border-color: var(--accent); }
+.platform-chip:has(input:checked) { border-color: var(--accent); background: var(--info-bg); color: var(--accent); }
+.platform-chip:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.platform-chip input { position: absolute; opacity: 0; width: 0; height: 0; margin: 0; }
+.platform-icon { flex: none; }
+.platform-chip:not(:has(input:checked)) .platform-icon { color: var(--muted); }
+.platform-chip .chip-name { white-space: nowrap; }
+.platform-chip .chip-note, .platform-chip .chip-verdict { font-weight: 400; font-size: .78rem; }
+/* The count sits at the right edge of the chip: "212/300". */
+.platform-chip .chip-count {
+  flex: none; margin-left: auto; font-weight: 400; font-size: .78rem;
+  color: var(--muted); font-variant-numeric: tabular-nums;
+  padding: .05rem .4rem; border-radius: 6px;
+}
+.platform-chip.warn .chip-count { background: var(--warn-bg); color: var(--warn); font-weight: 600; }
+.platform-chip.over { border-color: var(--err); }
+.platform-chip.over .chip-count { background: var(--err-bg); color: var(--err); font-weight: 600; }
+
+/* --- Photos on a post --- */
+.photos { flex: 1 1 100%; display: flex; flex-direction: column; gap: .4rem; }
+.drop-zone {
+  border: 2px dashed var(--border); border-radius: var(--radius);
+  padding: .6rem; text-align: center; color: var(--muted); cursor: pointer; font-size: .9rem;
+}
+.drop-zone.dragging { border-color: var(--accent); background: var(--info-bg); color: var(--text); }
+.file-input { display: none; }
+.thumb-strip { display: flex; flex-wrap: wrap; gap: .5rem; }
+.thumb-strip:empty { display: none; }
+.thumb-strip figure { position: relative; margin: 0; }
+.thumb-strip img {
+  width: 84px; height: 84px; object-fit: cover; display: block;
+  border-radius: 6px; border: 1px solid var(--border);
+}
+.thumb-strip button {
+  position: absolute; top: 2px; right: 2px; border: 0; border-radius: 50%;
+  width: 1.4rem; height: 1.4rem; background: rgba(0, 0, 0, .65); color: #fff;
+  cursor: pointer; line-height: 1; padding: 0;
+}

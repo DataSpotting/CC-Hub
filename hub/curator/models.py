@@ -278,6 +278,9 @@ class PublishedPost(Base):
     posted_at: Mapped[datetime | None] = mapped_column(DateTime)
     #: The droplet's answer per platform: status, permalink, link-comment note.
     results: Mapped[dict | None] = mapped_column(JSON)
+    #: Photos to post with it: [{"file": name under data/media, "media_id":
+    #: the droplet's id once uploaded, else null}] (see curator/media.py).
+    images: Mapped[list | None] = mapped_column(JSON)
     metrics: Mapped[dict | None] = mapped_column(JSON)
     metrics_updated_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(

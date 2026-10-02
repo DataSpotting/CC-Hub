@@ -188,6 +188,29 @@ each platform's reason, because only an edit can fix it. `DropletUnavailable`
 (connection, 5xx, a wrong token) leaves it `approved`, because only time or the
 operator's config can.
 
+**Each platform chip counts the text plus the link, against that platform's
+limit** (`web._counters`, `drafting.link_cost` -- the arithmetic `text_budget`
+uses). The link costs nothing where it goes in the first comment and 23 on
+Mastodon; hashtags are not counted, as the droplet fits what has room.
+Rendered by the server, kept live by `posts.js` (Bluesky in graphemes).
+
+**Photos are stored here and uploaded to the droplet only when sent**
+(`curator/media.py`, `posting.with_images`). A draft's photos are files in
+`data/media`, accepted by their first bytes (no Pillow here; the droplet
+decodes them), at most 4 -- Bluesky's and Mastodon's limit. Every draft button
+submits the whole form, so `_save_form` stores a pasted photo whichever button
+was pressed. Each photo goes up once, to `/api/curator/media`, and its
+`media_id` is kept on the post, so a retried send names it again rather than
+uploading twice -- the same reason as the idempotency key. The droplet clears
+uploads nothing refers to; if it answers `unknown_images`, those go up again,
+once. An older droplet without the media route leaves the post `approved`,
+waiting, with a message to deploy the update.
+
+**Topic descriptions are the model's brief, written "Look for: ... Skip: ..."**
+`build_messages` puts them in every prompt. `seed` replaces a description only
+while it still matches one an earlier seed wrote (`PREVIOUS_DESCRIPTIONS`), so
+the operator's own wording on the Sources page is never overwritten.
+
 **Rejecting a draft is not a rating unless the operator says so.** Turning down
 the wording says nothing about the story; the "not worth posting" tick is what
 adds a low `ArticleRating` (interest 2, the reason as feedback).
@@ -211,8 +234,11 @@ nothing can ever match.
   `&` splits it.
 - Jinja: do not name a template context key `values`, `items` or `keys` --
   Jinja resolves `obj.values` to the dict method before the key.
-- The pages use no JavaScript. If some is added, anything concatenated into
-  `innerHTML` needs escaping by hand: Jinja's autoescaping never sees it.
+- The pages work without JavaScript; only the Posts page adds some
+  (`static/js/posts.js` for live counts, `image_drop.js` for pasting photos),
+  and everything it does the server also does on submit. Build DOM with
+  elements and `textContent`, never `innerHTML`: Jinja's autoescaping never
+  sees what a script writes.
 - `curator.css` carries `[hidden] { display: none !important }`, because the
   UA rule loses to any element with a display of its own. Keep it.
 - Comments explain *why*. The code already says what.

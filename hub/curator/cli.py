@@ -104,7 +104,8 @@ async def _run(args) -> int:
 
             async with database.sessionmaker()() as session:
                 added = await seed(session, settings)
-            print(f"Added {added['topics']} topics and {added['sources']} sources.")
+            print(f"Added {added['topics']} topics and {added['sources']} sources; "
+                  f"updated {added['descriptions']} topic descriptions.")
         elif args.command in STAGES:
             from curator.jobs import run_cycle
 

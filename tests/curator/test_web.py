@@ -291,8 +291,28 @@ async def test_seed_is_idempotent(session, settings):
 
     first = await seed(session, settings)
     second = await seed(session, settings)
-    assert first["topics"] == 10 and first["sources"] >= 16
-    assert second == {"topics": 0, "sources": 0}
+    assert first["topics"] == 11 and first["sources"] >= 20
+    assert second == {"topics": 0, "sources": 0, "descriptions": 0}
     newsapi = (await session.scalars(
         select(Source).where(Source.source_type == "newsapi"))).all()
     assert newsapi and not any(s.is_active for s in newsapi)  # no key set
+
+
+async def test_seed_upgrades_untouched_descriptions_only(session, settings):
+    from curator.models import Topic
+    from curator.seed import PREVIOUS_DESCRIPTIONS, TOPICS, seed
+
+    session.add_all([
+        Topic(name="Geopolitics", description=PREVIOUS_DESCRIPTIONS["Geopolitics"][0]),
+        Topic(name="Texas News", description="My own words about Texas."),
+    ])
+    await session.commit()
+
+    added = await seed(session, settings)
+
+    by_name = {t.name: t for t in (await session.scalars(select(Topic))).all()}
+    current = {spec["name"]: spec["description"] for spec in TOPICS}
+    assert by_name["Geopolitics"].description == current["Geopolitics"]
+    assert by_name["Texas News"].description == "My own words about Texas."
+    assert added["descriptions"] == 1
+    assert "speedrun" in by_name["Gaming"].keywords

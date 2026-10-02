@@ -18,7 +18,11 @@ TOPICS: list[dict] = [
     {
         "name": "Federal Reserve Policy",
         "category": "Economy",
-        "description": "Interest rates, monetary policy, the Fed's decisions and outlook.",
+        "description": "Look for: rate decisions and FOMC statements, Fed officials' "
+                       "speeches and testimony, inflation and jobs data as they bear on "
+                       "the Fed, the Fed's balance sheet and bank supervision. Skip: "
+                       "generic stock-market moves, personal-finance advice, and opinion "
+                       "pieces predicting rates.",
         "keywords": ["federal reserve", "fed", "interest rates", "jerome powell", "fomc",
                      "monetary policy", "inflation"],
         "weight": 2.0,
@@ -28,7 +32,10 @@ TOPICS: list[dict] = [
     {
         "name": "Geopolitics",
         "category": "Foreign Affairs",
-        "description": "International relations, diplomacy, conflicts and alliances.",
+        "description": "Look for: diplomacy and summits, wars and ceasefires, sanctions "
+                       "and trade measures between countries, alliances (NATO, the UN), "
+                       "elections abroad with global stakes. Skip: domestic crime abroad, "
+                       "travel and lifestyle stories, celebrity news from other countries.",
         "keywords": ["china", "russia", "nato", "ukraine", "diplomacy", "sanctions"],
         "weight": 1.5,
         "hashtags": ["WorldNews", "Geopolitics"],
@@ -37,7 +44,11 @@ TOPICS: list[dict] = [
     {
         "name": "Texas News",
         "category": "Local",
-        "description": "State politics and regional news in Texas.",
+        "description": "Look for: the Texas Legislature, the governor and state agencies, "
+                       "Texas courts, major Texas cities' government, the grid (ERCOT), "
+                       "the border, and big Texas economic or weather events. Skip: local "
+                       "sports scores, single-incident crime with no wider impact, "
+                       "restaurant and event listings.",
         "keywords": ["texas", "austin", "dallas", "houston", "san antonio", "legislature"],
         "weight": 1.0,
         "hashtags": ["Texas", "TexasNews"],
@@ -46,8 +57,11 @@ TOPICS: list[dict] = [
     {
         "name": "National Politics",
         "category": "Politics",
-        "description": "The US federal government: Congress, the White House, the "
-                       "Supreme Court and federal agencies.",
+        "description": "Look for: Congress and the bills it passes or blocks, the White "
+                       "House and executive orders, Supreme Court rulings, federal "
+                       "agencies and appointments, federal elections. Skip: campaign "
+                       "horse-race chatter and polls with no news, pundit opinion, "
+                       "politicians' personal gossip.",
         "keywords": ["congress", "senate", "house of representatives", "white house",
                      "president", "supreme court", "federal agency", "capitol hill"],
         "weight": 1.0,
@@ -57,8 +71,10 @@ TOPICS: list[dict] = [
     {
         "name": "State Politics",
         "category": "Politics",
-        "description": "State governments and politics in US states other than Texas "
-                       "(Texas stories belong to Texas News).",
+        "description": "Look for: governors, state legislatures and ballot measures in US "
+                       "states other than Texas, state court rulings, and state laws that "
+                       "set national trends. Skip: Texas (that is Texas News), "
+                       "city-council business, single-district races.",
         "keywords": ["governor", "state legislature", "state senate", "state house",
                      "attorney general", "ballot measure", "statehouse"],
         "weight": 1.0,
@@ -68,7 +84,11 @@ TOPICS: list[dict] = [
     {
         "name": "Science and Technology",
         "category": "Science & Tech",
-        "description": "Scientific research, space, medicine and the technology industry.",
+        "description": "Look for: peer-reviewed research and discoveries, space missions, "
+                       "medical breakthroughs, AI and major tech-industry news, "
+                       "cybersecurity incidents, product launches that change how people "
+                       "live. Skip: gadget deals and reviews, rumours about unannounced "
+                       "products, press releases dressed as studies.",
         "keywords": ["science", "scientists", "research", "study", "nasa", "space",
                      "artificial intelligence", "ai", "technology", "tech"],
         "weight": 1.0,
@@ -78,7 +98,10 @@ TOPICS: list[dict] = [
     {
         "name": "Business",
         "category": "Business",
-        "description": "Companies, markets, earnings, deals and jobs.",
+        "description": "Look for: earnings from large companies, mergers and acquisitions, "
+                       "layoffs and hiring, markets moving on real news, strikes and "
+                       "labour disputes, trade and tariffs. Skip: stock tips, sponsored "
+                       "content, routine executive appointments.",
         "keywords": ["business", "earnings", "stocks", "stock market", "company", "ceo",
                      "merger", "acquisition", "layoffs", "wall street"],
         "weight": 1.0,
@@ -88,7 +111,10 @@ TOPICS: list[dict] = [
     {
         "name": "Environment",
         "category": "Environment",
-        "description": "Climate, weather extremes, conservation and pollution.",
+        "description": "Look for: climate research and policy, extreme weather and "
+                       "disasters, wildfires, pollution and EPA actions, conservation and "
+                       "endangered species, energy transition. Skip: everyday weather "
+                       "forecasts, eco-product promotions.",
         "keywords": ["climate", "environment", "emissions", "wildfire", "hurricane",
                      "pollution", "epa", "drought", "conservation", "flooding"],
         "weight": 1.0,
@@ -98,7 +124,10 @@ TOPICS: list[dict] = [
     {
         "name": "Weird News",
         "category": "Offbeat",
-        "description": "Odd, surprising or funny true stories.",
+        "description": "Look for: true stories that are odd, funny or surprising -- "
+                       "strange animal behaviour, unusual records, bizarre lawsuits, "
+                       "quirky local events. Skip: tragedies played for laughs, unverified "
+                       "viral claims, cruelty.",
         "keywords": ["bizarre", "odd", "strange", "unusual", "weird", "quirky",
                      "florida man"],
         "weight": 1.0,
@@ -108,14 +137,49 @@ TOPICS: list[dict] = [
     {
         "name": "Entertainment",
         "category": "Entertainment",
-        "description": "Film, TV, music, celebrities and the entertainment business.",
+        "description": "Look for: major film, TV and music releases, box-office results, "
+                       "awards, industry deals and strikes, notable deaths and milestones "
+                       "in entertainment. Skip: celebrity relationship gossip, paparazzi "
+                       "stories, listicles.",
         "keywords": ["movie", "film", "music", "album", "tv", "television", "celebrity",
                      "box office", "streaming", "hollywood"],
         "weight": 1.0,
         "hashtags": ["Entertainment"],
         "threads_topic": "Entertainment",
     },
+    {
+        "name": "Gaming",
+        "category": "Gaming",
+        "description": "Look for: game releases and big announcements, studios and "
+                       "publishers, consoles and platforms, the games industry's "
+                       "business (deals, layoffs, sales), esports, and gaming-adjacent "
+                       "feats: world records, speedruns, Games Done Quick and other "
+                       "charity marathons. Skip: reviews of minor titles, deals and "
+                       "sales roundups, patch notes, rumours about unannounced games.",
+        "keywords": ["video game", "video games", "gaming", "game studio", "nintendo",
+                     "playstation", "xbox", "steam", "esports", "speedrun", "speedrunner",
+                     "world record", "guinness", "games done quick"],
+        "weight": 1.0,
+        "hashtags": ["Gaming", "VideoGames"],
+        "threads_topic": "Gaming",
+    },
 ]
+
+#: Descriptions an earlier ``seed`` wrote. A topic whose description is still
+#: one of these was never edited, so ``seed`` brings it up to the current one;
+#: any other text is the operator's and is left alone.
+PREVIOUS_DESCRIPTIONS: dict[str, list[str]] = {
+    'Federal Reserve Policy': ["Interest rates, monetary policy, the Fed's decisions and outlook."],
+    'Geopolitics': ['International relations, diplomacy, conflicts and alliances.'],
+    'Texas News': ['State politics and regional news in Texas.'],
+    'National Politics': ['The US federal government: Congress, the White House, the Supreme Court and federal agencies.'],
+    'State Politics': ['State governments and politics in US states other than Texas (Texas stories belong to Texas News).'],
+    'Science and Technology': ['Scientific research, space, medicine and the technology industry.'],
+    'Business': ['Companies, markets, earnings, deals and jobs.'],
+    'Environment': ['Climate, weather extremes, conservation and pollution.'],
+    'Weird News': ['Odd, surprising or funny true stories.'],
+    'Entertainment': ['Film, TV, music, celebrities and the entertainment business.'],
+}
 
 #: Feed URLs as each publisher documents them. They could not be fetched from
 #: the environment this was written in, so a wrong one shows up as an error
@@ -156,6 +220,14 @@ RSS_SOURCES: list[dict] = [
      "attribution": "Stateline"},
     {"name": "UPI Odd News", "url": "https://rss.upi.com/news/odd_news.rss",
      "credibility": 0.75, "attribution": "UPI"},
+    {"name": "IGN", "url": "https://feeds.feedburner.com/ign/all", "credibility": 0.75,
+     "attribution": "IGN"},
+    {"name": "Polygon", "url": "https://www.polygon.com/rss/index.xml", "credibility": 0.8,
+     "attribution": "Polygon"},
+    {"name": "PC Gamer", "url": "https://www.pcgamer.com/rss/", "credibility": 0.75,
+     "attribution": "PC Gamer"},
+    {"name": "GamesIndustry.biz", "url": "https://www.gamesindustry.biz/feed",
+     "credibility": 0.85, "attribution": "GamesIndustry.biz"},
 ]
 
 NEWSAPI_SOURCES: list[dict] = [
@@ -172,13 +244,15 @@ NEWSAPI_SOURCES: list[dict] = [
     {"name": "NewsAPI: Business", "query": "earnings OR merger OR layoffs OR IPO"},
     {"name": "NewsAPI: Environment", "query": "climate OR wildfire OR emissions OR drought"},
     {"name": "NewsAPI: Weird News", "query": 'bizarre OR "odd news" OR "florida man"'},
+    {"name": "NewsAPI: Gaming",
+     "query": '"video game" OR esports OR speedrun OR "gaming world record"'},
     {"name": "NewsAPI: Entertainment",
      "query": '"box office" OR Hollywood OR celebrity OR album'},
 ]
 
 
 async def seed(session: AsyncSession, settings: CuratorSettings) -> dict[str, int]:
-    added = {"topics": 0, "sources": 0}
+    added = {"topics": 0, "sources": 0, "descriptions": 0}
 
     topics = {t.name: t for t in (await session.scalars(select(Topic))).all()}
     for spec in TOPICS:
@@ -192,6 +266,12 @@ async def seed(session: AsyncSession, settings: CuratorSettings) -> dict[str, in
             topic.hashtags = spec["hashtags"]
         if topic.threads_topic is None:
             topic.threads_topic = spec["threads_topic"]
+        if topic.description != spec["description"] and (
+            topic.description is None
+            or topic.description in PREVIOUS_DESCRIPTIONS.get(spec["name"], [])
+        ):
+            topic.description = spec["description"]
+            added["descriptions"] += 1
 
     sources = {s.name: s for s in (await session.scalars(select(Source))).all()}
     existing_sources = set(sources)

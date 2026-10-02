@@ -285,3 +285,148 @@ async def test_cross_site_schedule_is_refused(web, session, droplet):
                               headers={"origin": "https://evil.example"})
     assert response.status_code == 403
     assert (await fresh(session, post.id)).status == "draft"
+
+
+# --- Character counts and photos ---
+
+PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02"
+       b"\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\x0f\x00\x00\x01\x01\x00"
+       b"\x05\x18\xd8N\x00\x00\x00\x00IEND\xaeB`\x82")
+
+
+def photo(name="shot.png", data=PNG, kind="image/png"):
+    return ("images", (name, data, kind))
+
+
+async def test_each_platform_shows_text_plus_link_against_its_limit(web, session, settings):
+    from curator import drafting
+
+    post = await _draft(session)
+    article_url = (await fresh(session, post.id)).article.url
+    rules = await drafting.platform_rules(session, settings)
+    page = await web.get("/posts")
+    bluesky = len(post.text) + drafting.link_cost("bluesky", article_url, rules["bluesky"])
+    assert f'data-counter="bluesky" data-limit="{rules["bluesky"].limit}"' in page.text
+    assert f"{bluesky}/{rules['bluesky'].limit}" in page.text
+    # Facebook's link goes in a comment, so it costs nothing there.
+    assert drafting.link_cost("facebook", article_url, rules["facebook"]) == 0
+    assert "platform-chip" in page.text
+
+
+async def test_a_pasted_photo_is_kept_and_shown(web, session, media_folder):
+    post = await _draft(session)
+    response = await web.post(f"/posts/{post.id}/save", data=form(), files=[photo()],
+                              headers=LOCAL)
+    assert "msg=Saved" in response.headers["location"]
+    post = await fresh(session, post.id)
+    [entry] = post.images
+    assert entry["media_id"] is None and entry["file"].endswith(".png")
+    assert (media_folder / entry["file"]).read_bytes() == PNG
+
+    page = await web.get("/posts")
+    assert f'/posts/{post.id}/images/{entry["file"]}' in page.text
+    image = await web.get(f'/posts/{post.id}/images/{entry["file"]}')
+    assert image.status_code == 200 and image.headers["content-type"] == "image/png"
+
+
+async def test_a_file_that_is_not_an_image_is_refused(web, session, media_folder):
+    post = await _draft(session)
+    response = await web.post(
+        f"/posts/{post.id}/save", data=form(),
+        files=[photo("notes.png", b"just some text", "image/png")], headers=LOCAL,
+    )
+    assert "error=" in response.headers["location"]
+    assert (await fresh(session, post.id)).images is None
+    assert not media_folder.exists() or not any(media_folder.iterdir())
+
+
+async def test_no_more_than_four_photos(web, session):
+    post = await _draft(session)
+    response = await web.post(f"/posts/{post.id}/save", data=form(),
+                              files=[photo(f"{i}.png") for i in range(5)], headers=LOCAL)
+    assert "at+most+4" in response.headers["location"] or "at%20most%204" in response.headers["location"]
+    assert (await fresh(session, post.id)).images is None
+
+
+async def test_photos_are_served_only_by_their_own_name(web, session):
+    post = await _draft(session)
+    await web.post(f"/posts/{post.id}/save", data=form(), files=[photo()], headers=LOCAL)
+    for name in ("..%2Fcurator.db", "other.png", ".hidden"):
+        assert (await web.get(f"/posts/{post.id}/images/{name}")).status_code == 404
+
+
+async def test_removing_a_photo_keeps_the_other_edits(web, session, media_folder):
+    post = await _draft(session)
+    await web.post(f"/posts/{post.id}/save", data=form(), files=[photo()], headers=LOCAL)
+    name = (await fresh(session, post.id)).images[0]["file"]
+    response = await web.post(f"/posts/{post.id}/images/{name}/delete",
+                              data=form(text="Rewritten, according to Reuters."), headers=LOCAL)
+    assert "Photo+removed" in response.headers["location"]
+    post = await fresh(session, post.id)
+    assert post.images is None
+    assert post.text == "Rewritten, according to Reuters."
+    assert not (media_folder / name).exists()
+
+
+async def test_approving_uploads_the_photo_then_names_it_in_the_post(web, session, droplet):
+    post = await _draft(session)
+    post_id = post.id
+    await web.post(f"/posts/{post_id}/approve", data=form(), files=[photo()], headers=LOCAL)
+    from curator.web import app
+
+    await posting.wait_for(app.state.send_tasks)
+    assert droplet.calls.count("POST /api/curator/media") == 1
+    assert droplet.submitted[0]["images"] == ["m1.png"]
+    assert droplet.media["m1.png"].find(PNG) != -1
+    post = await fresh(session, post_id)
+    assert post.status == "posted"
+    assert post.images[0]["media_id"] == "m1.png"
+
+
+async def test_a_retry_reuses_uploaded_photos(session, droplet, settings):
+    post = await _draft(session)
+    configured = settings.model_copy(update={"droplet_url": "https://droplet.test",
+                                             "curator_api_token": "tok"})
+    client = droplet.client(configured)
+    post.images = [{"file": "a.png", "media_id": "m9.png"}]
+    droplet.media["m9.png"] = PNG
+    await session.commit()
+    post = await fresh(session, post.id)
+
+    await posting.with_images(session, client, post, client.validate)
+
+    assert "POST /api/curator/media" not in droplet.calls
+
+
+async def test_a_photo_the_droplet_lost_is_uploaded_again(session, droplet, settings,
+                                                          media_folder):
+    post = await _draft(session)
+    configured = settings.model_copy(update={"droplet_url": "https://droplet.test",
+                                             "curator_api_token": "tok"})
+    client = droplet.client(configured)
+    media_folder.mkdir(parents=True, exist_ok=True)
+    (media_folder / "a.png").write_bytes(PNG)
+    # Uploaded long ago; the droplet's housekeeping has since cleared it.
+    post.images = [{"file": "a.png", "media_id": "gone.png"}]
+    await session.commit()
+    post = await fresh(session, post.id)
+
+    submitted = await posting.with_images(session, client, post, client.submit)
+
+    assert submitted.droplet_post_id
+    assert droplet.calls.count("POST /api/curator/media") == 1
+    assert post.images[0]["media_id"] == "m1.png"
+
+
+async def test_an_older_droplet_without_photos_leaves_the_post_waiting(web, session, droplet):
+    droplet.no_media = True
+    post = await _draft(session)
+    post_id = post.id
+    await web.post(f"/posts/{post_id}/approve", data=form(), files=[photo()], headers=LOCAL)
+    from curator.web import app
+
+    await posting.wait_for(app.state.send_tasks)
+    post = await fresh(session, post_id)
+    assert post.status == "approved"
+    assert "cannot take photos yet" in post.last_error
+    assert droplet.submitted == []

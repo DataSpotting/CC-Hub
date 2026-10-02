@@ -136,6 +136,14 @@ async def platform_rules(
     return rules
 
 
+def link_cost(name: str, link: str, rule: PlatformRule) -> int:
+    """Characters the link takes from this platform's post text."""
+    if rule.link_placement != "post":
+        return 0
+    link_len = MASTODON_LINK_COST if name == "mastodon" else len(link)
+    return link_len + LINK_SEPARATOR
+
+
 def text_budget(link: str, platforms: list[str], rules: dict[str, PlatformRule]) -> int:
     """The longest the post text may be for all of these platforms to take it.
 
@@ -147,11 +155,7 @@ def text_budget(link: str, platforms: list[str], rules: dict[str, PlatformRule])
         rule = rules.get(name)
         if rule is None or rule.limit is None:
             continue
-        cost = 0
-        if rule.link_placement == "post":
-            link_len = MASTODON_LINK_COST if name == "mastodon" else len(link)
-            cost = link_len + LINK_SEPARATOR
-        budgets.append(rule.limit - cost)
+        budgets.append(rule.limit - link_cost(name, link, rule))
     return max(min(budgets), 60) if budgets else UNCAPPED_TARGET
 
 

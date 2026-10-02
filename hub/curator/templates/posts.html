@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_platform_icons.html" import platform_icon %}
 {% block title %}Posts{% endblock %}
 {% block content %}
 <div class="page-head">
@@ -46,23 +47,51 @@
       {% if post.last_error %}<p class="flash flash-err">{{ post.last_error }}</p>{% endif %}
 
       {% if post.status == 'draft' %}
-      <form method="post" action="/posts/{{ post.id }}/save" class="draft-edit">
-        <label class="wide">Post text <span class="muted">— {{ card.length }}{% if card.budget %} of {{ card.budget }}{% endif %} characters before hashtags; the link is added per platform</span>
-          <textarea name="text" rows="4" maxlength="5000" required>{{ post.text or '' }}</textarea>
+      <form method="post" action="/posts/{{ post.id }}/save" class="draft-edit" enctype="multipart/form-data">
+        <label class="wide">Post text <span class="muted">— each platform's count is on the right below: the text plus the link where the link sits in the post. Paste a photo here to attach it.</span>
+          <textarea name="text" rows="4" maxlength="5000" required data-post-text>{{ post.text or '' }}</textarea>
         </label>
+        <div class="wide photos">
+          {% if card.images %}
+          <div class="thumb-strip">
+            {% for image in card.images %}
+            <figure>
+              <img src="/posts/{{ post.id }}/images/{{ image.file }}" alt="Attached photo {{ loop.index }}">
+              <button type="submit" formaction="/posts/{{ post.id }}/images/{{ image.file }}/delete" formnovalidate
+                      aria-label="Remove photo {{ loop.index }}" title="Remove">×</button>
+            </figure>
+            {% endfor %}
+          </div>
+          {% endif %}
+          {% if card.images | length < max_images %}
+          <div class="drop-zone" data-drop-zone tabindex="0" role="button">
+            Paste, drop or <u>choose</u> photos <span class="muted">(up to {{ max_images - card.images | length }} more; JPEG, PNG, GIF or WebP)</span>
+          </div>
+          <input type="file" name="images" accept="image/jpeg,image/png,image/gif,image/webp" multiple
+                 data-drop-input data-max="{{ max_images - card.images | length }}" class="file-input">
+          <div class="thumb-strip" data-drop-strip></div>
+          {% endif %}
+        </div>
         <label>Hashtags <input type="text" name="hashtags" value="{{ ('#' ~ (post.hashtags or []) | join(' #')) if post.hashtags else '' }}" placeholder="#Economy #News"></label>
         <label>Threads topic <input type="text" name="topic" value="{{ post.topic or '' }}" placeholder="News" class="short"></label>
         <fieldset class="platforms">
           <legend>Post to</legend>
           {% for name in card.choices %}
-          <label class="check">
-            <input type="checkbox" name="platforms" value="{{ name }}" {{ 'checked' if name in card.chosen }}>
-            {{ name }}
-            <span class="muted">(link {{ 'in first comment' if card.placement.get(name) == 'comment' else 'in post' }})</span>
-            {% set verdict = card.check.get(name) %}
+          {% set counter = card.counters.get(name) %}
+          {% set used = card.length + (counter.link_cost if counter else 0) %}
+          {% set verdict = card.check.get(name) %}
+          <label class="platform-chip{% if counter and name in card.chosen and used > counter.limit %} over{% endif %}">
+            <input type="checkbox" name="platforms" value="{{ name }}" {{ 'checked' if name in card.chosen }} data-platform-toggle>
+            {{ platform_icon(name) }}
+            <span class="chip-name">{{ platform_names.get(name, name | title) }}</span>
+            <span class="chip-note muted">link {{ 'in first comment' if card.placement.get(name) == 'comment' else 'in post' }}</span>
             {% if verdict %}
-              {% if verdict.ok %}<span class="ok-text">✓ {% if verdict.limit %}{{ verdict.length }}/{{ verdict.limit }}{% endif %}</span>
-              {% else %}<span class="error-text">✗ {{ verdict.error }}</span>{% endif %}
+              {% if verdict.ok %}<span class="ok-text chip-verdict" title="The droplet's last check">✓ checked</span>
+              {% else %}<span class="error-text chip-verdict">✗ {{ verdict.error }}</span>{% endif %}
+            {% endif %}
+            {% if counter %}
+            <span class="chip-count" data-counter="{{ name }}" data-limit="{{ counter.limit }}" data-link-cost="{{ counter.link_cost }}"
+                  title="{{ counter.limit - used }} left">{{ used }}/{{ counter.limit }}</span>
             {% endif %}
           </label>
           {% endfor %}
@@ -98,6 +127,13 @@
       <p class="goes-out">To go out {{ post.scheduled_for | local }}</p>
       {% endif %}
       <p class="summary">{{ post.text }}</p>
+      {% if card.images %}
+      <div class="thumb-strip">
+        {% for image in card.images %}
+        <figure><img src="/posts/{{ post.id }}/images/{{ image.file }}" alt="Attached photo {{ loop.index }}"></figure>
+        {% endfor %}
+      </div>
+      {% endif %}
       <p class="meta">
         {% if post.hashtags %}#{{ post.hashtags | join(' #') }} · {% endif %}
         {% if post.topic %}Threads topic: {{ post.topic }} · {% endif %}
@@ -146,4 +182,6 @@
   </li>
   {% endfor %}
 </ol>
+<script src="/static/js/image_drop.js"></script>
+<script src="/static/js/posts.js"></script>
 {% endblock %}

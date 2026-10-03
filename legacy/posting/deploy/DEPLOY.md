@@ -361,11 +361,24 @@ expect.
 
 ```bash
 cd /home/social-media-posting
-sudo -u www-data git pull
-sudo -u www-data venv/bin/pip install -r requirements.txt
+# Back up first. As root, with full paths, so the file has somewhere to go.
+sudo mkdir -p /home/social-media-posting/backups
+sudo sh -c 'mysqldump --single-transaction social_media_posting | gzip > /home/social-media-posting/backups/db-$(date +%F).sql.gz'
+
+sudo -u deployer git pull origin main
+sudo -u deployer venv/bin/pip install -r requirements.txt
 sudo -u www-data venv/bin/alembic upgrade head
 sudo systemctl restart social-posting
+curl -s https://YOUR-DOMAIN/health
 ```
+
+Each step runs as the user it needs. The checkout and the venv belong to
+`deployer`, and git refuses to work in a folder owned by someone else ("dubious
+ownership"). `.env` is readable by `www-data` only, as it holds the secrets, so
+alembic, which reads the database URL from it, runs as `www-data`, the same
+user as the service. git pulls over SSH with a read-only deploy key,
+`/home/deployer/.ssh/github_cc_socialposting`, set as the checkout's
+`core.sshCommand`.
 
 Pending posts are rebuilt from the database on startup, so a restart does not
 lose scheduled work. A post whose slot passes while the service is down still

@@ -224,3 +224,34 @@ async def test_cancel_returns_it_to_drafts_with_a_new_key(db, session, posting_s
     post = await fresh(session, post_id)
     assert post.droplet_post_id == 101
     assert post.status == "queued"
+
+
+async def test_an_edit_made_on_the_droplet_becomes_the_approved_text(db, session, posting_settings):
+    from curator import drafting
+
+    post = await _post(session, scheduled_for=NOW + timedelta(hours=2), body="The model's draft.")
+    post_id = post.id
+    fake = FakeDroplet()
+    client = fake.client(posting_settings)
+    await posting.send_posts(db, client, [post_id], now=NOW)
+
+    # Read back with no edit: nothing changes.
+    fake.posts[100]["content"] = {"text": "The Fed held rates, according to Reuters.",
+                                  "headline": None, "platforms": {"bluesky": {}}, "edited_at": None}
+    await posting.refresh_statuses(session, client, now=NOW)
+    post = await fresh(session, post_id)
+    assert "edited_on_droplet" not in (post.results or {})
+
+    fake.posts[100]["content"] = {"text": "Rates stay put, Reuters reports.", "headline": "Fed holds",
+                                  "platforms": {"mastodon": {}}, "edited_at": "2026-09-29T16:00:00"}
+    fake.post_it(100)
+    await posting.refresh_statuses(session, client, now=NOW + timedelta(hours=3))
+
+    post = await fresh(session, post_id)
+    assert post.status == "posted", "an edit read back in the same sync that sees it go out"
+    assert post.text == "Rates stay put, Reuters reports."
+    assert post.headline == "Fed holds"
+    assert post.platforms == {"mastodon": {}}
+    assert post.body == "The model's draft.", "the model's own draft is kept for comparison"
+    assert post.results["edited_on_droplet"] == "2026-09-29T16:00:00"
+    assert "Rates stay put, Reuters reports." in await drafting.approved_examples(session)

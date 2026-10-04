@@ -313,12 +313,35 @@ async def refresh_statuses(
         status = _DROPLET_STATUS.get(str(remote.get("status")), "queued")
         post.status = status_for(post, now) if status == "queued" else status
         post.results = {**(post.results or {}), "platforms": remote.get("platforms") or {}}
+        _take_droplet_edit(post, remote.get("content"))
         if remote.get("posted_at"):
             post.posted_at = _parse_time(remote["posted_at"])
         if post.status in ("failed", "partial", "skipped"):
             post.last_error = remote.get("error") or post.last_error
     await session.commit()
     return sum(1 for post in waiting if post.status == "queued")
+
+
+def _take_droplet_edit(post: PublishedPost, content: dict[str, Any] | None) -> None:
+    """Keep the wording the operator gave the post on the droplet.
+
+    The droplet's edit page can change a curator post's text, title and
+    platforms after it was handed over; ``edited_at`` says it did. That edit
+    replaces ``text`` -- the approved wording later drafts learn from
+    (``drafting.approved_examples``) -- because it is what went out, in the
+    operator's own words. ``body`` keeps the model's first draft.
+    Without ``edited_at`` nothing is taken: the droplet's copy is then only
+    this post's own text read back, and normalising it here would gain nothing.
+    """
+    if not content or not content.get("edited_at"):
+        return
+    if content.get("text"):
+        post.text = content["text"]
+    if "headline" in content:
+        post.headline = content.get("headline") or None
+    if content.get("platforms"):
+        post.platforms = dict(content["platforms"])
+    post.results = {**(post.results or {}), "edited_on_droplet": content["edited_at"]}
 
 
 @dataclass

@@ -181,8 +181,18 @@ it at once when it is less than 5 minutes late. Any later than that, the
 droplet refuses it ("already passed") and it comes back as a draft. The time is
 sent with `+00:00`, so the droplet cannot read it in its own zone.
 
+**An edit made on the droplet replaces the approved text** (`posting._take_droplet_edit`).
+Once handed over, a post's text, title and platforms can be changed on the
+droplet's edit page (not its link or photos). The droplet's status answer then
+carries `content` with `edited_at`, and `refresh_statuses` copies it into `text`,
+`headline` and `platforms` -- so `approved_examples` learns from what really went
+out, per the operator: the final wording is their voice. `body` keeps the model's
+draft, and `results["edited_on_droplet"]` marks the post on the Posts page. Without
+`edited_at` nothing is copied. The edit is read in the same sync that sees the post
+go out, so one made just before it posts is not lost.
+
 **Cancelling a scheduled post makes it a draft again, with a new idempotency
-key.** That is the only way to change its words, per the operator. The old key
+key.** That is the other way to change its words, and the only one here. The old key
 now names a cancelled post on the droplet, and the droplet answers a repeated
 key with the existing row, so re-approving it under the old key would silently
 "succeed" as that cancelled post. Moving the time (`posting.reschedule`) asks

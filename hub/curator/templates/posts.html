@@ -128,6 +128,9 @@
       <p class="goes-out">To go out {{ post.scheduled_for | local }}</p>
       {% endif %}
       <p class="summary">{{ post.text }}</p>
+      {% if (post.results or {}).get('edited_on_droplet') %}
+      <p class="meta">Edited on the droplet: this is the wording that goes out, and the one later drafts learn from.</p>
+      {% endif %}
       {% if card.images %}
       <div class="thumb-strip">
         {% for image in card.images %}

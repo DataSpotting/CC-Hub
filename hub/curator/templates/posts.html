@@ -156,6 +156,14 @@
             {% if result.link_comment and result.link_comment.startswith('failed') %}
               — <span class="error-text">link comment failed, add it by hand ({{ result.link_comment[8:] }})</span>
             {% elif result.link_comment %}— link in first comment{% endif %}
+            {% set engagement = (post.metrics or {}).get(name) or {} %}
+            {% set readings = engagement.get('readings') or [] %}
+            {% if readings %}{% set r = readings[-1] %}
+              {% set parts = [] %}{% for key in ('likes', 'reposts', 'replies', 'quotes', 'views') %}{% if r[key] is not none %}{% set _ = parts.append(r[key] ~ ' ' ~ key) %}{% endif %}{% endfor %}
+              <span class="engagement">— {{ parts | join(' · ') or 'no numbers yet' }}
+              <span class="muted">({{ 'day ' ~ r.checkpoint if r.checkpoint else 'latest' }})</span></span>
+            {% endif %}
+            {% if engagement and engagement.get('live') == false %}— <span class="error-text">removed from the account</span>{% endif %}
           {% else %}
             <span class="error-text">{{ result.status }}{% if result.error %}: {{ result.error }}{% endif %}</span>
           {% endif %}

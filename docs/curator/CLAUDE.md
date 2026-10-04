@@ -232,6 +232,17 @@ waiting, with a message to deploy the update.
 while it still matches one an earlier seed wrote (`PREVIOUS_DESCRIPTIONS`), so
 the operator's own wording on the Sources page is never overwritten.
 
+**A post's numbers come back with every sync, and are kept for good**
+(`posting.refresh_engagement`, into `published_posts.metrics`). The droplet reads
+each platform's likes, reposts, replies, quotes, views and saves 1, 7, 15 and 30
+days after a post went out, and its status answer carries every reading per
+platform (`engagement`, plus `live` -- False once the post was deleted from the
+account). This copies them all, per platform, as `{"live", "readings": [...]}`, for
+posts up to `ENGAGEMENT_DAYS` old; past that nothing changes, so they are no longer
+asked about. A droplet too old to report numbers answers without them and nothing
+is written. The Posts page shows the latest reading. Nothing reads them into a
+prompt yet: they are the training data, waiting for the training.
+
 **Rejecting a draft is not a rating unless the operator says so.** Turning down
 the wording says nothing about the story; the "not worth posting" tick is what
 adds a low `ArticleRating` (interest 2, the reason as feedback).

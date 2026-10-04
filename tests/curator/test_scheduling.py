@@ -255,3 +255,40 @@ async def test_an_edit_made_on_the_droplet_becomes_the_approved_text(db, session
     assert post.body == "The model's draft.", "the model's own draft is kept for comparison"
     assert post.results["edited_on_droplet"] == "2026-09-29T16:00:00"
     assert "Rates stay put, Reuters reports." in await drafting.approved_examples(session)
+
+
+async def test_a_posts_numbers_are_kept_from_every_reading(db, session, posting_settings):
+    post = await _post(session, body="Draft.")
+    post_id = post.id
+    fake = FakeDroplet()
+    client = fake.client(posting_settings)
+    await posting.send_posts(db, client, [post_id], now=NOW)
+    await posting.refresh_statuses(session, client, now=NOW)
+    post = await fresh(session, post_id)
+    assert post.status == "posted"
+    post.posted_at = NOW
+    await session.commit()
+
+    # An older droplet reports no numbers: nothing is written.
+    assert await posting.refresh_engagement(session, client, now=NOW) == 0
+
+    day1 = {"checkpoint": 1, "fetched_at": "2026-10-01T15:00:00", "likes": 4, "reposts": 1,
+            "replies": 0, "quotes": None, "views": None, "saves": None}
+    day7 = {**day1, "checkpoint": 7, "fetched_at": "2026-10-07T15:00:00", "likes": 19}
+    fake.posts[100]["platforms"]["bluesky"].update(live=True, engagement=[day1])
+    assert await posting.refresh_engagement(session, client, now=NOW) == 1
+    fake.posts[100]["platforms"]["bluesky"]["engagement"] = [day1, day7]
+    fake.posts[100]["platforms"]["mastodon"] = {"status": "success", "live": False, "engagement": []}
+    assert await posting.refresh_engagement(session, client, now=NOW + timedelta(days=7)) == 1
+    assert await posting.refresh_engagement(session, client, now=NOW + timedelta(days=7)) == 0, "unchanged"
+
+    post = await fresh(session, post_id)
+    assert [r["likes"] for r in post.metrics["bluesky"]["readings"]] == [4, 19]
+    assert post.metrics["mastodon"] == {"live": False, "readings": []}
+    assert post.metrics_updated_at == NOW + timedelta(days=7)
+    assert posting.latest_reading(post, "bluesky")["checkpoint"] == 7
+
+    # Long after the last reading, the post is no longer asked about.
+    asked = len(fake.calls)
+    await posting.refresh_engagement(session, client, now=NOW + timedelta(days=posting.ENGAGEMENT_DAYS + 1))
+    assert len(fake.calls) == asked

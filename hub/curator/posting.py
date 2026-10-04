@@ -344,11 +344,76 @@ def _take_droplet_edit(post: PublishedPost, content: dict[str, Any] | None) -> N
     post.results = {**(post.results or {}), "edited_on_droplet": content["edited_at"]}
 
 
+#: How long after it went out a post's numbers are still read back: the
+#: droplet takes its last reading at 30 days.
+ENGAGEMENT_DAYS = 35
+ENGAGEMENT_METRICS = ("likes", "reposts", "replies", "quotes", "views", "saves")
+
+
+async def refresh_engagement(
+    session: AsyncSession, client: DropletClient, *, now: datetime | None = None
+) -> int:
+    """Copy each recent post's numbers from the droplet into ``metrics``.
+
+    The droplet reads them 1, 7, 15 and 30 days after a post went out; this
+    keeps every reading, per platform, for good -- the training data Phase 3
+    was for. Returns how many posts changed. A droplet too old to report
+    numbers answers without them, and nothing is written.
+    """
+    now = now or utcnow()
+    posts = list(
+        (
+            await session.scalars(
+                select(PublishedPost).where(
+                    PublishedPost.status.in_(("posted", "partial")),
+                    PublishedPost.droplet_post_id.is_not(None),
+                    (PublishedPost.posted_at.is_(None))
+                    | (PublishedPost.posted_at >= now - timedelta(days=ENGAGEMENT_DAYS)),
+                )
+            )
+        ).all()
+    )
+    changed = 0
+    for start in range(0, len(posts), 200):
+        batch = {post.droplet_post_id: post for post in posts[start : start + 200]}
+        for remote in await client.statuses(list(batch)):
+            post = batch.get(remote.get("id"))
+            if post is None:
+                continue
+            metrics = {}
+            for platform, entry in (remote.get("platforms") or {}).items():
+                if not isinstance(entry, dict) or "engagement" not in entry:
+                    continue
+                readings = [
+                    {
+                        "checkpoint": r.get("checkpoint"),
+                        "fetched_at": r.get("fetched_at"),
+                        **{m: r.get(m) for m in ENGAGEMENT_METRICS},
+                    }
+                    for r in entry.get("engagement") or []
+                    if isinstance(r, dict)
+                ]
+                metrics[platform] = {"live": entry.get("live", True), "readings": readings}
+            if metrics and metrics != (post.metrics or {}):
+                post.metrics = metrics
+                post.metrics_updated_at = now
+                changed += 1
+    await session.commit()
+    return changed
+
+
+def latest_reading(post: PublishedPost, platform: str) -> dict | None:
+    """The newest reading of one platform's numbers, for the Posts page."""
+    readings = ((post.metrics or {}).get(platform) or {}).get("readings") or []
+    return readings[-1] if readings else None
+
+
 @dataclass
 class SyncReport:
     sent: SendReport | None = None
     still_queued: int = 0
     error: str | None = None
+    engagement_updated: int = 0
 
 
 async def sync(
@@ -380,6 +445,8 @@ async def sync(
     try:
         async with maker() as session:
             report.still_queued = await refresh_statuses(session, client, now=now)
+        async with maker() as session:
+            report.engagement_updated = await refresh_engagement(session, client, now=now)
     except DropletUnavailable as exc:
         report.error = str(exc)
     return report

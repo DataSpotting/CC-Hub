@@ -16,7 +16,13 @@ from app.routes.calendar_view import active_posts, finished_posts
 from app.security import require_login
 from app.templating import templates
 from app.timeutils import to_local, utcnow
-from services import calendar_service, quote_service, settings_service, token_refresh
+from services import (
+    calendar_service,
+    posting_service,
+    quote_service,
+    settings_service,
+    token_refresh,
+)
 from services.posting_service import normalise_platforms
 from services.scheduler_service import scheduler_service
 
@@ -98,6 +104,29 @@ async def dashboard(
         logs_query = logs_query.limit(RECENT_LIMIT)
 
     recent = (await db.execute(recent_query)).unique().scalars().all()
+
+    # How each thread among them went, per platform: a note, and whether
+    # there is anything left for "Finish thread" to send.
+    threads: dict[int, list[dict]] = {}
+    if recent:
+        rows = (
+            await db.execute(
+                select(PostLog)
+                .where(PostLog.post_id.in_([p.id for p in recent]), PostLog.status == "success")
+                .order_by(PostLog.id)
+            )
+        ).scalars().all()
+        latest = {(row.post_id, row.platform): row for row in rows}
+        for (post_id, platform), row in sorted(latest.items()):
+            progress = posting_service.log_thread(row)
+            if progress:
+                threads.setdefault(post_id, []).append(
+                    {
+                        "platform": platform,
+                        "note": posting_service.thread_note(progress),
+                        "incomplete": posting_service.thread_incomplete(progress),
+                    }
+                )
     logs = (await db.execute(logs_query)).scalars().all()
 
     # Only counted when the table is capped: the button says how many more
@@ -173,6 +202,7 @@ async def dashboard(
             "heartbeat": scheduler_service.heartbeat,
             "created": created,
             "gap_days": gap_days,
+            "threads": threads,
             "gap_window": calendar_service.GAP_WINDOW_DAYS,
             "now": now,
             "platforms_of": normalise_platforms,

@@ -353,6 +353,27 @@ posts take their tags from there; news posts from the curator bring their own
 and `image` posts carry none.
 `DryRunAdapter` delegates `text_length` so a dry run fits the same tags.
 
+**A thread is a `custom_text` post carrying `options.thread`, not a content type.**
+`{"parts": [...], "numbered": bool}`, read only through
+`content_builder.thread_options` (fewer than two parts is no thread); `custom_text`
+holds the parts joined, which is what a platform without threads gets (Facebook,
+Instagram, Reddit) and what lists show. No ENUM change, so no migration. Where
+`supports_threads` (Bluesky, Mastodon, Threads), `shape_for_platform` turns the
+parts into that platform's posts with `thread_split.thread_posts`: a part over the
+limit is split again -- paragraph, line, sentence, word, and only a single word
+longer than the limit is cut -- never trimmed; numbering keeps room for " 999/999"
+free so a suffix can never push a post over. The Check button shows that same split.
+The first post goes through `adapter.post`; the replies (`post_reply`, each
+answering the one before, Bluesky also naming the root) go out only *after* its
+success is committed, exactly like the link comment, so a failed reply stops the
+thread and never fails the post -- a retry would otherwise send the first post
+again. Progress (`posts`, `sent`, the root and latest ids, `dry_run`) is saved on
+the success `post_log` row with the first post and re-committed after every reply,
+so `finish_thread` (the dashboard's "Finish thread") starts at the first reply that
+did not go out, under the send lock. A thread begun as a dry run finishes as one.
+Retryable reply errors get two quick retries (`THREAD_REPLY_DELAYS`). Photos go on
+the first post only.
+
 **`published_posts` is the record for analysis; `post_log` stays the authority on
 "already sent".** One row per successful platform send: the permalink and
 `external_id` (the id an API takes to fetch the post, never a container id), the

@@ -669,3 +669,11 @@ td input[type="checkbox"], th input[type="checkbox"] { width: auto; margin: 0; }
   .cal-dow { display: inline; }
   .cal-chip { white-space: normal; }
 }
+
+/* --- Thread editor --- */
+
+.thread-parts { margin: .4rem 0 .6rem; padding-left: 1.6rem; display: grid; gap: .5rem; }
+.thread-part textarea { min-height: 4.5rem; }
+.thread-part-foot { display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin-top: .2rem; }
+.thread-over { color: var(--warn); }
+.check-thread { margin: .4rem 0; padding-left: 1.4rem; display: grid; gap: .3rem; }

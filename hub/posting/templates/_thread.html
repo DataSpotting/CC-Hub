@@ -1,0 +1,34 @@
+{#- The parts of a thread, one box per post. `parts` pre-fills them (the edit
+    page); Compose starts with two empty ones. The script in thread_editor.js
+    adds and removes boxes and counts each against the tightest ticked
+    platform that posts threads -- a longer part is not refused, it is split
+    again on that platform when sent. -#}
+{% macro thread_editor(parts, numbered, limits) %}
+<div class="thread-editor" id="thread-editor" data-limits='{{ limits|tojson }}'>
+  <p class="hint">
+    Each box is one post. On Bluesky, Mastodon and Threads they go out as a chain
+    of replies, and a box too long for that platform is split again at sentence
+    breaks -- nothing is cut off. Facebook, Instagram and Reddit get the whole
+    thread as one post. Photos go on the first post.
+  </p>
+  <ol class="thread-parts" id="thread-parts">
+    {% for part in (parts or ['', '']) %}
+    <li class="thread-part">
+      <textarea name="thread_part" rows="3" aria-label="Post {{ loop.index }} of the thread">{{ part }}</textarea>
+      <div class="thread-part-foot">
+        <span class="thread-count small muted"></span>
+        <button type="button" class="btn btn-sm" data-thread-remove>Remove</button>
+      </div>
+    </li>
+    {% endfor %}
+  </ol>
+  <div class="row-actions">
+    <button type="button" class="btn btn-sm" id="thread-add">Add a post</button>
+    <button type="button" class="btn btn-sm" id="thread-split" title="Paste the whole text into one box, then split it into a post per paragraph">Split at blank lines</button>
+    <label class="small" style="display:flex;align-items:center;gap:.4rem;margin:0">
+      <input type="checkbox" name="thread_numbered" style="width:auto;margin:0" {{ 'checked' if numbered }}>
+      Number the posts (1/5, 2/5…)
+    </label>
+  </div>
+</div>
+{% endmacro %}

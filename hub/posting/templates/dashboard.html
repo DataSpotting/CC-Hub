@@ -177,7 +177,13 @@
             {% endif %}
           </td>
           <td><span class="badge badge-{{ p.status }}">{{ p.status }}</span></td>
-          <td class="small muted">{{ p.error_message or '' }}</td>
+          <td class="small muted">{{ p.error_message or '' }}
+            {% for t in threads.get(p.id, []) %}
+            <div class="{{ 'thread-over' if t.incomplete }}">{{ t.platform|capitalize }} {{ t.note }}
+              {% if t.incomplete %}<button class="btn btn-sm" data-finish-thread="{{ p.id }}" data-platform="{{ t.platform }}">Finish thread</button>{% endif %}
+            </div>
+            {% endfor %}
+          </td>
           <td>
             {% if p.status in ('failed', 'partial', 'skipped', 'cancelled') %}
             {# A cancelled post was never sent, so this is not a retry -- it is
@@ -244,6 +250,17 @@ async function act(url, confirmText) {
 }
 
 initPostActions();
+
+document.querySelectorAll('[data-finish-thread]').forEach(function (b) {
+  b.addEventListener('click', async function () {
+    if (!confirm('Post the rest of this thread on ' + b.dataset.platform + ', starting after the last post that went out?')) return;
+    b.disabled = true;
+    const body = new FormData();
+    body.append('platform', b.dataset.platform);
+    if (await postAction('/api/posts/' + b.dataset.finishThread + '/finish-thread', body)) window.location.reload();
+    b.disabled = false;
+  });
+});
 
 document.querySelectorAll('[data-retry]').forEach(function (b) {
   b.addEventListener('click', function () {

@@ -52,6 +52,7 @@ class DryRunAdapter(PlatformAdapter):
             self.uses_hashtags = wrapped.uses_hashtags
             self.topic_option = wrapped.topic_option
             self.supports_link_comment = wrapped.supports_link_comment
+            self.supports_threads = wrapped.supports_threads
             self.link_in_comment_default = wrapped.link_in_comment_default
             self.supports_link_card = wrapped.supports_link_card
             self.supports_video = wrapped.supports_video
@@ -121,6 +122,15 @@ class DryRunAdapter(PlatformAdapter):
                 "options": options or {},
             },
         )
+
+    async def post_reply(
+        self, root: PostResult, parent: PostResult, text: str, options: dict[str, Any] | None = None
+    ) -> PostResult:
+        reply_id = f"dryrun-reply-{uuid.uuid4().hex[:12]}"
+        logger.info(
+            "[DRY RUN] would reply on %s to %s: %r", self.name, parent.external_id, text[:200]
+        )
+        return PostResult(external_id=reply_id, http_status=200, response={"id": reply_id, "dry_run": True})
 
     async def add_link_comment(self, result: PostResult, link: str) -> str | None:
         logger.info(

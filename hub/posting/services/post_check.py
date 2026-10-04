@@ -98,6 +98,8 @@ async def _verdicts(
         }
         if include_text:
             verdict["text"] = shaped.content.text
+            if shaped.thread:
+                verdict["thread"] = shaped.thread
             verdict["display_name"] = real.display_name
             verdict["dry_run"] = settings.dry_run or no_credentials
             if shaped.trim_note:

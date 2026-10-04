@@ -26,15 +26,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import AuthorImage, PostLog, PublishedPost, Quote, ScheduledPost
 from app.timeutils import utcnow
 from app.uploads import discard
+from services import thread_split
 from services.content_builder import ContentUnavailable, build_content, public_image_path
 from services.hashtags import fit_hashtags
 from services.platforms import registry
-from services.platforms.base import PlatformError, PostContent
+from services.platforms.base import PlatformError, PostContent, PostResult
+from services.platforms.dryrun import DryRunAdapter
 
 logger = logging.getLogger(__name__)
 
 #: Backoff before each retry. Index is the retry number, capped at the last.
 RETRY_BACKOFF_MINUTES = (5, 20, 60)
+#: Waits before re-trying one reply of a thread that failed with a retryable
+#: error. Short on purpose: the rest of the thread is waiting behind it.
+THREAD_REPLY_DELAYS = (2.0, 5.0)
 
 #: One post at a time, across every caller.
 #:
@@ -419,19 +424,25 @@ async def _execute_post(
         logger.info(
             "Post %s -> %s ok (%s)", post.id, platform, result.external_id or "no id"
         )
+        response = _with_note(
+            _with_note(result.response, shaped.trim_note), shaped.tag_note, key="hashtags"
+        )
+        thread = (
+            _thread_progress(result, shaped.thread, dry_run=isinstance(adapter, DryRunAdapter))
+            if len(shaped.thread) > 1
+            else None
+        )
+        if thread is not None:
+            # Saved with the first post, so a crash before any reply still
+            # leaves enough to finish the thread from where it stopped.
+            response = {**(response if isinstance(response, dict) else {"response": response}), "thread": thread}
         success_log = PostLog(
             post_id=post.id,
             platform=platform,
             post_external_id=result.external_id,
             status="success",
             http_status_code=result.http_status,
-            response_json=_as_json(
-                _with_note(
-                    _with_note(result.response, shaped.trim_note),
-                    shaped.tag_note,
-                    key="hashtags",
-                )
-            ),
+            response_json=_as_json(response),
             attempt_number=attempt,
         )
         published = _safe_published_row(
@@ -454,6 +465,8 @@ async def _execute_post(
         if shaped.link_placement == "comment" and content.link:
             note = await _post_link_comment(adapter, result, content.link)
             await _annotate_success(session, success_log, published, note)
+        if thread is not None:
+            await _post_thread(session, adapter, options, success_log, published, thread)
         results.append(
             PlatformOutcome(
                 platform=platform,
@@ -624,6 +637,9 @@ class Shaped:
     tags_added: list[str] = field(default_factory=list)
     #: "post", "comment", or None when the post has no link.
     link_placement: str | None = None
+    #: The posts of a thread on this platform, the first being ``content``'s
+    #: text; empty when this is a single post.
+    thread: list[str] = field(default_factory=list)
 
 
 def shape_for_platform(content: PostContent, adapter: Any, options: dict | None) -> Shaped:
@@ -635,8 +651,23 @@ def shape_for_platform(content: PostContent, adapter: Any, options: dict | None)
     sent" can never disagree.
     """
     sent, trim_note = _fit_images(content, adapter)
+    thread: list[str] = []
+    if content.thread and getattr(adapter, "supports_threads", False):
+        # Split for this platform before anything is fitted to the text, so
+        # the link and tags are measured against the first post, not the
+        # whole thread.
+        thread = thread_split.thread_posts(
+            content.thread,
+            adapter.max_text_length,
+            adapter.text_length,
+            numbered=content.thread_numbered,
+        )
+        if thread:
+            sent = replace(sent, text=thread[0])
     sent, placement = _place_link(sent, adapter, options)
     sent, tag_note, tags_added = _fit_tags(sent, adapter)
+    if thread:
+        thread = [sent.text, *thread[1:]]
     return Shaped(
         content=sent,
         options=_with_topic(options, content, adapter),
@@ -644,6 +675,7 @@ def shape_for_platform(content: PostContent, adapter: Any, options: dict | None)
         tag_note=tag_note,
         tags_added=tags_added,
         link_placement=placement,
+        thread=thread,
     )
 
 
@@ -696,6 +728,156 @@ def _place_link(
     if content.link not in text:
         text = f"{text}\n\n{content.link}".strip()
     return replace(content, text=text), "post"
+
+
+def _thread_progress(result: PostResult, posts: list[str], *, dry_run: bool) -> dict[str, Any]:
+    """What a thread needs to carry on: its posts, how many went, the first and
+    the latest post's ids. Stored on the success log row."""
+    head = {"external_id": result.external_id, "response": result.response}
+    return {
+        "posts": list(posts),
+        "sent": 1,
+        "ids": [result.external_id],
+        "root": head,
+        "last": head,
+        "error": None,
+        "dry_run": dry_run,
+    }
+
+
+def thread_note(progress: dict[str, Any] | None) -> str | None:
+    if not progress:
+        return None
+    total, sent = len(progress.get("posts") or []), int(progress.get("sent") or 0)
+    if sent >= total:
+        return f"thread: all {total} posts sent"
+    note = f"thread: {sent} of {total} posts sent"
+    if progress.get("error"):
+        note += f"; stopped: {progress['error']}"
+    return note
+
+
+def thread_incomplete(progress: dict[str, Any] | None) -> bool:
+    return bool(progress) and int(progress.get("sent") or 0) < len(progress.get("posts") or [])
+
+
+async def _reply(adapter: Any, root: PostResult, parent: PostResult, text: str, options: dict | None) -> PostResult:
+    """One reply, re-tried briefly on a retryable error."""
+    delays = (0.0, *THREAD_REPLY_DELAYS)
+    for attempt, delay in enumerate(delays):
+        if delay:
+            await asyncio.sleep(delay)
+        try:
+            return await adapter.post_reply(root, parent, text, options)
+        except PlatformError as exc:
+            if not exc.retryable or attempt == len(delays) - 1:
+                raise
+            logger.info("Thread reply on %s failed (%s); trying again", adapter.name, exc.message)
+    raise AssertionError("unreachable")
+
+
+async def _post_thread(
+    session: AsyncSession,
+    adapter: Any,
+    options: dict | None,
+    log: PostLog,
+    published: PublishedPost | None,
+    progress: dict[str, Any],
+) -> dict[str, Any]:
+    """Post a thread's remaining replies, one after another. Never raises.
+
+    The first post is live and recorded before this runs, so -- as with the
+    link comment -- a failure stops the thread rather than failing the post,
+    which a retry would then send a second time. Progress is committed after
+    every reply, so finishing the thread later (``finish_thread``) starts at
+    the first reply that did not go out and never repeats one that did.
+    """
+    root = PostResult(**progress["root"])
+    parent = PostResult(**progress["last"])
+    posts = progress["posts"]
+    while progress["sent"] < len(posts):
+        text = posts[progress["sent"]]
+        try:
+            reply = await _reply(adapter, root, parent, text, options)
+        except PlatformError as exc:
+            progress["error"] = exc.message
+            logger.warning("Thread on %s stopped at %s of %s: %s", adapter.name, progress["sent"], len(posts), exc.message)
+            await _save_thread(session, log, published, progress)
+            break
+        except Exception as exc:
+            logger.exception("Thread reply on %s raised", adapter.name)
+            progress["error"] = f"{type(exc).__name__}: {exc}"
+            await _save_thread(session, log, published, progress)
+            break
+        progress["sent"] += 1
+        progress["ids"].append(reply.external_id)
+        progress["last"] = {"external_id": reply.external_id, "response": reply.response}
+        progress["error"] = None
+        await _save_thread(session, log, published, progress)
+        parent = reply
+    return progress
+
+
+async def _save_thread(
+    session: AsyncSession, log: PostLog, published: PublishedPost | None, progress: dict[str, Any]
+) -> None:
+    try:
+        try:
+            response = json.loads(log.response_json) if log.response_json else {}
+        except (TypeError, ValueError):
+            response = {"response": log.response_json}
+        if not isinstance(response, dict):
+            response = {"response": response}
+        log.response_json = _as_json({**response, "thread": progress})
+        if published is not None and sa_inspect(published).persistent:
+            published.extra = {
+                **(published.extra or {}),
+                "thread": {
+                    "sent": progress["sent"],
+                    "total": len(progress["posts"]),
+                    "ids": progress["ids"],
+                    "error": progress.get("error"),
+                },
+            }
+        await session.commit()
+    except Exception:
+        logger.exception("Could not record thread progress for post %s", log.post_id)
+        await session.rollback()
+
+
+def log_thread(log: PostLog) -> dict[str, Any] | None:
+    """The thread progress stored on a success log row, if any."""
+    try:
+        response = json.loads(log.response_json) if log.response_json else None
+    except (TypeError, ValueError):
+        return None
+    thread = response.get("thread") if isinstance(response, dict) else None
+    return thread if isinstance(thread, dict) and thread.get("posts") else None
+
+
+async def finish_thread(session: AsyncSession, post_id: int, platform: str) -> dict[str, Any] | None:
+    """Carry on a thread that stopped part-way on one platform.
+
+    Under the send lock and re-read inside it, so two clicks cannot both post
+    the same reply. Returns the progress, or None when there is nothing to do.
+    """
+    async with _send_lock():
+        await session.commit()
+        log = await session.scalar(
+            select(PostLog)
+            .where(PostLog.post_id == post_id, PostLog.platform == platform, PostLog.status == "success")
+            .order_by(PostLog.id.desc())
+            .limit(1)
+            .execution_options(populate_existing=True)
+        )
+        progress = log_thread(log) if log is not None else None
+        if not thread_incomplete(progress):
+            return None
+        post = await session.get(ScheduledPost, post_id)
+        options = normalise_platforms(post.platforms).get(platform) if post is not None else None
+        adapter = await registry.get_adapter(session, platform, force_dry_run=bool(progress.get("dry_run")))
+        published = await session.scalar(select(PublishedPost).where(PublishedPost.post_log_id == log.id))
+        return await _post_thread(session, adapter, options, log, published, progress)
 
 
 async def _post_link_comment(adapter: Any, result: Any, link: str) -> str:

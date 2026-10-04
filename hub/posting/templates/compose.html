@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_card_style.html" import card_style_fields %}
 {% from "_platforms.html" import platform_picker, platform_details %}
+{% from "_thread.html" import thread_editor %}
 {% block title %}Compose{% endblock %}
 
 {% block jump %}
@@ -69,6 +70,7 @@
       <label for="content_type">Type</label>
       <select id="content_type" name="content_type">
         <option value="custom_text">Custom text</option>
+        <option value="thread">Thread (several posts in a row)</option>
         <option value="quote">Quote (text)</option>
         <option value="quote_image">Quote (image card)</option>
         <option value="image">Image post</option>
@@ -82,6 +84,10 @@
         <textarea id="custom_text" name="custom_text"
                   placeholder="What do you want to say?"></textarea>
       </div>
+    </div>
+
+    <div data-when-type="thread" hidden>
+      {{ thread_editor([], false, thread_limits) }}
     </div>
 
     <div data-when-type="quote quote_image" hidden>
@@ -183,8 +189,8 @@
       </div>
     </div>
 
-    <div class="field" data-when-type="custom_text quote image custom_card">
-      <label for="images">Images <span class="muted" data-when-type="custom_text quote">(optional)</span><span data-when-type="image" hidden>(up to 10, in the order you pick them)</span><span data-when-type="custom_card" hidden>(the photo the quote goes on)</span></label>
+    <div class="field" data-when-type="custom_text thread quote image custom_card">
+      <label for="images">Images <span class="muted" data-when-type="custom_text thread quote">(optional)</span><span data-when-type="image" hidden>(up to 10, in the order you pick them)</span><span data-when-type="custom_card" hidden>(the photo the quote goes on)</span></label>
       <div class="drop-zone" id="image-drop" tabindex="0">
         Paste an image (Ctrl+V / &#8984;V), drop it here, or click to choose.
       </div>
@@ -196,7 +202,7 @@
         Instagram and Threads. Bluesky and Mastodon take the first 4, Reddit the
         first one. Instagram is cropped to its allowed shape if needed.
       </p>
-      <p class="hint" data-when-type="custom_text quote image">
+      <p class="hint" data-when-type="custom_text thread quote image">
         Photos go to every platform you tick, Facebook, Instagram and Threads
         included, and are deleted a minute after the post has gone out.
       </p>
@@ -219,6 +225,7 @@
 <script src="{{ static_url('js/card_style.js') }}"></script>
 <script src="{{ static_url('js/image_drop.js') }}"></script>
 <script src="{{ static_url('js/platform_form.js') }}"></script>
+<script src="{{ static_url('js/thread_editor.js') }}"></script>
 <script>
 const textarea = document.getElementById('custom_text');
 // Types whose text is typed here, as opposed to a quote from the rotation.
@@ -382,6 +389,7 @@ form.addEventListener('submit', function () {
 
 updateType();
 syncCardControls();
+initThreadEditor(document.getElementById('thread-editor'));
 const platformForm = initPlatformForm({
   textarea: textarea,
   isTyped: function () { return TYPED_TYPES.includes(typeSelect.value); },

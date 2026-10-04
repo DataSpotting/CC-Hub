@@ -80,6 +80,7 @@ class ThreadsAdapter(PlatformAdapter):
     uses_hashtags = False
     topic_option = "topic_tag"
     supports_link_comment = True
+    supports_threads = True
     link_in_comment_default = True
     requires_headline = False
 
@@ -406,6 +407,40 @@ class ThreadsAdapter(PlatformAdapter):
             published = await self._publish(client, user, container, token)
         reply_id = published.get("id")
         return str(reply_id) if reply_id else None
+
+    async def post_reply(
+        self, root: PostResult, parent: PostResult, text: str, options: dict[str, Any] | None = None
+    ) -> PostResult:
+        """A reply to ``parent``: the same create, poll, publish cycle as a post.
+
+        Needs ``threads_manage_replies`` on the token, like the link comment.
+        """
+        if not parent.external_id:
+            raise PlatformError("Threads: a post in this thread has no recorded id to reply to.")
+        token = self._token()
+        user = self._user()
+        async with build_client() as client:
+            created = await self._call(
+                client,
+                "POST",
+                f"/v1.0/{user}/threads",
+                action="thread reply",
+                params={
+                    "media_type": "TEXT",
+                    "text": text,
+                    "reply_to_id": parent.external_id,
+                    "access_token": token,
+                },
+            )
+            container = self._container_id(created)
+            await self._await_container(client, container)
+            published = await self._publish(client, user, container, token)
+        reply_id = published.get("id")
+        return PostResult(
+            external_id=str(reply_id) if reply_id else None,
+            http_status=200,
+            response={"id": reply_id, "container": container},
+        )
 
     async def refresh_credentials(self) -> dict[str, Any] | None:
         """Swap the token for a fresh 60-day one. Meta allows it once it is a day old."""

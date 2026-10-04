@@ -51,6 +51,8 @@ from app.routes.posts import (
     _collect_platforms,
     _optional_int,
     _save_uploads,
+    read_thread,
+    thread_limits,
 )
 from app.security import require_login
 from app.templating import templates
@@ -63,7 +65,7 @@ from services import (
     post_check,
     posting_service,
 )
-from services.content_builder import public_image_path
+from services.content_builder import public_image_path, thread_options
 from services.platforms import registry
 from services.platforms.base import PostContent
 from services.recurrence import is_valid_recurrence
@@ -269,6 +271,8 @@ async def _render_form(
             "max_post_images": MAX_POST_IMAGES,
             "automation_head": is_automation_head(post),
             "curator_post": is_curator_post(post),
+            "thread": thread_options(post.options) if post.content_type == "custom_text" else None,
+            "thread_limits": thread_limits(),
             "now": utcnow(),
         },
         status_code=status_code,
@@ -375,6 +379,13 @@ def read_changes(form, post: ScheduledPost, *, curator: bool) -> Changes:
 
     if post.content_type in TYPED_TYPES:
         changes.custom_text = str(form.get("custom_text") or "").strip() or None
+    if post.content_type == "custom_text" and thread_options(post.options):
+        try:
+            thread = read_thread(form)
+        except ValueError as exc:
+            raise EditRejected(str(exc)) from exc
+        changes.custom_text = "\n\n".join(thread["parts"])
+        changes.option_updates["thread"] = thread
 
     existing = len((post.options or {}).get("image_paths") or [])
     if curator:
@@ -745,8 +756,13 @@ async def check_post(
         images = [p for p in images if p.is_file()]
 
         options = post.options or {}
+        thread = thread_options(
+            {"thread": {"parts": form.getlist("thread_part"), "numbered": form.get("thread_numbered") == "on"}}
+        )
         content = PostContent(
-            text=str(form.get("custom_text") or "").strip(),
+            text="\n\n".join(thread["parts"]) if thread else str(form.get("custom_text") or "").strip(),
+            thread=thread["parts"] if thread else [],
+            thread_numbered=bool(thread and thread["numbered"]),
             headline=str(form.get("custom_headline") or "").strip() or None,
             image_paths=images,
             image_alt=str(form.get("image_alt") or "").strip() or None,
@@ -866,6 +882,29 @@ async def bulk_action(
 
     logger.info("Bulk %s: %s done, %s skipped", action, done, skipped)
     return JSONResponse({"ok": True, "done": done, "skipped": skipped})
+
+
+@router.post("/api/posts/{post_id}/finish-thread")
+async def finish_thread(
+    post_id: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    """Post the rest of a thread that stopped part-way on one platform."""
+    form = await request.form()
+    platform = str(form.get("platform") or "")
+    if platform not in registry.ADAPTERS:
+        return JSONResponse({"error": "Unknown platform."}, status_code=400)
+    progress = await posting_service.finish_thread(db, post_id, platform)
+    if progress is None:
+        return JSONResponse({"error": "That thread has nothing left to send."}, status_code=409)
+    return JSONResponse(
+        {
+            "ok": not posting_service.thread_incomplete(progress),
+            "note": posting_service.thread_note(progress),
+        }
+    )
 
 
 @router.post("/api/posts/{post_id}/delete")

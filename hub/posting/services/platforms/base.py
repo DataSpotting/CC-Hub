@@ -79,6 +79,12 @@ class PostContent:
     #: A link to show as a preview card under the post rather than in its
     #: text (Bluesky). Set by posting_service when the link is placed.
     card_link: str | None = None
+    #: A thread's parts as the operator wrote them. ``text`` is then all of
+    #: them joined, which is what a platform without threads receives; one
+    #: with threads gets them as a chain of replies (posting_service).
+    thread: list[str] = field(default_factory=list)
+    #: Add "1/5"-style numbering to each post of the thread.
+    thread_numbered: bool = False
 
     def has_images(self) -> bool:
         return bool(self.image_paths)
@@ -136,6 +142,9 @@ class PlatformAdapter(ABC):
     #: Whether this platform can carry a post's link as a first comment/reply
     #: instead of in the text (``add_link_comment``).
     supports_link_comment: bool = False
+    #: Whether a thread goes out here as a chain of replies (``post_reply``).
+    #: Elsewhere a thread is sent as one post with its parts joined.
+    supports_threads: bool = False
     #: Where a post's link goes when the post does not say: in a first comment
     #: (True) or in the text. Meta platforms are reported to rank link posts
     #: down, and Facebook has tested capping link posts for Pages -- links in
@@ -179,6 +188,16 @@ class PlatformAdapter(ABC):
         -- posting_service records it as a note instead.
         """
         raise NotImplementedError(f"{self.display_name} cannot comment with a link")
+
+    async def post_reply(
+        self, root: PostResult, parent: PostResult, text: str, options: dict[str, Any] | None = None
+    ) -> PostResult:
+        """Publish ``text`` as a reply to ``parent``, in the thread ``root`` began.
+
+        Only called where ``supports_threads``, and only after the post it
+        answers is recorded as sent -- see ``posting_service._post_thread``.
+        """
+        raise NotImplementedError(f"{self.display_name} cannot post a thread")
 
     async def refresh_credentials(self) -> dict[str, Any] | None:
         """Renew a token that would otherwise expire, returning what changed.

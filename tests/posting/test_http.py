@@ -30,6 +30,7 @@ API_ENDPOINTS = [
     ("POST", "/api/posts/1/delete"),
     ("POST", "/api/posts/1/check"),
     ("POST", "/api/posts/bulk"),
+    ("POST", "/api/posts/1/finish-thread"),
     ("POST", "/api/quotes/1/delete"),
     ("POST", "/api/quotes/1/reset-cooldown"),
     ("POST", "/api/authors/1/delete"),

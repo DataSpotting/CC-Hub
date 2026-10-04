@@ -239,6 +239,7 @@ class BlueskyAdapter(PlatformAdapter):
     # post cannot carry alongside a card, in the first reply.
     supports_link_card = True
     supports_link_comment = True
+    supports_threads = True
     #: Tests point the card lookups at a mock transport.
     card_transport: httpx.AsyncBaseTransport | None = None
 
@@ -531,6 +532,36 @@ class BlueskyAdapter(PlatformAdapter):
         except AtProtocolError as exc:
             raise self._classify(exc, "Bluesky rejected the link reply") from exc
         return getattr(reply, "uri", None)
+
+    async def post_reply(
+        self, root: PostResult, parent: PostResult, text: str, options: dict[str, Any] | None = None
+    ) -> PostResult:
+        """A reply in a thread: ``parent`` is the post above, ``root`` the first."""
+        from atproto import models
+        from atproto_client.exceptions import AtProtocolError
+
+        refs = []
+        for result in (root, parent):
+            response = result.response or {}
+            if not response.get("uri") or not response.get("cid"):
+                raise PlatformError("Bluesky: a post in this thread has no recorded id to reply to.")
+            refs.append(models.ComAtprotoRepoStrongRef.Main(uri=response["uri"], cid=response["cid"]))
+        client, profile = await self._client()
+        try:
+            reply = await client.send_post(
+                text=self._build_text(PostContent(text=text)),
+                reply_to=models.AppBskyFeedPost.ReplyRef(root=refs[0], parent=refs[1]),
+                langs=["en"],
+            )
+        except AtProtocolError as exc:
+            raise self._classify(exc, "Bluesky rejected a reply in the thread") from exc
+        uri = getattr(reply, "uri", None)
+        handle = getattr(profile, "handle", None) or self.credentials.get("handle")
+        url = f"https://bsky.app/profile/{handle}/post/{uri.rsplit('/', 1)[-1]}" if uri and handle else None
+        return PostResult(
+            external_id=uri, url=url, http_status=200,
+            response={"uri": uri, "cid": getattr(reply, "cid", None)},
+        )
 
     async def verify(self) -> VerifyResult:
         try:

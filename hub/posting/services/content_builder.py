@@ -50,11 +50,14 @@ async def build_content(
     side_effects: dict = {}
 
     if content_type == "custom_text":
+        thread = thread_options(post.options)
         return (
             PostContent(
                 text=post.custom_text or "",
                 headline=post.custom_headline,
                 image_paths=await _attached_public_copies(post),
+                thread=thread["parts"] if thread else [],
+                thread_numbered=bool(thread and thread["numbered"]),
             ),
             side_effects,
         )
@@ -97,6 +100,21 @@ async def build_content(
         )
 
     raise ContentUnavailable(f"Unknown content type: {content_type!r}")
+
+
+def thread_options(options: dict | None) -> dict | None:
+    """A post's thread, ``{"parts": [...], "numbered": bool}``, or None.
+
+    The only reader of ``options["thread"]``: anything malformed is no thread,
+    and a thread of one part is just a post.
+    """
+    raw = (options or {}).get("thread")
+    if not isinstance(raw, dict):
+        return None
+    parts = [str(p).strip() for p in raw.get("parts") or [] if str(p).strip()]
+    if len(parts) < 2:
+        return None
+    return {"parts": parts, "numbered": bool(raw.get("numbered"))}
 
 
 async def _public_copy(original: Path, target: Path) -> None:

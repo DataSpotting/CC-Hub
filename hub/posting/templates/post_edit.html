@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_platforms.html" import platform_picker, platform_details %}
+{% from "_thread.html" import thread_editor %}
 {% set copying = mode == 'copy' %}
 {% set locked = not rules.editable %}
 {% set curator_edit = rules.curator %}
@@ -70,11 +71,13 @@
     {{ platform_picker(platforms) }}
 
     <div class="field">
-      <span class="muted small">Type:</span> <strong>{{ kind|replace('_', ' ') }}</strong>
+      <span class="muted small">Type:</span> <strong>{{ 'thread' if thread else kind|replace('_', ' ') }}</strong>
       <span class="hint">The type of a post cannot change; make a new one in Compose for that.</span>
     </div>
 
-    {% if kind in typed_types %}
+    {% if thread %}
+    {{ thread_editor(thread.parts, thread.numbered, thread_limits) }}
+    {% elif kind in typed_types %}
     <div class="field">
       <label for="custom_text">Message{% if kind in ('image', 'custom_card') %} <span class="muted">(caption sent with the image, optional)</span>{% endif %}</label>
       <textarea id="custom_text" name="custom_text">{{ post.custom_text or '' }}</textarea>
@@ -191,7 +194,9 @@
 <script src="{{ static_url('js/card_style.js') }}"></script>
 <script src="{{ static_url('js/image_drop.js') }}"></script>
 <script src="{{ static_url('js/platform_form.js') }}"></script>
+<script src="{{ static_url('js/thread_editor.js') }}"></script>
 <script>
+initThreadEditor(document.getElementById('thread-editor'));
 const form = document.getElementById('post-form');
 const textarea = document.getElementById('custom_text');
 const typed = {{ 'true' if kind in typed_types else 'false' }};
@@ -233,7 +238,12 @@ if (checkBtn) checkBtn.addEventListener('click', async function () {
       head.append(' ', cell('span', v.ok ? 'OK' : 'Would be refused', 'badge ' + (v.ok ? 'badge-success' : 'badge-failed')));
       box.append(head);
       if (v.error) box.append(cell('p', v.error, 'small'));
-      if (v.text !== undefined) {
+      if (v.thread && v.thread.length > 1) {
+        const list = cell('ol', null, 'check-thread');
+        v.thread.forEach(function (post) { list.append(cell('li', null)); list.lastChild.append(cell('pre', post, 'check-text')); });
+        box.append(cell('p', 'Goes out as ' + v.thread.length + ' posts in a thread:', 'small'));
+        box.append(list);
+      } else if (v.text !== undefined) {
         box.append(cell('pre', v.text || '(no text)', 'check-text'));
         const facts = [];
         if (v.limit) facts.push(v.length + '/' + v.limit);

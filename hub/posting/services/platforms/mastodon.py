@@ -74,6 +74,7 @@ class MastodonAdapter(PlatformAdapter):
     max_text_length = DEFAULT_MAX_CHARACTERS
     supports_images = True
     max_images = DEFAULT_MAX_IMAGES
+    supports_threads = True
     requires_headline = False
 
     credential_fields = (
@@ -327,6 +328,48 @@ class MastodonAdapter(PlatformAdapter):
         return digest.hexdigest()
 
     # --- Interface ---
+
+    async def post_reply(
+        self, root: PostResult, parent: PostResult, text: str, options: dict[str, Any] | None = None
+    ) -> PostResult:
+        """A reply under ``parent``, with the thread's own visibility and warning."""
+        if not parent.external_id:
+            raise PlatformError("Mastodon: a post in this thread has no recorded id to reply to.")
+        options = options or {}
+        visibility = (options.get("visibility") or "public").strip().lower()
+        spoiler = (options.get("spoiler_text") or "").strip()
+        body = self._compose_text(PostContent(text=text))
+        payload: dict[str, Any] = {
+            "status": body,
+            "visibility": visibility,
+            "in_reply_to_id": parent.external_id,
+        }
+        if spoiler:
+            payload["spoiler_text"] = spoiler
+        async with self._client() as client:
+            try:
+                response = await client.post(
+                    "/api/v1/statuses",
+                    json=payload,
+                    # The parent is part of the key: two replies with the same
+                    # words in different places are different posts.
+                    headers={
+                        "Idempotency-Key": self._idempotency_key(
+                            f"{parent.external_id}\x00{body}", visibility, spoiler
+                        )
+                    },
+                )
+            except httpx.RequestError as exc:
+                raise self._network_error(exc, "reply") from exc
+            if response.status_code != 200:
+                raise self._classify(response, "reply")
+            status = response.json()
+        return PostResult(
+            external_id=str(status.get("id")) if status.get("id") else None,
+            url=status.get("url"),
+            http_status=200,
+            response={"id": status.get("id"), "url": status.get("url")},
+        )
 
     async def verify(self) -> VerifyResult:
         try:

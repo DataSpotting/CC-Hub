@@ -342,6 +342,7 @@ async def compose_page(
             "max_upload_mb": settings.max_upload_mb,
             "max_post_images": MAX_POST_IMAGES,
             "prefill_time": prefill_time,
+            "thread_limits": thread_limits(),
         },
     )
 
@@ -371,6 +372,29 @@ async def _save_uploads(files: list[UploadFile]) -> list[str]:
         raise
 
     return saved
+
+
+#: Posts in one thread. Bluesky alone would need 18 for a 5,000-character text.
+MAX_THREAD_PARTS = 25
+
+
+def read_thread(form) -> dict:
+    """The thread boxes of a submitted form. Raises ValueError for the form."""
+    parts = [str(p).strip() for p in form.getlist("thread_part") if str(p).strip()]
+    if len(parts) < 2:
+        raise ValueError("A thread needs at least two posts. For one, choose Custom text.")
+    if len(parts) > MAX_THREAD_PARTS:
+        raise ValueError(f"A thread takes at most {MAX_THREAD_PARTS} posts.")
+    return {"parts": parts, "numbered": form.get("thread_numbered") == "on"}
+
+
+def thread_limits() -> dict[str, dict]:
+    """The platforms that post threads, with their limits, for the editor."""
+    return {
+        name: {"name": cls.display_name, "limit": cls.max_text_length}
+        for name, cls in registry.ADAPTERS.items()
+        if getattr(cls, "supports_threads", False) and cls.max_text_length
+    }
 
 
 def _collect_platforms(form) -> dict[str, dict]:
@@ -419,6 +443,15 @@ async def create_post(
 
     if not platforms:
         return fail("Select at least one platform.")
+
+    # A thread is a custom-text post that carries its parts; see thread_options.
+    thread: dict | None = None
+    if content_type == "thread":
+        try:
+            thread = read_thread(form)
+        except ValueError as exc:
+            return fail(str(exc))
+        content_type = "custom_text"
 
     if recurrence and not is_valid_recurrence(recurrence):
         return fail(f"{recurrence!r} is not a valid cron expression or pattern.")
@@ -500,6 +533,11 @@ async def create_post(
         options["image_alt"] = image_alt[:1000]
 
     custom_text = (form.get("custom_text") or "").strip() or None
+    if thread is not None:
+        # What a platform without threads gets, and what lists and the
+        # calendar show.
+        custom_text = "\n\n".join(thread["parts"])
+        options["thread"] = thread
     headline = (form.get("custom_headline") or "").strip() or None
     quote_id = None
     source = "manual"

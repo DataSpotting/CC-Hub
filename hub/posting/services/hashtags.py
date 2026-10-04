@@ -1,4 +1,4 @@
-"""Hashtags on quote posts: as many as the platform has room for.
+"""Hashtags on a post: as many as the platform has room for.
 
 ``PostContent.text`` is shared by every platform, but their limits are not --
 Bluesky counts 300 graphemes, Threads 500 UTF-8 bytes, Instagram 2200 -- so the
@@ -38,6 +38,17 @@ def label_hashtag(label: str | None) -> str | None:
     return tag or None
 
 
+def tags_to_add(text: str, tags: list[str]) -> list[str]:
+    """The tags, cleaned, in order, without repeats or any already in ``text``."""
+    present = {m.lower() for m in _HASHTAG_IN_TEXT.findall(text)}
+    wanted: list[str] = []
+    for raw in tags:
+        tag = clean_tag(raw)
+        if tag and tag.lower() not in present and tag.lower() not in {t.lower() for t in wanted}:
+            wanted.append(tag)
+    return wanted
+
+
 def fit_hashtags(
     text: str,
     tags: list[str],
@@ -53,13 +64,7 @@ def fit_hashtags(
     counter; ``limit`` None means the platform has no cap. Nothing is added --
     not even the blank line -- when not even the first tag fits.
     """
-    present = {m.lower() for m in _HASHTAG_IN_TEXT.findall(text)}
-    wanted: list[str] = []
-    for raw in tags:
-        tag = clean_tag(raw)
-        if tag and tag.lower() not in present and tag.lower() not in {t.lower() for t in wanted}:
-            wanted.append(tag)
-
+    wanted = tags_to_add(text, tags)
     line = ""
     for tag in wanted:
         candidate = f"{text}\n\n{line} #{tag}".rstrip() if line else f"{text}\n\n#{tag}"

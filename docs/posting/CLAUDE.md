@@ -374,6 +374,18 @@ did not go out, under the send lock. A thread begun as a dry run finishes as one
 Retryable reply errors get two quick retries (`THREAD_REPLY_DELAYS`). Photos go on
 the first post only.
 
+**A post can be a thread only where it is too long** (`options.auto_thread`). Compose
+offers it once the message is over a ticked threading platform's limit, or fits but
+its hashtags would not (`post_extras.js`); content_builder then makes the text a
+one-part thread, which `thread_posts` splits only where it is over -- everywhere it
+fits it stays one post. **A post's own hashtags** (`options.hashtags`, the key curator
+news posts already used; `custom_text`, threads, `image`, `custom_card` before the
+standard tags) go through the same `_fit_tags` as quote tags, so `uses_hashtags`
+keeps them off Reddit and Threads and a tag that does not fit is dropped on that
+platform with any after it. On a platform where the post *is* a thread they are
+never dropped: `thread_posts(tail=...)` puts them on the last post, or a post of
+their own when it is full -- the operator's rule, "dropped unless it is a thread".
+
 **`published_posts` is the record for analysis; `post_log` stays the authority on
 "already sent".** One row per successful platform send: the permalink and
 `external_id` (the id an API takes to fetch the post, never a container id), the

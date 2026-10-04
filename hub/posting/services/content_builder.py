@@ -51,13 +51,19 @@ async def build_content(
 
     if content_type == "custom_text":
         thread = thread_options(post.options)
+        parts = thread["parts"] if thread else []
+        if not parts and (post.options or {}).get("auto_thread") and post.custom_text:
+            # One part: split into a thread only where it is too long, and
+            # sent as the single post it is everywhere else.
+            parts = [post.custom_text]
         return (
             PostContent(
                 text=post.custom_text or "",
                 headline=post.custom_headline,
                 image_paths=await _attached_public_copies(post),
-                thread=thread["parts"] if thread else [],
+                thread=parts,
                 thread_numbered=bool(thread and thread["numbered"]),
+                hashtags=post_hashtags(post.options),
             ),
             side_effects,
         )
@@ -100,6 +106,12 @@ async def build_content(
         )
 
     raise ContentUnavailable(f"Unknown content type: {content_type!r}")
+
+
+def post_hashtags(options: dict | None) -> list[str]:
+    """The hashtags typed on the post itself, in order. Each platform that
+    uses hashtags gets as many as fit (posting_service._fit_tags)."""
+    return [str(t) for t in (options or {}).get("hashtags") or [] if str(t).strip()]
 
 
 def thread_options(options: dict | None) -> dict | None:
@@ -214,14 +226,15 @@ async def _build_custom_card_content(
         "author_field": None,
     }
 
-    hashtags: list[str] = []
+    # The post's own tags first, then the standard ones if asked for.
+    hashtags: list[str] = post_hashtags(options)
     topic: str | None = None
     if card["add_hashtags"]:
         # Opt-in per post. The standard tags, without the label tag: a card of
         # your own has no author field to make one from.
         tags = await settings_service.get_quote_tags(session)
         if tags.enabled:
-            hashtags = list(tags.hashtags)
+            hashtags += list(tags.hashtags)
             topic = tags.threads_topic or None
 
     alt = card["text"] + (f" \u2014 {card['attribution']}" if card["attribution"] else "")
@@ -274,6 +287,7 @@ async def _build_image_content(
             headline=post.custom_headline,
             image_paths=copies,
             image_alt=(options.get("image_alt") or None),
+            hashtags=post_hashtags(options),
         ),
         side_effects,
     )

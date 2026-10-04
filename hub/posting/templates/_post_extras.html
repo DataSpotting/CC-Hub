@@ -1,0 +1,25 @@
+{#- The post's own hashtags, and the offer to send a too-long post as a thread.
+    Shared by Compose and the edit page; post_extras.js shows the offer only
+    while a ticked platform that threads would be over its limit. -#}
+{% macro hashtag_field(value, platforms) %}
+<div class="field">
+  <label for="hashtags">Hashtags <span class="muted">(optional)</span></label>
+  <input type="text" id="hashtags" name="hashtags" value="{{ value }}" placeholder="#savings #money">
+  <p class="hint">
+    Added on {{ platforms|join(', ') }}, as many as fit. A tag that would take a post over
+    the limit is dropped there, with any after it; when the post goes out as a thread, they
+    go at the end of it instead. Other platforms never get them.
+  </p>
+</div>
+{% endmacro %}
+
+{% macro auto_thread_offer(checked, limits) %}
+<div class="alert alert-info auto-thread-offer" id="auto-thread-offer" data-limits='{{ limits|tojson }}' {{ '' if checked else 'hidden' }}>
+  <p id="auto-thread-why" style="margin:0 0 .4rem"></p>
+  <label style="display:flex;align-items:center;gap:.5rem;margin:0">
+    <input type="checkbox" name="auto_thread" id="auto_thread" style="width:auto;margin:0" {{ 'checked' if checked }}>
+    Send it as a thread where it is too long
+  </label>
+  <p class="hint" style="margin-bottom:0">Only there: everywhere it fits it goes out as one post, as written.</p>
+</div>
+{% endmacro %}

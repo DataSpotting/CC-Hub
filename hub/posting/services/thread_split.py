@@ -97,7 +97,12 @@ def _suffix(index: int, total: int) -> str:
 
 
 def thread_posts(
-    parts: list[str], limit: int | None, length: Length, *, numbered: bool
+    parts: list[str],
+    limit: int | None,
+    length: Length,
+    *,
+    numbered: bool,
+    tail: str | None = None,
 ) -> list[str]:
     """The posts one platform gets for a thread written as ``parts``.
 
@@ -114,6 +119,13 @@ def thread_posts(
         if numbered:
             room = max(1, limit - length(_suffix(MAX_PARTS, MAX_PARTS)))
         posts = [piece for part in clean for piece in split_text(part, room, length)]
+    if tail:
+        # A hashtag line: on the last post if it has room, else a post (or
+        # more) of its own -- in a thread it is never dropped.
+        if posts and (limit is None or length(f"{posts[-1]}\n\n{tail}") <= room):
+            posts[-1] = f"{posts[-1]}\n\n{tail}"
+        else:
+            posts += split_text(tail, room, length) if limit is not None else [tail]
     posts = posts[:MAX_PARTS]
     if numbered and len(posts) > 1:
         total = len(posts)

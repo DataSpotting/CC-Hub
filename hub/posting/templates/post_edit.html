@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_platforms.html" import platform_picker, platform_details %}
 {% from "_thread.html" import thread_editor %}
+{% from "_post_extras.html" import hashtag_field, auto_thread_offer %}
 {% set copying = mode == 'copy' %}
 {% set locked = not rules.editable %}
 {% set curator_edit = rules.curator %}
@@ -82,6 +83,13 @@
       <label for="custom_text">Message{% if kind in ('image', 'custom_card') %} <span class="muted">(caption sent with the image, optional)</span>{% endif %}</label>
       <textarea id="custom_text" name="custom_text">{{ post.custom_text or '' }}</textarea>
     </div>
+    {% endif %}
+
+    {% if kind == 'custom_text' and not thread and not curator_edit %}
+    {{ auto_thread_offer(options.get('auto_thread'), thread_limits) }}
+    {% endif %}
+    {% if kind in tagged_types and not curator_edit %}
+    {{ hashtag_field(('#' ~ options.get('hashtags')|join(' #')) if options.get('hashtags') else '', hashtag_platforms) }}
     {% endif %}
 
     {% if kind == 'news_link' %}
@@ -195,8 +203,10 @@
 <script src="{{ static_url('js/image_drop.js') }}"></script>
 <script src="{{ static_url('js/platform_form.js') }}"></script>
 <script src="{{ static_url('js/thread_editor.js') }}"></script>
+<script src="{{ static_url('js/post_extras.js') }}"></script>
 <script>
 initThreadEditor(document.getElementById('thread-editor'));
+initAutoThreadOffer({ textarea: document.getElementById('custom_text'), tagsInput: document.getElementById('hashtags') });
 const form = document.getElementById('post-form');
 const textarea = document.getElementById('custom_text');
 const typed = {{ 'true' if kind in typed_types else 'false' }};

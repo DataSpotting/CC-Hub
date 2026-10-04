@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import AuthorImage, PostLog, PublishedPost, Quote, ScheduledPost
 from app.timeutils import utcnow
 from app.uploads import discard
-from services import thread_split
+from services import hashtags, thread_split
 from services.content_builder import ContentUnavailable, build_content, public_image_path
 from services.hashtags import fit_hashtags
 from services.platforms import registry
@@ -652,22 +652,34 @@ def shape_for_platform(content: PostContent, adapter: Any, options: dict | None)
     """
     sent, trim_note = _fit_images(content, adapter)
     thread: list[str] = []
+    thread_tags: list[str] = []
     if content.thread and getattr(adapter, "supports_threads", False):
+        parts = list(content.thread)
+        tail = None
+        if content.hashtags and adapter.uses_hashtags:
+            # In a thread nothing is dropped: the tags go on the last post,
+            # or in a post of their own if the last one is full.
+            thread_tags = hashtags.tags_to_add("\n".join(parts), content.hashtags)
+            tail = " ".join(f"#{t}" for t in thread_tags) or None
         # Split for this platform before anything is fitted to the text, so
-        # the link and tags are measured against the first post, not the
-        # whole thread.
+        # the link is measured against the first post, not the whole thread.
         thread = thread_split.thread_posts(
-            content.thread,
+            parts,
             adapter.max_text_length,
             adapter.text_length,
             numbered=content.thread_numbered,
+            tail=tail,
         )
         if thread:
-            sent = replace(sent, text=thread[0])
+            sent = replace(sent, text=thread[0], hashtags=[] if thread_tags else sent.hashtags)
     sent, placement = _place_link(sent, adapter, options)
     sent, tag_note, tags_added = _fit_tags(sent, adapter)
-    if thread:
+    tags_added = tags_added or [f"#{t}" for t in thread_tags]
+    if len(thread) > 1:
         thread = [sent.text, *thread[1:]]
+    else:
+        # It fitted in one post here, tags included: no thread on this platform.
+        thread = []
     return Shaped(
         content=sent,
         options=_with_topic(options, content, adapter),

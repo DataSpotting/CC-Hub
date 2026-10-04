@@ -343,6 +343,7 @@ async def compose_page(
             "max_post_images": MAX_POST_IMAGES,
             "prefill_time": prefill_time,
             "thread_limits": thread_limits(),
+            "hashtag_platforms": hashtag_platforms(),
         },
     )
 
@@ -374,6 +375,22 @@ async def _save_uploads(files: list[UploadFile]) -> list[str]:
     return saved
 
 
+#: Types whose own hashtags the operator types on Compose and the edit page.
+TAGGED_TYPES = ("custom_text", "image", "custom_card")
+#: More than this on one post reads as spam on every platform that takes them.
+MAX_POST_HASHTAGS = 15
+
+
+def read_post_hashtags(form) -> list[str]:
+    """The post's own hashtags, as typed: spaces or commas, ``#`` optional."""
+    return settings_service.parse_hashtag_list(str(form.get("hashtags") or ""))[:MAX_POST_HASHTAGS]
+
+
+def hashtag_platforms() -> list[str]:
+    """Who takes hashtags, for the help text -- from the adapters, not a list."""
+    return [cls.display_name for cls in registry.ADAPTERS.values() if cls.uses_hashtags]
+
+
 #: Posts in one thread. Bluesky alone would need 18 for a 5,000-character text.
 MAX_THREAD_PARTS = 25
 
@@ -391,7 +408,7 @@ def read_thread(form) -> dict:
 def thread_limits() -> dict[str, dict]:
     """The platforms that post threads, with their limits, for the editor."""
     return {
-        name: {"name": cls.display_name, "limit": cls.max_text_length}
+        name: {"name": cls.display_name, "limit": cls.max_text_length, "hashtags": cls.uses_hashtags}
         for name, cls in registry.ADAPTERS.items()
         if getattr(cls, "supports_threads", False) and cls.max_text_length
     }
@@ -538,6 +555,12 @@ async def create_post(
         # calendar show.
         custom_text = "\n\n".join(thread["parts"])
         options["thread"] = thread
+    if content_type in TAGGED_TYPES:
+        tags = read_post_hashtags(form)
+        if tags:
+            options["hashtags"] = tags
+    if content_type == "custom_text" and thread is None and form.get("auto_thread") == "on":
+        options["auto_thread"] = True
     headline = (form.get("custom_headline") or "").strip() or None
     quote_id = None
     source = "manual"

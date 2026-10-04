@@ -48,9 +48,12 @@ from app.redirects import see_other
 from app.routes.posts import (
     ALLOWED_IMAGE_TYPES,
     MAX_POST_IMAGES,
+    TAGGED_TYPES,
     _collect_platforms,
     _optional_int,
     _save_uploads,
+    hashtag_platforms,
+    read_post_hashtags,
     read_thread,
     thread_limits,
 )
@@ -273,6 +276,8 @@ async def _render_form(
             "curator_post": is_curator_post(post),
             "thread": thread_options(post.options) if post.content_type == "custom_text" else None,
             "thread_limits": thread_limits(),
+            "hashtag_platforms": hashtag_platforms(),
+            "tagged_types": TAGGED_TYPES,
             "now": utcnow(),
         },
         status_code=status_code,
@@ -386,6 +391,18 @@ def read_changes(form, post: ScheduledPost, *, curator: bool) -> Changes:
             raise EditRejected(str(exc)) from exc
         changes.custom_text = "\n\n".join(thread["parts"])
         changes.option_updates["thread"] = thread
+    elif post.content_type == "custom_text" and not curator:
+        if form.get("auto_thread") == "on":
+            changes.option_updates["auto_thread"] = True
+        else:
+            changes.option_removals.add("auto_thread")
+
+    if post.content_type in TAGGED_TYPES and not curator:
+        tags = read_post_hashtags(form)
+        if tags:
+            changes.option_updates["hashtags"] = tags
+        else:
+            changes.option_removals.add("hashtags")
 
     existing = len((post.options or {}).get("image_paths") or [])
     if curator:
@@ -759,9 +776,18 @@ async def check_post(
         thread = thread_options(
             {"thread": {"parts": form.getlist("thread_part"), "numbered": form.get("thread_numbered") == "on"}}
         )
+        text = "\n\n".join(thread["parts"]) if thread else str(form.get("custom_text") or "").strip()
+        parts = thread["parts"] if thread else []
+        if not parts and form.get("auto_thread") == "on" and text:
+            parts = [text]
+        own_tags = (
+            read_post_hashtags(form)
+            if post.content_type in TAGGED_TYPES and not curator
+            else [str(t) for t in options.get("hashtags") or []]
+        )
         content = PostContent(
-            text="\n\n".join(thread["parts"]) if thread else str(form.get("custom_text") or "").strip(),
-            thread=thread["parts"] if thread else [],
+            text=text,
+            thread=parts,
             thread_numbered=bool(thread and thread["numbered"]),
             headline=str(form.get("custom_headline") or "").strip() or None,
             image_paths=images,
@@ -769,7 +795,7 @@ async def check_post(
             link=(options.get("link") if curator else str(form.get("link") or "").strip() or None)
             if post.content_type == "news_link"
             else None,
-            hashtags=[str(t) for t in options.get("hashtags") or []],
+            hashtags=own_tags,
             topic=options.get("topic") or None,
         )
         verdicts = await post_check.check_platforms(

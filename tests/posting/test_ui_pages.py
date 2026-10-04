@@ -291,6 +291,6 @@ def test_the_photo_editor_builds_no_html_from_strings():
 
     import re
 
-    for name in ("image_editor.js", "image_drop.js", "thread_editor.js", "post_extras.js"):
+    for name in ("image_editor.js", "meme_maker.js", "image_drop.js", "thread_editor.js", "post_extras.js"):
         source = Path(PROJECT_ROOT, "static/js", name).read_text()
         assert not re.search(r"\.(innerHTML|outerHTML)\s*\+?=|insertAdjacentHTML", source), name

@@ -1,0 +1,84 @@
+{#- The meme maker dialog. meme_maker.js draws the meme in the browser and hands
+    the finished picture to the post as an ordinary photo upload. -#}
+{% macro meme_maker() %}
+<dialog id="meme-maker" class="card image-editor" aria-labelledby="meme-maker-title">
+  <div class="ie-head">
+    <h2 id="meme-maker-title" style="margin:0">Make a meme</h2>
+    <span class="hint">The finished meme is added to the post's photos.</span>
+  </div>
+  <div class="ie-body">
+    <div class="ie-stage">
+      <canvas id="mm-canvas" aria-label="Preview of the meme"></canvas>
+      <p class="muted" id="mm-empty">Pick a template or choose a photo to start.</p>
+    </div>
+    <div class="ie-controls">
+      <fieldset>
+        <legend>Picture</legend>
+        <div class="mm-templates" id="mm-templates"></div>
+        <p class="hint" id="mm-no-templates">No templates saved yet. Choose a photo below, then "Save as a template" to keep it for next time.</p>
+        <div class="field">
+          <label for="mm-photo">Or use a photo</label>
+          <input type="file" id="mm-photo" accept="image/*">
+        </div>
+        <button type="button" class="btn btn-sm" id="mm-save-template">Save as a template</button>
+        <div class="field" id="mm-second" hidden>
+          <label for="mm-photo2">Second panel's picture <span class="muted">(or "2nd" on a template; the first is used again otherwise)</span></label>
+          <input type="file" id="mm-photo2" accept="image/*">
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>Layout</legend>
+        <div class="field">
+          <label for="mm-layout">Kind</label>
+          <select id="mm-layout">
+            <option value="classic">Classic: text on top and bottom</option>
+            <option value="caption">Caption above the picture</option>
+            <option value="panels">Two panels, compared</option>
+            <option value="poster">Poster: framed, title underneath</option>
+          </select>
+        </div>
+        <div class="field" id="mm-shape-field">
+          <label for="mm-shape">Shape</label>
+          <select id="mm-shape">
+            <option value="original">As the picture is</option>
+            <option value="square">Square</option>
+            <option value="portrait">Portrait 4:5</option>
+          </select>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>Words</legend>
+        <div class="field">
+          <label for="mm-top" id="mm-top-label">Top text</label>
+          <textarea id="mm-top" rows="2" maxlength="200"></textarea>
+        </div>
+        <div class="field" id="mm-bottom-field">
+          <label for="mm-bottom" id="mm-bottom-label">Bottom text</label>
+          <textarea id="mm-bottom" rows="2" maxlength="200"></textarea>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="mm-font">Font</label>
+            <select id="mm-font">
+              <option value="meme">Meme (Anton)</option>
+              <option value="sans">Bold sans</option>
+              <option value="serif">Serif</option>
+            </select>
+          </div>
+          <div class="field" id="mm-colour-field">
+            <label for="mm-colour">Colour</label>
+            <input type="color" id="mm-colour" value="#ffffff">
+          </div>
+        </div>
+        <label class="small"><input type="checkbox" id="mm-caps" checked style="width:auto;margin:0"> ALL CAPITALS</label>
+        <p class="hint">Words shrink to fit their space.</p>
+      </fieldset>
+    </div>
+  </div>
+  <div class="ie-foot">
+    <span class="ie-spacer"></span>
+    <button type="button" class="btn" id="mm-cancel">Cancel</button>
+    <button type="button" class="btn btn-primary" id="mm-apply" disabled>Add to the post</button>
+  </div>
+</dialog>
+{% endmacro %}

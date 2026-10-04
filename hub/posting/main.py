@@ -18,6 +18,7 @@ from app.routes import (
     credentials,
     curator,
     media,
+    memes,
     pages,
     post_edit,
     posts,
@@ -101,4 +102,5 @@ app.include_router(post_edit.router)
 app.include_router(quotes.router)
 app.include_router(automation.router)
 app.include_router(media.router)
+app.include_router(memes.router)
 app.include_router(curator.router)

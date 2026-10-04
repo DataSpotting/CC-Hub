@@ -4,6 +4,7 @@
 {% from "_thread.html" import thread_editor %}
 {% from "_post_extras.html" import hashtag_field, auto_thread_offer %}
 {% from "_image_editor.html" import image_editor %}
+{% from "_meme_maker.html" import meme_maker %}
 {% block title %}Compose{% endblock %}
 
 {% block jump %}
@@ -205,6 +206,7 @@
         Paste an image (Ctrl+V / &#8984;V), drop it here, or click to choose.
       </div>
       <input type="file" id="images" name="images" accept="image/*" multiple style="margin-top:.5rem">
+      <button type="button" class="btn btn-sm" id="make-meme" data-when-type="custom_text thread quote image" style="margin-top:.4rem">Make a meme</button>
       <div class="thumb-strip" id="image-thumbs"></div>
       <p class="hint">JPEG, PNG, WebP or GIF, up to {{ max_upload_mb }} MB each.</p>
       <p class="hint" data-when-type="image" hidden>
@@ -228,6 +230,7 @@
   </div>
 
   {{ image_editor() }}
+  {{ meme_maker() }}
   <button type="submit" class="btn btn-primary">Schedule post</button>
 </form>
 {% endblock %}
@@ -239,6 +242,7 @@
 <script src="{{ static_url('js/thread_editor.js') }}"></script>
 <script src="{{ static_url('js/post_extras.js') }}"></script>
 <script src="{{ static_url('js/image_editor.js') }}"></script>
+<script src="{{ static_url('js/meme_maker.js') }}"></script>
 <script>
 const textarea = document.getElementById('custom_text');
 // Types whose text is typed here, as opposed to a quote from the rotation.
@@ -375,7 +379,7 @@ typeSelect.addEventListener('change', function () {
   scheduleCardPreview();
 });
 
-initImageDrop(cardImages, document.getElementById('image-drop'), document.getElementById('image-thumbs'), {
+const photoDrop = initImageDrop(cardImages, document.getElementById('image-drop'), document.getElementById('image-thumbs'), {
   maxFiles: function () { return typeSelect.value === 'custom_card' ? 1 : {{ max_post_images }}; },
   editable: true,
   onChange: function () {
@@ -383,6 +387,10 @@ initImageDrop(cardImages, document.getElementById('image-drop'), document.getEle
     updateType();
     scheduleCardPreview();
   },
+});
+
+document.getElementById('make-meme').addEventListener('click', function () {
+  openMemeMaker(function (meme) { if (photoDrop) photoDrop.add([meme]); });
 });
 
 document.getElementById('card-preview-btn').addEventListener('click', function () {

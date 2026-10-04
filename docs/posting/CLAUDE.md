@@ -696,6 +696,20 @@ photo and the original unticked, so Discard leaves the post as it was. The
 original of a saved photo is not kept on the server, so a second edit there
 starts from the first edit's result.
 
+**Memes are drawn in the browser too; only their template pictures are kept**
+(`static/js/meme_maker.js`, `app/routes/memes.py`). Four layouts -- classic top and
+bottom, a caption band above, two panels compared, a framed poster -- with words
+that shrink to fit, drawn at 1080 wide and added to the post as an ordinary photo
+(so it can still go through the photo editor). It reuses the editor's helpers, so
+`image_editor.js` loads first. Templates are files in `media/memes/` (served behind
+the login at `/media/memes/`, deliberately not under `uploads/`, which housekeeping
+prunes when no post refers to a file) with their names in `app_settings`
+(`meme_templates`): no migration. A file is only ever named from the stored record,
+ids are matched against 32 hex characters, and a malformed stored entry is skipped.
+The meme font is Anton (SIL OFL, `static/fonts/anton-*.woff2`, licence beside it),
+from npm's `@fontsource/anton` because GitHub downloads are blocked where this was
+built; Impact is not free to ship. It is a browser font only -- Pillow never needs it.
+
 **Platform icons are vendored inline** (`templates/_platform_icons.html`, Simple
 Icons, CC0, `currentColor`). A platform with no entry shows no icon, so a new adapter
 does not break a page; add its path there to give it one.

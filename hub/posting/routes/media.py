@@ -51,6 +51,11 @@ async def author_media(path: str, _user: str = Depends(require_login)):
     return FileResponse(_resolve(settings.author_images_dir, path))
 
 
+@router.get("/media/memes/{filename:path}")
+async def meme_template_media(filename: str, _user: str = Depends(require_login)):
+    return FileResponse(_resolve(settings.meme_templates_dir, filename))
+
+
 @router.get("/media/uploads/{filename:path}")
 async def uploaded_media(filename: str, _user: str = Depends(require_login)):
     return FileResponse(_resolve(settings.uploads_dir, filename))

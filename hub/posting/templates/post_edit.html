@@ -3,6 +3,7 @@
 {% from "_thread.html" import thread_editor %}
 {% from "_post_extras.html" import hashtag_field, auto_thread_offer %}
 {% from "_image_editor.html" import image_editor %}
+{% from "_meme_maker.html" import meme_maker %}
 {% set copying = mode == 'copy' %}
 {% set locked = not rules.editable %}
 {% set curator_edit = rules.curator %}
@@ -170,6 +171,7 @@
         Add photos: paste (Ctrl+V / &#8984;V), drop here, or click to choose.
       </div>
       <input type="file" id="images" name="images" accept="image/*" multiple style="margin-top:.5rem">
+      <button type="button" class="btn btn-sm" id="make-meme" style="margin-top:.4rem">Make a meme</button>
       <div class="thumb-strip" id="image-thumbs"></div>
       <p class="hint">Kept photos come first, in their order, then new ones. JPEG, PNG, WebP or GIF, up to {{ max_upload_mb }} MB each, {{ max_post_images }} at most.</p>
     </div>
@@ -194,6 +196,7 @@
   {% endif %}
 
   {{ image_editor() }}
+  {{ meme_maker() }}
   <button type="submit" class="btn btn-primary">{{ 'Schedule the copy' if copying else 'Save changes' }}</button>
   <a href="/posts" class="btn">Discard</a>
 </form>
@@ -208,6 +211,7 @@
 <script src="{{ static_url('js/thread_editor.js') }}"></script>
 <script src="{{ static_url('js/post_extras.js') }}"></script>
 <script src="{{ static_url('js/image_editor.js') }}"></script>
+<script src="{{ static_url('js/meme_maker.js') }}"></script>
 <script>
 initThreadEditor(document.getElementById('thread-editor'));
 initAutoThreadOffer({ textarea: document.getElementById('custom_text'), tagsInput: document.getElementById('hashtags') });
@@ -224,6 +228,11 @@ if (imageInput) {
     editable: true,
   });
 }
+
+const memeButton = document.getElementById('make-meme');
+if (memeButton) memeButton.addEventListener('click', function () {
+  openMemeMaker(function (meme) { if (drop) drop.add([meme]); });
+});
 
 // Editing a photo already on the post: the edited copy is added as a new
 // photo and the original unticked, so saving swaps one for the other and

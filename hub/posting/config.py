@@ -124,12 +124,19 @@ class Settings(BaseSettings):
     def author_images_dir(self) -> Path:
         return self.media_root / "authors"
 
+    @property
+    def meme_templates_dir(self) -> Path:
+        # Not under uploads/: housekeeping prunes uploads no post refers to,
+        # and a template is kept for reuse, not for one post.
+        return self.media_root / "memes"
+
     def ensure_media_dirs(self) -> None:
         for directory in (
             self.media_root,
             self.generated_dir,
             self.uploads_dir,
             self.author_images_dir,
+            self.meme_templates_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)
 

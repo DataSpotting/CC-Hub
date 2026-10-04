@@ -725,3 +725,28 @@ td input[type="checkbox"], th input[type="checkbox"] { width: auto; margin: 0; }
   .ie-controls { max-height: none; }
   .ie-stage, .ie-stage canvas { max-height: 50vh; }
 }
+
+/* --- Meme maker --- */
+
+@font-face {
+  font-family: "Meme Anton";
+  src: url("/static/fonts/anton-latin-400-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2212;
+}
+@font-face {
+  font-family: "Meme Anton";
+  src: url("/static/fonts/anton-latin-ext-400-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1E9F, U+20A0-20AB, U+20AD-20C0, U+2C60-2C7F, U+A720-A7FF;
+}
+.mm-templates { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: .4rem; margin-bottom: .5rem; }
+.mm-template { position: relative; }
+.mm-template > button:first-child {
+  display: block; width: 100%; padding: 0; border: 1px solid var(--border); border-radius: 6px;
+  background: none; cursor: pointer; overflow: hidden; color: var(--text);
+}
+.mm-template img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; }
+.mm-template span { display: block; font-size: .7rem; padding: .1rem .2rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mm-template .btn-danger { position: absolute; top: 2px; right: 2px; padding: 0 .35rem; background: var(--card, #fff); }
+.mm-template .mm-as-second { position: absolute; top: 2px; left: 2px; padding: 0 .3rem; font-size: .65rem; background: var(--card, #fff); display: none; }
+.ie-stage #mm-empty { position: absolute; }
+.mm-panels .mm-template .mm-as-second { display: inline-block; }

@@ -4,13 +4,13 @@
 // Light and colour are done pixel by pixel rather than with canvas filters,
 // which not every browser has, so an edit comes out the same everywhere.
 // Edits never stack: the editor always starts from the original photo and the
-// settings last used on it, kept per edited file in `history`.
+// settings last used on it, kept per edited file in `editHistory`.
 
 const OUTPUT_MAX_SIDE = 2048; // the server keeps no more than this (POST_IMAGE_MAX_SIDE)
 const PREVIEW_MAX_SIDE = 900;
 const CARD_FONT = 'IE DejaVu Serif';
 
-const history = new WeakMap(); // edited File -> { original: File, state }
+const editHistory = new WeakMap(); // edited File -> { original: File, state }
 
 function defaultEditState() {
   return {
@@ -360,7 +360,7 @@ function initImageEditor() {
       const blob = await new Promise(function (resolve) { out.toBlob(resolve, 'image/jpeg', 0.92); });
       const base = (ed.original.name || 'photo').replace(/\.[^.]+$/, '');
       const edited = new File([blob], base + '-edited.jpg', { type: 'image/jpeg' });
-      history.set(edited, { original: ed.original, state: JSON.parse(JSON.stringify(ed.state)) });
+      editHistory.set(edited, { original: ed.original, state: JSON.parse(JSON.stringify(ed.state)) });
       const done = ed.onApply;
       dialog.close();
       if (done) done(edited);
@@ -371,7 +371,7 @@ function initImageEditor() {
   dialog.addEventListener('close', function () { ed.bitmap = null; ed.onApply = null; });
 
   ed.open = async function (file, onApply) {
-    const past = history.get(file);
+    const past = editHistory.get(file);
     ed.original = past ? past.original : file;
     ed.state = past ? JSON.parse(JSON.stringify(past.state)) : defaultEditState();
     ed.onApply = onApply;

@@ -651,6 +651,13 @@ td input[type="checkbox"], th input[type="checkbox"] { width: auto; margin: 0; }
 .cal-chip.dragging { opacity: .4; }
 .cal-chip.cal-projected { background: transparent; border: 1px dashed var(--border); border-left: 3px dashed var(--accent); }
 .cal-chip.cal-finished { background: rgba(127, 127, 127, .12); border-left-color: var(--muted); }
+/* One colour per Automation schedule, so a busy month shows which made what. */
+.cal-chip.cal-sched-0 { border-left-color: #2563eb; }
+.cal-chip.cal-sched-1 { border-left-color: #d97706; }
+.cal-chip.cal-sched-2 { border-left-color: #059669; }
+.cal-chip.cal-sched-3 { border-left-color: #db2777; }
+.cal-chip.cal-sched-4 { border-left-color: #7c3aed; }
+.cal-chip.cal-sched-5 { border-left-color: #0891b2; }
 .cal-chip.cal-status-failed { border-left-color: var(--err); }
 .cal-chip.cal-status-cancelled,
 .cal-chip.cal-status-skipped { text-decoration: line-through; opacity: .7; }
@@ -791,3 +798,22 @@ td input[type="checkbox"], th input[type="checkbox"] { width: auto; margin: 0; }
 .lp-tile img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; }
 .lp-tile span { display: block; font-size: .75rem; padding: .15rem .3rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #mm-lib-search { margin-bottom: .3rem; }
+
+/* --- Automation: choosing authors --- */
+.author-pick {
+  max-height: 16rem; overflow: auto; border: 1px solid var(--border); border-radius: 8px;
+  padding: .3rem; margin-top: .4rem; display: grid; gap: .1rem;
+}
+.author-option { display: grid; grid-template-columns: auto 1fr auto; gap: .5rem; align-items: center; padding: .2rem .4rem; border-radius: 6px; cursor: pointer; }
+.author-option:hover { background: var(--info-bg); }
+.author-option input { width: auto; margin: 0; }
+.author-option:has(input:checked) { background: var(--info-bg); }
+.schedule-cards { display: grid; gap: .9rem; }
+.schedule-card { border: 1px solid var(--border); border-radius: 10px; padding: .9rem 1rem; display: grid; gap: .4rem; }
+.schedule-card h3 { margin: 0; font-size: 1.05rem; display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+.schedule-card .facts { display: flex; flex-wrap: wrap; gap: .3rem 1.2rem; font-size: .9rem; }
+.schedule-card .actions { display: flex; flex-wrap: wrap; gap: .4rem; }
+.schedule-card .actions form { margin: 0; }
+.sched-swatch { width: .7rem; height: .7rem; border-radius: 50%; display: inline-block; }
+.sched-swatch-0 { background: #2563eb; } .sched-swatch-1 { background: #d97706; } .sched-swatch-2 { background: #059669; }
+.sched-swatch-3 { background: #db2777; } .sched-swatch-4 { background: #7c3aed; } .sched-swatch-5 { background: #0891b2; }

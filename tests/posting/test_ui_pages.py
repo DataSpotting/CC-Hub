@@ -36,7 +36,8 @@ async def test_every_page_has_a_sticky_header_with_jump_links(client):
         "/settings": "#card-appearance",
         "/quotes": "#add-quotes",
         "/authors": "#filters",
-        "/automation": "#schedule",
+        "/automation": "#schedules",
+        "/automation/new": "#schedule",
         "/posts": "#scheduled",
         "/posts/calendar": "#calendar",
         "/library": "#photos",
@@ -51,7 +52,7 @@ async def test_every_page_has_a_sticky_header_with_jump_links(client):
 async def test_jump_targets_exist_on_each_page(client):
     import re
 
-    for path in ["/", "/compose", "/posts", "/posts/calendar", "/quotes", "/authors", "/library", "/automation", "/settings"]:
+    for path in ["/", "/compose", "/posts", "/posts/calendar", "/quotes", "/authors", "/library", "/automation", "/automation/new", "/settings"]:
         html = (await client.get(path)).text
         nav = html[html.index('class="subnav"'):]
         nav = nav[: nav.index("</nav>")]
@@ -161,7 +162,7 @@ async def test_platform_fields_are_grouped_into_one_box_per_platform(client):
 
 
 async def test_automation_uses_the_same_grouped_boxes(client):
-    html = (await client.get("/automation")).text
+    html = (await client.get("/automation/new")).text
     assert 'class="platform-grid"' in html
     assert 'data-detail-platform="reddit"' in html
     assert html.index('id="platform-list"') < html.index('id="platform-details"')
@@ -233,7 +234,7 @@ async def test_no_page_repeats_an_element_id(client):
     import collections
     import re
 
-    for path in ["/", "/compose", "/posts", "/posts/calendar", "/quotes", "/authors", "/library", "/automation", "/settings"]:
+    for path in ["/", "/compose", "/posts", "/posts/calendar", "/quotes", "/authors", "/library", "/automation", "/automation/new", "/settings"]:
         html = (await client.get(path)).text
         ids = re.findall(r'\sid="([^"]+)"', html)
         dupes = [k for k, v in collections.Counter(ids).items() if v > 1]
@@ -243,7 +244,7 @@ async def test_no_page_repeats_an_element_id(client):
 async def test_automation_is_two_blocks_mirroring_compose(client):
     """Turn it on, how often and time slots share one card; the platforms sit in
     the what-gets-posted card, as on Compose, with no card of their own."""
-    html = (await client.get("/automation")).text
+    html = (await client.get("/automation/new")).text
     assert 'id="platforms"' not in html
     for old in ('id="turn-on"', 'id="how-often"', 'id="time-slots"'):
         assert old not in html
@@ -259,10 +260,12 @@ async def test_automation_is_two_blocks_mirroring_compose(client):
         assert name in schedule, name
     what = html[schedule_end:]
     order = [what.index(x) for x in (
-        'id="platform-list"', 'id="content_type"', 'id="author_id"',
+        'id="platform-list"', 'id="content_type"', 'id="cooldown_days"',
         'id="platform-details"', 'id="card-style-block"',
     )]
     assert order == sorted(order)
+    # Whose quotes is its own card, ahead of what and where.
+    assert html.index('id="who"') < schedule_end
 
 
 async def test_the_photo_editor_is_on_compose_and_the_edit_page(client, session):

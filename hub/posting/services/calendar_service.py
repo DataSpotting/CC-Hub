@@ -15,11 +15,11 @@ from __future__ import annotations
 import calendar
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from app.models import ScheduledPost
-from app.timeutils import to_local, to_utc
+from app.timeutils import local_day_start, to_local, to_utc
 from services import automation_service
 from services.posting_service import normalise_platforms
 from services.recurrence import next_occurrence
@@ -47,6 +47,9 @@ class Entry:
     platforms: list[str]
     automation: bool = False
     curator: bool = False
+    #: The Automation schedule it comes from, for its name and colour.
+    schedule_id: int | None = None
+    schedule_name: str | None = None
 
     @property
     def draggable(self) -> bool:
@@ -104,7 +107,10 @@ def _label(post: ScheduledPost) -> str:
     return post.content_type.replace("_", " ")
 
 
-def _entry(post: ScheduledPost, when_utc: datetime, kind: str) -> Entry:
+def _entry(
+    post: ScheduledPost, when_utc: datetime, kind: str, schedules: dict | None = None
+) -> Entry:
+    schedule = (schedules or {}).get(post.schedule_id)
     return Entry(
         post_id=post.id,
         when=to_local(when_utc),
@@ -116,17 +122,35 @@ def _entry(post: ScheduledPost, when_utc: datetime, kind: str) -> Entry:
         automation=bool(post.recurrence)
         and bool((post.options or {}).get(automation_service.AUTOMATION_FLAG)),
         curator=post.source == "news_curator" and post.external_ref is not None,
+        schedule_id=post.schedule_id,
+        schedule_name=schedule.name if schedule is not None else None,
     )
 
 
-def projected_times(post: ScheduledPost, until_utc: datetime) -> list[datetime]:
-    """The runs of a series after its pending row, up to ``until_utc``."""
+def projected_times(
+    post: ScheduledPost, until_utc: datetime, schedule=None
+) -> list[datetime]:
+    """The runs of a series after its pending row, up to ``until_utc``.
+
+    A schedule's series is walked by the schedule itself, so its end date,
+    weeks or number of posts stop the projection where they stop the posts.
+    """
     if not post.recurrence or post.status != "pending":
         return []
     times: list[datetime] = []
     after = post.scheduled_time
-    while len(times) < MAX_PROJECTIONS:
-        upcoming = next_occurrence(post.recurrence, after=after)
+    limit = MAX_PROJECTIONS
+    config = None
+    if schedule is not None:
+        config = automation_service.config_of(schedule)
+        if config.end_kind == "posts":
+            # The pending row is one of the posts still to go.
+            limit = min(limit, max(0, config.end_posts - schedule.posts_sent - 1))
+    while len(times) < limit:
+        if config is not None:
+            upcoming = automation_service.next_run(schedule, config, after=after)
+        else:
+            upcoming = next_occurrence(post.recurrence, after=after)
         if upcoming is None or upcoming > until_utc:
             break
         times.append(upcoming)
@@ -139,26 +163,26 @@ def entries_between(
     finished: list[ScheduledPost],
     start_utc: datetime,
     end_utc: datetime,
+    schedules: dict | None = None,
 ) -> list[Entry]:
-    """Every entry whose time falls in [start, end), projections included."""
+    """Every entry whose time falls in [start, end), projections included.
+
+    ``schedules`` maps id to QuoteSchedule, for the series that belong to one.
+    """
+    schedules = schedules or {}
     entries: list[Entry] = []
     for post in active:
         if start_utc <= post.scheduled_time < end_utc:
-            entries.append(_entry(post, post.scheduled_time, "scheduled"))
-        for when in projected_times(post, end_utc):
+            entries.append(_entry(post, post.scheduled_time, "scheduled", schedules))
+        for when in projected_times(post, end_utc, schedules.get(post.schedule_id)):
             if start_utc <= when < end_utc:
-                entries.append(_entry(post, when, "projected"))
+                entries.append(_entry(post, when, "projected", schedules))
     for post in finished:
         when = post.posted_at or post.scheduled_time
         if start_utc <= when < end_utc:
-            entries.append(_entry(post, when, "finished"))
+            entries.append(_entry(post, when, "finished", schedules))
     entries.sort(key=lambda e: (e.when, e.post_id))
     return entries
-
-
-def local_day_start(day: date) -> datetime:
-    """Midnight of a local day, as naive UTC."""
-    return to_utc(datetime.combine(day, time()))
 
 
 def parse_month(raw: str | None, today: date) -> date:
@@ -176,6 +200,7 @@ def build_month(
     finished: list[ScheduledPost],
     *,
     now_utc: datetime,
+    schedules: dict | None = None,
 ) -> Month:
     today = to_local(now_utc).date()
     grid = calendar.Calendar(FIRST_WEEKDAY).monthdatescalendar(first.year, first.month)
@@ -183,7 +208,7 @@ def build_month(
     end = local_day_start(grid[-1][-1] + timedelta(days=1))
 
     by_day: dict[date, list[Entry]] = {}
-    for entry in entries_between(active, finished, start, end):
+    for entry in entries_between(active, finished, start, end, schedules):
         by_day.setdefault(entry.when.date(), []).append(entry)
 
     weeks = [
@@ -233,6 +258,7 @@ def upcoming_gaps(
     now_utc: datetime,
     days: int = GAP_WINDOW_DAYS,
     finished: list[ScheduledPost] | None = None,
+    schedules: dict | None = None,
 ) -> list[date]:
     """Local days from today on, ``days`` of them, with nothing going out.
 
@@ -242,7 +268,9 @@ def upcoming_gaps(
     start = local_day_start(today)
     end = local_day_start(today + timedelta(days=days))
     covered: set[date] = {
-        e.when.date() for e in entries_between(active, finished or [], start, end) if e.counts
+        e.when.date()
+        for e in entries_between(active, finished or [], start, end, schedules)
+        if e.counts
     }
     return [today + timedelta(days=i) for i in range(days) if today + timedelta(days=i) not in covered]
 

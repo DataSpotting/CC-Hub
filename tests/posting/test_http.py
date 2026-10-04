@@ -37,7 +37,7 @@ API_ENDPOINTS = [
     ("POST", "/api/author-images/1/delete"),
     ("POST", "/api/credentials/bluesky/test"),
     ("POST", "/api/recurring/1/stop"),
-    ("POST", "/automation"),
+    ("POST", "/automation/new"),
     ("POST", "/api/automation/preview"),
     ("POST", "/quotes/import"),
     ("GET", "/api/scheduler/status"),
@@ -171,11 +171,8 @@ async def test_cancelling_the_managed_head_turns_the_schedule_off(
     then quietly start it again."""
     from app import security
     from services import automation_service
-    from services.settings_service import (
-        QuoteAutomation,
-        get_quote_automation,
-        save_quote_automation,
-    )
+    from app.models import QuoteSchedule
+    from services.settings_service import QuoteAutomation
 
     monkeypatch.setattr(
         security.settings, "admin_password_hash", security.hash_password("test-pw")
@@ -183,8 +180,9 @@ async def test_cancelling_the_managed_head_turns_the_schedule_off(
     await client.post("/login", data={"password": "test-pw", "next": "/"})
 
     config = QuoteAutomation(enabled=True, platforms={"bluesky": {}})
-    await save_quote_automation(session, config)
-    head = await automation_service.apply(session, config)
+    schedule = await automation_service.save(session, config)
+    head = await automation_service.apply(session, schedule)
+    schedule_id = schedule.id
 
     response = await client.post(
         f"/api/posts/{head.id}/cancel", headers={"Accept": "application/json"}
@@ -193,8 +191,8 @@ async def test_cancelling_the_managed_head_turns_the_schedule_off(
     assert response.json()["automation_disabled"] is True
 
     await session.rollback()
-    assert (await get_quote_automation(session)).enabled is False
-    assert await automation_service.find_managed_series(session) is None
+    assert (await session.get(QuoteSchedule, schedule_id)).enabled is False
+    assert await automation_service.find_managed_series(session, schedule_id) is None
 
 
 async def test_cancelling_an_ordinary_post_leaves_the_schedule_alone(
@@ -204,11 +202,8 @@ async def test_cancelling_an_ordinary_post_leaves_the_schedule_alone(
     from app.models import ScheduledPost
     from app.timeutils import utcnow
     from services import automation_service
-    from services.settings_service import (
-        QuoteAutomation,
-        get_quote_automation,
-        save_quote_automation,
-    )
+    from app.models import QuoteSchedule
+    from services.settings_service import QuoteAutomation
 
     monkeypatch.setattr(
         security.settings, "admin_password_hash", security.hash_password("test-pw")
@@ -216,8 +211,9 @@ async def test_cancelling_an_ordinary_post_leaves_the_schedule_alone(
     await client.post("/login", data={"password": "test-pw", "next": "/"})
 
     config = QuoteAutomation(enabled=True, platforms={"bluesky": {}})
-    await save_quote_automation(session, config)
-    await automation_service.apply(session, config)
+    schedule = await automation_service.save(session, config)
+    await automation_service.apply(session, schedule)
+    schedule_id = schedule.id
 
     one_off = ScheduledPost(
         source="manual",
@@ -240,8 +236,8 @@ async def test_cancelling_an_ordinary_post_leaves_the_schedule_alone(
     assert "automation_disabled" not in response.json()
 
     await session.rollback()
-    assert (await get_quote_automation(session)).enabled is True
-    assert await automation_service.find_managed_series(session) is not None
+    assert (await session.get(QuoteSchedule, schedule_id)).enabled is True
+    assert await automation_service.find_managed_series(session, schedule_id) is not None
 
 
 def message_of(response) -> str:
@@ -348,17 +344,21 @@ async def test_bad_compose_input_is_reported_not_a_500(logged_in, label, overrid
 
 async def test_a_bad_author_filter_does_not_500_the_automation_page(logged_in):
     response = await logged_in.post(
-        "/automation",
+        "/automation/new",
         data={
+            "name": "Test",
             "enabled": "on",
             "frequency": "daily",
             "slots": "09:00",
             "platforms": "bluesky",
             "content_type": "quote",
-            "author_id": "abc",
+            "author_ids": ["abc", "../1"],
+            "author_fields": "Nonsense",
         },
     )
-    assert response.status_code == 303
+    # Junk ids are dropped; an unknown field is refused with the form shown again.
+    assert response.status_code == 400
+    assert "Unknown field" in response.text
 
 
 async def test_a_posted_post_cannot_be_stopped_as_if_it_were_a_series(
@@ -396,10 +396,10 @@ async def test_a_posted_post_cannot_be_stopped_as_if_it_were_a_series(
 # by design. There is no JS test runner here, so this reads the templates.
 
 INTERPOLATED = {
-    "templates/automation.html": [
+    "templates/automation_edit.html": [
         "data.error", "data.summary", "data.posts_per_month", "data.days_of_runway",
         "data.pool.available", "data.pool.total", "row.quote", "row.author",
-        "row.note", "when",
+        "row.note", "when", "data.window", "data.pool.authors", "data.clash",
     ],
     "templates/quotes.html": ["data.error", "data.url"],
 }

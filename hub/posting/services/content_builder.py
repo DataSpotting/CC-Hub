@@ -315,7 +315,8 @@ async def _build_quote_content(
         quote = await quote_service.select_quote(
             session,
             cooldown_days=post.cooldown_days,
-            author_id=options.get("author_id"),
+            pool=quote_service.QuotePool.from_options(options),
+            rotation=options.get("rotation") or "pool",
             max_chars=max_chars,
         )
         if quote is None:

@@ -15,7 +15,7 @@ from app.models import Quote, ScheduledPost
 from app.security import require_login
 from app.templating import templates
 from app.timeutils import to_local, utcnow
-from services import calendar_service
+from services import automation_service, calendar_service
 from services.platforms import registry
 
 router = APIRouter(tags=["calendar"])
@@ -82,8 +82,10 @@ async def calendar_page(
     # previous months.
     start = calendar_service.local_day_start(first - timedelta(days=7))
     end = calendar_service.local_day_start(first + timedelta(days=45))
+    schedules = {s.id: s for s in await automation_service.list_schedules(db)}
     view = calendar_service.build_month(
-        first, await active_posts(db), await finished_posts(db, start, end), now_utc=now
+        first, await active_posts(db), await finished_posts(db, start, end), now_utc=now,
+        schedules=schedules,
     )
     platform_names = {k: cls.display_name for k, cls in registry.ADAPTERS.items()}
     return templates.TemplateResponse(
@@ -97,5 +99,8 @@ async def calendar_page(
             "by_platform": calendar_service.summary_rows(view.planned_by_platform, platform_names),
             "finished": calendar_service.summary_rows(view.finished_by_status),
             "today": to_local(now).date(),
+            # A colour per schedule, in a fixed order so it does not change
+            # between visits.
+            "schedule_colour": {sid: i % 6 for i, sid in enumerate(sorted(schedules))},
         },
     )

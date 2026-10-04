@@ -14,7 +14,14 @@ from sqlalchemy.orm import joinedload
 
 from app.config import settings
 from app.database import get_db
-from app.models import AUTHOR_FIELDS, Author, AuthorImage, Quote, ScheduledPost
+from app.models import (
+    AUTHOR_FIELDS,
+    Author,
+    AuthorImage,
+    Quote,
+    QuoteSchedule,
+    ScheduledPost,
+)
 from app.redirects import see_other
 from app.security import require_login
 from app.templating import templates
@@ -790,6 +797,15 @@ async def stop_series(
             },
             status_code=400,
         )
+
+    if post.schedule_id is not None:
+        # A schedule's series: turn the schedule off, or it would restart.
+        from services import automation_service
+
+        schedule = await db.get(QuoteSchedule, post.schedule_id)
+        if schedule is not None:
+            await automation_service.turn_off(db, schedule)
+            return JSONResponse({"ok": True, "automation_disabled": True})
 
     post.status = "cancelled"
     post.recurrence = None

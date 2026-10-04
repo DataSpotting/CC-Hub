@@ -150,16 +150,18 @@ a head that kept its recurrence would fork the series). Successor ids go into
 job just registered for them.
 
 **`automation_service.reconcile()` runs at startup**, from the lifespan in
-`app/main.py` and deliberately *after* `scheduler_service.start()`. It repairs
-the case where `app_settings` says the schedule is on but no live series
-exists -- otherwise the page shows "Off" with no way back except re-saving the
-form. It must not live in `SchedulerService.start()`: `automation_service`
-imports `scheduler_service`, so that would be an import cycle.
+`app/main.py` and deliberately *after* `scheduler_service.start()`. For every
+schedule it repairs the case where the schedule says it is on but no live series
+exists -- otherwise the page shows it running with nothing scheduled -- and
+finishes one whose end passed while the app was down. It must not live in
+`SchedulerService.start()`: `automation_service` imports `scheduler_service`, so
+that would be an import cycle (the scheduler reaches back only through a lazy
+import in `materialise_next`).
 
-**Cancelling the managed head turns the whole schedule off.** `cancel_post`
-flips `config.enabled` for the automation-flagged row. Cancelling only the row
-would leave the configuration saying enabled, and reconcile would then start
-it again on the next restart.
+**Cancelling a schedule's head turns that schedule off.** `cancel_post` and the
+Stop button (`/api/recurring/<id>/stop`) call `turn_off` for a row with a
+`schedule_id`. Cancelling only the row would leave the schedule saying it is on,
+and reconcile would then start it again on the next restart.
 
 **A schedule has to fit `scheduled_posts.recurrence`.** The column is
 `String(512)` because `MAX_SLOTS` allows 24 times a day, and the longest legal
@@ -170,10 +172,54 @@ already been committed: the page then showed a schedule the scheduler was not
 running. Raising `MAX_SLOTS` again means checking `MAX_RECURRENCE_LENGTH` and
 widening the column together.
 
-**The Automation page owns exactly one series.** It is marked
-`options.automation = True`, and `automation_service` must never touch a
-recurring post made by hand on Compose. Re-saving unrelated settings
-deliberately does not move the next run -- only a slot change does.
+**The Automation page runs several schedules, each owning one series**
+(`quote_schedules`, `services/automation_service.py`). What a schedule posts and
+when is a `QuoteAutomation` stored as JSON in `config` (read only through
+`config_of` / `automation_from_dict`, which heal old data: a single `author_id`
+becomes `author_ids`), so a new option needs no migration; `enabled`,
+`posts_sent`, `started_at`, `ended_at` and `end_note` are columns because they are
+counted and queried. Its series rows carry `scheduled_posts.schedule_id` (SET NULL,
+so deleting a schedule keeps its history) *and* `options.automation = True`, which
+the rest of the app reads as "owned by the Automation page": not draggable on the
+calendar, not editable on the Scheduled page. `automation_service` must never touch
+a recurring post made by hand on Compose (no `schedule_id`). Re-saving unrelated
+settings deliberately does not move the next run -- only a slot change does, or a
+start/end change that rules the current run out. The single schedule from before
+(app_settings `quote_automation`) became schedule 1 in the migration, with its live
+head and history pointed at it; `get_quote_automation` remains only to read that
+blob.
+
+**How long a schedule runs is decided by `next_run`, in one place.** It applies the
+start day (local midnight), the end (`date` is inclusive, so the local midnight
+after it; `weeks` count from `started_at` or the start day, whichever is later;
+`posts` compare `posts_sent`) on top of `next_occurrence`. The scheduler's
+`materialise_next` asks `continue_series` instead of `next_occurrence` for a row with
+a `schedule_id`: it counts the post (`sent` -- a skip is not a post; an atomic
+`UPDATE`), and when nothing is left it calls `finish`, which turns the schedule off
+and writes `end_note` for the page and the dashboard. Turning a schedule on from off
+(`save`) starts a new run: `posts_sent`, `started_at` and the note reset. The
+calendar projects a schedule's series with the same `next_run`, so it stops where
+the posts stop. "Post one now" is a one-off row with the schedule's id and no
+recurrence: a real post, not counted, and the series is left alone.
+
+**Several authors take equal turns** (`quote_service.select_quote(rotation=
+"authors")`, the default; `"pool"` is the old any-quote behaviour). A schedule draws
+from `author_ids` plus every author in `author_fields` (`QuotePool`; both empty is
+everyone). With turns, the author whose most recent post is oldest -- among those
+with a quote that could go out now -- is picked first (`_next_author`, ties shuffled),
+and only then one of their quotes by the usual rule, so an author with 500 quotes
+does not crowd out one with 20. It reads `quotes.last_posted`, so turns are shared
+across schedules and need no state of their own; a preview, which posts nothing,
+passes `recent_authors` instead.
+
+**Schedules that share a platform are never closer than `MIN_GAP_MINUTES`**
+(`services/schedule_clash.py`, the operator's "prevent clashing entirely"). Checked
+when a schedule is saved on or switched on, never at fire time (by then the only
+choices are late or not at all): both are walked with `next_run` over
+`HORIZON_DAYS`, start and end included, capped at `MAX_RUNS` (a dense schedule
+repeats daily, so the cap loses nothing). A schedule that is off may be saved
+clashing; it just cannot be turned on. A failed save re-renders the form with what
+was typed (400) rather than redirecting it away.
 
 **`platforms` is an options mapping, not a list.** `{"reddit": {"subreddit":
 "test"}}`. Reddit needs a per-post target and the spec's schema had nowhere for
@@ -640,7 +686,7 @@ and choosing where it goes. A box is shown only while its platform is ticked, an
 script *disables* the inputs in a hidden box so a half-typed subreddit is not
 submitted for an unselected platform; `required` applies only while ticked. The Reddit
 title is the one input in a box that is not an adapter option (`headline=true`).
-Field names stay `opt__<platform>__<key>`, so the server is unchanged. Automation
+Field names stay `opt__<platform>__<key>`, so the server is unchanged. A schedule's page (`/automation/<id>`)
 mirrors Compose: one "Schedule" card (turn it on, how often and time slots side by side, stacking
 below 900px, then save and preview) and one "What gets posted, and where" card (chips, type and author fields,
 platform boxes, then the card design), using the same macros. `p.selected` /

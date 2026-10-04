@@ -1,0 +1,622 @@
+{% extends "base.html" %}
+{% from "_card_style.html" import card_style_fields %}
+{% from "_platforms.html" import platform_picker, platform_details %}
+{% block title %}{{ name or 'New schedule' }} · Automation{% endblock %}
+
+{% block jump %}
+<a href="#schedule">Schedule</a>
+<a href="#who">Authors</a>
+<a href="#what-posts">What &amp; where</a>
+{% if schedule and schedule.id %}<a href="#actions">Actions</a>
+<a href="#history">History</a>{% endif %}
+{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <p class="small" style="margin:0"><a href="/automation">&larr; All schedules</a></p>
+    <h1>{{ name or 'New schedule' }}</h1>
+    <p class="subtitle">Posts a quote from the rotation on a schedule, automatically.</p>
+  </div>
+  {% if card %}
+  <div style="text-align:right">
+    {% if card.state == 'on' %}<span class="badge badge-success">Running</span>
+    {% elif card.state == 'waiting' %}<span class="badge badge-success">Starts later</span>
+    {% elif card.state == 'finished' %}<span class="badge badge-neutral">Finished</span>
+    {% elif card.state == 'stalled' %}<span class="badge badge-warn">On, nothing scheduled</span>
+    {% else %}<span class="badge badge-neutral">Off</span>{% endif %}
+    {% if card.head %}
+    <div class="small muted" style="margin-top:.3rem">
+      Next: {{ card.head.scheduled_time|localtime }}<br>{{ card.head.scheduled_time|relative }}
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+
+{% if message %}<div class="alert alert-success">{{ message }}</div>{% endif %}
+{% if error %}<div class="alert alert-error">{{ error }}</div>{% endif %}
+{% if card and card.state == 'finished' and schedule.end_note %}
+<div class="alert">{{ schedule.end_note }} Turn it on again below to start a new run: the count and the weeks start over.</div>
+{% endif %}
+{% if card %}{% for w in card.warnings %}<div class="alert alert-warn">{{ w }}</div>{% endfor %}{% endif %}
+
+<form method="post" action="{{ '/automation/' ~ schedule.id if schedule and schedule.id else '/automation/new' }}" id="automation-form">
+  {% if schedule and schedule.id %}<input type="hidden" name="schedule_id" value="{{ schedule.id }}">{% endif %}
+
+  <div class="card" id="schedule">
+    <h2>Schedule</h2>
+    <div class="field" style="max-width:28rem">
+      <label for="schedule-name">Name</label>
+      <input type="text" id="schedule-name" name="name" value="{{ name }}" maxlength="80" required
+             placeholder="Morning Stoics">
+    </div>
+
+    <div class="schedule-grid">
+    <div class="schedule-col">
+      <h3>Turn it on</h3>
+    <div class="field">
+      <label style="display:flex;align-items:center;gap:.5rem">
+        <input type="checkbox" name="enabled" style="width:auto;margin:0"
+               {{ 'checked' if config.enabled }}>
+        Run this schedule
+      </label>
+      <p class="hint">
+        Turning it off cancels the next scheduled post. Quotes already sent are
+        kept, and the settings here are remembered.
+      </p>
+    </div>
+    <div class="field">
+      <label for="starts_on">Start on <span class="muted">(optional)</span></label>
+      <input type="date" id="starts_on" name="starts_on" value="{{ config.starts_on or '' }}" min="{{ today }}">
+      <p class="hint">Nothing goes out before this day. Blank: as soon as it is on.</p>
+    </div>
+    <div class="field">
+      <label for="end_kind">How long</label>
+      <select id="end_kind" name="end_kind">
+        {% for value, label in end_choices %}
+        <option value="{{ value }}" {{ 'selected' if config.end_kind == value }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field" data-when-end="date" hidden>
+      <label for="end_date">Last day</label>
+      <input type="date" id="end_date" name="end_date" value="{{ config.end_date or '' }}" min="{{ today }}">
+    </div>
+    <div class="field" data-when-end="weeks" hidden>
+      <label for="end_weeks">Weeks</label>
+      <input type="number" id="end_weeks" name="end_weeks" min="1" max="{{ max_end_weeks }}" value="{{ config.end_weeks }}">
+      <p class="hint">Counted from when it is turned on, or from its start day if that is later.</p>
+    </div>
+    <div class="field" data-when-end="posts" hidden>
+      <label for="end_posts">Posts</label>
+      <input type="number" id="end_posts" name="end_posts" min="1" max="{{ max_end_posts }}" value="{{ config.end_posts }}">
+      <p class="hint">Counts posts that went out{% if schedule and schedule.id %} ({{ schedule.posts_sent }} so far this run){% endif %}; a skipped run is not one.</p>
+    </div>
+    <p class="hint">When it reaches its end it turns itself off and says so on the dashboard. Turning it on again starts a new run.</p>
+    </div>
+
+    <div class="schedule-col">
+      <h3>How often</h3>
+      <p class="hint" style="margin-top:0">Which days it runs. Combines with the time slots: &ldquo;the third Monday of the month, at 9am and 6pm&rdquo;.</p>
+      <div class="field">
+        <label for="frequency">Repeat</label>
+        <select id="frequency" name="frequency">
+          {% for value, label in frequencies %}
+          <option value="{{ value }}" {{ 'selected' if config.frequency == value }}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="field-row" data-when-freq="interval" hidden>
+        <div class="field">
+          <label for="interval_days">Every … days</label>
+          <input type="number" id="interval_days" name="interval_days"
+                 min="1" max="365" value="{{ config.interval_days }}">
+        </div>
+        <div class="field">
+          <label for="start_date">Counting from</label>
+          <input type="date" id="start_date" name="start_date"
+                 value="{{ config.start_date or today }}">
+          <p class="hint">
+            Fixes which days it lands on. Cron has no way to say this:
+            <code>*/3</code> restarts at each month boundary, so it skips a beat
+            every February.
+          </p>
+        </div>
+      </div>
+
+      <div class="field" data-when-freq="weekly" hidden>
+        <label>Days of the week</label>
+        <div class="check-grid">
+          {% for code, name in weekdays %}
+          <label class="check-chip">
+            <input type="checkbox" name="weekdays" value="{{ code }}"
+                   {{ 'checked' if code in config.weekdays }}>
+            {{ name[:3] }}
+          </label>
+          {% endfor %}
+        </div>
+      </div>
+
+      <div class="field" data-when-freq="monthly" hidden>
+        <label>Days of the month</label>
+        <div class="check-grid">
+          {% for n in month_day_numbers %}
+          <label class="check-chip">
+            <input type="checkbox" name="month_days" value="{{ n }}"
+                   {{ 'checked' if n|string in config.month_days }}>
+            {{ n }}
+          </label>
+          {% endfor %}
+          <label class="check-chip">
+            <input type="checkbox" name="month_days" value="last"
+                   {{ 'checked' if 'last' in config.month_days }}>
+            Last
+          </label>
+        </div>
+        <p class="hint">
+          “Last” means the last day whatever its number, so short months work too.
+          A 31 on its own simply skips the months that have no 31st.
+        </p>
+      </div>
+
+      <div class="field-row" data-when-freq="nth" hidden>
+        <div class="field">
+          <label for="nth">Which one</label>
+          <select id="nth" name="nth">
+            {% for value, label in nth_choices %}
+            <option value="{{ value }}" {{ 'selected' if config.nth == value }}>The {{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label for="nth_weekday">Weekday of each month</label>
+          <select id="nth_weekday" name="nth_weekday">
+            {% for code, name in weekdays %}
+            <option value="{{ code }}" {{ 'selected' if config.nth_weekday == code }}>{{ name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+
+      <div class="field" data-when-freq="quarterly" hidden>
+        <label for="quarter_day">Which day of the quarter</label>
+        <select id="quarter_day" name="quarter_day">
+          <option value="first" {{ 'selected' if config.quarter_day == 'first' }}>
+            First day — 1 Jan, 1 Apr, 1 Jul, 1 Oct
+          </option>
+          <option value="last" {{ 'selected' if config.quarter_day == 'last' }}>
+            Last day — 31 Mar, 30 Jun, 30 Sep, 31 Dec
+          </option>
+        </select>
+      </div>
+    </div>
+
+    <div class="schedule-col">
+      <h3>Time slots</h3>
+      <p class="hint" style="margin-top:0">
+        One post per slot, on each run day, in {{ app_timezone }}. A list rather than cron, which
+        cannot say an arbitrary set of times (<code>0,30 9,12 * * *</code> is 9:00, 9:30, 12:00 <em>and</em> 12:30).
+      </p>
+    <div id="slot-list">
+        {% for slot in config.slots %}
+        <div class="slot-row">
+          <input type="time" name="slots" value="{{ slot }}" required>
+          <button type="button" class="btn btn-sm btn-danger" data-remove-slot>Remove</button>
+        </div>
+        {% endfor %}
+      </div>
+
+      <div class="actions" style="margin-top:.75rem">
+        <button type="button" class="btn btn-sm" id="add-slot">+ Add a slot</button>
+        <span class="muted small" id="slot-count"></span>
+      </div>
+
+      <p class="hint" id="slot-empty" hidden>
+        No slots yet — add at least one, or the schedule has nothing to do.
+      </p>
+    </div>
+    </div>
+
+    <div class="card-section">
+      <div class="actions">
+        <button type="submit" class="btn btn-primary">Save schedule</button>
+        <button type="button" class="btn" id="preview-btn">Preview next 6</button>
+      </div>
+      <p class="hint">Schedules that post to the same platform must be at least {{ min_gap }} minutes apart; saving a schedule that is on checks it.</p>
+      <div id="preview-out" style="margin-top:1rem"></div>
+    </div>
+  </div>
+
+  <div class="card" id="who">
+    <h2>Whose quotes</h2>
+    <p class="hint" style="margin-top:0">Tick authors, whole fields, or both. Nothing ticked means every author.</p>
+    <div class="field">
+      <label>Fields</label>
+      <div class="check-grid">
+        {% for f in fields %}
+        <label class="check-chip">
+          <input type="checkbox" name="author_fields" value="{{ f }}" {{ 'checked' if f in config.author_fields }}>
+          {{ f }}{% if field_counts.get(f) %} <span class="muted small">({{ field_counts[f] }})</span>{% endif %}
+        </label>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="field">
+      <label for="author-search">Authors <span class="muted small" id="author-chosen"></span></label>
+      <input type="search" id="author-search" placeholder="Find an author" aria-label="Find an author">
+      <div class="author-pick" id="author-pick">
+        {% for a in authors %}
+        <label class="author-option" data-name="{{ a.name|lower }}">
+          <input type="checkbox" name="author_ids" value="{{ a.id }}" {{ 'checked' if a.id in config.author_ids }}>
+          <span>{{ a.name }}</span>
+          <span class="muted small">{{ author_quote_counts.get(a.id, 0) }} quote{{ '' if author_quote_counts.get(a.id, 0) == 1 else 's' }}{% if a.field %} · {{ a.field }}{% endif %}</span>
+        </label>
+        {% else %}
+        <p class="muted small">No authors yet. Add quotes on the Quotes page.</p>
+        {% endfor %}
+      </div>
+      <label class="small" style="display:flex;gap:.4rem;align-items:center;margin-top:.3rem">
+        <input type="checkbox" id="author-only-chosen" style="width:auto;margin:0"> Show only the ticked ones
+      </label>
+    </div>
+    <div class="field" style="max-width:32rem">
+      <label for="rotation">Taking turns</label>
+      <select id="rotation" name="rotation">
+        <option value="authors" {{ 'selected' if config.rotation == 'authors' }}>Each author in turn: one with many quotes does not crowd out one with few</option>
+        <option value="pool" {{ 'selected' if config.rotation == 'pool' }}>Any quote: authors with more quotes come up more often</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="card" id="what-posts">
+    <h2>What gets posted, and where</h2>
+
+    {{ platform_picker(platforms) }}
+
+    <div class="field-row">
+      <div class="field">
+        <label for="content_type">Post type</label>
+        <select id="content_type" name="content_type">
+          <option value="quote_image" {{ 'selected' if config.content_type == 'quote_image' }}>
+            Quote card (image)
+          </option>
+          <option value="quote" {{ 'selected' if config.content_type == 'quote' }}>
+            Text only
+          </option>
+        </select>
+      </div>
+
+      <div class="field" id="preset-field">
+        <label for="image_preset">Card shape</label>
+        <select id="image_preset" name="image_preset">
+          <option value="square" {{ 'selected' if config.image_preset == 'square' }}>Square — 1080 × 1080</option>
+          <option value="portrait" {{ 'selected' if config.image_preset == 'portrait' }}>Portrait — 1080 × 1350 (more feed space)</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="field-row">
+      <div class="field">
+        <label for="cooldown_days">Cooldown (days)</label>
+        <input type="number" id="cooldown_days" name="cooldown_days"
+               value="{{ config.cooldown_days }}" min="0" max="3650" required>
+        <p class="hint">A quote posted inside this window will not be picked again.</p>
+      </div>
+    </div>
+
+    {{ platform_details(platforms, "auto") }}
+
+    <div id="card-style-block">
+      <h3 style="margin:.4rem 0 .6rem">Card design</h3>
+      {{ card_style_fields(config.card_style) }}
+      <div class="field">
+        <button type="button" id="card-preview-btn" class="btn">Preview a card</button>
+        <button type="button" id="card-another-btn" class="btn btn-sm">Another quote</button>
+        <span id="card-preview-status" class="hint" style="margin-left:.5rem"></span>
+        <div id="card-preview-box" style="margin-top:.75rem" hidden>
+          <img id="card-preview-img" src="" alt="Preview of a scheduled card"
+               style="max-width:min(100%,420px);border-radius:8px;display:block;border:1px solid var(--border)">
+        </div>
+        <div id="card-preview-error" class="alert alert-error small" style="margin-top:.5rem" hidden></div>
+        <p class="hint">A sample quote with its author's next photo. Colours come from Settings.</p>
+      </div>
+    </div>
+
+  </div>
+
+  <button type="submit" class="btn btn-primary">Save schedule</button>
+</form>
+
+{% if schedule and schedule.id %}
+<div class="card" id="actions">
+  <h2>Actions</h2>
+  <div class="actions">
+    <form method="post" action="/automation/{{ schedule.id }}/post-now" data-confirm="Send one post from this schedule now, to the platforms ticked when it was last saved? It is a real post{{ ' (DRY_RUN is on, so it is only logged)' if dry_run }}.">
+      <button type="submit" class="btn">Post one now</button>
+    </form>
+    <form method="post" action="/automation/{{ schedule.id }}/duplicate">
+      <button type="submit" class="btn">Duplicate</button>
+    </form>
+    <form method="post" action="/automation/{{ schedule.id }}/delete" data-confirm="Delete “{{ schedule.name }}”? Its next post is cancelled; posts it already sent stay in the history.">
+      <button type="submit" class="btn btn-danger">Delete</button>
+    </form>
+  </div>
+  <p class="hint">“Post one now” uses the saved settings, picks the next quote as a run would, and leaves the next scheduled run where it is. It does not count towards “for a number of posts”.</p>
+</div>
+
+<div class="card" id="history">
+  <h2>History</h2>
+  {% if history %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>When</th><th>Status</th><th>Quote</th></tr></thead>
+      <tbody>
+        {% for h in history %}
+        <tr>
+          <td class="small"><a href="/posts/{{ h.id }}/edit">{{ (h.posted_at or h.scheduled_time)|localtime }}</a>{% if not h.recurrence and h.source == 'manual' %} <span class="muted">(posted now)</span>{% endif %}</td>
+          <td><span class="badge badge-{{ 'success' if h.status == 'posted' else ('warn' if h.status in ('partial', 'skipped') else ('neutral' if h.status == 'cancelled' else 'error')) }}">{{ h.status }}</span></td>
+          <td class="small">{% if h.quote %}{{ h.quote.text|truncate(90) }}{% if h.quote.author %} <span class="muted">— {{ h.quote.author.name }}</span>{% endif %}{% elif h.error_message %}<span class="muted">{{ h.error_message|truncate(120) }}</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty">Nothing sent yet.</div>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ static_url('js/card_style.js') }}"></script>
+<script>
+const MAX_SLOTS = {{ max_slots }};
+const slotList = document.getElementById('slot-list');
+
+function slotRow(value) {
+  const row = document.createElement('div');
+  row.className = 'slot-row';
+  row.innerHTML =
+    '<input type="time" name="slots" value="' + value + '" required>' +
+    '<button type="button" class="btn btn-sm btn-danger" data-remove-slot>Remove</button>';
+  return row;
+}
+
+function refreshSlots() {
+  const rows = slotList.querySelectorAll('.slot-row');
+  document.getElementById('slot-count').textContent =
+    rows.length + ' slot' + (rows.length === 1 ? '' : 's') + ' per run day';
+  document.getElementById('slot-empty').hidden = rows.length > 0;
+  document.getElementById('add-slot').disabled = rows.length >= MAX_SLOTS;
+}
+
+// Each frequency has its own panel of fields; show only the chosen one. The
+// others keep their values so switching back and forth loses nothing.
+const freqSelect = document.getElementById('frequency');
+function refreshFrequency() {
+  document.querySelectorAll('[data-when-freq]').forEach(function (el) {
+    el.hidden = el.dataset.whenFreq !== freqSelect.value;
+  });
+}
+freqSelect.addEventListener('change', refreshFrequency);
+
+// Suggest a time that is not already taken, so adding a slot mid-list does
+// not silently collapse into an existing one when duplicates are removed.
+function suggestTime() {
+  const taken = new Set(
+    Array.from(slotList.querySelectorAll('input[name="slots"]')).map(i => i.value)
+  );
+  for (let hour = 9; hour < 33; hour += 3) {
+    const candidate = String(hour % 24).padStart(2, '0') + ':00';
+    if (!taken.has(candidate)) return candidate;
+  }
+  for (let hour = 0; hour < 24; hour++) {
+    const candidate = String(hour).padStart(2, '0') + ':00';
+    if (!taken.has(candidate)) return candidate;
+  }
+  return '12:00';
+}
+
+document.getElementById('add-slot').addEventListener('click', function () {
+  slotList.appendChild(slotRow(suggestTime()));
+  refreshSlots();
+});
+
+slotList.addEventListener('click', function (event) {
+  if (event.target.matches('[data-remove-slot]')) {
+    event.target.closest('.slot-row').remove();
+    refreshSlots();
+  }
+});
+
+// Card shape only matters for image posts.
+const typeSelect = document.getElementById('content_type');
+function refreshType() {
+  document.getElementById('preset-field').hidden = typeSelect.value !== 'quote_image';
+  document.getElementById('card-style-block').hidden = typeSelect.value !== 'quote_image';
+}
+typeSelect.addEventListener('change', refreshType);
+
+// A platform's extra fields show only while it is ticked; hidden ones are
+// disabled so they are not submitted.
+function syncPlatformDetails() {
+  const chosen = Array.from(document.querySelectorAll('input[name="platforms"]:checked'))
+    .map(function (el) { return el.value; });
+  let any = false;
+  document.querySelectorAll('[data-detail-platform]').forEach(function (box) {
+    const on = chosen.includes(box.dataset.detailPlatform);
+    box.hidden = !on;
+    any = any || on;
+    box.querySelectorAll('input, select, textarea').forEach(function (input) {
+      input.disabled = !on;
+      if (input.hasAttribute('data-required')) input.required = on;
+    });
+  });
+  document.getElementById('platform-details').hidden = !any;
+}
+document.querySelectorAll('[data-platform-toggle]').forEach(function (box) {
+  box.addEventListener('change', syncPlatformDetails);
+});
+
+// Quote text and author names are operator-supplied and arrive as JSON, so
+// Jinja's autoescaping never sees them -- this is assembled in the browser.
+// Every interpolation below goes through esc().
+function esc(value) {
+  const box = document.createElement('div');
+  box.textContent = value === null || value === undefined ? '' : String(value);
+  return box.innerHTML;
+}
+
+document.getElementById('preview-btn').addEventListener('click', async function () {
+  const out = document.getElementById('preview-out');
+  out.innerHTML = '<p class="muted small">Working…</p>';
+
+  // The whole form, so the preview reflects every field the server reads.
+  const form = new FormData(document.getElementById('automation-form'));
+  form.append('count', '6');
+
+  const response = await fetch('/api/automation/preview', { method: 'POST', body: form });
+  const data = await response.json().catch(function () { return {}; });
+
+  if (!response.ok) {
+    out.innerHTML = '<div class="alert alert-error">' + esc(data.error || 'Preview failed') + '</div>';
+    return;
+  }
+
+  let html = '';
+  if (data.clash) html += '<div class="alert alert-error">' + esc(data.clash) + '</div>';
+  html += '<p class="small muted">' + esc(data.summary) + ', ' + esc(data.window) + ' · about ' +
+             esc(data.posts_per_month) + ' posts a month · pool: ' +
+             esc(data.pool.available) + ' of ' + esc(data.pool.total) + ' off cooldown, from ' +
+             esc(data.pool.authors) + ' author' + (data.pool.authors === 1 ? '' : 's');
+  if (data.days_of_runway !== null) {
+    html += ' · ' + (data.days_of_runway > 730
+      ? 'years of runway'
+      : 'about ' + esc(data.days_of_runway) + ' days of runway');
+  }
+  html += '</p><div class="table-wrap"><table><thead><tr>' +
+          '<th>When</th><th>Quote</th><th>Author</th></tr></thead><tbody>';
+
+  data.rows.forEach(function (row) {
+    const when = new Date(row.when + 'Z').toLocaleString();
+    if (row.note) {
+      html += '<tr><td class="small">' + esc(when) +
+              '</td><td colspan="2" style="color:var(--warn)">' + esc(row.note) + '</td></tr>';
+    } else {
+      html += '<tr><td class="small">' + esc(when) + '</td><td>' + esc(row.quote) +
+              '</td><td class="small">' + esc(row.author || '—') + '</td></tr>';
+    }
+  });
+
+  if (data.ends) html += '<tr><td colspan="3" class="muted small">Then it ends.</td></tr>';
+  out.innerHTML = html + '</tbody></table></div>' +
+    '<p class="hint">Preview only — nothing is scheduled and no quote is marked used.</p>';
+});
+
+document.querySelectorAll('form[data-confirm]').forEach(function (f) {
+  f.addEventListener('submit', function (event) {
+    if (!confirm(f.dataset.confirm)) event.preventDefault();
+  });
+});
+
+// How long it runs: only the chosen ending's field shows.
+const endSelect = document.getElementById('end_kind');
+function refreshEnd() {
+  document.querySelectorAll('[data-when-end]').forEach(function (el) {
+    el.hidden = el.dataset.whenEnd !== endSelect.value;
+  });
+}
+endSelect.addEventListener('change', refreshEnd);
+
+// Finding authors in a long list, and saying how many are ticked.
+const authorSearch = document.getElementById('author-search');
+const onlyChosen = document.getElementById('author-only-chosen');
+function refreshAuthors() {
+  const words = authorSearch.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  let chosen = 0;
+  document.querySelectorAll('.author-option').forEach(function (row) {
+    const box = row.querySelector('input');
+    if (box.checked) chosen += 1;
+    const matches = words.every(function (w) { return row.dataset.name.indexOf(w) !== -1; });
+    row.hidden = !matches || (onlyChosen.checked && !box.checked);
+  });
+  const fields = document.querySelectorAll('input[name="author_fields"]:checked').length;
+  document.getElementById('author-chosen').textContent =
+    chosen || fields
+      ? '(' + chosen + ' ticked' + (fields ? ', plus ' + fields + ' field' + (fields === 1 ? '' : 's') : '') + ')'
+      : '(none ticked: every author)';
+}
+authorSearch.addEventListener('input', refreshAuthors);
+onlyChosen.addEventListener('change', refreshAuthors);
+document.getElementById('who').addEventListener('change', function () {
+  refreshAuthors();
+  previewQuoteId = '';
+  scheduleCardPreview();
+});
+
+// --- A sample card in the style being edited ---
+const automationForm = document.getElementById('automation-form');
+let previewQuoteId = '';
+let cardTimer = null;
+let cardAbort = null;
+
+async function renderCardPreview() {
+  if (typeSelect.value !== 'quote_image') return;
+  const status = document.getElementById('card-preview-status');
+  const error = document.getElementById('card-preview-error');
+  error.hidden = true;
+  const body = new FormData(automationForm);
+  if (previewQuoteId) body.append('quote_id', previewQuoteId);
+  if (cardAbort) cardAbort.abort();
+  cardAbort = new AbortController();
+  status.textContent = 'Rendering…';
+  try {
+    const response = await fetch('/api/cards/quote-preview', {
+      method: 'POST', body: body, signal: cardAbort.signal,
+      headers: { 'Accept': 'application/json' },
+    });
+    const data = await response.json().catch(function () { return {}; });
+    if (!response.ok || data.error) {
+      error.textContent = data.error || 'Could not render a preview.';
+      error.hidden = false; status.textContent = ''; return;
+    }
+    previewQuoteId = data.quote_id;
+    document.getElementById('card-preview-img').src = data.url;
+    document.getElementById('card-preview-box').hidden = false;
+    status.textContent = (data.author ? 'Sample: ' + data.author : 'Sample quote') + (data.photo ? '' : ' (no photo)');
+  } catch (err) {
+    if (err.name !== 'AbortError') {
+      error.textContent = 'Request failed: ' + err.message;
+      error.hidden = false; status.textContent = '';
+    }
+  }
+}
+
+function scheduleCardPreview() {
+  // Only once a preview is showing: the page should not render on load.
+  if (document.getElementById('card-preview-box').hidden) return;
+  clearTimeout(cardTimer);
+  cardTimer = setTimeout(renderCardPreview, 500);
+}
+
+initCardStyle(document.getElementById('card-style-block'), scheduleCardPreview);
+initCardDrag(document.getElementById('card-preview-img'), document.getElementById('card-style-block'));
+document.getElementById('image_preset').addEventListener('change', scheduleCardPreview);
+document.getElementById('card-preview-btn').addEventListener('click', renderCardPreview);
+document.getElementById('card-another-btn').addEventListener('click', function () {
+  previewQuoteId = '';
+  renderCardPreview();
+});
+initSelectAll(document.getElementById('platform-list'));
+
+refreshType();
+refreshEnd();
+refreshAuthors();
+syncPlatformDetails();
+refreshSlots();
+refreshFrequency();
+</script>
+{% endblock %}

@@ -410,9 +410,9 @@ async def test_automation_carries_its_card_style_into_the_series(session):
         card_style={"layout": "whole", "text_cell": "1,1", "negative": "on"},
     )
     assert config.validate() == [] or all("platform" in p for p in config.validate())
-    await settings_service.save_quote_automation(session, config)
+    schedule = await automation_service.save(session, config)
 
-    loaded = await settings_service.get_quote_automation(session)
+    loaded = automation_service.config_of(schedule)
     assert loaded.card_style["layout"] == "whole" and loaded.card_style["text_cell"] == "1,1"
     options = automation_service._options_for(loaded)
     assert options["card_style"]["negative"] is True
@@ -598,7 +598,7 @@ async def test_the_pages_render_the_new_controls(client, author):
     compose = (await client.get("/compose")).text
     assert 'name="card_text_cell"' in compose and 'data-select-all="on"' in compose
     assert 'id="image-drop"' in compose and "/static/js/image_drop.js" in compose
-    automation = (await client.get("/automation")).text
+    automation = (await client.get("/automation/new")).text
     assert 'name="card_layout"' in automation and 'data-select-all="on"' in automation
     settings_page = (await client.get("/settings")).text
     assert 'name="end_hex"' in settings_page and 'name="direction"' in settings_page

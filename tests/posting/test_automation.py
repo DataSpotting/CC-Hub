@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import select
 
 from app.config import settings
-from app.models import ScheduledPost
+from app.models import QuoteSchedule, ScheduledPost
 from app.timeutils import to_local, to_utc, utcnow
 from services import automation_service
 from services.recurrence import (
@@ -30,7 +30,6 @@ from services.settings_service import (
     QuoteAutomation,
     get_quote_automation,
     normalise_slots,
-    save_quote_automation,
 )
 
 
@@ -66,6 +65,21 @@ def local_times(
 #: A Tuesday, so a weekday pattern has a full week ahead of it, and early
 #: enough in the day that a morning slot is still to come.
 PINNED = datetime(2026, 9, 22, 6, 0)
+
+
+async def _start(session, config: QuoteAutomation):
+    """Save a new schedule and make its series match, as saving the form does."""
+    schedule = await automation_service.save(session, config)
+    return schedule, await automation_service.apply(session, schedule)
+
+
+async def _resave(session, schedule, config: QuoteAutomation):
+    await automation_service.save(session, config, schedule=schedule)
+    return await automation_service.apply(session, schedule)
+
+
+async def _head(session, schedule_id):
+    return await automation_service.find_managed_series(session, schedule_id)
 
 
 # --- slot recurrence format ---
@@ -629,9 +643,9 @@ async def test_a_frequency_configuration_round_trips(session):
         slots=["07:30"],
         platforms={"bluesky": {}},
     )
-    await save_quote_automation(session, config)
+    schedule = await automation_service.save(session, config)
 
-    loaded = await get_quote_automation(session)
+    loaded = automation_service.config_of(schedule)
     assert loaded == config
     assert loaded.recurrence == "@every month on 2nd wed at 07:30"
 
@@ -644,12 +658,26 @@ async def test_configuration_round_trips(session):
         content_type="quote",
         image_preset="portrait",
         platforms={"bluesky": {}, "reddit": {"subreddit": "quotes"}},
-        author_id=7,
+        author_ids=[7, 9],
+        author_fields=["Philosophy"],
+        rotation="pool",
+        starts_on="2030-01-01",
+        end_kind="posts",
+        end_posts=12,
     )
-    await save_quote_automation(session, config)
+    schedule_id = (await automation_service.save(session, config)).id
+    await session.rollback()
 
-    loaded = await get_quote_automation(session)
+    loaded = automation_service.config_of(await session.get(QuoteSchedule, schedule_id))
     assert loaded == config
+
+
+async def test_a_single_author_from_before_becomes_a_list_of_one():
+    from services.settings_service import automation_from_dict
+
+    assert automation_from_dict({"author_id": 7}).author_ids == [7]
+    assert automation_from_dict({"author_id": None}).author_ids == []
+    assert automation_from_dict({"author_fields": ["Philosophy", "Nonsense"]}).author_fields == ["Philosophy"]
 
 
 async def test_missing_configuration_falls_back_to_defaults(session):
@@ -680,20 +708,22 @@ async def test_an_unknown_stored_field_is_ignored(session):
 
 async def test_enabling_creates_one_pending_head(session):
     config = QuoteAutomation(enabled=True, platforms={"bluesky": {}})
-    head = await automation_service.apply(session, config)
+    schedule, head = await _start(session, config)
 
     assert head is not None
     assert head.status == "pending"
     assert head.source == "recurring_quote"
     assert head.recurrence == config.recurrence
     assert head.options["automation"] is True
+    assert head.schedule_id == schedule.id
     assert head.scheduled_time > utcnow()
+    assert schedule.started_at is not None and schedule.posts_sent == 0
 
 
 async def test_applying_twice_does_not_duplicate_the_series(session):
     config = QuoteAutomation(enabled=True, platforms={"bluesky": {}})
-    first = await automation_service.apply(session, config)
-    second = await automation_service.apply(session, config)
+    schedule, first = await _start(session, config)
+    second = await automation_service.apply(session, schedule)
 
     assert first.id == second.id
 
@@ -709,14 +739,27 @@ async def test_applying_twice_does_not_duplicate_the_series(session):
     assert len(pending) == 1
 
 
+async def test_two_schedules_run_two_series(session):
+    one, first = await _start(session, QuoteAutomation(enabled=True, slots=["08:00"], platforms={"bluesky": {}}))
+    two, second = await _start(session, QuoteAutomation(enabled=True, slots=["20:00"], platforms={"mastodon": {}}))
+
+    assert first.id != second.id
+    assert (await _head(session, one.id)).id == first.id
+    assert (await _head(session, two.id)).id == second.id
+
+    await automation_service.turn_off(session, one)
+    assert await _head(session, one.id) is None
+    assert (await _head(session, two.id)).id == second.id, "turning one off leaves the other running"
+
+
 async def test_resaving_unrelated_settings_does_not_move_the_next_run(session):
     """Changing the cooldown should not push the next post back."""
     config = QuoteAutomation(enabled=True, platforms={"bluesky": {}})
-    head = await automation_service.apply(session, config)
+    schedule, head = await _start(session, config)
     original_time = head.scheduled_time
 
     config.cooldown_days = 30
-    again = await automation_service.apply(session, config)
+    again = await _resave(session, schedule, config)
 
     assert again.scheduled_time == original_time
     assert again.cooldown_days == 30
@@ -734,11 +777,11 @@ async def test_adding_an_earlier_slot_brings_the_next_run_forward(session):
     sooner = (local_now + timedelta(hours=2)).strftime("%H:%M")
 
     config = QuoteAutomation(enabled=True, slots=[later], platforms={"bluesky": {}})
-    head = await automation_service.apply(session, config)
+    schedule, head = await _start(session, config)
     before = head.scheduled_time
 
     config.slots = normalise_slots([sooner, later])
-    after = await automation_service.apply(session, config)
+    after = await _resave(session, schedule, config)
 
     assert after.id == head.id
     assert after.scheduled_time < before
@@ -750,11 +793,11 @@ async def test_adding_a_slot_that_already_passed_today_does_not_move_the_run(ses
     already_gone = (local_now - timedelta(hours=2)).strftime("%H:%M")
 
     config = QuoteAutomation(enabled=True, slots=[later], platforms={"bluesky": {}})
-    head = await automation_service.apply(session, config)
+    schedule, head = await _start(session, config)
     before = head.scheduled_time
 
     config.slots = normalise_slots([already_gone, later])
-    after = await automation_service.apply(session, config)
+    after = await _resave(session, schedule, config)
 
     assert after.scheduled_time == before
     assert already_gone in after.recurrence
@@ -764,12 +807,12 @@ async def test_changing_frequency_moves_the_managed_series(session):
     config = QuoteAutomation(
         enabled=True, slots=["09:00"], platforms={"bluesky": {}}
     )
-    head = await automation_service.apply(session, config)
+    schedule, head = await _start(session, config)
     assert head.recurrence == "@slots 09:00"
 
     config.frequency = "quarterly"
     config.quarter_day = "first"
-    moved = await automation_service.apply(session, config)
+    moved = await _resave(session, schedule, config)
 
     assert moved.id == head.id
     assert moved.recurrence == "@every quarter on first at 09:00"
@@ -787,7 +830,7 @@ async def test_a_sparse_schedule_still_gets_a_next_run(session):
         slots=["17:00"],
         platforms={"bluesky": {}},
     )
-    head = await automation_service.apply(session, config)
+    _schedule, head = await _start(session, config)
 
     assert head is not None
     assert head.scheduled_time > utcnow()
@@ -798,7 +841,8 @@ async def test_an_unusable_frequency_does_not_start_a_series(session):
     config = QuoteAutomation(
         enabled=True, frequency="weekly", weekdays=[], platforms={"bluesky": {}}
     )
-    assert await automation_service.apply(session, config) is None
+    _schedule, head = await _start(session, config)
+    assert head is None
     assert (await session.execute(select(ScheduledPost))).scalars().all() == []
 
 
@@ -816,7 +860,7 @@ async def test_a_long_schedule_survives_the_database_round_trip(session):
     assert config.validate() == []
     assert len(config.recurrence) > 100
 
-    head = await automation_service.apply(session, config)
+    _schedule, head = await _start(session, config)
     await session.rollback()
     await session.refresh(head)
 
@@ -833,8 +877,8 @@ async def test_downtime_does_not_kill_the_managed_series(session):
     from services.scheduler_service import SchedulerService
 
     config = QuoteAutomation(enabled=True, platforms={"bluesky": {}})
-    head = await automation_service.apply(session, config)
-    head_id = head.id
+    schedule, head = await _start(session, config)
+    head_id, schedule_id = head.id, schedule.id
 
     # The droplet was off when this slot came round.
     head.scheduled_time = utcnow() - timedelta(
@@ -845,63 +889,63 @@ async def test_downtime_does_not_kill_the_managed_series(session):
     await SchedulerService().rehydrate()
     await session.rollback()
 
-    revived = await automation_service.find_managed_series(session)
+    revived = await _head(session, schedule_id)
     assert revived is not None, "the schedule died on a restart"
     assert revived.id != head_id
     assert revived.options["automation"] is True
     assert revived.scheduled_time > utcnow()
+    schedule = await session.get(QuoteSchedule, schedule_id, populate_existing=True)
+    assert schedule.posts_sent == 0, "a skipped run is not a post"
 
 
 async def test_reconcile_recreates_a_lost_managed_head(session):
     config = QuoteAutomation(enabled=True, platforms={"bluesky": {}})
-    # Saved, not just applied: reconcile works from the stored configuration,
-    # which is the only thing that survives a restart.
-    await save_quote_automation(session, config)
-    head = await automation_service.apply(session, config)
+    schedule, head = await _start(session, config)
+    schedule_id = schedule.id
 
     # However it happened -- a cancel, a skip, a hand-edit -- the series is
-    # gone while the configuration still says the schedule is on.
+    # gone while the schedule still says it is on.
     head.status = "cancelled"
     head.recurrence = None
     await session.commit()
-    assert await automation_service.find_managed_series(session) is None
+    assert await _head(session, schedule_id) is None
 
     await automation_service.reconcile()
     await session.rollback()
 
-    assert await automation_service.find_managed_series(session) is not None
+    assert await _head(session, schedule_id) is not None
 
 
 async def test_reconcile_leaves_a_healthy_series_alone(session):
     config = QuoteAutomation(enabled=True, platforms={"bluesky": {}})
-    await save_quote_automation(session, config)
-    head = await automation_service.apply(session, config)
-    head_id, when = head.id, head.scheduled_time
+    schedule, head = await _start(session, config)
+    schedule_id, head_id, when = schedule.id, head.id, head.scheduled_time
 
     await automation_service.reconcile()
     await session.rollback()
 
-    live = await automation_service.find_managed_series(session)
+    live = await _head(session, schedule_id)
     assert live.id == head_id
     assert live.scheduled_time == when
 
 
 async def test_reconcile_does_not_resurrect_a_disabled_schedule(session):
-    await save_quote_automation(session, QuoteAutomation(enabled=False))
+    schedule = await automation_service.save(session, QuoteAutomation(enabled=False))
+    schedule_id = schedule.id
 
     await automation_service.reconcile()
     await session.rollback()
 
-    assert await automation_service.find_managed_series(session) is None
+    assert await _head(session, schedule_id) is None
 
 
 async def test_disabling_cancels_the_head(session):
     config = QuoteAutomation(enabled=True, platforms={"bluesky": {}})
-    head = await automation_service.apply(session, config)
+    schedule, head = await _start(session, config)
     head_id = head.id
 
     config.enabled = False
-    assert await automation_service.apply(session, config) is None
+    assert await _resave(session, schedule, config) is None
 
     cancelled = await session.get(ScheduledPost, head_id)
     await session.refresh(cancelled)
@@ -912,14 +956,14 @@ async def test_disabling_cancels_the_head(session):
 
 async def test_re_enabling_starts_a_fresh_head(session):
     config = QuoteAutomation(enabled=True, platforms={"bluesky": {}})
-    first = await automation_service.apply(session, config)
+    schedule, first = await _start(session, config)
     first_id = first.id
 
     config.enabled = False
-    await automation_service.apply(session, config)
+    await _resave(session, schedule, config)
 
     config.enabled = True
-    second = await automation_service.apply(session, config)
+    second = await _resave(session, schedule, config)
 
     assert second is not None
     assert second.id != first_id
@@ -927,13 +971,14 @@ async def test_re_enabling_starts_a_fresh_head(session):
 
 
 async def test_applying_while_disabled_creates_nothing(session):
-    assert await automation_service.apply(session, QuoteAutomation()) is None
+    _schedule, head = await _start(session, QuoteAutomation())
+    assert head is None
     rows = (await session.execute(select(ScheduledPost))).scalars().all()
     assert rows == []
 
 
 async def test_hand_made_recurring_posts_are_left_alone(session):
-    """The managed schedule must never touch a series made on Compose."""
+    """A schedule must never touch a series made on Compose."""
     manual = ScheduledPost(
         source="manual",
         content_type="custom_text",
@@ -949,37 +994,20 @@ async def test_hand_made_recurring_posts_are_left_alone(session):
     await session.commit()
     await session.refresh(manual)
 
-    await automation_service.apply(
-        session, QuoteAutomation(enabled=True, platforms={"bluesky": {}})
-    )
-    await automation_service.apply(session, QuoteAutomation(enabled=False))
+    config = QuoteAutomation(enabled=True, platforms={"bluesky": {}})
+    schedule, _head_row = await _start(session, config)
+    config.enabled = False
+    await _resave(session, schedule, config)
 
     await session.refresh(manual)
     assert manual.status == "pending"
     assert manual.recurrence == "0 7 * * *"
 
 
-async def test_find_managed_series_ignores_manual_ones(session):
-    manual = ScheduledPost(
-        source="recurring_quote",  # same source, but no automation flag
-        content_type="quote",
-        platforms={"bluesky": {}},
-        scheduled_time=utcnow(),
-        recurrence="0 7 * * *",
-        status="pending",
-        cooldown_days=180,
-        options={"image_preset": "square"},
-    )
-    session.add(manual)
-    await session.commit()
-
-    assert await automation_service.find_managed_series(session) is None
-
-
 async def test_a_duplicate_head_is_cleaned_up(session):
     """Belt and braces: if a crash ever left two heads, the newest wins."""
     config = QuoteAutomation(enabled=True, platforms={"bluesky": {}})
-    first = await automation_service.apply(session, config)
+    schedule, first = await _start(session, config)
 
     stray = ScheduledPost(
         source="recurring_quote",
@@ -990,12 +1018,13 @@ async def test_a_duplicate_head_is_cleaned_up(session):
         status="pending",
         cooldown_days=180,
         options={"automation": True},
+        schedule_id=schedule.id,
     )
     session.add(stray)
     await session.commit()
     await session.refresh(stray)
 
-    head = await automation_service.find_managed_series(session)
+    head = await _head(session, schedule.id)
     assert head.id == stray.id  # newest wins
 
     await session.refresh(first)
@@ -1074,7 +1103,7 @@ async def test_a_full_day_of_slots_round_trips_through_the_database(session):
         platforms={"bluesky": {}},
         content_type="quote",
     )
-    head = await automation_service.apply(session, config)
+    _schedule, head = await _start(session, config)
 
     assert head is not None
     await session.rollback()

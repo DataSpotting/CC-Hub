@@ -7,7 +7,7 @@ through this module, so there is exactly one place to get it wrong.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time
 
 from app.config import settings
 
@@ -38,6 +38,11 @@ def to_utc(dt: datetime | None) -> datetime | None:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=settings.tz)
     return dt.astimezone(UTC).replace(tzinfo=None)
+
+
+def local_day_start(day: date) -> datetime:
+    """Midnight of a local day, as naive UTC."""
+    return to_utc(datetime.combine(day, time()))
 
 
 def to_aware_utc(dt: datetime | None) -> datetime | None:

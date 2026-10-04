@@ -53,9 +53,9 @@
         {% if not d.is_past %}<a class="cal-add" href="/compose?at={{ d.day.isoformat() }}T09:00" title="Schedule a post on {{ d.day.strftime('%a %b') }} {{ d.day.day }}" aria-label="Add a post on {{ d.day.isoformat() }}">+</a>{% endif %}
       </div>
       {% for e in d.entries[:6] %}
-      <a class="cal-chip cal-{{ e.kind }} cal-type-{{ e.content_type }}{{ ' cal-status-' ~ e.status if e.kind == 'finished' }}"
-         href="{{ '/automation' if e.automation and e.kind == 'projected' else '/posts/' ~ e.post_id ~ '/edit' }}"
-         title="{{ e.when.strftime('%-I:%M %p') }} · {{ type_names.get(e.content_type, e.content_type) }} · {% for p in e.platforms %}{{ platform_names.get(p, p) }}{{ ', ' if not loop.last }}{% endfor %}{% if e.kind == 'finished' %} · {{ e.status }}{% endif %}{% if e.kind == 'projected' %} · repeat of post #{{ e.post_id }}{% endif %}&#10;{{ e.label|truncate(200) }}"
+      <a class="cal-chip cal-{{ e.kind }} cal-type-{{ e.content_type }}{{ ' cal-status-' ~ e.status if e.kind == 'finished' }}{{ ' cal-sched cal-sched-' ~ schedule_colour[e.schedule_id] if e.schedule_id in schedule_colour }}"
+         href="{{ ('/automation/' ~ e.schedule_id if e.schedule_id else '/automation') if e.automation and e.kind != 'finished' else '/posts/' ~ e.post_id ~ '/edit' }}"
+         title="{{ e.when.strftime('%-I:%M %p') }} · {{ type_names.get(e.content_type, e.content_type) }} · {% for p in e.platforms %}{{ platform_names.get(p, p) }}{{ ', ' if not loop.last }}{% endfor %}{% if e.schedule_name %} · schedule “{{ e.schedule_name }}”{% endif %}{% if e.kind == 'finished' %} · {{ e.status }}{% endif %}{% if e.kind == 'projected' %} · repeat of post #{{ e.post_id }}{% endif %}&#10;{{ e.label|truncate(200) }}"
          {% if e.draggable %}draggable="true" data-post="{{ e.post_id }}" data-date="{{ d.day.isoformat() }}"{% endif %}>
         <span class="cal-time">{{ e.when.strftime('%-I:%M%p')|lower }}</span>
         {{ e.label|truncate(40) }}

@@ -296,6 +296,41 @@ class Video(Base):
 # --- Scheduled posts --------------------------------------------------------
 
 
+class QuoteSchedule(Base):
+    """One quote schedule on the Automation page.
+
+    What it posts and when is ``config``, a ``settings_service.QuoteAutomation``
+    stored as JSON (read only through ``schedule_service.config_of``): new
+    options need no migration. The columns are what is queried or counted.
+    The live series is the one pending ``scheduled_posts`` row carrying this
+    id, exactly as the single schedule's was.
+    """
+
+    __tablename__ = "quote_schedules"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", nullable=False
+    )
+    config: Mapped[dict] = mapped_column(JSON, nullable=False)
+    #: Posts that went out since it was last turned on; "after N posts" ends on it.
+    posts_sent: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    #: When it was last turned on; "for N weeks" counts from here.
+    started_at: Mapped[datetime | None] = mapped_column(DateTime)
+    #: Set when it turned itself off at its end, with why.
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime)
+    end_note: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.current_timestamp(), nullable=False
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<QuoteSchedule {self.id} {self.name!r} enabled={self.enabled}>"
+
+
 class ScheduledPost(Base):
     __tablename__ = "scheduled_posts"
 
@@ -347,6 +382,11 @@ class ScheduledPost(Base):
     #: retried after a timeout -- or two racing -- can only ever insert once;
     #: the loser gets the existing row back. NULL for everything else.
     external_ref: Mapped[str | None] = mapped_column(String(64))
+    #: The Automation schedule this post belongs to: its series rows, and the
+    #: "Post one now" tests. SET NULL so deleting a schedule keeps its history.
+    schedule_id: Mapped[int | None] = mapped_column(
+        ForeignKey("quote_schedules.id", ondelete="SET NULL")
+    )
 
     quote: Mapped["Quote | None"] = relationship(lazy="joined")
     video: Mapped["Video | None"] = relationship(lazy="joined")
@@ -363,6 +403,7 @@ class ScheduledPost(Base):
         Index("ix_scheduled_posts_due", "status", "scheduled_time"),
         # Named to match the migration that adds it.
         UniqueConstraint("external_ref", name="uq_scheduled_posts_external_ref"),
+        Index("ix_scheduled_posts_schedule", "schedule_id", "status"),
     )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid

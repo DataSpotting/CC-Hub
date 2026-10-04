@@ -24,7 +24,7 @@ from sqlalchemy.orm import joinedload
 from app import card_form
 from app.config import settings
 from app.database import get_db
-from app.models import Author, AuthorImage, Quote, ScheduledPost
+from app.models import Author, AuthorImage, Quote, QuoteSchedule, ScheduledPost
 from app.redirects import see_other
 from app.security import require_login
 from app.templating import templates
@@ -35,6 +35,7 @@ from services import (
     image_service,
     library,
     posting_service,
+    quote_service,
     settings_service,
 )
 from services.platforms import registry
@@ -215,15 +216,24 @@ async def card_preview(
 async def _preview_quote(db: AsyncSession, form) -> Quote | None:
     """The quote a card preview is drawn with: the one asked for, or any
     active quote (by the chosen author, if any). Nothing is marked used."""
-    query = select(Quote).options(joinedload(Quote.author)).where(Quote.status == "active")
+    query = (
+        select(Quote)
+        .join(Author, Quote.author_id == Author.id)
+        .options(joinedload(Quote.author))
+        .where(Quote.status == "active")
+    )
     quote_id = _optional_int(form.get("quote_id"))
-    author_id = _optional_int(form.get("author_id"))
     if quote_id is not None:
         query = query.where(Quote.id == quote_id)
     else:
-        if author_id is not None:
-            query = query.where(Quote.author_id == author_id)
-        query = query.order_by(func.rand()).limit(1)
+        # One author (Compose), or a schedule's authors and fields.
+        getlist = getattr(form, "getlist", lambda _key: [])
+        pool = quote_service.QuotePool(
+            author_id=_optional_int(form.get("author_id")),
+            author_ids=tuple(int(a) for a in getlist("author_ids") if str(a).isdigit()),
+            author_fields=tuple(str(f) for f in getlist("author_fields") if f),
+        )
+        query = query.where(*pool.conditions()).order_by(func.rand()).limit(1)
     return (await db.execute(query)).unique().scalars().first()
 
 
@@ -678,16 +688,13 @@ async def cancel_post(
             status_code=400,
         )
 
-    # The Automation page's own series. Cancelling just this row would leave
-    # the saved configuration saying "enabled" while the page showed "Off", and
-    # startup reconciliation would then start it again -- so turn the schedule
-    # off properly rather than half-way.
-    if post.recurrence and (post.options or {}).get(automation_service.AUTOMATION_FLAG):
-        config = await settings_service.get_quote_automation(db)
-        config.enabled = False
-        await settings_service.save_quote_automation(db, config)
-        await automation_service.apply(db, config)
-        logger.info("Quote schedule turned off by cancelling post %s", post_id)
+    # A schedule's own series. Cancelling just this row would leave the
+    # schedule saying "on" with nothing scheduled, and startup reconciliation
+    # would then start it again -- so turn the schedule off properly.
+    schedule = await db.get(QuoteSchedule, post.schedule_id) if post.schedule_id else None
+    if post.recurrence and schedule is not None:
+        await automation_service.turn_off(db, schedule)
+        logger.info("Schedule %s turned off by cancelling post %s", schedule.id, post_id)
         return JSONResponse(
             {"ok": True, "status": "cancelled", "automation_disabled": True}
         )

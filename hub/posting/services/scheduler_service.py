@@ -597,7 +597,9 @@ class SchedulerService:
                     return
 
                 if recurrence:
-                    await self.materialise_next(session, post)
+                    await self.materialise_next(
+                        session, post, sent=outcome.status in ("posted", "partial")
+                    )
 
         except Exception:
             logger.exception("Unhandled error while firing post %s", post_id)
@@ -607,15 +609,26 @@ class SchedulerService:
             self._refresh_heartbeat()
 
     async def materialise_next(
-        self, session, post: ScheduledPost
+        self, session, post: ScheduledPost, *, sent: bool = False
     ) -> ScheduledPost | None:
         """Insert the next occurrence of a recurring series.
 
         The next time is computed from now, not from the slot that just fired,
         so a series that was paused or missed resumes at its next real
-        occurrence instead of trying to catch up on a backlog.
+        occurrence instead of trying to catch up on a backlog. A schedule's
+        series asks its schedule instead (``sent`` says whether this one went
+        out), which also knows when the schedule has reached its end.
         """
-        next_time = next_occurrence(post.recurrence)
+        if post.schedule_id is not None:
+            # Imported here: automation_service imports this module.
+            from services import automation_service
+
+            next_time = await automation_service.continue_series(session, post, sent=sent)
+            if next_time is None:
+                logger.info("Schedule %s has nothing further after post %s.", post.schedule_id, post.id)
+                return None
+        else:
+            next_time = next_occurrence(post.recurrence)
         if next_time is None:
             logger.error(
                 "Post %s has an unusable recurrence %r; the series stops here.",
@@ -641,6 +654,7 @@ class SchedulerService:
             cooldown_days=post.cooldown_days,
             max_retries=post.max_retries,
             status="pending",
+            schedule_id=post.schedule_id,
         )
         session.add(successor)
         await session.commit()

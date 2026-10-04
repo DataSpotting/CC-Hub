@@ -12,11 +12,13 @@ from sqlalchemy.orm import joinedload
 
 from app.database import get_db
 from app.models import PostLog, Quote, ScheduledPost
+from app.routes import automation as automation_routes
 from app.routes.calendar_view import active_posts, finished_posts
 from app.security import require_login
 from app.templating import templates
 from app.timeutils import to_local, utcnow
 from services import (
+    automation_service,
     calendar_service,
     posting_service,
     quote_service,
@@ -169,11 +171,24 @@ async def dashboard(
     ).scalar_one()
 
     today_start = calendar_service.local_day_start(to_local(now).date())
+    schedules = await automation_service.list_schedules(db)
     gap_days = calendar_service.upcoming_gaps(
         await active_posts(db),
         now_utc=now,
         finished=await finished_posts(db, today_start, now),
+        schedules={s.id: s for s in schedules},
     )
+
+    # Schedules that finished lately, and ones that are on but in trouble.
+    names = await automation_routes.author_names(db)
+    schedule_notes: list[dict] = []
+    for schedule in schedules:
+        if schedule.ended_at and not schedule.enabled and now - schedule.ended_at < timedelta(days=7):
+            schedule_notes.append({"schedule": schedule, "kind": "info", "text": schedule.end_note or "Finished."})
+        elif schedule.enabled:
+            card = await automation_routes.schedule_card(db, schedule, names)
+            for warning in card.warnings:
+                schedule_notes.append({"schedule": schedule, "kind": "warn", "text": warning})
 
     cooldown = await settings_service.default_cooldown_days(db)
     pool = await quote_service.pool_status(db, cooldown_days=cooldown)
@@ -203,6 +218,7 @@ async def dashboard(
             "heartbeat": scheduler_service.heartbeat,
             "created": created,
             "library_note": library,
+            "schedule_notes": schedule_notes,
             "gap_days": gap_days,
             "threads": threads,
             "gap_window": calendar_service.GAP_WINDOW_DAYS,

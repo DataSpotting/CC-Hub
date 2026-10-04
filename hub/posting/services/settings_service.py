@@ -19,7 +19,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AppSetting
+from app.models import AUTHOR_FIELDS, AppSetting
 from app.timeutils import to_local, utcnow
 from services.image_service import (
     DEFAULT_PRESET,
@@ -60,6 +60,11 @@ DEFAULT_SLOTS = ["09:00", "12:00", "15:00", "18:00"]
 DEFAULT_COOLDOWN_DAYS = 180
 MAX_SLOTS = 24
 
+ROTATIONS = ("authors", "pool")
+END_KINDS = ("never", "date", "weeks", "posts")
+MAX_END_WEEKS = 520
+MAX_END_POSTS = 10000
+
 #: Each value selects one branch of ``QuoteAutomation.day_rule``, and one panel
 #: of fields in the Automation form.
 FREQUENCIES = ("daily", "interval", "weekly", "monthly", "nth", "quarterly")
@@ -98,9 +103,24 @@ class QuoteAutomation:
     card_style: dict = field(default_factory=dict)
     #: {"bluesky": {}, "reddit": {"subreddit": "quotes"}}
     platforms: dict[str, dict] = field(default_factory=dict)
-    #: None means draw from every author.
-    author_id: int | None = None
+    #: Who to draw from: these authors, plus every author in these fields.
+    #: Both empty means everyone.
+    author_ids: list[int] = field(default_factory=list)
+    author_fields: list[str] = field(default_factory=list)
+    #: "authors": each chosen author takes a turn in order, so one with 500
+    #: quotes does not drown out one with 20. "pool": any quote, as before.
+    rotation: str = "authors"
     max_retries: int = 3
+
+    # --- how long it runs ---
+    #: ISO date: nothing goes out before it. None is "as soon as it is on".
+    starts_on: str | None = None
+    #: "never", "date" (until end_date, inclusive), "weeks" (end_weeks after
+    #: it started) or "posts" (after end_posts have gone out).
+    end_kind: str = "never"
+    end_date: str | None = None
+    end_weeks: int = 4
+    end_posts: int = 30
 
     # --- which days ---
     frequency: str = "daily"
@@ -177,10 +197,12 @@ class QuoteAutomation:
         Falls back to today so a configuration that predates this field still
         produces a usable schedule rather than none at all.
         """
-        try:
-            return date.fromisoformat((self.start_date or "").strip())
-        except ValueError:
-            return to_local(utcnow()).date()
+        for text in (self.start_date, self.starts_on):
+            try:
+                return date.fromisoformat((text or "").strip())
+            except ValueError:
+                continue
+        return to_local(utcnow()).date()
 
     @property
     def recurrence(self) -> str:
@@ -235,11 +257,102 @@ class QuoteAutomation:
         if self.enabled and not self.platforms:
             problems.append("Choose at least one platform before turning this on.")
 
+        if self.rotation not in ROTATIONS:
+            problems.append("Unknown way of taking turns.")
+        unknown = [f for f in self.author_fields if f not in AUTHOR_FIELDS]
+        if unknown:
+            problems.append(f"Unknown field: {', '.join(unknown)}.")
+
+        problems.extend(self._window_problems())
+
         for name, options in self.platforms.items():
             if name == "reddit" and not (options or {}).get("subreddit"):
                 problems.append("Reddit needs a subreddit to post quotes to.")
 
         return problems
+
+
+    def _window_problems(self) -> list[str]:
+        problems: list[str] = []
+        starts = _parse_date(self.starts_on)
+        if self.starts_on and starts is None:
+            problems.append("The start date is not a date.")
+        if self.end_kind not in END_KINDS:
+            problems.append("Unknown way for the schedule to end.")
+        elif self.end_kind == "date":
+            ends = _parse_date(self.end_date)
+            if ends is None:
+                problems.append("Choose the date the schedule ends on.")
+            elif starts is not None and ends < starts:
+                problems.append("The schedule cannot end before it starts.")
+            elif self.enabled and ends < to_local(utcnow()).date():
+                problems.append("The end date has already passed.")
+        elif self.end_kind == "weeks" and not 1 <= self.end_weeks <= MAX_END_WEEKS:
+            problems.append(f"Run for 1 to {MAX_END_WEEKS} weeks.")
+        elif self.end_kind == "posts" and not 1 <= self.end_posts <= MAX_END_POSTS:
+            problems.append(f"Stop after 1 to {MAX_END_POSTS} posts.")
+        return problems
+
+    @property
+    def starts_on_date(self) -> date | None:
+        return _parse_date(self.starts_on)
+
+    @property
+    def end_date_value(self) -> date | None:
+        return _parse_date(self.end_date)
+
+
+def _parse_date(text: str | None) -> date | None:
+    try:
+        return date.fromisoformat((text or "").strip())
+    except ValueError:
+        return None
+
+
+def automation_from_dict(stored: dict | None) -> QuoteAutomation:
+    """A schedule's configuration from its stored JSON, healed.
+
+    Unknown keys are ignored rather than raising, so adding a field later does
+    not break a database written by an older version; a single ``author_id``
+    from before several authors could be chosen becomes a list of one.
+    """
+    if not stored:
+        return QuoteAutomation()
+    stored = dict(stored)
+    legacy_author = stored.pop("author_id", None)
+    allowed = set(QuoteAutomation.__dataclass_fields__)
+    config = QuoteAutomation(**{k: v for k, v in stored.items() if k in allowed})
+    if legacy_author is not None and not config.author_ids:
+        config.author_ids = [legacy_author]
+    config.author_ids = sorted({int(a) for a in config.author_ids or [] if str(a).isdigit()})
+    config.author_fields = sorted({f for f in config.author_fields or [] if f in AUTHOR_FIELDS})
+    if config.rotation not in ROTATIONS:
+        config.rotation = "authors"
+    if config.end_kind not in END_KINDS:
+        config.end_kind = "never"
+    config.slots = normalise_slots(config.slots)
+
+    if config.image_preset not in PRESETS:
+        # Landscape was dropped when the presets became Instagram-only. A
+        # configuration saved before that is not the operator's mistake, so
+        # move it quietly rather than making them fix a validation error.
+        logger.info(
+            "Card shape %r is no longer offered; using %s.",
+            config.image_preset,
+            DEFAULT_PRESET,
+        )
+        config.image_preset = DEFAULT_PRESET
+
+    # Loading forgives: a style from an older version, or hand-edited, heals.
+    config.card_style = normalise_card_style(
+        config.card_style if isinstance(config.card_style, dict) else None
+    )
+    return config
+
+
+def automation_to_dict(config: QuoteAutomation) -> dict:
+    config.card_style = normalise_card_style(config.card_style)
+    return asdict(config)
 
 
 def normalise_slots(raw: list[str]) -> list[str]:
@@ -289,56 +402,23 @@ async def _write(session: AsyncSession, key: str, value: dict[str, Any]) -> None
 
 
 async def get_quote_automation(session: AsyncSession) -> QuoteAutomation:
-    """Current configuration, falling back to defaults.
+    """The single schedule's configuration from before there were several.
 
-    Unknown keys in a stored blob are ignored rather than raising, so adding a
-    field later does not break a database written by an older version.
+    Only the migration to ``quote_schedules`` and its tests read this now.
     """
-    stored = await _read(session, QUOTE_AUTOMATION_KEY)
-    if not stored:
-        return QuoteAutomation()
-
-    allowed = set(QuoteAutomation.__dataclass_fields__)
-    filtered = {k: v for k, v in stored.items() if k in allowed}
-
-    config = QuoteAutomation(**filtered)
-    config.slots = normalise_slots(config.slots)
-
-    if config.image_preset not in PRESETS:
-        # Landscape was dropped when the presets became Instagram-only. A
-        # configuration saved before that is not the operator's mistake, so
-        # move it quietly rather than making them fix a validation error.
-        logger.info(
-            "Card shape %r is no longer offered; using %s.",
-            config.image_preset,
-            DEFAULT_PRESET,
-        )
-        config.image_preset = DEFAULT_PRESET
-
-    # Loading forgives: a style from an older version, or hand-edited, heals.
-    config.card_style = normalise_card_style(
-        config.card_style if isinstance(config.card_style, dict) else None
-    )
-    return config
-
-
-async def save_quote_automation(
-    session: AsyncSession, config: QuoteAutomation
-) -> None:
-    config.card_style = normalise_card_style(config.card_style)
-    await _write(session, QUOTE_AUTOMATION_KEY, asdict(config))
-    logger.info(
-        "Quote automation saved: enabled=%s schedule=%r cooldown=%s platforms=%s",
-        config.enabled,
-        config.recurrence,
-        config.cooldown_days,
-        list(config.platforms),
-    )
+    return automation_from_dict(await _read(session, QUOTE_AUTOMATION_KEY))
 
 
 async def default_cooldown_days(session: AsyncSession) -> int:
-    """The configured cooldown, for pages that need a sensible default."""
-    return (await get_quote_automation(session)).cooldown_days
+    """The first schedule's cooldown, for pages that need a sensible default."""
+    from app.models import QuoteSchedule
+
+    stored = (
+        await session.execute(select(QuoteSchedule.config).order_by(QuoteSchedule.id).limit(1))
+    ).scalar_one_or_none()
+    if not stored:
+        return DEFAULT_COOLDOWN_DAYS
+    return automation_from_dict(stored).cooldown_days
 
 
 @dataclass

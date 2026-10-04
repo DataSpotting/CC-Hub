@@ -31,6 +31,12 @@
 <div class="alert alert-success">Post #{{ created }} created.{% if library_note %} {{ library_note }}{% endif %}</div>
 {% endif %}
 
+{% for note in schedule_notes %}
+<div class="alert {{ 'alert-warn' if note.kind == 'warn' else '' }}">
+  <strong><a href="/automation/{{ note.schedule.id }}">{{ note.schedule.name }}</a>:</strong> {{ note.text }}
+</div>
+{% endfor %}
+
 {% for name, token in token_warnings.items() %}
 <div class="alert alert-warn">
   <strong>{{ name|capitalize }} token needs attention.</strong>

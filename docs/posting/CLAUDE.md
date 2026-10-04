@@ -710,6 +710,24 @@ The meme font is Anton (SIL OFL, `static/fonts/anton-*.woff2`, licence beside it
 from npm's `@fontsource/anton` because GitHub downloads are blocked where this was
 built; Impact is not free to ship. It is a browser font only -- Pillow never needs it.
 
+**Ready-made meme templates are browsed from Imgflip and Memegen, never stored**
+(`services/meme_catalog.py`, `/api/memes/catalog`). Both lists are free with no key
+and are merged and kept in memory for `CATALOG_TTL` (a site that is down leaves the
+other's, and says so). Thumbnails load in the browser straight from the two sites
+(`referrerpolicy=no-referrer`; there is no CSP to widen), but the picture a meme is
+made from comes through `/api/memes/catalog/<source>/<id>/image`: a canvas that has
+drawn another site's picture can no longer be saved. That route fetches only a link
+that came from one of the two lists, only from `IMAGE_HOSTS` over HTTPS, and follows
+redirects by hand so each hop is checked before it is requested -- otherwise it
+would fetch any address it was handed. Answers are size-capped and must decode as a
+picture; nothing is written to disk. A template with more than two text boxes opens
+the "Just the picture" layout with one free box per label. **Free text boxes** go on
+top of any layout; their place and size are fractions of the finished meme, dragged
+on an overlay laid exactly over the preview canvas. Imgflip's list says how many
+boxes a template has but not where, hence boxes the operator places. The response
+shapes have only been tested against fakes: the build environment cannot reach
+either site, so check the Browse tab on the droplet.
+
 **Platform icons are vendored inline** (`templates/_platform_icons.html`, Simple
 Icons, CC0, `currentColor`). A platform with no entry shows no icon, so a new adapter
 does not break a page; add its path there to give it one.

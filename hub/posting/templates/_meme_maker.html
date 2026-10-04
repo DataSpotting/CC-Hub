@@ -7,13 +7,26 @@
     <span class="hint">The finished meme is added to the post's photos.</span>
   </div>
   <div class="ie-body">
-    <div class="ie-stage">
+    <div class="ie-stage" id="mm-stage">
       <canvas id="mm-canvas" aria-label="Preview of the meme"></canvas>
+      <div class="mm-overlay" id="mm-overlay"></div>
       <p class="muted" id="mm-empty">Pick a template or choose a photo to start.</p>
     </div>
     <div class="ie-controls">
       <fieldset>
         <legend>Picture</legend>
+        <div class="mm-tabs" role="tablist">
+          <button type="button" class="btn btn-sm" role="tab" id="mm-tab-browse" aria-selected="true" aria-controls="mm-browse">Browse templates</button>
+          <button type="button" class="btn btn-sm" role="tab" id="mm-tab-mine" aria-selected="false" aria-controls="mm-mine">Yours</button>
+        </div>
+        <div id="mm-browse" role="tabpanel" aria-labelledby="mm-tab-browse">
+          <input type="search" id="mm-search" placeholder="Search Imgflip and Memegen (e.g. drake, distracted)" aria-label="Search templates">
+          <p class="hint" id="mm-browse-status"></p>
+          <div class="mm-templates" id="mm-results"></div>
+          <button type="button" class="btn btn-sm" id="mm-more" hidden>More</button>
+          <p class="hint">From Imgflip and Memegen. Most are stills from films and TV: widely used for memes, but nobody grants a licence to them.</p>
+        </div>
+        <div id="mm-mine" role="tabpanel" aria-labelledby="mm-tab-mine" hidden>
         <div class="mm-templates" id="mm-templates"></div>
         <p class="hint" id="mm-no-templates">No templates saved yet. Choose a photo below, then "Save as a template" to keep it for next time.</p>
         <div class="field">
@@ -21,6 +34,7 @@
           <input type="file" id="mm-photo" accept="image/*">
         </div>
         <button type="button" class="btn btn-sm" id="mm-save-template">Save as a template</button>
+        </div>
         <div class="field" id="mm-second" hidden>
           <label for="mm-photo2">Second panel's picture <span class="muted">(or "2nd" on a template; the first is used again otherwise)</span></label>
           <input type="file" id="mm-photo2" accept="image/*">
@@ -35,6 +49,7 @@
             <option value="caption">Caption above the picture</option>
             <option value="panels">Two panels, compared</option>
             <option value="poster">Poster: framed, title underneath</option>
+            <option value="free">Just the picture: text boxes only</option>
           </select>
         </div>
         <div class="field" id="mm-shape-field">
@@ -72,6 +87,12 @@
         </div>
         <label class="small"><input type="checkbox" id="mm-caps" checked style="width:auto;margin:0"> ALL CAPITALS</label>
         <p class="hint">Words shrink to fit their space.</p>
+      </fieldset>
+      <fieldset>
+        <legend>Text boxes</legend>
+        <p class="hint">Put words anywhere: drag a box on the picture to move it, its corner to resize it. They go on top of any layout.</p>
+        <div id="mm-boxes" class="mm-boxes"></div>
+        <button type="button" class="btn btn-sm" id="mm-add-box">Add a text box</button>
       </fieldset>
     </div>
   </div>

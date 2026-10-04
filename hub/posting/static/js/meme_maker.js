@@ -56,9 +56,32 @@ function shapeHeight(bitmap, shape, width) {
 
 function caps(text, on) { return on ? (text || '').toUpperCase() : (text || ''); }
 
+// The layout, then the free text boxes on top of it. A box's place and size are
+// fractions of the finished meme, so they mean the same at any size.
 function renderMeme(m) {
+  const canvas = renderLayout(m);
+  const ctx = canvas.getContext('2d');
+  const font = MEME_FONTS[m.font] || MEME_FONTS.meme;
+  (m.boxes || []).forEach(function (box) {
+    const text = caps(box.text, m.caps);
+    if (!text.trim()) return;
+    const w = box.w * canvas.width, h = box.h * canvas.height;
+    const fitted = fitWords(ctx, text, font, w, h, Math.max(14, Math.round(canvas.width * box.size / 100)));
+    const height = fitted.lines.length * fitted.px * 1.15;
+    drawLines(ctx, fitted, font, (box.x + box.w / 2) * canvas.width,
+      box.y * canvas.height + (h - height) / 2, box.colour, box.outline);
+  });
+  return canvas;
+}
+
+function renderLayout(m) {
   const font = MEME_FONTS[m.font] || MEME_FONTS.meme;
   const W = MEME_WIDTH;
+  if (m.layout === 'free') {
+    const canvas = canvasOf(W, shapeHeight(m.picture, m.shape, W));
+    drawCover(canvas.getContext('2d'), m.picture, 0, 0, canvas.width, canvas.height);
+    return canvas;
+  }
   if (m.layout === 'classic') {
     const H = shapeHeight(m.picture, m.shape, W);
     const canvas = canvasOf(W, H);
@@ -145,14 +168,19 @@ function initMemeMaker() {
   if (!dialog || memeMaker) return memeMaker;
   const $ = function (id) { return document.getElementById(id); };
   const canvas = $('mm-canvas');
-  const mm = { dialog: dialog, picture: null, picture2: null, pictureFile: null, onApply: null, frame: 0, made: 0 };
+  const mm = {
+    dialog: dialog, picture: null, picture2: null, pictureFile: null, onApply: null, frame: 0, made: 0,
+    boxes: [], active: -1, page: 0, query: '', searchTimer: 0, browsed: false,
+  };
+  const overlay = $('mm-overlay');
+  const stage = $('mm-stage');
 
   function state() {
     return {
       layout: $('mm-layout').value, shape: $('mm-shape').value, font: $('mm-font').value,
       caps: $('mm-caps').checked, colour: $('mm-colour').value,
       top: $('mm-top').value, bottom: $('mm-bottom').value,
-      picture: mm.picture, picture2: mm.picture2,
+      picture: mm.picture, picture2: mm.picture2, boxes: mm.boxes,
     };
   }
 
@@ -163,13 +191,16 @@ function initMemeMaker() {
       caption: ['Caption above the picture', null],
       panels: ['First panel', 'Second panel'],
       poster: ['Title', 'Line underneath'],
+      free: [null, null],
     }[layout];
-    $('mm-top-label').textContent = labels[0];
+    $('mm-top').closest('.field').hidden = !labels[0];
+    if (labels[0]) $('mm-top-label').textContent = labels[0];
     $('mm-bottom-field').hidden = !labels[1];
     if (labels[1]) $('mm-bottom-label').textContent = labels[1];
     $('mm-second').hidden = layout !== 'panels';
     dialog.classList.toggle('mm-panels', layout === 'panels');
     $('mm-shape-field').hidden = layout === 'panels' || layout === 'poster';
+    if (layout === 'free' && !mm.boxes.length) addBox();
     $('mm-colour-field').hidden = layout !== 'classic';
   }
 
@@ -187,8 +218,234 @@ function initMemeMaker() {
       canvas.width = out.width;
       canvas.height = out.height;
       canvas.getContext('2d').drawImage(out, 0, 0);
+      placeOverlay();
     });
   }
+
+  // --- Free text boxes -------------------------------------------------------
+
+  function addBox(text, at) {
+    const n = mm.boxes.length;
+    mm.boxes.push(Object.assign({
+      text: text || '', x: 0.1, y: Math.min(0.75, 0.1 + 0.2 * (n % 4)), w: 0.8, h: 0.18,
+      size: 8, colour: '#ffffff', outline: true,
+    }, at || {}));
+    mm.active = mm.boxes.length - 1;
+    renderBoxRows();
+    draw();
+  }
+
+  function setActive(index) {
+    mm.active = index;
+    overlay.querySelectorAll('.mm-box').forEach(function (el, i) { el.classList.toggle('active', i === index); });
+    $('mm-boxes').querySelectorAll('.mm-box-row').forEach(function (el, i) { el.classList.toggle('active', i === index); });
+  }
+
+  // Each box's controls, built with elements: the words are the operator's.
+  function renderBoxRows() {
+    const list = $('mm-boxes');
+    list.replaceChildren();
+    mm.boxes.forEach(function (box, index) {
+      const row = document.createElement('div');
+      row.className = 'mm-box-row';
+      const area = document.createElement('textarea');
+      area.rows = 2;
+      area.maxLength = 200;
+      area.value = box.text;
+      area.placeholder = 'Text box ' + (index + 1);
+      area.setAttribute('aria-label', 'Text box ' + (index + 1));
+      area.addEventListener('input', function () { box.text = area.value; draw(); });
+      area.addEventListener('focus', function () { setActive(index); });
+      const tools = document.createElement('div');
+      tools.className = 'mm-box-tools';
+      const size = document.createElement('input');
+      size.type = 'range'; size.min = 3; size.max = 16; size.value = box.size;
+      size.setAttribute('aria-label', 'Largest size for box ' + (index + 1));
+      size.addEventListener('input', function () { box.size = Number(size.value); draw(); });
+      const colour = document.createElement('input');
+      colour.type = 'color'; colour.value = box.colour;
+      colour.setAttribute('aria-label', 'Colour of box ' + (index + 1));
+      colour.addEventListener('input', function () { box.colour = colour.value; draw(); });
+      const outlineLabel = document.createElement('label');
+      const outline = document.createElement('input');
+      outline.type = 'checkbox'; outline.checked = box.outline;
+      outline.addEventListener('change', function () { box.outline = outline.checked; draw(); });
+      outlineLabel.append(outline, ' outline');
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'btn btn-sm btn-danger';
+      remove.textContent = 'Remove';
+      remove.addEventListener('click', function () {
+        mm.boxes.splice(index, 1);
+        mm.active = -1;
+        renderBoxRows();
+        draw();
+      });
+      const sizeLabel = document.createElement('span');
+      sizeLabel.textContent = 'size';
+      tools.append(sizeLabel, size, colour, outlineLabel, remove);
+      row.append(area, tools);
+      list.append(row);
+    });
+    setActive(mm.active);
+  }
+
+  // The boxes as outlines over the preview, to drag. Positions are fractions
+  // of the canvas, so the overlay is laid exactly over it.
+  function placeOverlay() {
+    const r = canvas.getBoundingClientRect();
+    const sr = stage.getBoundingClientRect();
+    overlay.style.left = (r.left - sr.left) + 'px';
+    overlay.style.top = (r.top - sr.top) + 'px';
+    overlay.style.width = r.width + 'px';
+    overlay.style.height = r.height + 'px';
+    overlay.hidden = !mm.picture;
+    overlay.replaceChildren();
+    mm.boxes.forEach(function (box, index) {
+      const el = document.createElement('div');
+      el.className = 'mm-box' + (index === mm.active ? ' active' : '');
+      el.style.left = (box.x * 100) + '%';
+      el.style.top = (box.y * 100) + '%';
+      el.style.width = (box.w * 100) + '%';
+      el.style.height = (box.h * 100) + '%';
+      const label = document.createElement('span');
+      label.className = 'mm-box-label';
+      label.textContent = String(index + 1);
+      const handle = document.createElement('span');
+      handle.className = 'ie-handle';
+      handle.dataset.resize = '1';
+      el.append(label, handle);
+      el.addEventListener('pointerdown', function (event) { startDrag(event, index, el); });
+      overlay.append(el);
+    });
+  }
+
+  let drag = null;
+  function startDrag(event, index, el) {
+    event.preventDefault();
+    setActive(index);
+    el.setPointerCapture(event.pointerId);
+    const r = overlay.getBoundingClientRect();
+    drag = {
+      index: index, el: el, resize: !!event.target.dataset.resize,
+      x: event.clientX, y: event.clientY, w: r.width, h: r.height,
+      start: Object.assign({}, mm.boxes[index]),
+    };
+    el.addEventListener('pointermove', moveDrag);
+    el.addEventListener('pointerup', endDrag, { once: true });
+  }
+  function moveDrag(event) {
+    if (!drag) return;
+    const box = mm.boxes[drag.index], s = drag.start;
+    const dx = (event.clientX - drag.x) / drag.w, dy = (event.clientY - drag.y) / drag.h;
+    if (drag.resize) {
+      box.w = Math.min(1 - s.x, Math.max(0.08, s.w + dx));
+      box.h = Math.min(1 - s.y, Math.max(0.05, s.h + dy));
+    } else {
+      box.x = Math.min(1 - s.w, Math.max(0, s.x + dx));
+      box.y = Math.min(1 - s.h, Math.max(0, s.y + dy));
+    }
+    drag.el.style.left = (box.x * 100) + '%';
+    drag.el.style.top = (box.y * 100) + '%';
+    drag.el.style.width = (box.w * 100) + '%';
+    drag.el.style.height = (box.h * 100) + '%';
+  }
+  function endDrag() {
+    if (drag) drag.el.removeEventListener('pointermove', moveDrag);
+    drag = null;
+    draw();
+  }
+  $('mm-add-box').addEventListener('click', function () { addBox(); });
+  window.addEventListener('resize', function () { if (dialog.open) placeOverlay(); });
+
+  // --- Browsing Imgflip and Memegen ------------------------------------------
+
+  function showTab(which) {
+    const browse = which === 'browse';
+    $('mm-browse').hidden = !browse;
+    $('mm-mine').hidden = browse;
+    $('mm-tab-browse').setAttribute('aria-selected', String(browse));
+    $('mm-tab-mine').setAttribute('aria-selected', String(!browse));
+    if (browse && !mm.browsed) browse_(true);
+  }
+  $('mm-tab-browse').addEventListener('click', function () { showTab('browse'); });
+  $('mm-tab-mine').addEventListener('click', function () { showTab('mine'); });
+
+  async function browse_(fresh) {
+    mm.browsed = true;
+    if (fresh) { mm.page = 0; $('mm-results').replaceChildren(); }
+    const status = $('mm-browse-status');
+    status.textContent = 'Loading…';
+    let data;
+    try {
+      const response = await fetch('/api/memes/catalog?q=' + encodeURIComponent(mm.query) + '&page=' + mm.page,
+        { headers: { 'Accept': 'application/json' } });
+      data = await response.json();
+      if (!response.ok) throw new Error(data.error || response.status);
+    } catch (err) {
+      status.textContent = 'Templates could not be loaded. Use your own below, or try again.';
+      return;
+    }
+    data.templates.forEach(function (t) { $('mm-results').append(catalogTile(t)); });
+    const problems = (data.errors || []).length ? ' (' + data.errors.join('; ') + ')' : '';
+    status.textContent = data.total ? data.total + ' template' + (data.total === 1 ? '' : 's') + problems : 'Nothing matches' + problems + '.';
+    $('mm-more').hidden = !data.more;
+  }
+
+  function catalogTile(t) {
+    const item = document.createElement('div');
+    item.className = 'mm-template';
+    const pick = document.createElement('button');
+    pick.type = 'button';
+    pick.title = t.name + ' (' + t.source + ', ' + t.boxes + ' text box' + (t.boxes === 1 ? '' : 'es') + ')';
+    const img = document.createElement('img');
+    img.src = t.thumb;
+    img.alt = t.name;
+    img.loading = 'lazy';
+    img.referrerPolicy = 'no-referrer';
+    const label = document.createElement('span');
+    label.textContent = t.name;
+    pick.append(img, label);
+    pick.addEventListener('click', function () { useCatalog(t, 1); });
+    const second = document.createElement('button');
+    second.type = 'button';
+    second.className = 'btn btn-sm mm-as-second';
+    second.textContent = '2nd';
+    second.title = 'Use as the second panel';
+    second.addEventListener('click', function () { useCatalog(t, 2); });
+    item.append(pick, second);
+    return item;
+  }
+
+  async function useCatalog(t, which) {
+    const status = $('mm-browse-status');
+    status.textContent = 'Fetching ' + t.name + '…';
+    const response = await fetch(t.image);
+    if (!response.ok) {
+      const data = await response.json().catch(function () { return {}; });
+      status.textContent = data.error || 'That template could not be fetched.';
+      return;
+    }
+    const blob = await response.blob();
+    await usePicture(new File([blob], t.name + '.jpg', { type: blob.type }), which);
+    status.textContent = t.name + ' (' + t.source + ')';
+    // A template made for labels in several places gets a box for each,
+    // ready to drag where they go. Two boxes is the classic top and bottom.
+    if (which === 1 && t.boxes > 2 && !mm.boxes.some(function (b) { return b.text.trim(); })) {
+      mm.boxes = [];
+      $('mm-layout').value = 'free';
+      for (let i = 0; i < t.boxes; i++) addBox('', { y: Math.min(0.8, 0.05 + i * (0.85 / t.boxes)), h: Math.min(0.18, 0.85 / t.boxes) });
+      relabel();
+      draw();
+    }
+  }
+
+  $('mm-search').addEventListener('input', function () {
+    clearTimeout(mm.searchTimer);
+    const value = this.value;
+    mm.searchTimer = setTimeout(function () { mm.query = value.trim(); browse_(true); }, 300);
+  });
+  $('mm-more').addEventListener('click', function () { mm.page += 1; browse_(false); });
 
   async function usePicture(file, which) {
     try {
@@ -298,6 +555,7 @@ function initMemeMaker() {
     mm.onApply = onApply;
     relabel();
     loadTemplates();
+    showTab($('mm-browse').hidden ? 'mine' : 'browse');
     dialog.showModal();
     if (document.fonts) document.fonts.load('40px "Meme Anton"').then(draw, draw); else draw();
   };

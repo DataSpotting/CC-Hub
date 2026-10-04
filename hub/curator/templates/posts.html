@@ -51,6 +51,9 @@
         <label class="wide">Post text <span class="muted">— each platform's count is on the right below: the text plus the link where the link sits in the post. Paste a photo here to attach it.</span>
           <textarea name="text" rows="4" maxlength="5000" required data-post-text>{{ post.text or '' }}</textarea>
         </label>
+        <label class="wide">Link <span class="muted">— the article's own address, or a gift link from your subscription. Blank uses the article's.</span>
+          <input type="url" name="link" maxlength="2048" value="{{ post.link or '' }}" placeholder="{{ post.article.url if post.article else '' }}" data-post-link>
+        </label>
         <div class="wide photos">
           {% if card.images %}
           <div class="thumb-strip">

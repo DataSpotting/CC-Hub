@@ -61,13 +61,13 @@ def parse_feed(raw: bytes) -> list[CollectedArticle]:
                 url=link,
                 summary=entry.get("summary") or entry.get("description"),
                 content=content,
-                published_at=_entry_time(entry),
+                published_at=entry_time(entry),
             )
         )
     return articles
 
 
-def _entry_time(entry) -> datetime | None:
+def entry_time(entry) -> datetime | None:
     parsed = entry.get("published_parsed") or entry.get("updated_parsed")
     if not parsed:
         return None

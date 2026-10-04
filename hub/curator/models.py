@@ -39,7 +39,7 @@ from curator.database import Base
 
 #: rss and newsapi are fetched. A publisher is a name NewsAPI credited an
 #: article to: it is never fetched itself, and exists to carry a credibility.
-SOURCE_TYPES: tuple[str, ...] = ("rss", "newsapi", "publisher")
+SOURCE_TYPES: tuple[str, ...] = ("rss", "search", "newsapi", "publisher")
 
 
 class Source(Base):
@@ -49,7 +49,9 @@ class Source(Base):
     name: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
     #: One of SOURCE_TYPES.
     source_type: Mapped[str] = mapped_column(String(20), nullable=False)
-    #: {"url": feed} for rss, {"query": "..."} for newsapi, empty for a publisher.
+    #: {"url": feed} for rss, {"query": "..."} for search and newsapi, empty
+    #: for a publisher. A search query is written as for Google: words,
+    #: "phrases", OR, and -word to leave out.
     config: Mapped[dict | None] = mapped_column(JSON)
     #: 0-1. Shown to the model as a prior on factuality; set by the operator.
     credibility: Mapped[float] = mapped_column(Float, default=0.5, nullable=False)
@@ -78,7 +80,7 @@ class Source(Base):
         cfg = self.config or {}
         if self.source_type == "rss":
             return bool(cfg.get("url"))
-        if self.source_type == "newsapi":
+        if self.source_type in ("search", "newsapi"):
             return bool(cfg.get("query"))
         return False
 
@@ -278,6 +280,10 @@ class PublishedPost(Base):
     posted_at: Mapped[datetime | None] = mapped_column(DateTime)
     #: The droplet's answer per platform: status, permalink, link-comment note.
     results: Mapped[dict | None] = mapped_column(JSON)
+    #: The address the post links to, when it is not the article's own: the
+    #: article's real address in place of a Google News link, or a gift link
+    #: from a subscription. None uses ``article.url``.
+    link: Mapped[str | None] = mapped_column(String(2048))
     #: Photos to post with it: [{"file": name under data/media, "media_id":
     #: the droplet's id once uploaded, else null}] (see curator/media.py).
     images: Mapped[list | None] = mapped_column(JSON)
@@ -290,6 +296,13 @@ class PublishedPost(Base):
     article: Mapped[Article | None] = relationship(lazy="joined")
 
     __table_args__ = (Index("ix_published_posts_status", "status"),)
+
+
+def post_link(post: "PublishedPost") -> str:
+    """Where a post links to: its own link if it has one, else the article."""
+    if post.link:
+        return post.link
+    return post.article.url if post.article is not None else ""
 
 
 class AppState(Base):

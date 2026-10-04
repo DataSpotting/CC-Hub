@@ -5,8 +5,9 @@
 <p class="muted">
   Credibility (0–1) is shown to the model as a hint about how far to trust a source.
   <em>Credit as</em> is how a post names the outlet — “according to NPR” — when the source's own name reads badly; blank uses the name.
-  Publishers are outlets NewsAPI found articles from; they are never fetched directly.
-  NewsAPI: {% if newsapi_configured %}{{ newsapi_used }} of {{ newsapi_budget }} requests used today (UTC).{% else %}no key set in <code>curator/.env</code>.{% endif %}
+  A <em>search</em> asks Google News, written as you would search Google: words, "phrases", OR, and -word to leave one out. If Google fails it asks GDELT, then NewsAPI if a key is set, and says which it used.
+  Publishers are the outlets a search found articles from; they are never fetched directly, and start with the credibility of a feed you credit to the same name.
+  NewsAPI: {% if newsapi_configured %}{{ newsapi_used }} of {{ newsapi_budget }} requests used today (UTC).{% else %}no key set in <code>curator/.env</code> (it is only a backup).{% endif %}
 </p>
 
 <table class="table">
@@ -25,7 +26,7 @@
         <form method="post" action="/sources/{{ source.id }}/update" class="inline-form">
           {% if source.source_type == 'rss' %}
           <input type="url" name="target" value="{{ (source.config or {}).get('url', '') }}" aria-label="Feed URL">
-          {% elif source.source_type == 'newsapi' %}
+          {% elif source.source_type in ('search', 'newsapi') %}
           <input type="text" name="target" value="{{ (source.config or {}).get('query', '') }}" aria-label="Search query">
           {% else %}
           <span class="muted">—</span>
@@ -58,10 +59,11 @@
   <label>Type
     <select name="source_type">
       <option value="rss">RSS feed</option>
-      <option value="newsapi">NewsAPI search</option>
+      <option value="search">Search (Google News; GDELT if that fails)</option>
+      <option value="newsapi">NewsAPI search (needs a key)</option>
     </select>
   </label>
-  <label class="wide">Feed URL or NewsAPI query <input type="text" name="target" required></label>
+  <label class="wide">Feed URL, or what to search for <input type="text" name="target" required placeholder='"Federal Reserve" OR FOMC -crypto'></label>
   <label>Credibility <input type="number" name="credibility" min="0" max="1" step="0.05" value="0.5" class="num"></label>
   <button type="submit" class="btn btn-primary btn-sm">Add source</button>
 </form>

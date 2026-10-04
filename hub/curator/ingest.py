@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from html.parser import HTMLParser
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from curator.collectors.base import CollectedArticle
@@ -132,10 +132,15 @@ async def publisher_source(session: AsyncSession, name: str) -> Source:
     existing = await session.scalar(select(Source).where(Source.name == name))
     if existing is not None:
         return existing
+    # An outlet a feed already covers ("The New York Times", credited by the
+    # NYT section feeds) keeps the credibility the operator gave it there.
+    known = await session.scalar(
+        select(func.max(Source.credibility)).where(func.lower(Source.attribution) == name.lower())
+    )
     source = Source(
         name=name,
         source_type="publisher",
-        credibility=DEFAULT_PUBLISHER_CREDIBILITY,
+        credibility=known if known is not None else DEFAULT_PUBLISHER_CREDIBILITY,
         is_active=True,
     )
     session.add(source)

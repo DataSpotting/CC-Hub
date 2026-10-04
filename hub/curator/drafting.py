@@ -31,6 +31,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from curator import links
 from curator.collection import get_state, set_state
 from curator.config import CuratorSettings
 from curator.models import Article, ArticleScore, PublishedPost, Topic
@@ -352,9 +353,20 @@ async def draft_for_article(
     """
     platforms = list(post.platforms or {}) if post and post.platforms else settings.default_platforms
     credit = article.source.credit
-    budget = text_budget(article.url, platforms, rules)
+    link = (post.link if post is not None else None) or article.url
+    link_note = None
+    if links.is_google_news(link):
+        # A post must link to the article, not to Google's page for it.
+        resolved = await links.resolve(ollama.client, link)
+        if resolved:
+            link = resolved
+        else:
+            link_note = links.NEEDS_LINK_NOTE
+    budget = text_budget(link, platforms, rules)
     examples = await approved_examples(session)
     reply, problems = await write_draft(ollama, article, credit, budget, examples)
+    if link_note:
+        problems = [link_note, *problems]
     hashtags, topic = post_tags(article.topic)
 
     if post is None:
@@ -364,6 +376,7 @@ async def draft_for_article(
         post.hashtags = hashtags
         post.topic = topic
     post.status = "draft"
+    post.link = link if link != article.url else post.link
     post.headline = reply.headline if reply else None
     post.body = reply.text if reply else None
     post.text = reply.text if reply else ""

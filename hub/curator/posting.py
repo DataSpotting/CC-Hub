@@ -27,10 +27,10 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from curator import media
+from curator import links, media
 from curator.droplet import DropletClient, DropletRejected, DropletUnavailable
 from curator.models import LIVE_STATUSES as ON_DROPLET
-from curator.models import ArticleRating, PublishedPost
+from curator.models import ArticleRating, PublishedPost, post_link
 from curator.timeutils import utcnow
 
 logger = logging.getLogger(__name__)
@@ -93,10 +93,12 @@ def payload_for(post: PublishedPost) -> dict[str, Any]:
     article = post.article
     if article is None:
         raise EditRejected("The article this post was about has been pruned.")
+    if links.is_google_news(post_link(post)):
+        raise EditRejected(links.NEEDS_LINK_NOTE)
     return {
         "idempotency_key": post.idempotency_key,
         "text": (post.text or "").strip(),
-        "link": article.url,
+        "link": post_link(post),
         "headline": post.headline or article.title[:280],
         "hashtags": list(post.hashtags or []),
         "topic": post.topic or None,

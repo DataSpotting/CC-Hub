@@ -92,12 +92,33 @@ with the fewest candidates served first), then filled newest first. The
 match only picks the batch; the model still files each article, so a wrong
 guess costs nothing. Without it one busy feed fills all 25 slots.
 
-**Collection runs every 4 hours, not hourly.** Each run spends one NewsAPI
-request per query: 10 queries hourly is 240 a day against the free plan's
-100, gone by early morning; every 4 hours is 60, with room for a few "Run
-now" clicks. Hourly gained nothing -- free-plan articles are 24 hours late --
-and each query asks for everything since `last_checked` (up to 100), so a
-longer gap loses nothing.
+**Searches go to Google News, then GDELT, then NewsAPI** (`collection._search`,
+`source_type = "search"`, the operator's order). Google's search feed is free,
+current and names each item's outlet; GDELT is free for any use and stands in
+when Google fails; NewsAPI is only asked with a key (its free plan forbids
+production use, and its articles are a day late). A run that needed a backup
+records it in `last_error`, so a Google that keeps failing shows. A query is
+written as for Google -- words, "phrases", OR, -word -- and `gdelt_query`
+adds the parentheses GDELT wants around OR runs; NewsAPI reads it as it is.
+Collection still runs every 4 hours: each search asks for the last day
+(`when:1d`), and Google offers these feeds for news readers, not as an API, so
+a modest pace is the polite one. The old per-topic NewsAPI sources are turned
+off by `seed` (`RETIRED_NEWSAPI_SOURCES`), never deleted -- articles are
+credited through them.
+
+**Google News links are traded for the article's own address when a post is
+drafted** (`curator/links.py`), not at collection: two requests per story worth
+drafting, not per article. Older ids carry the address in their base64; newer
+ones are exchanged the way Google's page script does it (a signature and
+timestamp from the article page, then `batchexecute`) -- undocumented, so a
+failure only leaves a `draft_note` and the operator pastes the address into the
+post's **Link** box. That box is `published_posts.link` (None uses
+`article.url`; read through `models.post_link`), and it also takes a gift link
+from a subscription. Approving a draft whose link is still Google's is refused.
+
+**Texas sources are named "Texas: ..."**, outlets and state agencies alike (the
+operator's ask). Agencies are searches for news of them, because few publish a
+feed and none could be checked from where this was written.
 
 **Duplicates are matched on a title hash, not title + URL.** The spec's hash
 differed whenever the source did, the one case a duplicate check is for.
@@ -105,9 +126,10 @@ differed whenever the source did, the one case a duplicate check is for.
 folding to ASCII, which would otherwise delete the dash it looks for. Only
 within 72 hours: "Fed holds rates steady" next month is a new story.
 
-**NewsAPI articles are credited to the outlet, not the query.** Credibility is
-a property of a publisher, so `ingest.publisher_source` creates a `publisher`
-source per outlet (never fetched itself). The day's request count lives in
+**A search's articles are credited to the outlet, not the query.** Credibility
+is a property of a publisher, so `ingest.publisher_source` creates a `publisher`
+source per outlet (never fetched itself), starting at the credibility of any
+feed credited to the same name ("The New York Times") or 0.5. The day's request count lives in
 `app_state`, not memory, because collection runs from the CLI, Task Scheduler
 and the server as separate processes.
 

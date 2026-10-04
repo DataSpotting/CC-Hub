@@ -330,25 +330,66 @@ RSS_SOURCES: list[dict] = [
      "credibility": 0.8, "attribution": "The Hollywood Reporter"},
 ]
 
-NEWSAPI_SOURCES: list[dict] = [
-    {"name": "NewsAPI: Federal Reserve",
-     "query": '"Federal Reserve" OR FOMC OR "interest rates"'},
-    {"name": "NewsAPI: Geopolitics", "query": "diplomacy OR NATO OR sanctions"},
-    {"name": "NewsAPI: Texas", "query": "Texas AND (legislature OR governor OR Austin)"},
-    {"name": "NewsAPI: National Politics",
-     "query": 'Congress OR "White House" OR "Supreme Court"'},
-    {"name": "NewsAPI: State Politics",
-     "query": '(governor OR "state legislature") NOT Texas'},
-    {"name": "NewsAPI: Science and Technology",
-     "query": 'science OR NASA OR "artificial intelligence"'},
-    {"name": "NewsAPI: Business", "query": "earnings OR merger OR layoffs OR IPO"},
-    {"name": "NewsAPI: Environment", "query": "climate OR wildfire OR emissions OR drought"},
-    {"name": "NewsAPI: Weird News", "query": 'bizarre OR "odd news" OR "florida man"'},
-    {"name": "NewsAPI: Gaming",
-     "query": '"video game" OR esports OR speedrun OR "gaming world record"'},
-    {"name": "NewsAPI: Entertainment",
-     "query": '"box office" OR Hollywood OR celebrity OR album'},
+TEXAS_RSS_SOURCES: list[dict] = [
+    # Texas outlets, named "Texas: ..." so they read as Texas on the Sources page.
+    {"name": "Texas: Texas Standard", "url": "https://www.texasstandard.org/feed/",
+     "credibility": 0.85, "attribution": "Texas Standard"},
+    {"name": "Texas: Texas Monthly", "url": "https://www.texasmonthly.com/feed/",
+     "credibility": 0.85, "attribution": "Texas Monthly"},
+    {"name": "Texas: Texas Observer", "url": "https://www.texasobserver.org/feed/",
+     "credibility": 0.8, "attribution": "The Texas Observer"},
+    {"name": "Texas: Houston Public Media", "url": "https://www.houstonpublicmedia.org/feed/",
+     "credibility": 0.85, "attribution": "Houston Public Media"},
+    {"name": "Texas: Dallas Morning News",
+     "url": "https://www.dallasnews.com/arc/outboundfeeds/rss/?outputType=xml",
+     "credibility": 0.85, "attribution": "The Dallas Morning News"},
+    {"name": "Texas: San Antonio Report", "url": "https://sanantonioreport.org/feed/",
+     "credibility": 0.8, "attribution": "San Antonio Report"},
 ]
+
+#: A topic's search, written as for Google (words, "phrases", OR, -word).
+#: Google News first, GDELT if it fails, NewsAPI only with a key
+#: (``collection._search``). Articles are credited to the outlet that
+#: published them, so a search's own credibility is never shown to the model.
+SEARCH_SOURCES: list[dict] = [
+    {"name": "Search: Federal Reserve", "query": '"Federal Reserve" OR FOMC OR "interest rates"'},
+    {"name": "Search: Geopolitics", "query": "diplomacy OR NATO OR sanctions"},
+    {"name": "Search: Texas", "query": "Texas (legislature OR governor OR Austin)"},
+    {"name": "Search: National Politics", "query": 'Congress OR "White House" OR "Supreme Court"'},
+    {"name": "Search: State Politics", "query": '(governor OR "state legislature") -Texas'},
+    {"name": "Search: Science and Technology", "query": 'science OR NASA OR "artificial intelligence"'},
+    {"name": "Search: Business", "query": "earnings OR merger OR layoffs OR IPO"},
+    {"name": "Search: Environment", "query": "climate OR wildfire OR emissions OR drought"},
+    {"name": "Search: Weird News", "query": 'bizarre OR "odd news" OR "florida man"'},
+    {"name": "Search: Gaming", "query": '"video game" OR esports OR speedrun OR "gaming world record"'},
+    {"name": "Search: Entertainment", "query": '"box office" OR Hollywood OR celebrity OR album'},
+    # Texas state agencies, as news of them: few publish a feed of their own,
+    # and those that do could not be checked from where this was written.
+    {"name": "Texas: Governor's Office", "query": '"Texas governor" OR "Governor of Texas"'},
+    {"name": "Texas: Attorney General", "query": '"Texas attorney general"'},
+    {"name": "Texas: Comptroller", "query": '"Texas comptroller"'},
+    {"name": "Texas: Legislature", "query": '"Texas Legislature" OR "Texas House" OR "Texas Senate"'},
+    {"name": "Texas: Education Agency", "query": '"Texas Education Agency"'},
+    {"name": "Texas: ERCOT and the grid", "query": 'ERCOT OR "Texas power grid"'},
+    {"name": "Texas: Railroad Commission", "query": '"Texas Railroad Commission"'},
+    {"name": "Texas: Department of Transportation", "query": 'TxDOT OR "Texas Department of Transportation"'},
+    {"name": "Texas: Health and Human Services", "query": '"Texas Health and Human Services" OR "Texas Department of State Health Services"'},
+    {"name": "Texas: Workforce Commission", "query": '"Texas Workforce Commission"'},
+    {"name": "Texas: Parks and Wildlife", "query": '"Texas Parks and Wildlife"'},
+    {"name": "Texas: Department of Public Safety", "query": '"Texas Department of Public Safety" OR "Texas DPS"'},
+    {"name": "Texas: Environmental Quality", "query": '"Texas Commission on Environmental Quality" OR TCEQ'},
+    {"name": "Texas: Courts", "query": '"Texas Supreme Court" OR "Texas Court of Criminal Appeals"'},
+]
+
+#: The NewsAPI searches an earlier seed added, one per topic. Searches now go
+#: to Google News first, with NewsAPI as the last backup, so these are turned
+#: off -- not deleted, since articles they found are credited through them.
+RETIRED_NEWSAPI_SOURCES = (
+    "NewsAPI: Federal Reserve", "NewsAPI: Geopolitics", "NewsAPI: Texas",
+    "NewsAPI: National Politics", "NewsAPI: State Politics",
+    "NewsAPI: Science and Technology", "NewsAPI: Business", "NewsAPI: Environment",
+    "NewsAPI: Weird News", "NewsAPI: Gaming", "NewsAPI: Entertainment",
+)
 
 
 async def seed(session: AsyncSession, settings: CuratorSettings) -> dict[str, int]:
@@ -375,7 +416,7 @@ async def seed(session: AsyncSession, settings: CuratorSettings) -> dict[str, in
 
     sources = {s.name: s for s in (await session.scalars(select(Source))).all()}
     existing_sources = set(sources)
-    for spec in RSS_SOURCES:
+    for spec in [*RSS_SOURCES, *TEXAS_RSS_SOURCES]:
         source = sources.get(spec["name"])
         if source is None:
             session.add(
@@ -391,21 +432,23 @@ async def seed(session: AsyncSession, settings: CuratorSettings) -> dict[str, in
             added["sources"] += 1
         elif source.attribution is None:
             source.attribution = spec["attribution"]
-    for spec in NEWSAPI_SOURCES:
+    for spec in SEARCH_SOURCES:
         if spec["name"] not in existing_sources:
             session.add(
                 Source(
                     name=spec["name"],
-                    source_type="newsapi",
+                    source_type="search",
                     config={"query": spec["query"]},
-                    # Credibility belongs to the publishers a query finds, not
-                    # the query, so this value is never shown to the model.
                     credibility=0.5,
-                    # Off until there is a key, rather than an error every hour.
-                    is_active=bool(settings.newsapi_key),
+                    is_active=True,
                 )
             )
             added["sources"] += 1
+    for name in RETIRED_NEWSAPI_SOURCES:
+        source = sources.get(name)
+        if source is not None and source.source_type == "newsapi" and source.is_active:
+            source.is_active = False
+            added["retired"] = added.get("retired", 0) + 1
 
     await session.commit()
     return added

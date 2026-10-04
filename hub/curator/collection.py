@@ -15,7 +15,7 @@ import httpx
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator.collectors import google_trends, newsapi, rss
+from curator.collectors import gdelt, google_news, google_trends, newsapi, rss
 from curator.collectors.base import CollectedArticle, CollectorError
 from curator.config import CuratorSettings
 from curator.ingest import IngestResult, store_articles
@@ -96,10 +96,14 @@ async def _fetch(
     now: datetime,
     *,
     dry_run: bool,
-) -> list[CollectedArticle]:
+) -> tuple[list[CollectedArticle], str | None]:
+    """The source's articles, and a note when a search needed a backup."""
     config = source.config or {}
     if source.source_type == "rss":
-        return await rss.fetch_feed(client, config["url"])
+        return await rss.fetch_feed(client, config["url"]), None
+
+    if source.source_type == "search":
+        return await _search(session, client, settings, source, now, dry_run=dry_run)
 
     if source.source_type == "newsapi":
         if not settings.newsapi_key:
@@ -114,9 +118,51 @@ async def _fetch(
             # Counted before the call: a request that errors still used quota.
             await _count_newsapi_request(session, now)
             await session.commit()
-        return await newsapi.search(client, settings.newsapi_key, config["query"], since=since)
+        return await newsapi.search(client, settings.newsapi_key, config["query"], since=since), None
 
     raise CollectorError(f"Nothing to fetch for a {source.source_type!r} source.")
+
+
+async def _search(
+    session: AsyncSession,
+    client: httpx.AsyncClient,
+    settings: CuratorSettings,
+    source: Source,
+    now: datetime,
+    *,
+    dry_run: bool,
+) -> tuple[list[CollectedArticle], str | None]:
+    """A topic's search: Google News, then GDELT, then NewsAPI if it has a key.
+
+    The operator's order: Google is free, current and names each outlet; the
+    others stand in when it fails. A run that needed a backup says so on the
+    source, so a Google that keeps failing is noticed.
+    """
+    query = (source.config or {})["query"]
+    failures: list[str] = []
+    attempts = [("Google News", lambda: google_news.search(client, query)),
+                ("GDELT", lambda: gdelt.search(client, query))]
+    if settings.newsapi_key:
+        attempts.append(("NewsAPI", lambda: _newsapi(session, client, settings, source, now, query, dry_run=dry_run)))
+    for name, attempt in attempts:
+        try:
+            articles = await attempt()
+        except CollectorError as exc:
+            failures.append(f"{name}: {exc}")
+            continue
+        note = "; ".join(failures) + f". Used {name} instead." if failures else None
+        return articles, note
+    raise CollectorError(" | ".join(failures))
+
+
+async def _newsapi(session, client, settings, source, now, query, *, dry_run):
+    if await newsapi_requests_today(session, now) >= settings.newsapi_daily_budget:
+        raise CollectorError(f"Today's NewsAPI budget of {settings.newsapi_daily_budget} requests is used up.")
+    since = source.last_checked or (now - NEWSAPI_FIRST_LOOKBACK)
+    if not dry_run:
+        await _count_newsapi_request(session, now)
+        await session.commit()
+    return await newsapi.search(client, settings.newsapi_key, query, since=since)
 
 
 async def collect_articles(
@@ -134,7 +180,7 @@ async def collect_articles(
     sources = (
         await session.scalars(
             select(Source)
-            .where(Source.is_active.is_(True), Source.source_type.in_(("rss", "newsapi")))
+            .where(Source.is_active.is_(True), Source.source_type.in_(("rss", "search", "newsapi")))
             .order_by(Source.id)
         )
     ).all()
@@ -145,7 +191,7 @@ async def collect_articles(
         entry = SourceReport(name=source.name)
         report.sources.append(entry)
         try:
-            items = await _fetch(session, client, settings, source, now, dry_run=dry_run)
+            items, note = await _fetch(session, client, settings, source, now, dry_run=dry_run)
         except CollectorError as exc:
             entry.error = str(exc)
             logger.warning("Source %r failed: %s", source.name, exc)
@@ -160,7 +206,8 @@ async def collect_articles(
             continue
 
         entry.result = await store_articles(session, source, items, now=now)
-        source.last_error = None
+        # A search that had to fall back still worked, but says how.
+        source.last_error = note[:2000] if note else None
         source.last_checked = now
         await session.commit()
         logger.info(

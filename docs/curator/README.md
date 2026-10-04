@@ -1,6 +1,6 @@
 # News Curator
 
-Collects news from RSS feeds and NewsAPI, scores each article with a local
+Collects news from RSS feeds and Google News searches, scores each article with a local
 LLM through [Ollama](https://ollama.com), and learns what you care about from
 your ratings. It runs on **your own PC**, not the droplet: the droplet has
 1 GB of memory, and even a small Llama model needs more than twice that.
@@ -15,7 +15,7 @@ data, along with LoRA fine-tuning.
 
 ```
 Your PC                                             Droplet
-  NewsAPI · RSS · Google Trends ─► collect
+  RSS · Google News (GDELT, NewsAPI as backups) · Google Trends ─► collect
   Ollama (localhost:11434) ──────► score 0-100
   http://127.0.0.1:8001 ─────────► you rate, edit drafts, approve
   curator/data/curator.db  (everything, kept)
@@ -38,7 +38,7 @@ py -m venv .venv-curator
 
 # 3. Config
 copy curator\.env.example curator\.env
-#    optional: put a free NewsAPI key in NEWSAPI_KEY
+#    optional: a NewsAPI key in NEWSAPI_KEY, as a last backup for searches
 
 # 4. Starting topics and sources
 .venv-curator\Scripts\python -m curator seed
@@ -196,10 +196,15 @@ feed URLs could not be checked from the environment this was written in, so
 look at that page after the first run and fix or switch off any that fail.
 
 - **RSS** is free, unlimited, and the backbone.
-- **NewsAPI** free plan: 100 requests a day, articles delayed 24 hours,
-  content cut to ~200 characters. The curator counts requests and stops at
-  `NEWSAPI_DAILY_BUDGET`. Articles are credited to the outlet NewsAPI found
-  them at (listed as *publisher* sources, credibility 0.5 until you set it).
+- **Searches** (the *search* sources, one per topic and one per Texas state
+  agency) ask Google News's free search feed for the last day. If Google
+  fails a search asks GDELT, then NewsAPI if `NEWSAPI_KEY` is set, and the
+  Sources page says which it used. Articles are credited to the outlet that
+  published them (listed as *publisher* sources, starting at the credibility
+  of a feed credited to the same name, else 0.5). Google's links point at
+  Google, so when a post is drafted the curator works out the article's own
+  address; when it cannot, the draft says so and the post's **Link** box
+  takes it (or a gift link from a subscription).
 - **Google Trends** comes from its public RSS feed of daily trending
   searches. It feeds the trend boost only.
 

@@ -293,9 +293,26 @@ async def test_seed_is_idempotent(session, settings):
     second = await seed(session, settings)
     assert first["topics"] == 11 and first["sources"] >= 20
     assert second == {"topics": 0, "sources": 0, "descriptions": 0}
-    newsapi = (await session.scalars(
-        select(Source).where(Source.source_type == "newsapi"))).all()
-    assert newsapi and not any(s.is_active for s in newsapi)  # no key set
+    searches = (await session.scalars(select(Source).where(Source.source_type == "search"))).all()
+    assert searches and all(s.is_active for s in searches)
+    texas = [s.name for s in (await session.scalars(select(Source))).all() if s.name.startswith("Texas: ")]
+    assert "Texas: Comptroller" in texas and "Texas: Texas Standard" in texas
+    assert not (await session.scalars(select(Source).where(Source.source_type == "newsapi"))).all(), \
+        "NewsAPI is only a backup now: no searches of its own"
+
+
+async def test_seed_turns_off_the_old_newsapi_searches(session, settings):
+    from curator.seed import seed
+
+    old = await make_source(session, "NewsAPI: Business", source_type="newsapi",
+                            config={"query": "earnings"})
+    mine = await make_source(session, "My NewsAPI search", source_type="newsapi",
+                             config={"query": "pickleball"})
+    old_id, mine_id = old.id, mine.id
+    added = await seed(session, settings)
+    assert added["retired"] == 1
+    assert (await session.get(Source, old_id)).is_active is False
+    assert (await session.get(Source, mine_id)).is_active is True, "one the operator made stays on"
 
 
 async def test_seed_upgrades_untouched_descriptions_only(session, settings):

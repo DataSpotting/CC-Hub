@@ -30,13 +30,13 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from curator import articles as article_service
-from curator import database, drafting, media, posting
+from curator import database, drafting, links, media, posting
 from curator.collection import NEWSAPI_USAGE_KEY, TRENDS_STATUS_KEY, get_state
 from curator.config import get_settings
 from curator.droplet import DropletClient, DropletError, DropletRejected
 from curator.ingest import normalise_url
 from curator.jobs import ALL_STAGES, CuratorScheduler
-from curator.models import Article, PublishedPost, Source, Topic
+from curator.models import Article, PublishedPost, Source, Topic, post_link
 from curator.scoring import OllamaClient
 from curator.timeutils import (
     QUICK_PICKS,
@@ -298,8 +298,8 @@ async def add_source(request: Request, db: AsyncSession = Depends(database.get_d
 
     if not name:
         return _redirect("/sources", error="Give the source a name.")
-    if source_type not in ("rss", "newsapi"):
-        return _redirect("/sources", error="Choose RSS or NewsAPI.")
+    if source_type not in ("rss", "search", "newsapi"):
+        return _redirect("/sources", error="Choose an RSS feed or a search.")
     if credibility is None:
         return _redirect("/sources", error="Credibility is a number from 0 to 1.")
     if await db.scalar(select(Source.id).where(Source.name == name)):
@@ -312,7 +312,7 @@ async def add_source(request: Request, db: AsyncSession = Depends(database.get_d
         config = {"url": target}
     else:
         if not target:
-            return _redirect("/sources", error="A NewsAPI source needs a search query.")
+            return _redirect("/sources", error="A search needs something to search for.")
         config = {"query": target[:500]}
 
     db.add(Source(name=name, source_type=source_type, config=config,
@@ -341,7 +341,7 @@ async def update_source(source_id: int, request: Request,
         if normalise_url(target) is None:
             return _redirect("/sources", error="The feed URL must start with http:// or https://.")
         source.config = {"url": target}
-    elif source.source_type == "newsapi" and target:
+    elif source.source_type in ("search", "newsapi") and target:
         source.config = {"query": target[:500]}
 
     await db.commit()
@@ -495,7 +495,7 @@ async def posts_page(request: Request, db: AsyncSession = Depends(database.get_d
     cards = []
     for post in rows:
         platforms = list(post.platforms or {})
-        link = post.article.url if post.article else ""
+        link = post_link(post)
         choices = _platform_choices(rules, post)
         cards.append(
             {
@@ -541,7 +541,7 @@ async def _post_or_none(db: AsyncSession, post_id: int) -> PublishedPost | None:
     return await db.get(PublishedPost, post_id)
 
 
-async def _save_form(db: AsyncSession, post: PublishedPost, form) -> None:
+async def _save_form(db: AsyncSession, post: PublishedPost, form, *, sending: bool = False) -> None:
     """Apply the draft form, photos included. Raises posting.EditRejected.
 
     Every button on a draft submits the whole form, so a photo pasted in and
@@ -549,6 +549,16 @@ async def _save_form(db: AsyncSession, post: PublishedPost, form) -> None:
     """
     rules = await _rules(db)
     platforms = [p for p in form.getlist("platforms") if isinstance(p, str)]
+    if "link" in form:
+        link = (form.get("link") or "").strip()
+        article_url = post.article.url if post.article else ""
+        if link and normalise_url(link) is None:
+            raise posting.EditRejected("The link must start with http:// or https://.")
+        # The article's own address needs no copy; blank goes back to it.
+        post.link = link[:2048] if link and link != article_url else None
+    if sending and links.is_google_news(post_link(post)):
+        # Saved as a draft is fine; sent, it would link to Google, not the story.
+        raise posting.EditRejected(links.NEEDS_LINK_NOTE)
     posting.apply_edits(
         post,
         text=form.get("text") or "",
@@ -641,7 +651,7 @@ async def approve_post(post_id: int, request: Request,
         return _redirect("/posts", error="Posting is not set up: add DROPLET_URL and "
                                          "CURATOR_API_TOKEN to curator/.env.")
     try:
-        await _save_form(db, post, await request.form())
+        await _save_form(db, post, await request.form(), sending=True)
     except posting.EditRejected as exc:
         return _redirect("/posts", error=str(exc), anchor=f"p{post_id}")
     post.status = "sending"
@@ -685,7 +695,7 @@ async def schedule_post(post_id: int, request: Request,
                                          "CURATOR_API_TOKEN to curator/.env.")
     form = await request.form()
     try:
-        await _save_form(db, post, form)
+        await _save_form(db, post, form, sending=True)
         when = _picked_time(form)
     except posting.EditRejected as exc:
         # The edits are kept even when the time is wrong.

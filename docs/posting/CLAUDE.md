@@ -619,8 +619,12 @@ and re-checks `pending` -- the scheduler's claim is a conditional UPDATE, so it
 waits and then claims the edited row or finds it taken; an edit never lands
 mid-send. Uploads are saved before the lock, never while holding it. The
 Automation page's own series cannot be edited or bulk-changed here (that page
-owns it). A curator post can only *move*: its words are the curator's approved
-draft and training data, while its time is read back on every sync. Changing a
+owns it). A curator post's text, title, platforms and time can change, never its
+link or photos (they belong to the story) and it cannot be made to repeat; the save
+is refused unless every platform would take it, as the hand-off is, and stamps
+`options.edited_at`. `GET /api/curator/posts` then reports the wording under
+`content`, and the curator keeps it as the approved text its drafts learn from --
+the operator's decision: the final wording is their voice. Changing a
 post's photos deletes its `post-<id>[-n].jpg` copies, because a send reuses a copy
 that exists and would otherwise send the old photo at that position. "Delete" on a
 pending post is the old cancel (it stays in history, "Send anyway" revives it);
@@ -757,7 +761,8 @@ droplet that was down then is covered by the same `MISFIRE_GRACE_HOURS` rule as 
 post. `resolve_time` treats a missing or within-a-minute time as now, refuses one
 more than five minutes past (a request for a time must not quietly post at once)
 or over a year ahead. `/reschedule` moves a `pending` post and calls `register()`
-again, which replaces the job. Changing the text is cancel and re-send, by design.
+again, which replaces the job. The text can also be changed on the droplet's edit
+page; the status answer's `content` (with `edited_at`) is how the curator learns it.
 
 **Curator photos arrive ahead of the post** (`POST /api/curator/media`, one image
 per request, stored by `save_upload` in `uploads/` like a Compose photo). The answer

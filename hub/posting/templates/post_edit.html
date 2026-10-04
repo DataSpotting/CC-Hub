@@ -2,14 +2,14 @@
 {% from "_platforms.html" import platform_picker, platform_details %}
 {% set copying = mode == 'copy' %}
 {% set locked = not rules.editable %}
-{% set time_only = rules.time_only %}
+{% set curator_edit = rules.curator %}
 {% set kind = post.content_type %}
 {% block title %}{{ 'Duplicate' if copying else 'Edit' }} post #{{ post.id }}{% endblock %}
 
 {% block jump %}
 {% if not locked %}<a href="#when">When</a>{% endif %}
-{% if not time_only and not locked %}<a href="#content">What &amp; where</a>{% endif %}
-{% if kind in typed_types and not locked and not time_only %}<a href="#check">Check</a>{% endif %}
+{% if not locked %}<a href="#content">What &amp; where</a>{% endif %}
+{% if kind in typed_types and not locked %}<a href="#check">Check</a>{% endif %}
 {% endblock %}
 
 {% block content %}
@@ -49,7 +49,7 @@
                value="{{ (post.scheduled_time if (not copying or post.scheduled_time > now) else none)|localinput }}">
         {% if copying %}<p class="hint">Pick when the copy goes out.</p>{% endif %}
       </div>
-      {% if not time_only and kind not in one_shot_types %}
+      {% if not curator_edit and kind not in one_shot_types %}
       <div class="field">
         <label for="recurrence">Repeat <span class="muted">(optional)</span></label>
         <input type="text" id="recurrence" name="recurrence" value="{{ post.recurrence or '' }}"
@@ -64,7 +64,6 @@
     </div>
   </div>
 
-  {% if not time_only %}
   <div class="card" id="content">
     <h2>What to post, and where</h2>
 
@@ -85,7 +84,12 @@
     {% if kind == 'news_link' %}
     <div class="field">
       <label for="link">Link</label>
+      {% if curator_edit %}
+      <p class="mono small">{{ options.get('link', '') }}</p>
+      <p class="hint">The story's link stays as the curator sent it.</p>
+      {% else %}
       <input type="url" id="link" name="link" required value="{{ options.get('link', '') }}">
+      {% endif %}
       <p class="hint">Where it goes -- in the post, a first comment or a preview card -- is decided per platform when it is sent.</p>
     </div>
     {% endif %}
@@ -128,7 +132,13 @@
 
     {{ platform_details(platforms, "opt", true, post.custom_headline) }}
 
-    {% if kind in photo_types %}
+    {% if kind in photo_types and curator_edit and images %}
+    <div class="field">
+      <label>Images</label>
+      <div class="thumb-strip">{% for img in images %}{% if img.present %}<img src="{{ img.url }}" alt="Photo {{ loop.index }}">{% endif %}{% endfor %}</div>
+      <p class="hint">The curator's photos go out as sent.</p>
+    </div>
+    {% elif kind in photo_types and not curator_edit %}
     <div class="field">
       <label>Images</label>
       {% if images %}
@@ -164,10 +174,10 @@
   <div class="card" id="check">
     <h2>Check before saving</h2>
     <p class="hint">Shows the exact text each ticked platform would get -- link placed, hashtags fitted -- and whether it would take it. Nothing is saved or sent.</p>
+    {% if curator_edit %}<p class="hint">For a curator post, saving runs the same check and is refused if any platform would turn it down.</p>{% endif %}
     <button type="button" class="btn" id="check-btn">Check</button>
     <div id="check-result" style="margin-top:.75rem"></div>
   </div>
-  {% endif %}
   {% endif %}
 
   <button type="submit" class="btn btn-primary">{{ 'Schedule the copy' if copying else 'Save changes' }}</button>
@@ -177,7 +187,7 @@
 {% endblock %}
 
 {% block scripts %}
-{% if not locked and not time_only %}
+{% if not locked %}
 <script src="{{ static_url('js/card_style.js') }}"></script>
 <script src="{{ static_url('js/image_drop.js') }}"></script>
 <script src="{{ static_url('js/platform_form.js') }}"></script>

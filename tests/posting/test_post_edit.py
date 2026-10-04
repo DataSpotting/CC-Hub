@@ -212,31 +212,98 @@ async def test_the_quote_schedule_is_left_to_the_automation_page(client, session
     assert registered["register"] == []
 
 
-async def test_a_curator_post_can_only_move(client, session, registered):
-    """Its words are the curator's approved draft, kept as training data."""
-    post = await _post(
-        session,
-        source="news_curator",
-        content_type="news_link",
-        external_ref="key-123",
-        custom_text="Approved words",
-        options={"link": "https://example.com/story"},
-    )
+async def _curator_post(session, media=None, **fields) -> ScheduledPost:
+    options = {"link": "https://example.com/story", "hashtags": ["News"], "topic": "News"}
+    if media is not None:
+        options["image_paths"] = [_photo(media / "uploads" / "story.jpg")]
+    values = {
+        "source": "news_curator",
+        "content_type": "news_link",
+        "external_ref": "key-123",
+        "custom_text": "Approved words",
+        "options": options,
+    }
+    values.update(fields)
+    return await _post(session, **values)
+
+
+async def test_a_curator_posts_words_and_platforms_can_change_but_not_its_story(
+    client, session, media, registered
+):
+    """The wording is the operator's to change; the link and photos are the story's."""
+    post = await _curator_post(session, media)
+    post_id, photos = post.id, list(post.options["image_paths"])
     when = _later(30)
-    await client.post(
-        f"/posts/{post.id}/edit",
+    response = await client.post(
+        f"/posts/{post_id}/edit",
         data={
             "scheduled_time": when,
-            "platforms": "mastodon",
-            "custom_text": "Rewritten",
+            "platforms": ["bluesky", "mastodon"],
+            "custom_text": "Reworded on the droplet",
+            "custom_headline": "New title",
             "link": "https://example.com/other",
+            "recurrence": "@slots 09:00",
+            "keep_images": [],
         },
     )
-    post = await _reload(session, post.id)
-    assert post.custom_text == "Approved words"
-    assert set(post.platforms) == {"bluesky"}
+    assert "saved" in response.headers["location"], response.headers["location"]
+
+    post = await _reload(session, post_id)
+    assert post.custom_text == "Reworded on the droplet"
+    assert post.custom_headline == "New title"
+    assert set(post.platforms) == {"bluesky", "mastodon"}
     assert post.options["link"] == "https://example.com/story"
+    assert post.options["image_paths"] == photos, "unticked boxes cannot drop the story's photos"
+    assert post.options["hashtags"] == ["News"]
+    assert post.recurrence is None, "the curator tracks one post per story"
+    assert post.options["edited_at"]
     assert format_local_input(post.scheduled_time) == when
+
+
+async def test_a_curator_edit_any_platform_would_refuse_is_not_saved(client, session):
+    post = await _curator_post(session)
+    post_id = post.id
+    response = await client.post(
+        f"/posts/{post_id}/edit",
+        data={"scheduled_time": _later(), "platforms": "bluesky", "custom_text": "x" * 400},
+    )
+    assert "Not+saved" in response.headers["location"] or "Not%20saved" in response.headers["location"]
+    post = await _reload(session, post_id)
+    assert post.custom_text == "Approved words"
+    assert "edited_at" not in post.options
+
+
+async def test_a_curator_post_check_uses_its_own_link_and_photos(client, session, media):
+    post = await _curator_post(session, media)
+    response = await client.post(
+        f"/api/posts/{post.id}/check",
+        data={"platforms": "mastodon", "custom_text": "Story", "link": "https://evil.example"},
+    )
+    verdict = response.json()["platforms"]["mastodon"]
+    assert "https://example.com/story" in verdict["text"]
+    assert "evil" not in verdict["text"]
+
+
+async def test_the_curator_reads_back_the_edited_wording(client, session, monkeypatch):
+    from app.config import settings as app_settings
+
+    monkeypatch.setattr(app_settings, "curator_api_token", "tok")
+    post = await _curator_post(session)
+    post_id = post.id
+    headers = {"Authorization": "Bearer tok"}
+
+    before = (await client.get("/api/curator/posts", params={"ids": post_id}, headers=headers)).json()
+    assert before["posts"][0]["content"]["edited_at"] is None
+
+    await client.post(
+        f"/posts/{post_id}/edit",
+        data={"scheduled_time": _later(), "platforms": "mastodon", "custom_text": "Final words"},
+    )
+    after = (await client.get("/api/curator/posts", params={"ids": post_id}, headers=headers)).json()
+    content = after["posts"][0]["content"]
+    assert content["text"] == "Final words"
+    assert content["platforms"] == {"mastodon": {}}
+    assert content["edited_at"]
 
 
 async def test_a_news_link_edit_keeps_the_curator_options_it_does_not_show(client, session):

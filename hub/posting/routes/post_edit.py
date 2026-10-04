@@ -98,7 +98,9 @@ class EditRules:
     """What the edit form may change on one post, and why not the rest."""
 
     editable: bool
-    time_only: bool = False
+    #: A curator post: its words, title, platforms and time can change, but
+    #: not its link or photos, which belong to the story it was made from.
+    curator: bool = False
     reason: str | None = None
 
 
@@ -128,10 +130,11 @@ def edit_rules(post: ScheduledPost) -> EditRules:
     if is_curator_post(post):
         return EditRules(
             True,
-            time_only=True,
-            reason="This post came from the news curator, so only its time can "
-            "change here. To change the words, cancel it in the curator and "
-            "send it again -- the curator keeps the approved text.",
+            curator=True,
+            reason="This post came from the news curator. Your changes to its "
+            "words, title and platforms are sent back to the curator, which "
+            "keeps them as the approved text later drafts learn from. Its link "
+            "and photos belong to the story and stay as they are.",
         )
     return EditRules(True)
 
@@ -346,11 +349,9 @@ def _is_web_link(link: str) -> bool:
     return parts.scheme in ("http", "https") and bool(parts.netloc)
 
 
-def read_changes(form, post: ScheduledPost, *, time_only: bool) -> Changes:
+def read_changes(form, post: ScheduledPost, *, curator: bool) -> Changes:
     """Validate the form against ``post``'s type. Raises EditRejected."""
     changes = Changes(scheduled_time=_read_time(form))
-    if time_only:
-        return changes
 
     changes.platforms = _collect_platforms(form)
     if not changes.platforms:
@@ -359,7 +360,8 @@ def read_changes(form, post: ScheduledPost, *, time_only: bool) -> Changes:
     if unknown:
         raise EditRejected(f"Unknown platform: {', '.join(unknown)}.")
 
-    recurrence = str(form.get("recurrence") or "").strip() or None
+    # The curator tracks one post per story; a series would be posts it never sent.
+    recurrence = None if curator else (str(form.get("recurrence") or "").strip() or None)
     if recurrence and post.content_type in ONE_SHOT_TYPES:
         raise EditRejected("An image post goes out once; it cannot repeat on a schedule.")
     if recurrence and not is_valid_recurrence(recurrence):
@@ -374,8 +376,10 @@ def read_changes(form, post: ScheduledPost, *, time_only: bool) -> Changes:
     if post.content_type in TYPED_TYPES:
         changes.custom_text = str(form.get("custom_text") or "").strip() or None
 
-    if post.content_type in PHOTO_TYPES:
-        existing = len((post.options or {}).get("image_paths") or [])
+    existing = len((post.options or {}).get("image_paths") or [])
+    if curator:
+        changes.kept_images = list(range(existing))
+    elif post.content_type in PHOTO_TYPES:
         kept = []
         for raw in form.getlist("keep_images"):
             index = _optional_int(str(raw))
@@ -384,7 +388,7 @@ def read_changes(form, post: ScheduledPost, *, time_only: bool) -> Changes:
                 kept.append(index)
         changes.kept_images = sorted(kept)
 
-    if post.content_type == "news_link":
+    if post.content_type == "news_link" and not curator:
         link = str(form.get("link") or "").strip()
         if not _is_web_link(link):
             raise EditRejected("The link must be an http(s) address.")
@@ -477,12 +481,13 @@ async def save_edit(
 
     new_paths: list[str] = []
     try:
-        changes = read_changes(form, post, time_only=rules.time_only)
-        if not rules.time_only:
-            await _check_quote(db, changes.quote_id)
-            if post.content_type in PHOTO_TYPES:
-                new_paths = await _save_uploads(form.getlist("images"))
-            _require_content(post, changes, len(changes.kept_images) + len(new_paths))
+        changes = read_changes(form, post, curator=rules.curator)
+        await _check_quote(db, changes.quote_id)
+        if post.content_type in PHOTO_TYPES and not rules.curator:
+            new_paths = await _save_uploads(form.getlist("images"))
+        _require_content(post, changes, len(changes.kept_images) + len(new_paths))
+        if rules.curator:
+            await _check_curator_edit(db, post, changes)
     except (EditRejected, UploadRejected) as exc:
         discard(new_paths)
         return see_other(f"/posts/{post_id}/edit", error=str(exc))
@@ -508,10 +513,11 @@ async def save_edit(
             f"{status}), so your changes were not saved.",
         )
 
-    released: list[str] = []
     locked.scheduled_time = changes.scheduled_time
-    if not rules.time_only:
-        released = _apply(locked, changes, new_paths)
+    released = _apply(locked, changes, new_paths)
+    if rules.curator:
+        # What the curator's next sync looks for, to take the new wording.
+        locked.options = {**(locked.options or {}), "edited_at": utcnow().isoformat()}
     await db.commit()
 
     scheduler_service.register(post_id, changes.scheduled_time)
@@ -521,6 +527,30 @@ async def save_edit(
         discard(released)
     logger.info("Post %s edited", post_id)
     return see_other("/posts", message=f"Post #{post_id} saved.")
+
+
+async def _check_curator_edit(db: AsyncSession, post: ScheduledPost, changes: Changes) -> None:
+    """Refuse an edit any platform would turn down.
+
+    The curator's hand-off is refused unless every platform would take it, and
+    the curator treats a post it handed over as sure to go out; an edit here
+    keeps that true rather than turning it into a failure at send time.
+    """
+    options = post.options or {}
+    content = PostContent(
+        text=changes.custom_text or "",
+        headline=changes.custom_headline,
+        link=options.get("link"),
+        image_paths=[Path(p) for p in options.get("image_paths") or [] if Path(p).is_file()],
+        hashtags=[str(t) for t in options.get("hashtags") or []],
+        topic=options.get("topic") or None,
+    )
+    verdicts = await post_check.check_platforms(
+        db, content, changes.platforms, require_credentials=True, scratch_prefix="preview-check"
+    )
+    refused = [f"{name}: {v['error']}" for name, v in verdicts.items() if not v["ok"]]
+    if refused:
+        raise EditRejected("Not saved, because not every platform would take it. " + " ".join(refused))
 
 
 def _apply(post: ScheduledPost, changes: Changes, new_paths: list[str]) -> list[str]:
@@ -587,7 +617,7 @@ async def save_duplicate(
     settings.ensure_media_dirs()
     made: list[str] = []
     try:
-        changes = read_changes(form, original, time_only=False)
+        changes = read_changes(form, original, curator=False)
         await _check_quote(db, changes.quote_id)
 
         options = {
@@ -685,10 +715,14 @@ async def check_post(
     if not platforms:
         return JSONResponse({"error": "Select at least one platform."}, status_code=400)
 
+    curator = is_curator_post(post)
     existing = list((post.options or {}).get("image_paths") or [])
     images: list[Path] = []
     if post.content_type == "custom_card":
         images = [Path(p) for p in existing[:1]]
+    elif curator:
+        # Its photos and link are fixed, so they are not on the form.
+        images = [Path(p) for p in existing]
     else:
         for raw in form.getlist("keep_images"):
             index = _optional_int(str(raw))
@@ -698,7 +732,7 @@ async def check_post(
     scratch: list[str] = []
     try:
         settings.ensure_media_dirs()
-        for upload in form.getlist("images"):
+        for upload in [] if curator else form.getlist("images"):
             if upload and getattr(upload, "filename", ""):
                 saved = await save_upload(
                     upload,
@@ -716,7 +750,7 @@ async def check_post(
             headline=str(form.get("custom_headline") or "").strip() or None,
             image_paths=images,
             image_alt=str(form.get("image_alt") or "").strip() or None,
-            link=str(form.get("link") or "").strip() or None
+            link=(options.get("link") if curator else str(form.get("link") or "").strip() or None)
             if post.content_type == "news_link"
             else None,
             hashtags=[str(t) for t in options.get("hashtags") or []],
@@ -726,7 +760,9 @@ async def check_post(
             db,
             content,
             platforms,
-            require_credentials=False,
+            # A curator post's save refuses a platform with no credentials, so
+            # its check must say so too.
+            require_credentials=curator,
             scratch_prefix="preview-check",
             include_text=True,
         )

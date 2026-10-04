@@ -366,6 +366,15 @@ async def post_statuses(
                 "posted_at": post.posted_at.isoformat() if post.posted_at else None,
                 "error": post.error_message,
                 "platforms": per_platform,
+                # The wording as it stands here. The operator can edit a curator
+                # post on the droplet; ``edited_at`` says they did, and the
+                # curator then keeps this as the approved text.
+                "content": {
+                    "text": post.custom_text,
+                    "headline": post.custom_headline,
+                    "platforms": posting_service.normalise_platforms(post.platforms),
+                    "edited_at": (post.options or {}).get("edited_at"),
+                },
             }
         )
     return {"posts": answer}

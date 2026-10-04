@@ -1,0 +1,161 @@
+{% extends "base.html" %}
+{% block title %}Calendar{% endblock %}
+
+{% block jump %}
+<a href="#calendar">Calendar</a>
+<a href="#balance">This month's mix</a>
+{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Calendar</h1>
+    <p class="subtitle">What goes out when. Drag a post to another day to move it; its time of day stays the same.</p>
+  </div>
+  <div class="row-actions">
+    <a href="/posts" class="btn">List view</a>
+    <a href="/compose" class="btn btn-primary">Compose a post</a>
+  </div>
+</div>
+
+<div class="alert" id="cal-result" hidden></div>
+
+{% set gaps = month.gaps %}
+{% if gaps %}
+<div class="alert alert-warn">
+  <strong>{{ gaps|length }} day{{ '' if gaps|length == 1 else 's' }} this month with nothing going out:</strong>
+  {% for d in gaps[:12] %}{{ d.day.strftime('%a %b ') }}{{ d.day.day }}{{ ', ' if not loop.last }}{% endfor %}{% if gaps|length > 12 %} and {{ gaps|length - 12 }} more{% endif %}.
+  Use <strong>+</strong> on a day to fill it.
+</div>
+{% endif %}
+
+<div class="card" id="calendar">
+  <div class="cal-head">
+    <a class="btn btn-sm" href="/posts/calendar?month={{ month.previous.strftime('%Y-%m') }}" aria-label="Previous month">&larr;</a>
+    <h2>{{ month.first.strftime('%B %Y') }}</h2>
+    <a class="btn btn-sm" href="/posts/calendar?month={{ month.next.strftime('%Y-%m') }}" aria-label="Next month">&rarr;</a>
+    {% if month.first != today.replace(day=1) %}<a class="btn btn-sm" href="/posts/calendar">Today</a>{% endif %}
+  </div>
+  <div class="cal-legend small">
+    <span class="cal-chip cal-scheduled">scheduled</span>
+    <span class="cal-chip cal-projected">repeats (from a schedule)</span>
+    <span class="cal-chip cal-finished">sent or finished</span>
+    <span class="cal-gap-key">no posts</span>
+  </div>
+
+  <div class="cal-grid" role="grid" aria-label="{{ month.first.strftime('%B %Y') }}">
+    {% for name in month.weekday_names %}<div class="cal-weekday" role="columnheader">{{ name }}</div>{% endfor %}
+    {% for week in month.weeks %}{% for d in week %}
+    <div class="cal-day{{ ' out' if not d.in_month }}{{ ' past' if d.is_past }}{{ ' today' if d.is_today }}{{ ' gap' if d.is_gap }}"
+         role="gridcell" data-date="{{ d.day.isoformat() }}" {% if not d.is_past %}data-drop="1"{% endif %}>
+      <div class="cal-date">
+        <span><span class="cal-dow">{{ d.day.strftime('%a') }} </span>{{ d.day.day }}{% if d.day.day == 1 or not d.in_month %} <span class="muted">{{ d.day.strftime('%b') }}</span>{% endif %}</span>
+        {% if not d.is_past %}<a class="cal-add" href="/compose?at={{ d.day.isoformat() }}T09:00" title="Schedule a post on {{ d.day.strftime('%a %b') }} {{ d.day.day }}" aria-label="Add a post on {{ d.day.isoformat() }}">+</a>{% endif %}
+      </div>
+      {% for e in d.entries[:6] %}
+      <a class="cal-chip cal-{{ e.kind }} cal-type-{{ e.content_type }}{{ ' cal-status-' ~ e.status if e.kind == 'finished' }}"
+         href="{{ '/automation' if e.automation and e.kind == 'projected' else '/posts/' ~ e.post_id ~ '/edit' }}"
+         title="{{ e.when.strftime('%-I:%M %p') }} · {{ type_names.get(e.content_type, e.content_type) }} · {% for p in e.platforms %}{{ platform_names.get(p, p) }}{{ ', ' if not loop.last }}{% endfor %}{% if e.kind == 'finished' %} · {{ e.status }}{% endif %}{% if e.kind == 'projected' %} · repeat of post #{{ e.post_id }}{% endif %}&#10;{{ e.label|truncate(200) }}"
+         {% if e.draggable %}draggable="true" data-post="{{ e.post_id }}" data-date="{{ d.day.isoformat() }}"{% endif %}>
+        <span class="cal-time">{{ e.when.strftime('%-I:%M%p')|lower }}</span>
+        {{ e.label|truncate(40) }}
+      </a>
+      {% endfor %}
+      {% if d.entries|length > 6 %}
+      <a class="cal-more small" href="/posts">+{{ d.entries|length - 6 }} more</a>
+      {% endif %}
+    </div>
+    {% endfor %}{% endfor %}
+  </div>
+</div>
+
+<div class="card" id="balance">
+  <h2>This month's mix</h2>
+  <p class="hint">What is planned from today to the end of {{ month.first.strftime('%B') }}, repeats included, and what already went out.</p>
+  <div class="field-row">
+    <div class="field">
+      <h3>Planned, by type</h3>
+      {% if by_type %}<table class="cal-mix"><tbody>
+        {% for row in by_type %}<tr><td>{{ row.name }}</td><td class="mono">{{ row.count }}</td></tr>{% endfor %}
+      </tbody></table>{% else %}<p class="muted small">Nothing planned.</p>{% endif %}
+    </div>
+    <div class="field">
+      <h3>Planned, by platform</h3>
+      {% if by_platform %}<table class="cal-mix"><tbody>
+        {% for row in by_platform %}<tr><td>{{ row.name }}</td><td class="mono">{{ row.count }}</td></tr>{% endfor %}
+      </tbody></table>{% else %}<p class="muted small">Nothing planned.</p>{% endif %}
+    </div>
+    <div class="field">
+      <h3>Finished this month</h3>
+      {% if finished %}<table class="cal-mix"><tbody>
+        {% for row in finished %}<tr><td><span class="badge badge-{{ row.key }}">{{ row.name }}</span></td><td class="mono">{{ row.count }}</td></tr>{% endfor %}
+      </tbody></table>{% else %}<p class="muted small">Nothing yet.</p>{% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// Drag a scheduled post onto another day. It moves by whole days through the
+// same bulk-move the Scheduled page uses, so its time of day is kept, and the
+// server refuses a move into the past or of the quote schedule's own post.
+let dragged = null;
+
+function daysBetween(from, to) {
+  const ms = Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z');
+  return Math.round(ms / 86400000);
+}
+
+function showResult(text, kind) {
+  const box = document.getElementById('cal-result');
+  box.className = 'alert alert-' + kind;
+  box.textContent = text;
+  box.hidden = false;
+}
+
+document.querySelectorAll('[data-post][draggable]').forEach(function (chip) {
+  chip.addEventListener('dragstart', function (event) {
+    dragged = chip;
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', chip.dataset.post);
+    chip.classList.add('dragging');
+  });
+  chip.addEventListener('dragend', function () {
+    chip.classList.remove('dragging');
+    document.querySelectorAll('.cal-day.drop-over').forEach(function (d) { d.classList.remove('drop-over'); });
+  });
+});
+
+document.querySelectorAll('.cal-day[data-drop]').forEach(function (day) {
+  day.addEventListener('dragover', function (event) {
+    if (!dragged) return;
+    event.preventDefault();
+    day.classList.add('drop-over');
+  });
+  day.addEventListener('dragleave', function () { day.classList.remove('drop-over'); });
+  day.addEventListener('drop', async function (event) {
+    event.preventDefault();
+    day.classList.remove('drop-over');
+    if (!dragged) return;
+    const chip = dragged;
+    dragged = null;
+    const days = daysBetween(chip.dataset.date, day.dataset.date);
+    if (days === 0) return;
+    const body = new FormData();
+    body.append('action', 'shift');
+    body.append('ids', chip.dataset.post);
+    body.append('amount', String(days));
+    body.append('unit', 'days');
+    const response = await fetch('/api/posts/bulk', {
+      method: 'POST', body: body, headers: { 'Accept': 'application/json' },
+    });
+    const data = await response.json().catch(function () { return {}; });
+    if (!response.ok) { showResult(data.error || ('Move failed with ' + response.status), 'error'); return; }
+    const why = (data.skipped || {})[chip.dataset.post];
+    if (why) { showResult('Post #' + chip.dataset.post + ' was not moved: it ' + why + '.', 'warn'); return; }
+    window.location.reload();
+  });
+});
+</script>
+{% endblock %}

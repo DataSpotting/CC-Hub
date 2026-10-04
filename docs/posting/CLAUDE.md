@@ -629,6 +629,18 @@ pending post is the old cancel (it stays in history, "Send anyway" revives it);
 Duplicate builds a new manual post from the same form, with its own copies of the
 photos. The Check button and the curator's validation share `services/post_check.py`.
 
+**The calendar projects repeating series; it does not only show rows**
+(`services/calendar_service.py`, `/posts/calendar`). A series is one pending row,
+so shown as stored a daily schedule would be one entry and every other day would
+look empty. Each pending series is walked forward with `next_occurrence` -- the
+scheduler's own function -- and those entries are marked projected; empty-day
+detection (the calendar's warning and the dashboard's "next 14 days") counts them.
+Days are local days. Dragging a post to another day goes through the bulk move with
+`unit=days`, which moves by *calendar* days in local time (`shift_local_days`): 24
+hours in UTC would turn a 9am post into 8am or 10am across a clock change. Only a
+pending post that is not the quote schedule's own is draggable, and a past day is
+not a drop target. "+" on a day opens Compose with `?at=`, read only if it parses.
+
 **Platform icons are vendored inline** (`templates/_platform_icons.html`, Simple
 Icons, CC0, `currentColor`). A platform with no entry shows no icon, so a new adapter
 does not break a page; add its path there to give it one.

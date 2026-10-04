@@ -41,6 +41,14 @@
 </div>
 {% endfor %}
 
+{% if gap_days %}
+<div class="alert alert-warn">
+  <strong>{{ gap_days|length }} of the next {{ gap_window }} days ha{{ 's' if gap_days|length == 1 else 've' }} nothing going out:</strong>
+  {% for d in gap_days[:7] %}{{ d.strftime('%a %b ') }}{{ d.day }}{{ ', ' if not loop.last }}{% endfor %}{% if gap_days|length > 7 %} and {{ gap_days|length - 7 }} more{% endif %}.
+  <a href="/posts/calendar">Open the calendar</a> to fill them.
+</div>
+{% endif %}
+
 {% if pool.exhausted and pool.total_active %}
 <div class="alert alert-warn">
   <strong>Quote pool exhausted.</strong>

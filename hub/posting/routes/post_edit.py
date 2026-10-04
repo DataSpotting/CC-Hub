@@ -56,7 +56,13 @@ from app.security import require_login
 from app.templating import templates
 from app.timeutils import parse_local_input, utcnow
 from app.uploads import UploadRejected, discard, save_upload
-from services import automation_service, image_service, post_check, posting_service
+from services import (
+    automation_service,
+    calendar_service,
+    image_service,
+    post_check,
+    posting_service,
+)
 from services.content_builder import public_image_path
 from services.platforms import registry
 from services.platforms.base import PostContent
@@ -764,6 +770,7 @@ async def bulk_action(
         return JSONResponse({"error": "Unknown action."}, status_code=400)
 
     shift = timedelta(0)
+    days = 0
     if action == "shift":
         try:
             amount = int(str(form.get("amount") or ""))
@@ -772,8 +779,11 @@ async def bulk_action(
         unit = str(form.get("unit") or "minutes")
         if unit not in ("minutes", "hours", "days"):
             return JSONResponse({"error": "Unknown unit."}, status_code=400)
-        shift = timedelta(**{unit: amount})
-        if not shift:
+        # Days are calendar days, so 9am stays 9am across a clock change;
+        # minutes and hours are elapsed time.
+        days = amount if unit == "days" else 0
+        shift = timedelta(0) if days else timedelta(**{unit: amount})
+        if not shift and not days:
             return JSONResponse({"error": "Enter how far to move them."}, status_code=400)
 
     done: list[int] = []
@@ -804,7 +814,11 @@ async def bulk_action(
         if action == "cancel":
             await _cancel_one(db, post)
         else:
-            when = post.scheduled_time + shift
+            when = (
+                calendar_service.shift_local_days(post.scheduled_time, days)
+                if days
+                else post.scheduled_time + shift
+            )
             if when < utcnow() - PAST_TOLERANCE:
                 skipped[post_id] = "would move into the past"
                 await db.rollback()

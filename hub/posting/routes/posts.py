@@ -28,7 +28,7 @@ from app.models import Author, AuthorImage, Quote, ScheduledPost
 from app.redirects import see_other
 from app.security import require_login
 from app.templating import templates
-from app.timeutils import parse_local_input, utcnow
+from app.timeutils import format_local_input, parse_local_input, utcnow
 from app.uploads import UploadRejected, discard, save_upload
 from services import automation_service, image_service, posting_service, settings_service
 from services.platforms import registry
@@ -299,8 +299,14 @@ async def compose_page(
     db: AsyncSession = Depends(get_db),
     error: str | None = None,
     created: int | None = None,
+    at: str | None = None,
     _user: str = Depends(require_login),
 ):
+    # "?at=" from the calendar's empty days. Shown only if it reads as a time.
+    try:
+        prefill_time = format_local_input(parse_local_input(at)) if at else ""
+    except ValueError:
+        prefill_time = ""
     platform_cards = []
     for name, cls in registry.ADAPTERS.items():
         creds = await registry.load_credentials(db, name)
@@ -335,6 +341,7 @@ async def compose_page(
             "card_style": image_service.DEFAULT_CARD_STYLE,
             "max_upload_mb": settings.max_upload_mb,
             "max_post_images": MAX_POST_IMAGES,
+            "prefill_time": prefill_time,
         },
     )
 

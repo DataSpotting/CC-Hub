@@ -16,6 +16,7 @@ PAGES = [
     "/",
     "/compose",
     "/posts",
+    "/posts/calendar",
     "/posts/1/edit",
     "/posts/1/duplicate",
     "/quotes",

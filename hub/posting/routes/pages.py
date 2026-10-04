@@ -12,10 +12,11 @@ from sqlalchemy.orm import joinedload
 
 from app.database import get_db
 from app.models import PostLog, Quote, ScheduledPost
+from app.routes.calendar_view import active_posts, finished_posts
 from app.security import require_login
 from app.templating import templates
-from app.timeutils import utcnow
-from services import quote_service, settings_service, token_refresh
+from app.timeutils import to_local, utcnow
+from services import calendar_service, quote_service, settings_service, token_refresh
 from services.posting_service import normalise_platforms
 from services.scheduler_service import scheduler_service
 
@@ -137,6 +138,13 @@ async def dashboard(
         )
     ).scalar_one()
 
+    today_start = calendar_service.local_day_start(to_local(now).date())
+    gap_days = calendar_service.upcoming_gaps(
+        await active_posts(db),
+        now_utc=now,
+        finished=await finished_posts(db, today_start, now),
+    )
+
     cooldown = await settings_service.default_cooldown_days(db)
     pool = await quote_service.pool_status(db, cooldown_days=cooldown)
 
@@ -164,6 +172,8 @@ async def dashboard(
             },
             "heartbeat": scheduler_service.heartbeat,
             "created": created,
+            "gap_days": gap_days,
+            "gap_window": calendar_service.GAP_WINDOW_DAYS,
             "now": now,
             "platforms_of": normalise_platforms,
         },

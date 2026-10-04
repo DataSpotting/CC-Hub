@@ -2,6 +2,7 @@
 {% from "_platforms.html" import platform_picker, platform_details %}
 {% from "_thread.html" import thread_editor %}
 {% from "_post_extras.html" import hashtag_field, auto_thread_offer %}
+{% from "_image_editor.html" import image_editor %}
 {% set copying = mode == 'copy' %}
 {% set locked = not rules.editable %}
 {% set curator_edit = rules.curator %}
@@ -159,6 +160,7 @@
           {% if img.present %}<img src="{{ img.url }}" alt="Photo {{ loop.index }}">{% else %}<span class="small muted">gone</span>{% endif %}
           <span class="small"><input type="checkbox" name="keep_images" value="{{ img.index }}"
             {{ 'checked' if img.present }} {{ '' if img.present else 'disabled' }}> keep</span>
+          {% if img.present %}<button type="button" class="btn btn-sm" data-edit-kept="{{ img.url }}" data-index="{{ img.index }}" data-name="{{ img.name }}">Edit</button>{% endif %}
         </label>
         {% endfor %}
       </div>
@@ -191,6 +193,7 @@
   </div>
   {% endif %}
 
+  {{ image_editor() }}
   <button type="submit" class="btn btn-primary">{{ 'Schedule the copy' if copying else 'Save changes' }}</button>
   <a href="/posts" class="btn">Discard</a>
 </form>
@@ -204,6 +207,7 @@
 <script src="{{ static_url('js/platform_form.js') }}"></script>
 <script src="{{ static_url('js/thread_editor.js') }}"></script>
 <script src="{{ static_url('js/post_extras.js') }}"></script>
+<script src="{{ static_url('js/image_editor.js') }}"></script>
 <script>
 initThreadEditor(document.getElementById('thread-editor'));
 initAutoThreadOffer({ textarea: document.getElementById('custom_text'), tagsInput: document.getElementById('hashtags') });
@@ -213,11 +217,31 @@ const typed = {{ 'true' if kind in typed_types else 'false' }};
 initPlatformForm({ textarea: textarea, isTyped: function () { return typed; } });
 
 const imageInput = document.getElementById('images');
+let drop = null;
 if (imageInput) {
-  initImageDrop(imageInput, document.getElementById('image-drop'), document.getElementById('image-thumbs'), {
+  drop = initImageDrop(imageInput, document.getElementById('image-drop'), document.getElementById('image-thumbs'), {
     maxFiles: function () { return {{ max_post_images }}; },
+    editable: true,
   });
 }
+
+// Editing a photo already on the post: the edited copy is added as a new
+// photo and the original unticked, so saving swaps one for the other and
+// Discard leaves the post as it was.
+document.querySelectorAll('[data-edit-kept]').forEach(function (button) {
+  button.addEventListener('click', async function (event) {
+    event.preventDefault();
+    const response = await fetch(button.dataset.editKept);
+    if (!response.ok) { alert('That photo could not be loaded.'); return; }
+    const blob = await response.blob();
+    const file = new File([blob], button.dataset.name || 'photo.jpg', { type: blob.type || 'image/jpeg' });
+    openImageEditor(file, function (edited) {
+      if (drop) drop.add([edited]);
+      const keep = document.querySelector('input[name="keep_images"][value="' + button.dataset.index + '"]');
+      if (keep) keep.checked = false;
+    });
+  });
+});
 
 // The verdicts are built with elements and textContent: the text is whatever
 // the operator typed, and a platform's error can quote it back.

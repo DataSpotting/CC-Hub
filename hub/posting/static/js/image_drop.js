@@ -34,6 +34,20 @@ function initImageDrop(input, zone, strip, options) {
         sync();
       });
       figure.append(img, remove);
+      if (options.editable && typeof openImageEditor === 'function') {
+        const edit = document.createElement('button');
+        edit.type = 'button';
+        edit.className = 'thumb-edit';
+        edit.textContent = 'Edit';
+        edit.setAttribute('aria-label', 'Edit ' + file.name);
+        edit.addEventListener('click', function () {
+          openImageEditor(files[index], function (edited) {
+            files[index] = edited;
+            sync();
+          });
+        });
+        figure.append(edit);
+      }
       strip.append(figure);
     });
     if (options.onChange) options.onChange();
@@ -99,4 +113,6 @@ function initImageDrop(input, zone, strip, options) {
     event.preventDefault();
     add(images.map(named));
   });
+
+  return { add: add };
 }

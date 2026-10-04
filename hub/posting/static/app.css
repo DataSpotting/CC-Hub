@@ -677,3 +677,51 @@ td input[type="checkbox"], th input[type="checkbox"] { width: auto; margin: 0; }
 .thread-part-foot { display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin-top: .2rem; }
 .thread-over { color: var(--warn); }
 .check-thread { margin: .4rem 0; padding-left: 1.4rem; display: grid; gap: .3rem; }
+
+/* --- Photo editor --- */
+
+@font-face {
+  font-family: "IE DejaVu Serif";
+  src: url("/static/fonts/DejaVuSerif-Bold.ttf") format("truetype");
+  font-weight: bold;
+}
+.image-editor { max-width: 1100px; width: 96%; border: 1px solid var(--border); padding: 1rem; }
+.image-editor::backdrop { background: rgba(0, 0, 0, .55); }
+.ie-head { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; margin-bottom: .6rem; }
+.ie-body { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 1rem; }
+.ie-stage {
+  position: relative; display: flex; align-items: center; justify-content: center;
+  background: repeating-conic-gradient(rgba(127,127,127,.15) 0 25%, transparent 0 50%) 0 0 / 20px 20px;
+  border-radius: 6px; min-height: 300px; max-height: 70vh; overflow: hidden;
+}
+.ie-stage canvas { max-width: 100%; max-height: 70vh; display: block; }
+.ie-crop {
+  position: absolute; border: 2px solid #fff; box-shadow: 0 0 0 9999px rgba(0, 0, 0, .45);
+  cursor: move; touch-action: none;
+}
+.ie-handle {
+  position: absolute; width: 16px; height: 16px; background: #fff; border: 1px solid #333; border-radius: 3px;
+}
+.ie-handle[data-edge="nw"] { left: -8px; top: -8px; cursor: nwse-resize; }
+.ie-handle[data-edge="ne"] { right: -8px; top: -8px; cursor: nesw-resize; }
+.ie-handle[data-edge="sw"] { left: -8px; bottom: -8px; cursor: nesw-resize; }
+.ie-handle[data-edge="se"] { right: -8px; bottom: -8px; cursor: nwse-resize; }
+.ie-controls { max-height: 70vh; overflow-y: auto; display: grid; gap: .6rem; align-content: start; }
+.ie-controls fieldset { border: 1px solid var(--border); border-radius: 6px; padding: .5rem .7rem; margin: 0; }
+.ie-controls legend { font-weight: 600; font-size: .85rem; padding: 0 .3rem; }
+.ie-controls .field { margin-bottom: .4rem; }
+.ie-controls input[type="color"] { width: 3rem; height: 2rem; padding: 0; }
+.ie-slider { display: grid; grid-template-columns: 6rem 1fr 2.5rem; align-items: center; gap: .4rem; font-size: .85rem; }
+.ie-slider input { margin: 0; }
+.ie-slider output { text-align: right; color: var(--muted); }
+.ie-foot { display: flex; gap: .5rem; margin-top: .8rem; }
+.ie-spacer { flex: 1; }
+.thumb-strip .thumb-edit {
+  position: absolute; left: 2px; bottom: 2px; top: auto; right: auto;
+  width: auto; height: auto; border-radius: 4px; padding: .1rem .35rem; font-size: .7rem;
+}
+@media (max-width: 800px) {
+  .ie-body { grid-template-columns: 1fr; }
+  .ie-controls { max-height: none; }
+  .ie-stage, .ie-stage canvas { max-height: 50vh; }
+}

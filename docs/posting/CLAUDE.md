@@ -678,6 +678,24 @@ hours in UTC would turn a 9am post into 8am or 10am across a clock change. Only 
 pending post that is not the quote schedule's own is draggable, and a past day is
 not a drop target. "+" on a day opens Compose with `?at=`, read only if it parses.
 
+**The photo editor runs in the browser, and its output is an ordinary upload**
+(`static/js/image_editor.js`, `templates/_image_editor.html`). Crop (shape
+presets incl. Instagram's 4:5 and 1.91:1), turn and flip, light and colour,
+words and a border are drawn on a canvas and the result replaces the photo in the
+file input, so the server sees a normal upload and applies the same checks -- no
+editing endpoint, no Pillow work on the 1-CPU droplet, and what the preview shows
+is the file that is sent. One `composite()` draws the preview and the kept photo
+alike (long side capped at 2048, the server's `POST_IMAGE_MAX_SIDE`). Light and
+colour are done pixel by pixel and blur by shrink-and-grow, not canvas `filter`,
+which not every browser has, so an edit is the same everywhere. A flip mirrors in
+the finished photo's frame, after the turn. Edits never stack: `history` (a
+WeakMap from edited File to original + settings) reopens the original with the
+settings last used, and Reset goes back to it. On the edit page a photo already
+on the post opens from its `/media/uploads/` URL; the edited copy is added as a new
+photo and the original unticked, so Discard leaves the post as it was. The
+original of a saved photo is not kept on the server, so a second edit there
+starts from the first edit's result.
+
 **Platform icons are vendored inline** (`templates/_platform_icons.html`, Simple
 Icons, CC0, `currentColor`). A platform with no entry shows no icon, so a new adapter
 does not break a page; add its path there to give it one.

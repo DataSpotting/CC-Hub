@@ -3,6 +3,7 @@
 {% from "_platforms.html" import platform_picker, platform_details %}
 {% from "_thread.html" import thread_editor %}
 {% from "_post_extras.html" import hashtag_field, auto_thread_offer %}
+{% from "_image_editor.html" import image_editor %}
 {% block title %}Compose{% endblock %}
 
 {% block jump %}
@@ -226,6 +227,7 @@
 
   </div>
 
+  {{ image_editor() }}
   <button type="submit" class="btn btn-primary">Schedule post</button>
 </form>
 {% endblock %}
@@ -236,6 +238,7 @@
 <script src="{{ static_url('js/platform_form.js') }}"></script>
 <script src="{{ static_url('js/thread_editor.js') }}"></script>
 <script src="{{ static_url('js/post_extras.js') }}"></script>
+<script src="{{ static_url('js/image_editor.js') }}"></script>
 <script>
 const textarea = document.getElementById('custom_text');
 // Types whose text is typed here, as opposed to a quote from the rotation.
@@ -374,6 +377,7 @@ typeSelect.addEventListener('change', function () {
 
 initImageDrop(cardImages, document.getElementById('image-drop'), document.getElementById('image-thumbs'), {
   maxFiles: function () { return typeSelect.value === 'custom_card' ? 1 : {{ max_post_images }}; },
+  editable: true,
   onChange: function () {
     cardToken.value = '';  // a new photo: the old scratch copy no longer applies
     updateType();

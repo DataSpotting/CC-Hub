@@ -262,3 +262,35 @@ async def test_automation_is_two_blocks_mirroring_compose(client):
         'id="platform-details"', 'id="card-style-block"',
     )]
     assert order == sorted(order)
+
+
+async def test_the_photo_editor_is_on_compose_and_the_edit_page(client, session):
+    from datetime import timedelta
+
+    from app.models import ScheduledPost
+    from app.timeutils import utcnow
+
+    post = ScheduledPost(
+        content_type="custom_text", custom_text="x", platforms={"bluesky": {}},
+        scheduled_time=utcnow() + timedelta(days=1), status="pending",
+    )
+    session.add(post)
+    await session.commit()
+    for path in ("/compose", f"/posts/{post.id}/edit"):
+        html = (await client.get(path)).text
+        assert 'id="image-editor"' in html, path
+        assert "js/image_editor.js" in html, path
+        assert "editable: true" in html, path
+
+
+def test_the_photo_editor_builds_no_html_from_strings():
+    """Its text is typed by the operator and file names come from their computer."""
+    from pathlib import Path
+
+    from app.config import PROJECT_ROOT
+
+    import re
+
+    for name in ("image_editor.js", "image_drop.js", "thread_editor.js", "post_extras.js"):
+        source = Path(PROJECT_ROOT, "static/js", name).read_text()
+        assert not re.search(r"\.(innerHTML|outerHTML)\s*\+?=|insertAdjacentHTML", source), name

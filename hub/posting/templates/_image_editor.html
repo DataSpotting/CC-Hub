@@ -1,0 +1,112 @@
+{#- The photo editor dialog, opened from a photo's thumbnail. All the work is
+    done in the browser by image_editor.js: the edited photo replaces the
+    original in the file input, so the server receives an ordinary upload and
+    checks it like any other, and what is shown here is the file that is sent. -#}
+{% macro image_editor() %}
+<dialog id="image-editor" class="card image-editor" aria-labelledby="image-editor-title">
+  <div class="ie-head">
+    <h2 id="image-editor-title" style="margin:0">Edit photo</h2>
+    <span class="hint" id="ie-size"></span>
+  </div>
+  <div class="ie-body">
+    <div class="ie-stage" id="ie-stage">
+      <canvas id="ie-canvas" aria-label="Preview of the edited photo"></canvas>
+      <div class="ie-crop" id="ie-crop" hidden>
+        <span class="ie-handle" data-edge="nw"></span><span class="ie-handle" data-edge="ne"></span>
+        <span class="ie-handle" data-edge="sw"></span><span class="ie-handle" data-edge="se"></span>
+      </div>
+    </div>
+    <div class="ie-controls">
+      <fieldset>
+        <legend>Crop and turn</legend>
+        <div class="field">
+          <label for="ie-aspect">Shape</label>
+          <select id="ie-aspect">
+            <option value="original">Original</option>
+            <option value="free">Free</option>
+            <option value="1">Square 1:1</option>
+            <option value="0.8">Portrait 4:5 (Instagram)</option>
+            <option value="1.91">Landscape 1.91:1</option>
+            <option value="1.7778">Wide 16:9</option>
+            <option value="0.5625">Tall 9:16 (stories)</option>
+          </select>
+        </div>
+        <div class="row-actions">
+          <button type="button" class="btn btn-sm" id="ie-crop-toggle" aria-pressed="false">Adjust crop</button>
+          <button type="button" class="btn btn-sm" data-ie-rotate="-90" title="Rotate left">⟲ Left</button>
+          <button type="button" class="btn btn-sm" data-ie-rotate="90" title="Rotate right">⟳ Right</button>
+          <button type="button" class="btn btn-sm" id="ie-flip">Flip</button>
+        </div>
+        <p class="hint">Adjust crop shows the whole photo: drag the box to move it, its corners to resize.</p>
+      </fieldset>
+      <fieldset>
+        <legend>Light and colour</legend>
+        {% for key, label, lo, hi in [('brightness', 'Brightness', -100, 100), ('contrast', 'Contrast', -100, 100), ('saturation', 'Saturation', -100, 100), ('warmth', 'Warmth', -100, 100), ('blur', 'Blur', 0, 20)] %}
+        <div class="ie-slider">
+          <label for="ie-{{ key }}">{{ label }}</label>
+          <input type="range" id="ie-{{ key }}" data-ie-adjust="{{ key }}" min="{{ lo }}" max="{{ hi }}" value="0">
+          <output for="ie-{{ key }}" id="ie-{{ key }}-value">0</output>
+        </div>
+        {% endfor %}
+      </fieldset>
+      <fieldset>
+        <legend>Words on the photo</legend>
+        <div class="field">
+          <label for="ie-text">Text <span class="muted">(optional)</span></label>
+          <textarea id="ie-text" rows="2" maxlength="300" placeholder="Words to put on the photo"></textarea>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="ie-text-pos">Where</label>
+            <select id="ie-text-pos">
+              <option value="top">Top</option>
+              <option value="middle">Middle</option>
+              <option value="bottom" selected>Bottom</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="ie-text-size">Size</label>
+            <input type="range" id="ie-text-size" min="3" max="14" value="7">
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="ie-text-font">Font</label>
+            <select id="ie-text-font">
+              <option value="sans">Bold sans</option>
+              <option value="serif">Serif (as on the cards)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="ie-text-colour">Colour</label>
+            <input type="color" id="ie-text-colour" value="#ffffff">
+          </div>
+        </div>
+        <div class="field-row">
+          <label class="small"><input type="checkbox" id="ie-text-outline" checked style="width:auto;margin:0"> Dark outline</label>
+          <label class="small"><input type="checkbox" id="ie-text-band" style="width:auto;margin:0"> Shaded band behind</label>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>Border</legend>
+        <div class="field-row">
+          <div class="field">
+            <label for="ie-border">Width</label>
+            <input type="range" id="ie-border" min="0" max="10" value="0">
+          </div>
+          <div class="field">
+            <label for="ie-border-colour">Colour</label>
+            <input type="color" id="ie-border-colour" value="#ffffff">
+          </div>
+        </div>
+      </fieldset>
+    </div>
+  </div>
+  <div class="ie-foot">
+    <button type="button" class="btn" id="ie-reset">Reset</button>
+    <span class="ie-spacer"></span>
+    <button type="button" class="btn" id="ie-cancel">Cancel</button>
+    <button type="button" class="btn btn-primary" id="ie-apply">Use this photo</button>
+  </div>
+</dialog>
+{% endmacro %}

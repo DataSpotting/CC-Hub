@@ -47,7 +47,9 @@ class CuratorSettings(BaseSettings):
     ollama_model: str = "llama3.2"
     #: A cold model load on first request can take tens of seconds.
     ollama_timeout_seconds: float = 120.0
-    score_batch_size: int = 25
+    #: Articles scored per cycle. With some 70 feeds a 4-hour cycle brings in
+    #: well over a hundred; fewer than that and most age out unscored.
+    score_batch_size: int = 100
 
     # --- Schedule (inside `serve`) ---
     collect_interval_minutes: int = 240

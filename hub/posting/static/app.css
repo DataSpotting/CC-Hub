@@ -771,6 +771,16 @@ td input[type="checkbox"], th input[type="checkbox"] { width: auto; margin: 0; }
   font-size: .7rem; padding: 0 .3rem; border-radius: 3px;
 }
 .mm-box .ie-handle { right: -8px; bottom: -8px; cursor: nwse-resize; }
+.mm-box-hint {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  color: #fff; font-size: .85rem; font-weight: 600; text-shadow: 0 0 3px #000, 0 0 2px #000;
+  pointer-events: none;
+}
+.mm-inline {
+  position: absolute; z-index: 3; resize: none; margin: 0; padding: .3rem .4rem;
+  background: rgba(255, 255, 255, .92); color: #111; border: 2px solid var(--accent);
+  border-radius: 4px; font: 600 1rem/1.25 system-ui, sans-serif;
+}
 .mm-boxes { display: grid; gap: .5rem; margin-bottom: .5rem; }
 .mm-box-row { border: 1px solid var(--border); border-radius: 6px; padding: .4rem; display: grid; gap: .3rem; }
 .mm-box-row.active { border-color: var(--accent); }

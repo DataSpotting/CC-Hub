@@ -224,7 +224,7 @@ function initMemeMaker() {
 
   // --- Free text boxes -------------------------------------------------------
 
-  function addBox(text, at) {
+  function addBox(text, at, typeNow) {
     const n = mm.boxes.length;
     mm.boxes.push(Object.assign({
       text: text || '', x: 0.1, y: Math.min(0.75, 0.1 + 0.2 * (n % 4)), w: 0.8, h: 0.18,
@@ -233,6 +233,7 @@ function initMemeMaker() {
     mm.active = mm.boxes.length - 1;
     renderBoxRows();
     draw();
+    if (typeNow) requestAnimationFrame(function () { requestAnimationFrame(function () { editInPlace(mm.active); }); });
   }
 
   function setActive(index) {
@@ -315,6 +316,14 @@ function initMemeMaker() {
       handle.className = 'ie-handle';
       handle.dataset.resize = '1';
       el.append(label, handle);
+      if (!box.text.trim()) {
+        // Says where the words go: the controls for a box are a long way
+        // down the side panel, and a dashed outline alone does not say "type".
+        const hint = document.createElement('span');
+        hint.className = 'mm-box-hint';
+        hint.textContent = 'Click to type';
+        el.append(hint);
+      }
       el.addEventListener('pointerdown', function (event) { startDrag(event, index, el); });
       overlay.append(el);
     });
@@ -329,7 +338,7 @@ function initMemeMaker() {
     drag = {
       index: index, el: el, resize: !!event.target.dataset.resize,
       x: event.clientX, y: event.clientY, w: r.width, h: r.height,
-      start: Object.assign({}, mm.boxes[index]),
+      start: Object.assign({}, mm.boxes[index]), moved: false,
     };
     el.addEventListener('pointermove', moveDrag);
     el.addEventListener('pointerup', endDrag, { once: true });
@@ -338,6 +347,7 @@ function initMemeMaker() {
     if (!drag) return;
     const box = mm.boxes[drag.index], s = drag.start;
     const dx = (event.clientX - drag.x) / drag.w, dy = (event.clientY - drag.y) / drag.h;
+    if (Math.abs(event.clientX - drag.x) + Math.abs(event.clientY - drag.y) > 4) drag.moved = true;
     if (drag.resize) {
       box.w = Math.min(1 - s.x, Math.max(0.08, s.w + dx));
       box.h = Math.min(1 - s.y, Math.max(0.05, s.h + dy));
@@ -351,11 +361,54 @@ function initMemeMaker() {
     drag.el.style.height = (box.h * 100) + '%';
   }
   function endDrag() {
+    const done = drag;
     if (drag) drag.el.removeEventListener('pointermove', moveDrag);
     drag = null;
     draw();
+    // A click, not a drag: type into the box right there.
+    if (done && !done.moved && !done.resize) editInPlace(done.index);
   }
-  $('mm-add-box').addEventListener('click', function () { addBox(); });
+
+  // Typing straight into a box on the picture. The editor sits over the box,
+  // outside the overlay, because every redraw rebuilds the overlay's outlines.
+  let inline = null;
+  function editInPlace(index) {
+    closeInline();
+    const box = mm.boxes[index];
+    if (!box) return;
+    const area = document.createElement('textarea');
+    area.className = 'mm-inline';
+    area.maxLength = 200;
+    area.value = box.text;
+    area.placeholder = 'Type the words for box ' + (index + 1);
+    area.setAttribute('aria-label', 'Words for text box ' + (index + 1));
+    area.style.left = (parseFloat(overlay.style.left) + box.x * overlay.offsetWidth) + 'px';
+    area.style.top = (parseFloat(overlay.style.top) + box.y * overlay.offsetHeight) + 'px';
+    area.style.width = (box.w * overlay.offsetWidth) + 'px';
+    area.style.height = Math.max(48, box.h * overlay.offsetHeight) + 'px';
+    area.addEventListener('input', function () {
+      box.text = area.value;
+      const row = $('mm-boxes').querySelectorAll('.mm-box-row textarea')[index];
+      if (row) row.value = area.value;
+      draw();
+    });
+    area.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeInline(); }
+    });
+    area.addEventListener('blur', closeInline);
+    stage.append(area);
+    inline = area;
+    setActive(index);
+    area.focus();
+  }
+  function closeInline() {
+    if (!inline) return;
+    const area = inline;
+    inline = null;
+    area.remove();
+    draw();
+  }
+  $('mm-add-box').addEventListener('click', function () { addBox('', null, true); });
   window.addEventListener('resize', function () { if (dialog.open) placeOverlay(); });
 
   // --- Browsing Imgflip and Memegen ------------------------------------------

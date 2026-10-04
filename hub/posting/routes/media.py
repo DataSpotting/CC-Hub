@@ -12,6 +12,7 @@ that impossible. Uploads and author photos stay behind the login.
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -22,6 +23,8 @@ from app.security import require_login
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["media"])
+
+_LIBRARY_FILE = re.compile(r"^[0-9a-f]{32}\.jpg$")
 
 
 def _resolve(root: Path, relative: str) -> Path:
@@ -51,9 +54,13 @@ async def author_media(path: str, _user: str = Depends(require_login)):
     return FileResponse(_resolve(settings.author_images_dir, path))
 
 
-@router.get("/media/memes/{filename:path}")
-async def meme_template_media(filename: str, _user: str = Depends(require_login)):
-    return FileResponse(_resolve(settings.meme_templates_dir, filename))
+@router.get("/media/library/{filename}")
+async def library_media(filename: str, _user: str = Depends(require_login)):
+    # A bare generated name only: nothing in a subfolder (an upload still being
+    # taken in waits in one) is a library photo.
+    if not _LIBRARY_FILE.match(filename):
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(_resolve(settings.library_dir, filename))
 
 
 @router.get("/media/uploads/{filename:path}")

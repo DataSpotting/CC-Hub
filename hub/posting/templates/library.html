@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block title %}Library{% endblock %}
+
+{% block jump %}
+<a href="#add-photos">Add photos</a>
+<a href="#photos">Photos</a>
+{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Library</h1>
+    <p class="subtitle">Photos kept to use again: pick them with “From the library” on Compose, the edit page and in the meme maker. Only what you add is kept.</p>
+  </div>
+</div>
+
+{% if message %}<div class="alert alert-success">{{ message }}</div>{% endif %}
+{% if error %}<div class="alert alert-error">{{ error }}</div>{% endif %}
+
+<div class="card" id="add-photos">
+  <h2>Add photos</h2>
+  <form method="post" action="/library/upload" enctype="multipart/form-data">
+    <div class="drop-zone" id="image-drop" tabindex="0">
+      Paste photos (Ctrl+V / &#8984;V), drop them here, or click to choose.
+    </div>
+    <input type="file" id="library-photos" name="photos" accept="image/*" multiple style="margin-top:.5rem">
+    <div class="thumb-strip" id="image-thumbs"></div>
+    <p class="hint">JPEG, PNG, WebP or GIF, up to {{ max_upload_mb }} MB each. Each is kept as a JPEG of at most 2048 pixels on its long side, so it takes a few hundred KB; a photo already here is not kept twice.</p>
+    <button type="submit" class="btn btn-primary">Add to the library</button>
+  </form>
+</div>
+
+<div class="card" id="photos">
+  <h2>Photos <span class="muted small">{{ count }} of {{ max_photos }}, {% if size_mb >= 1 %}{{ '%.1f'|format(size_mb) }} MB{% else %}{{ (size_mb * 1024)|round|int }} KB{% endif %}</span></h2>
+  <form class="filters" method="get" action="/library">
+    <div class="field">
+      <label for="library-search" class="small">Name</label>
+      <input type="search" id="library-search" name="q" value="{{ q }}" placeholder="Search by name">
+    </div>
+    <button type="submit" class="btn btn-sm">Search</button>
+    {% if q %}<a href="/library" class="btn btn-sm">Clear</a>{% endif %}
+  </form>
+
+  {% if photos %}
+  <div class="library-grid">
+    {% for photo in photos %}
+    <figure class="library-photo">
+      <a href="{{ photo.url }}" target="_blank" rel="noopener"><img src="{{ photo.url }}" alt="{{ photo.name }}" loading="lazy"></a>
+      <figcaption>
+        <form method="post" action="/library/{{ photo.id }}/rename" class="library-rename">
+          <input type="text" name="name" value="{{ photo.name }}" maxlength="120" aria-label="Name of photo {{ photo.id }}">
+          <button type="submit" class="btn btn-sm">Rename</button>
+        </form>
+        <span class="small muted">{{ photo.width }} &times; {{ photo.height }}, {{ (photo.size / 1024)|round|int }} KB</span>
+        <form method="post" action="/library/{{ photo.id }}/delete" data-confirm="Delete “{{ photo.name }}” from the library? Posts that used it keep their own copy.">
+          <button type="submit" class="btn btn-sm btn-danger">Delete</button>
+        </form>
+      </figcaption>
+    </figure>
+    {% endfor %}
+  </div>
+  {% if page > 0 or more %}
+  <div class="row-actions" style="margin-top:.75rem">
+    {% if page > 0 %}<a class="btn btn-sm" href="/library?q={{ q|urlencode }}&page={{ page - 1 }}">&larr; Newer</a>{% endif %}
+    {% if more %}<a class="btn btn-sm" href="/library?q={{ q|urlencode }}&page={{ page + 1 }}">Older &rarr;</a>{% endif %}
+  </div>
+  {% endif %}
+  {% elif q %}
+  <p class="muted">No photo is named like that.</p>
+  {% else %}
+  <p class="muted">Nothing here yet. Add photos above, or tick “Keep these photos in the library” when you attach them to a post.</p>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ static_url('js/image_drop.js') }}"></script>
+<script>
+initImageDrop(document.getElementById('library-photos'), document.getElementById('image-drop'),
+  document.getElementById('image-thumbs'), { maxFiles: function () { return 20; } });
+document.querySelectorAll('form[data-confirm]').forEach(function (form) {
+  form.addEventListener('submit', function (event) {
+    if (!confirm(form.dataset.confirm)) event.preventDefault();
+  });
+});
+</script>
+{% endblock %}

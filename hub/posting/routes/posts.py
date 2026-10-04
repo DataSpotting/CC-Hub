@@ -30,7 +30,13 @@ from app.security import require_login
 from app.templating import templates
 from app.timeutils import format_local_input, parse_local_input, utcnow
 from app.uploads import UploadRejected, discard, save_upload
-from services import automation_service, image_service, posting_service, settings_service
+from services import (
+    automation_service,
+    image_service,
+    library,
+    posting_service,
+    settings_service,
+)
 from services.platforms import registry
 from services.recurrence import is_valid_recurrence, next_occurrence
 from services.scheduler_service import scheduler_service
@@ -375,6 +381,33 @@ async def _save_uploads(files: list[UploadFile]) -> list[str]:
     return saved
 
 
+def _upload_names(form) -> list[str]:
+    """The picked files' names, in the order _save_uploads stores them."""
+    return [u.filename for u in form.getlist("images") if u and getattr(u, "filename", "")]
+
+
+async def _keep_in_library(db: AsyncSession, paths: list[str], form, names: list[str] | None = None) -> str:
+    """Keep a post's photos in the library ("Keep in the library" ticked) and
+    say how it went, for the page the operator lands on."""
+    names = names if names is not None else _upload_names(form)
+    items = [
+        (Path(path), library.name_from_filename(names[i] if i < len(names) else None))
+        for i, path in enumerate(paths)
+    ]
+    added, problems = await library.keep_quietly(db, items)
+    already = len(items) - added - len(problems)
+    parts = []
+    if added:
+        parts.append(f"{added} photo{'' if added == 1 else 's'} kept in the library")
+    if already:
+        parts.append(f"{already} already in the library" if added else
+                     ("Already in the library" if already == 1 else f"All {already} already in the library"))
+    note = ", ".join(parts) + "." if parts else ""
+    if problems:
+        note = (note + " " + " ".join(problems)).strip()
+    return note
+
+
 #: Types whose own hashtags the operator types on Compose and the edit page.
 TAGGED_TYPES = ("custom_text", "image", "custom_card")
 #: More than this on one post reads as spam on every platform that takes them.
@@ -608,6 +641,11 @@ async def create_post(
     await db.commit()
     await db.refresh(post)
 
+    # After the post is saved, and never able to fail it.
+    library_note = None
+    if image_paths and form.get("keep_in_library") == "on":
+        library_note = await _keep_in_library(db, image_paths, form)
+
     if post_now:
         # Run it inline so the operator sees the result immediately rather
         # than watching a row sit at "pending".
@@ -621,7 +659,7 @@ async def create_post(
     else:
         scheduler_service.register(post.id, post.scheduled_time)
 
-    return see_other("/", created=post.id)
+    return see_other("/", created=post.id, library=library_note)
 
 
 @router.post("/api/posts/{post_id}/cancel")

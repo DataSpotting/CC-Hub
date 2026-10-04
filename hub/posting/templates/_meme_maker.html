@@ -17,7 +17,7 @@
         <legend>Picture</legend>
         <div class="mm-tabs" role="tablist">
           <button type="button" class="btn btn-sm" role="tab" id="mm-tab-browse" aria-selected="true" aria-controls="mm-browse">Browse templates</button>
-          <button type="button" class="btn btn-sm" role="tab" id="mm-tab-mine" aria-selected="false" aria-controls="mm-mine">Yours</button>
+          <button type="button" class="btn btn-sm" role="tab" id="mm-tab-mine" aria-selected="false" aria-controls="mm-mine">Your library</button>
         </div>
         <div id="mm-browse" role="tabpanel" aria-labelledby="mm-tab-browse">
           <input type="search" id="mm-search" placeholder="Search Imgflip and Memegen (e.g. drake, distracted)" aria-label="Search templates">
@@ -27,13 +27,16 @@
           <p class="hint">From Imgflip and Memegen. Most are stills from films and TV: widely used for memes, but nobody grants a licence to them.</p>
         </div>
         <div id="mm-mine" role="tabpanel" aria-labelledby="mm-tab-mine" hidden>
+        <input type="search" id="mm-lib-search" placeholder="Search your library" aria-label="Search your library">
         <div class="mm-templates" id="mm-templates"></div>
-        <p class="hint" id="mm-no-templates">No templates saved yet. Choose a photo below, then "Save as a template" to keep it for next time.</p>
+        <button type="button" class="btn btn-sm" id="mm-lib-more" hidden>More</button>
+        <p class="hint" id="mm-no-templates">Nothing in your library yet. Choose a photo below, then “Save to the library” to keep it for next time.</p>
         <div class="field">
           <label for="mm-photo">Or use a photo</label>
           <input type="file" id="mm-photo" accept="image/*">
         </div>
-        <button type="button" class="btn btn-sm" id="mm-save-template">Save as a template</button>
+        <button type="button" class="btn btn-sm" id="mm-save-template">Save to the library</button>
+        <span class="hint" id="mm-save-status"></span>
         </div>
         <div class="field" id="mm-second" hidden>
           <label for="mm-photo2">Second panel's picture <span class="muted">(or "2nd" on a template; the first is used again otherwise)</span></label>

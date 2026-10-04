@@ -9,6 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from app import database
 from app.config import PROJECT_ROOT, settings
 from app.database import dispose_engine
 from app.routes import (
@@ -17,6 +18,7 @@ from app.routes import (
     calendar_view,
     credentials,
     curator,
+    library,
     media,
     memes,
     pages,
@@ -26,6 +28,7 @@ from app.routes import (
 )
 from app.security import LoginRedirect, login_redirect_response
 from services import automation_service
+from services import library as library_service
 from services.scheduler_service import scheduler_service
 
 logging.basicConfig(
@@ -62,6 +65,14 @@ async def lifespan(app: FastAPI):
         await automation_service.reconcile()
     except Exception:
         logger.exception("Could not reconcile the quote schedule at startup.")
+
+    # Meme templates kept before the photo library existed move into it, once.
+    try:
+        # Looked up at call time, so the tests' sessionmaker applies.
+        async with database.SessionLocal() as session:
+            await library_service.absorb_meme_templates(session)
+    except Exception:
+        logger.exception("Could not move the old meme templates into the library.")
 
     yield
 
@@ -103,4 +114,5 @@ app.include_router(quotes.router)
 app.include_router(automation.router)
 app.include_router(media.router)
 app.include_router(memes.router)
+app.include_router(library.router)
 app.include_router(curator.router)

@@ -114,5 +114,5 @@ function initImageDrop(input, zone, strip, options) {
     add(images.map(named));
   });
 
-  return { add: add };
+  return { add: add, count: function () { return files.length; } };
 }

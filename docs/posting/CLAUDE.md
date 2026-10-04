@@ -688,7 +688,7 @@ is the file that is sent. One `composite()` draws the preview and the kept photo
 alike (long side capped at 2048, the server's `POST_IMAGE_MAX_SIDE`). Light and
 colour are done pixel by pixel and blur by shrink-and-grow, not canvas `filter`,
 which not every browser has, so an edit is the same everywhere. A flip mirrors in
-the finished photo's frame, after the turn. Edits never stack: `history` (a
+the finished photo's frame, after the turn. Edits never stack: `editHistory` (a
 WeakMap from edited File to original + settings) reopens the original with the
 settings last used, and Reset goes back to it. On the edit page a photo already
 on the post opens from its `/media/uploads/` URL; the edited copy is added as a new
@@ -696,19 +696,37 @@ photo and the original unticked, so Discard leaves the post as it was. The
 original of a saved photo is not kept on the server, so a second edit there
 starts from the first edit's result.
 
-**Memes are drawn in the browser too; only their template pictures are kept**
+**Memes are drawn in the browser too, and nothing of them is stored**
 (`static/js/meme_maker.js`, `app/routes/memes.py`). Four layouts -- classic top and
-bottom, a caption band above, two panels compared, a framed poster -- with words
-that shrink to fit, drawn at 1080 wide and added to the post as an ordinary photo
-(so it can still go through the photo editor). It reuses the editor's helpers, so
-`image_editor.js` loads first. Templates are files in `media/memes/` (served behind
-the login at `/media/memes/`, deliberately not under `uploads/`, which housekeeping
-prunes when no post refers to a file) with their names in `app_settings`
-(`meme_templates`): no migration. A file is only ever named from the stored record,
-ids are matched against 32 hex characters, and a malformed stored entry is skipped.
+bottom, a caption band above, two panels compared, a framed poster -- plus "just the
+picture", with words that shrink to fit, drawn at 1080 wide and added to the post as
+an ordinary photo (so it can still go through the photo editor). It reuses the
+editor's helpers, so `image_editor.js` loads first. A picture of the operator's own to
+make memes from is a library photo ("Your library" tab, "Save to the library"); the
+meme maker used to keep its own templates in `media/memes/` listed in `app_settings`
+(`meme_templates`), and `library.absorb_meme_templates` moves any of those into the
+library at startup, then deletes the setting and the folder.
 The meme font is Anton (SIL OFL, `static/fonts/anton-*.woff2`, licence beside it),
 from npm's `@fontsource/anton` because GitHub downloads are blocked where this was
 built; Impact is not free to ship. It is a browser font only -- Pillow never needs it.
+
+**The photo library keeps only what the operator chooses** (`services/library.py`,
+`app/routes/library.py`, `/library`). The operator asked for this so memes would not
+fill the disk: photos go in from the Library page, the "Keep these photos in the
+library" tick on Compose and the edit page (off by default; on an edit only the photos
+newly attached), or "Save to the library" in the meme maker. Each is stored once in
+`media/library/` as the same normalised JPEG `make_public_jpeg` makes for a send, and
+`sha256` is unique -- of the stored JPEG, but the *incoming file* is hashed and looked
+up first, because a photo picked from the library arrives byte for byte and
+re-encoding it would make different bytes and a duplicate. `MAX_PHOTOS` caps it.
+**A post never points at a library file.** "From the library" fetches the file in the
+browser and adds it to the post's ordinary file input (`library_picker.js`, through
+`image_drop`'s `add`), so the server sees a normal upload and the post gets its own
+copy in `uploads/`, which posting deletes as usual. Keeping is done after the post is
+committed and can never fail it (`keep_quietly`). `/media/library/` serves only a bare
+32-hex `.jpg` name, behind the login; `library/incoming/` holds an upload only while it
+is normalised. Picking a photo sets `last_used`, and lists are most recently added or
+used first; `created_at` is set from the app's clock for that comparison.
 
 **Ready-made meme templates are browsed from Imgflip and Memegen, never stored**
 (`services/meme_catalog.py`, `/api/memes/catalog`). Both lists are free with no key

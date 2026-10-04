@@ -1,4 +1,4 @@
-// The meme maker: a picture (a saved template or a photo of your own) and its
+// The meme maker: a picture (a template, a library photo or a photo of your own) and its
 // words, drawn in one of four layouts on a canvas in the browser. The finished
 // meme joins the post as an ordinary photo, like the photo editor's output, so
 // the server checks it like any upload and it can still be edited afterwards.
@@ -457,72 +457,74 @@ function initMemeMaker() {
     }
   }
 
-  async function useTemplate(template, which) {
-    const response = await fetch(template.url);
-    if (!response.ok) { alert('That template could not be loaded.'); return; }
+  async function useLibraryPhoto(photo, which) {
+    const response = await fetch(photo.url);
+    if (!response.ok) { alert('That photo could not be loaded.'); return; }
     const blob = await response.blob();
-    await usePicture(new File([blob], template.name + '.jpg', { type: blob.type }), which);
+    await usePicture(new File([blob], photo.name + '.jpg', { type: blob.type }), which);
+    fetch('/api/library/' + photo.id + '/used', { method: 'POST', headers: { 'Accept': 'application/json' } })
+      .catch(function () {});
   }
 
-  // The saved templates, as buttons built with elements: a name is whatever
-  // the operator typed.
-  async function loadTemplates() {
+  // The library's photos, as buttons built with elements: a name is whatever
+  // the operator typed. Deleting is done on the Library page.
+  async function loadTemplates(fresh) {
     const grid = $('mm-templates');
-    grid.replaceChildren();
-    let data = { templates: [] };
+    if (fresh !== false) { mm.libPage = 0; grid.replaceChildren(); }
+    let data = { photos: [], total: 0, more: false };
     try {
-      const response = await fetch('/api/memes/templates', { headers: { 'Accept': 'application/json' } });
+      const response = await fetch('/api/library?q=' + encodeURIComponent(mm.libQuery || '') + '&page=' + (mm.libPage || 0),
+        { headers: { 'Accept': 'application/json' } });
       if (response.ok) data = await response.json();
     } catch (err) { /* shown as none */ }
-    $('mm-no-templates').hidden = data.templates.length > 0;
-    data.templates.forEach(function (template) {
+    $('mm-no-templates').hidden = data.total > 0 || !!mm.libQuery;
+    $('mm-lib-more').hidden = !data.more;
+    data.photos.forEach(function (photo) {
       const item = document.createElement('div');
       item.className = 'mm-template';
       const pick = document.createElement('button');
       pick.type = 'button';
-      pick.title = 'Use ' + template.name;
+      pick.title = 'Use ' + photo.name;
       const img = document.createElement('img');
-      img.src = template.url;
-      img.alt = template.name;
+      img.src = photo.url;
+      img.alt = photo.name;
       img.loading = 'lazy';
       const label = document.createElement('span');
-      label.textContent = template.name;
+      label.textContent = photo.name;
       pick.append(img, label);
-      pick.addEventListener('click', function () { useTemplate(template, 1); });
+      pick.addEventListener('click', function () { useLibraryPhoto(photo, 1); });
       const second = document.createElement('button');
       second.type = 'button';
       second.className = 'btn btn-sm mm-as-second';
       second.textContent = '2nd';
       second.title = 'Use as the second panel';
-      second.addEventListener('click', function () { useTemplate(template, 2); });
-      const remove = document.createElement('button');
-      remove.type = 'button';
-      remove.className = 'btn btn-sm btn-danger';
-      remove.textContent = '×';
-      remove.setAttribute('aria-label', 'Delete template ' + template.name);
-      remove.addEventListener('click', async function () {
-        if (!confirm('Delete the template "' + template.name + '"? Memes already made are not affected.')) return;
-        const r = await fetch('/api/memes/templates/' + template.id + '/delete', { method: 'POST', headers: { 'Accept': 'application/json' } });
-        if (r.ok) loadTemplates(); else alert('Could not delete it.');
-      });
-      item.append(pick, second, remove);
+      second.addEventListener('click', function () { useLibraryPhoto(photo, 2); });
+      item.append(pick, second);
       grid.append(item);
     });
   }
+  $('mm-lib-search').addEventListener('input', function () {
+    clearTimeout(mm.libTimer);
+    const value = this.value;
+    mm.libTimer = setTimeout(function () { mm.libQuery = value.trim(); loadTemplates(true); }, 300);
+  });
+  $('mm-lib-more').addEventListener('click', function () { mm.libPage = (mm.libPage || 0) + 1; loadTemplates(false); });
 
   $('mm-photo').addEventListener('change', function () { if (this.files[0]) usePicture(this.files[0], 1); });
   $('mm-photo2').addEventListener('change', function () { if (this.files[0]) usePicture(this.files[0], 2); });
   $('mm-save-template').addEventListener('click', async function () {
     if (!mm.pictureFile) { alert('Choose a picture first.'); return; }
-    const name = prompt('Name this template:', ($('mm-top').value || 'Template').slice(0, 60));
+    const name = prompt('Name it in the library:', (mm.pictureFile.name || 'Meme picture').replace(/\.[a-z0-9]+$/i, '').slice(0, 120));
     if (name === null) return;
     const body = new FormData();
-    body.append('image', mm.pictureFile);
+    body.append('photos', mm.pictureFile);
     body.append('name', name);
-    const response = await fetch('/api/memes/templates', { method: 'POST', body: body, headers: { 'Accept': 'application/json' } });
+    $('mm-save-status').textContent = 'Saving…';
+    const response = await fetch('/api/library', { method: 'POST', body: body, headers: { 'Accept': 'application/json' } });
     const data = await response.json().catch(function () { return {}; });
-    if (!response.ok) { alert(data.error || 'Could not save the template.'); return; }
-    loadTemplates();
+    if (!response.ok) { $('mm-save-status').textContent = ''; alert(data.error || 'Could not save it.'); return; }
+    $('mm-save-status').textContent = data.message || 'Saved.';
+    loadTemplates(true);
   });
   ['mm-layout', 'mm-shape', 'mm-font', 'mm-caps', 'mm-colour', 'mm-top', 'mm-bottom'].forEach(function (id) {
     $(id).addEventListener('input', function () { relabel(); draw(); });

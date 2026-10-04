@@ -569,3 +569,39 @@ class PublishedPost(Base):
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<PublishedPost {self.id} {self.platform} {self.external_id}>"
+
+
+# --- Photo library ----------------------------------------------------------
+
+
+class LibraryPhoto(Base):
+    """A photo the operator chose to keep for reuse.
+
+    Stored as a normalised JPEG under ``media/library/`` (see
+    ``services/library.py``), never under ``uploads/``: housekeeping prunes
+    uploads no post refers to, and posting deletes a post's own. A post never
+    points at a library file -- picking one adds a copy to the post's photos,
+    so a send can delete what it sent without touching the library.
+    """
+
+    __tablename__ = "library_photos"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    #: The generated file name in media/library; never anything the client sent.
+    file_name: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    #: Of the stored JPEG: the same photo kept twice is one row.
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    width: Mapped[int] = mapped_column(Integer, nullable=False)
+    height: Mapped[int] = mapped_column(Integer, nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.current_timestamp(), nullable=False
+    )
+    #: When it was last picked for a post or a meme; the picker lists by it.
+    last_used: Mapped[datetime | None] = mapped_column(DateTime)
+
+    __table_args__ = (Index("ix_library_photos_last_used", "last_used"),)
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<LibraryPhoto {self.id} {self.name!r}>"

@@ -1,0 +1,31 @@
+{#- Picking photos from the library. library_picker.js fetches the chosen files
+    and hands them to the page's photo field, as if they had been chosen there. -#}
+{% macro library_picker() %}
+<dialog id="library-picker" class="card image-editor lp-dialog" aria-labelledby="library-picker-title">
+  <div class="ie-head">
+    <h2 id="library-picker-title" style="margin:0">From the library</h2>
+    <span class="hint" id="lp-hint">Click photos to choose them.</span>
+  </div>
+  <div class="lp-body">
+    <input type="search" id="lp-search" placeholder="Search by name" aria-label="Search the library">
+    <p class="hint" id="lp-status"></p>
+    <div class="lp-grid" id="lp-grid"></div>
+    <button type="button" class="btn btn-sm" id="lp-more" hidden>More</button>
+    <p class="hint" id="lp-empty" hidden>Nothing in the library yet. Add photos on the <a href="/library">Library</a> page, or tick “Keep in the library” when you attach them to a post.</p>
+  </div>
+  <div class="ie-foot">
+    <a href="/library" class="small" target="_blank" rel="noopener">Manage the library</a>
+    <span class="ie-spacer"></span>
+    <button type="button" class="btn" id="lp-cancel">Cancel</button>
+    <button type="button" class="btn btn-primary" id="lp-add" disabled>Add</button>
+  </div>
+</dialog>
+{% endmacro %}
+
+{#- The tick that keeps a post's newly attached photos for next time. -#}
+{% macro keep_in_library_field() %}
+<label class="small" style="display:flex;align-items:center;gap:.4rem;margin-top:.4rem">
+  <input type="checkbox" name="keep_in_library" style="width:auto;margin:0">
+  Keep these photos in the library, to use again
+</label>
+{% endmacro %}

@@ -125,9 +125,15 @@ class Settings(BaseSettings):
         return self.media_root / "authors"
 
     @property
-    def meme_templates_dir(self) -> Path:
+    def library_dir(self) -> Path:
         # Not under uploads/: housekeeping prunes uploads no post refers to,
-        # and a template is kept for reuse, not for one post.
+        # and a library photo is kept for reuse, not for one post.
+        return self.media_root / "library"
+
+    @property
+    def meme_templates_dir(self) -> Path:
+        # Where meme templates were kept before the library. Only read once,
+        # at startup, to move them in (library.absorb_meme_templates).
         return self.media_root / "memes"
 
     def ensure_media_dirs(self) -> None:
@@ -136,7 +142,7 @@ class Settings(BaseSettings):
             self.generated_dir,
             self.uploads_dir,
             self.author_images_dir,
-            self.meme_templates_dir,
+            self.library_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)
 

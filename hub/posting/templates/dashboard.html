@@ -28,7 +28,7 @@
 </div>
 
 {% if created %}
-<div class="alert alert-success">Post #{{ created }} created.</div>
+<div class="alert alert-success">Post #{{ created }} created.{% if library_note %} {{ library_note }}{% endif %}</div>
 {% endif %}
 
 {% for name, token in token_warnings.items() %}

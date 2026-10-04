@@ -50,6 +50,7 @@ from app.routes.posts import (
     MAX_POST_IMAGES,
     TAGGED_TYPES,
     _collect_platforms,
+    _keep_in_library,
     _optional_int,
     _save_uploads,
     hashtag_platforms,
@@ -554,7 +555,10 @@ async def save_edit(
         # would want them; housekeeping removes them once nothing does.
         discard(released)
     logger.info("Post %s edited", post_id)
-    return see_other("/posts", message=f"Post #{post_id} saved.")
+    message = f"Post #{post_id} saved."
+    if new_paths and form.get("keep_in_library") == "on":
+        message += " " + await _keep_in_library(db, new_paths, form)
+    return see_other("/posts", message=message)
 
 
 async def _check_curator_edit(db: AsyncSession, post: ScheduledPost, changes: Changes) -> None:
@@ -644,6 +648,7 @@ async def save_duplicate(
 
     settings.ensure_media_dirs()
     made: list[str] = []
+    uploaded: list[str] = []
     try:
         changes = read_changes(form, original, curator=False)
         await _check_quote(db, changes.quote_id)
@@ -673,7 +678,8 @@ async def save_duplicate(
                         "it, or attach it again."
                     )
                 made.append(copied)
-            made += await _save_uploads(form.getlist("images"))
+            uploaded = await _save_uploads(form.getlist("images"))
+            made += uploaded
         _require_content(original, changes, len(made))
     except (EditRejected, UploadRejected) as exc:
         discard(made)
@@ -710,7 +716,10 @@ async def save_duplicate(
 
     scheduler_service.register(copy.id, copy.scheduled_time)
     logger.info("Post %s duplicated as post %s", post_id, copy.id)
-    return see_other("/posts", message=f"Post #{copy.id} scheduled, a copy of #{post_id}.")
+    message = f"Post #{copy.id} scheduled, a copy of #{post_id}."
+    if uploaded and form.get("keep_in_library") == "on":
+        message += " " + await _keep_in_library(db, uploaded, form)
+    return see_other("/posts", message=message)
 
 
 # --- Checking what each platform would get ----------------------------------

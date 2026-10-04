@@ -64,6 +64,7 @@ async def scheduler_status(_user: str = Depends(require_login)):
 async def dashboard(
     request: Request,
     created: int | None = None,
+    library: str | None = None,
     full: str = "",
     db: AsyncSession = Depends(get_db),
     _user: str = Depends(require_login),
@@ -201,6 +202,7 @@ async def dashboard(
             },
             "heartbeat": scheduler_service.heartbeat,
             "created": created,
+            "library_note": library,
             "gap_days": gap_days,
             "threads": threads,
             "gap_window": calendar_service.GAP_WINDOW_DAYS,

@@ -1,0 +1,166 @@
+{% extends "base.html" %}
+{% block title %}Scheduled{% endblock %}
+
+{% block jump %}
+<a href="#scheduled">Scheduled posts</a>
+{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Scheduled</h1>
+    <p class="subtitle">Everything still to go out. Edit, copy, move or delete it.</p>
+  </div>
+  <a href="/compose" class="btn btn-primary">Compose a post</a>
+</div>
+
+{% if message %}<div class="alert alert-success">{{ message }}</div>{% endif %}
+{% if error %}<div class="alert alert-error">{{ error }}</div>{% endif %}
+<div class="alert" id="bulk-result" hidden></div>
+
+<div class="card" id="scheduled">
+  <form class="filters" method="get" action="/posts">
+    <div class="field">
+      <label for="filter-platform" class="small">Platform</label>
+      <select id="filter-platform" name="platform">
+        <option value="">All platforms</option>
+        {% for key, name in platform_names.items() %}
+        <option value="{{ key }}" {{ 'selected' if platform == key }}>{{ name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="filter-type" class="small">Type</label>
+      <select id="filter-type" name="content_type">
+        <option value="">All types</option>
+        {% for value, label in [('custom_text', 'Custom text'), ('quote', 'Quote (text)'), ('quote_image', 'Quote (image card)'), ('image', 'Image post'), ('custom_card', 'Quote card (own image)'), ('news_link', 'News link')] %}
+        <option value="{{ value }}" {{ 'selected' if content_type == value }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <button type="submit" class="btn btn-sm">Filter</button>
+    {% if platform or content_type %}<a href="/posts" class="btn btn-sm">Clear</a>{% endif %}
+  </form>
+
+  {% if posts %}
+  <div class="bulk-bar" id="bulk-bar">
+    <span class="small muted"><span id="bulk-count">0</span> ticked:</span>
+    <button type="button" class="btn btn-sm btn-danger" data-bulk="cancel">Delete</button>
+    <span class="small muted">or move by</span>
+    <input type="number" id="bulk-amount" value="1" aria-label="How far to move them">
+    <select id="bulk-unit" aria-label="Unit">
+      <option value="minutes">minutes</option>
+      <option value="hours" selected>hours</option>
+      <option value="days">days</option>
+    </select>
+    <button type="button" class="btn btn-sm" data-bulk="shift">Move</button>
+    <span class="hint">A negative number moves them earlier. The quote schedule's own post is left to the Automation page.</span>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th><input type="checkbox" id="tick-all" aria-label="Tick every post"></th>
+          <th>When</th><th>Content</th><th>Platforms</th><th>Status</th><th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for p in posts %}
+        {% set managed = is_automation_head(p) %}
+        <tr>
+          <td>{% if p.status == 'pending' and not managed %}<input type="checkbox" name="ids" value="{{ p.id }}" aria-label="Tick post {{ p.id }}">{% endif %}</td>
+          <td>
+            {{ p.scheduled_time|localtime }}<br>
+            <span class="muted small">{{ p.scheduled_time|relative }}</span>
+          </td>
+          <td>
+            <span class="truncate" style="display:inline-block">{{ summary_of(p) }}</span>
+            <br><span class="muted small">#{{ p.id }} · {{ p.content_type|replace('_', ' ') }}</span>
+            {% if p.recurrence %}<span class="badge badge-neutral mono">{{ p.recurrence }}</span>{% endif %}
+            {% if managed %}<span class="badge badge-neutral">quote schedule</span>{% endif %}
+            {% if is_curator_post(p) %}<span class="badge badge-neutral">from curator</span>{% endif %}
+          </td>
+          <td class="small">{% for key in platforms_of(p.platforms) %}{{ platform_names.get(key, key) }}{{ ', ' if not loop.last }}{% endfor %}</td>
+          <td>
+            <span class="badge badge-{{ p.status }}">{{ p.status }}</span>
+            {% if p.retry_count %}<br><span class="muted small">retry {{ p.retry_count }}/{{ p.max_retries }}</span>{% endif %}
+          </td>
+          <td>
+            <div class="row-actions">
+              {% if p.status == 'pending' %}
+              <a class="btn btn-sm" href="/posts/{{ p.id }}/edit">{{ 'View' if managed else 'Edit' }}</a>
+              {% endif %}
+              {% if p.content_type != 'video' %}<a class="btn btn-sm" href="/posts/{{ p.id }}/duplicate">Duplicate</a>{% endif %}
+              {% if p.status == 'pending' %}
+              <button type="button" class="btn btn-sm btn-danger" data-cancel="{{ p.id }}" {% if managed %}data-automation="1"{% endif %}>Delete</button>
+              {% endif %}
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty">{% if platform or content_type %}Nothing scheduled matches that filter.{% else %}Nothing scheduled. <a href="/compose">Compose a post</a>.{% endif %}</div>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ static_url('js/post_actions.js') }}"></script>
+<script>
+initPostActions();
+
+const boxes = Array.from(document.querySelectorAll('input[name="ids"]'));
+const tickAll = document.getElementById('tick-all');
+const count = document.getElementById('bulk-count');
+function ticked() { return boxes.filter(function (b) { return b.checked; }).map(function (b) { return b.value; }); }
+function syncCount() { if (count) count.textContent = ticked().length; }
+boxes.forEach(function (b) { b.addEventListener('change', syncCount); });
+if (tickAll) tickAll.addEventListener('change', function () {
+  boxes.forEach(function (b) { b.checked = tickAll.checked; });
+  syncCount();
+});
+
+document.querySelectorAll('[data-bulk]').forEach(function (button) {
+  button.addEventListener('click', async function () {
+    const ids = ticked();
+    if (!ids.length) { alert('Tick at least one post.'); return; }
+    const action = button.dataset.bulk;
+    const body = new FormData();
+    body.append('action', action);
+    ids.forEach(function (id) { body.append('ids', id); });
+    if (action === 'shift') {
+      body.append('amount', document.getElementById('bulk-amount').value);
+      body.append('unit', document.getElementById('bulk-unit').value);
+    } else if (!confirm('Delete ' + ids.length + ' scheduled post(s)? They will not be sent. ' +
+                        'Each stays under Recently finished on the Dashboard, marked cancelled.')) {
+      return;
+    }
+    const data = await postAction('/api/posts/bulk', body);
+    if (!data) return;
+    const skipped = Object.entries(data.skipped || {});
+    if (skipped.length) {
+      // Kept on screen after the reload so the reason is not lost.
+      try {
+        sessionStorage.setItem('bulk-skipped', skipped.map(function ([id, why]) {
+          return '#' + id + ' ' + why;
+        }).join('; '));
+      } catch (err) { /* storage blocked: the reload just loses the note */ }
+    }
+    window.location.reload();
+  });
+});
+
+let skippedNote = null;
+try { skippedNote = sessionStorage.getItem('bulk-skipped'); sessionStorage.removeItem('bulk-skipped'); } catch (err) { skippedNote = null; }
+if (skippedNote) {
+  const box = document.getElementById('bulk-result');
+  box.className = 'alert alert-warn';
+  box.textContent = 'Not changed: ' + skippedNote + '.';
+  box.hidden = false;
+}
+</script>
+{% endblock %}

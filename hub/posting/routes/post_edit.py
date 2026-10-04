@@ -1,0 +1,862 @@
+"""Seeing every scheduled post, and editing, copying or deleting them.
+
+An edit locks the row (``SELECT ... FOR UPDATE``) and re-checks that it is
+still ``pending`` before writing. The scheduler's claim is a conditional
+``UPDATE ... WHERE status = 'pending'``, so it waits for that lock and then
+either claims the edited post or finds it already claimed: an edit can never
+land half-way through a send. Uploads are saved *before* the lock is taken, so
+no disk work happens while the scheduler might be waiting on it.
+
+What an edit may change depends on who owns the post (``EditRules``):
+
+- The Automation page's own series is changed there and nowhere else -- the
+  page owns its schedule, and an edit here would be overwritten by the next
+  save of that form.
+- A post from the news curator may only move. Its text is the operator's
+  approved draft, which the curator keeps as training data; changing it here
+  would teach the curator words it never saw. Moving is safe because the
+  curator reads the time back on every sync.
+
+Duplicating builds a *new* post from the same form, so any post -- one that
+already went out included -- can be copied, changed and scheduled again. A
+copy is always the operator's own: it loses the curator's key and the
+automation flag, and its photos are copied rather than shared, since sending
+or cancelling a post deletes its photos.
+"""
+
+from __future__ import annotations
+
+import logging
+import shutil
+import uuid
+from dataclasses import dataclass, field
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import HTMLResponse, JSONResponse
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import joinedload, lazyload
+
+from app.config import settings
+from app.database import get_db
+from app.models import Author, PostLog, Quote, ScheduledPost
+from app.redirects import see_other
+from app.routes.posts import (
+    ALLOWED_IMAGE_TYPES,
+    MAX_POST_IMAGES,
+    _collect_platforms,
+    _optional_int,
+    _save_uploads,
+)
+from app.security import require_login
+from app.templating import templates
+from app.timeutils import parse_local_input, utcnow
+from app.uploads import UploadRejected, discard, save_upload
+from services import automation_service, image_service, post_check, posting_service
+from services.content_builder import public_image_path
+from services.platforms import registry
+from services.platforms.base import PostContent
+from services.recurrence import is_valid_recurrence
+from services.scheduler_service import scheduler_service
+
+logger = logging.getLogger(__name__)
+router = APIRouter(tags=["post-edit"])
+
+#: A time this far in the past still counts as "now" -- the minute it took to
+#: fill in the form. Anything earlier was a mistake, not an intent to post.
+PAST_TOLERANCE = timedelta(minutes=1)
+
+#: Types whose words are typed by the operator, as opposed to a quote picked
+#: from the rotation when the post fires.
+TYPED_TYPES = ("custom_text", "news_link", "image", "custom_card")
+#: Types that can carry photos the operator chose (a custom card's one photo is
+#: part of its design, which this page does not change).
+PHOTO_TYPES = ("custom_text", "news_link", "quote", "image")
+#: Sending these deletes their photos, so they cannot repeat.
+ONE_SHOT_TYPES = ("image", "custom_card")
+
+ACTIVE = ("pending", "processing")
+FINISHED = ("posted", "partial", "failed", "skipped", "cancelled")
+
+
+class EditRejected(ValueError):
+    """A form that cannot be saved, with a message meant for the operator."""
+
+
+@dataclass(frozen=True)
+class EditRules:
+    """What the edit form may change on one post, and why not the rest."""
+
+    editable: bool
+    time_only: bool = False
+    reason: str | None = None
+
+
+def is_automation_head(post: ScheduledPost) -> bool:
+    return bool(post.recurrence) and bool(
+        (post.options or {}).get(automation_service.AUTOMATION_FLAG)
+    )
+
+
+def is_curator_post(post: ScheduledPost) -> bool:
+    return post.source == "news_curator" and post.external_ref is not None
+
+
+def edit_rules(post: ScheduledPost) -> EditRules:
+    if post.status != "pending":
+        return EditRules(
+            False,
+            reason=f"This post is {post.status}, so it can no longer be changed. "
+            "Duplicate it to send something like it again.",
+        )
+    if is_automation_head(post):
+        return EditRules(
+            False,
+            reason="This is the Automation page's quote schedule. Change it on "
+            "the Automation page, which owns it.",
+        )
+    if is_curator_post(post):
+        return EditRules(
+            True,
+            time_only=True,
+            reason="This post came from the news curator, so only its time can "
+            "change here. To change the words, cancel it in the curator and "
+            "send it again -- the curator keeps the approved text.",
+        )
+    return EditRules(True)
+
+
+# --- Listing -----------------------------------------------------------------
+
+
+def post_summary(post: ScheduledPost) -> str:
+    """One line saying what a post will send, for lists."""
+    if post.content_type in TYPED_TYPES and post.custom_text:
+        return post.custom_text
+    if post.content_type == "custom_card":
+        return ((post.options or {}).get("card") or {}).get("text") or "Quote card"
+    if post.quote is not None:
+        return post.quote.text
+    if post.content_type in ("quote", "quote_image"):
+        return "Quote — chosen from the rotation when it fires"
+    return post.content_type
+
+
+@router.get("/posts", response_class=HTMLResponse)
+async def scheduled_page(
+    request: Request,
+    platform: str = "",
+    content_type: str = "",
+    message: str | None = None,
+    error: str | None = None,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    """Every post still to go out, with bulk actions. No cap: the dashboard
+    shows the next few, this is where the rest are."""
+    query = (
+        select(ScheduledPost)
+        .options(joinedload(ScheduledPost.quote).joinedload(Quote.author))
+        .where(ScheduledPost.status.in_(ACTIVE))
+        .order_by(ScheduledPost.scheduled_time, ScheduledPost.id)
+    )
+    if content_type:
+        query = query.where(ScheduledPost.content_type == content_type)
+    posts = (await db.execute(query)).unique().scalars().all()
+    if platform:
+        # JSON keys, so filtered here: there are tens of these, not thousands.
+        posts = [p for p in posts if platform in posting_service.normalise_platforms(p.platforms)]
+
+    return templates.TemplateResponse(
+        request,
+        "posts.html",
+        {
+            "posts": posts,
+            "platform": platform,
+            "content_type": content_type,
+            "platform_names": {k: cls.display_name for k, cls in registry.ADAPTERS.items()},
+            "message": message,
+            "error": error,
+            "now": utcnow(),
+            "platforms_of": posting_service.normalise_platforms,
+            "summary_of": post_summary,
+            "is_automation_head": is_automation_head,
+            "is_curator_post": is_curator_post,
+        },
+    )
+
+
+# --- The edit form ----------------------------------------------------------
+
+
+async def _platform_cards(db: AsyncSession, post: ScheduledPost) -> list[dict]:
+    """The platform picker, ticked and filled in from the post."""
+    chosen = posting_service.normalise_platforms(post.platforms)
+    cards = []
+    for name, cls in registry.ADAPTERS.items():
+        creds = await registry.load_credentials(db, name)
+        cards.append(
+            {
+                "key": name,
+                "display_name": cls.display_name,
+                "max_text_length": cls.max_text_length,
+                "notes": cls.notes,
+                "options": cls.post_option_fields,
+                "configured": cls(creds).has_credentials(),
+                "selected": name in chosen,
+                "option_values": chosen.get(name) or {},
+            }
+        )
+    return cards
+
+
+def _existing_images(post: ScheduledPost) -> list[dict[str, Any]]:
+    """The post's photos, each with a thumbnail url when it can be shown."""
+    images = []
+    uploads = settings.uploads_dir.resolve()
+    for index, raw in enumerate((post.options or {}).get("image_paths") or []):
+        path = Path(raw)
+        url = None
+        try:
+            if path.is_file() and path.resolve().is_relative_to(uploads):
+                url = "/media/uploads/" + path.resolve().relative_to(uploads).as_posix()
+        except OSError:
+            url = None
+        images.append({"index": index, "name": path.name, "url": url, "present": url is not None})
+    return images
+
+
+async def _render_form(
+    request: Request,
+    db: AsyncSession,
+    post: ScheduledPost,
+    *,
+    mode: str,
+    error: str | None = None,
+    status_code: int = 200,
+):
+    rules = edit_rules(post) if mode == "edit" else EditRules(True)
+    authors = (await db.execute(select(Author).order_by(Author.name))).scalars().all()
+    return templates.TemplateResponse(
+        request,
+        "post_edit.html",
+        {
+            "post": post,
+            "mode": mode,
+            "rules": rules,
+            "error": error,
+            "platforms": await _platform_cards(db, post),
+            "authors": authors,
+            "images": _existing_images(post) if post.content_type in PHOTO_TYPES else [],
+            "options": post.options or {},
+            "typed_types": TYPED_TYPES,
+            "photo_types": PHOTO_TYPES,
+            "one_shot_types": ONE_SHOT_TYPES,
+            "max_upload_mb": settings.max_upload_mb,
+            "max_post_images": MAX_POST_IMAGES,
+            "automation_head": is_automation_head(post),
+            "curator_post": is_curator_post(post),
+            "now": utcnow(),
+        },
+        status_code=status_code,
+    )
+
+
+async def _load(db: AsyncSession, post_id: int) -> ScheduledPost | None:
+    return (
+        await db.execute(
+            select(ScheduledPost)
+            .options(joinedload(ScheduledPost.quote).joinedload(Quote.author))
+            .where(ScheduledPost.id == post_id)
+        )
+    ).unique().scalars().first()
+
+
+@router.get("/posts/{post_id}/edit", response_class=HTMLResponse)
+async def edit_page(
+    post_id: int,
+    request: Request,
+    error: str | None = None,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    post = await _load(db, post_id)
+    if post is None:
+        return see_other("/posts", error=f"Post #{post_id} does not exist.")
+    return await _render_form(request, db, post, mode="edit", error=error)
+
+
+@router.get("/posts/{post_id}/duplicate", response_class=HTMLResponse)
+async def duplicate_page(
+    post_id: int,
+    request: Request,
+    error: str | None = None,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    post = await _load(db, post_id)
+    if post is None:
+        return see_other("/posts", error=f"Post #{post_id} does not exist.")
+    return await _render_form(request, db, post, mode="copy", error=error)
+
+
+# --- Reading the form -------------------------------------------------------
+
+
+@dataclass
+class Changes:
+    """A validated form, ready to be written to a post."""
+
+    scheduled_time: Any
+    platforms: dict[str, dict] = field(default_factory=dict)
+    recurrence: str | None = None
+    custom_text: str | None = None
+    custom_headline: str | None = None
+    kept_images: list[int] = field(default_factory=list)
+    option_updates: dict[str, Any] = field(default_factory=dict)
+    option_removals: set[str] = field(default_factory=set)
+    quote_id: int | None = None
+    cooldown_days: int | None = None
+
+
+def _read_time(form) -> Any:
+    try:
+        when = parse_local_input(str(form.get("scheduled_time") or ""))
+    except ValueError as exc:
+        raise EditRejected("Enter a valid date and time.") from exc
+    if when is None:
+        raise EditRejected("Choose when this should go out.")
+    if when < utcnow() - PAST_TOLERANCE:
+        raise EditRejected("That time has already passed. Choose a time from now on.")
+    return when
+
+
+def _is_web_link(link: str) -> bool:
+    parts = urlsplit(link)
+    return parts.scheme in ("http", "https") and bool(parts.netloc)
+
+
+def read_changes(form, post: ScheduledPost, *, time_only: bool) -> Changes:
+    """Validate the form against ``post``'s type. Raises EditRejected."""
+    changes = Changes(scheduled_time=_read_time(form))
+    if time_only:
+        return changes
+
+    changes.platforms = _collect_platforms(form)
+    if not changes.platforms:
+        raise EditRejected("Select at least one platform.")
+    unknown = sorted(set(changes.platforms) - set(registry.ADAPTERS))
+    if unknown:
+        raise EditRejected(f"Unknown platform: {', '.join(unknown)}.")
+
+    recurrence = str(form.get("recurrence") or "").strip() or None
+    if recurrence and post.content_type in ONE_SHOT_TYPES:
+        raise EditRejected("An image post goes out once; it cannot repeat on a schedule.")
+    if recurrence and not is_valid_recurrence(recurrence):
+        raise EditRejected(f"{recurrence!r} is not a valid cron expression or pattern.")
+    changes.recurrence = recurrence
+
+    headline = str(form.get("custom_headline") or "").strip() or None
+    if headline and len(headline) > 280:
+        raise EditRejected("The title is longer than 280 characters.")
+    changes.custom_headline = headline
+
+    if post.content_type in TYPED_TYPES:
+        changes.custom_text = str(form.get("custom_text") or "").strip() or None
+
+    if post.content_type in PHOTO_TYPES:
+        existing = len((post.options or {}).get("image_paths") or [])
+        kept = []
+        for raw in form.getlist("keep_images"):
+            index = _optional_int(str(raw))
+            # Indexes into the post's own list, never paths from the form.
+            if index is not None and 0 <= index < existing and index not in kept:
+                kept.append(index)
+        changes.kept_images = sorted(kept)
+
+    if post.content_type == "news_link":
+        link = str(form.get("link") or "").strip()
+        if not _is_web_link(link):
+            raise EditRejected("The link must be an http(s) address.")
+        changes.option_updates["link"] = link
+
+    if post.content_type == "image":
+        alt = str(form.get("image_alt") or "").strip()
+        if alt:
+            changes.option_updates["image_alt"] = alt[:1000]
+        else:
+            changes.option_removals.add("image_alt")
+
+    if post.content_type in ("quote", "quote_image"):
+        raw_author = str(form.get("author_id") or "").strip()
+        author_id = _optional_int(raw_author)
+        if author_id is None and raw_author:
+            raise EditRejected("That author is not a valid choice.")
+        if author_id is None:
+            changes.option_removals.add("author_id")
+        else:
+            changes.option_updates["author_id"] = author_id
+        raw_quote = str(form.get("quote_id") or "").strip()
+        changes.quote_id = _optional_int(raw_quote)
+        if changes.quote_id is None and raw_quote:
+            raise EditRejected("That quote is not a valid choice.")
+        try:
+            changes.cooldown_days = max(0, int(str(form.get("cooldown_days") or "")))
+        except ValueError as exc:
+            raise EditRejected("The cooldown must be a whole number of days.") from exc
+        if post.content_type == "quote_image":
+            changes.option_updates["image_preset"] = image_service.normalise_preset(
+                form.get("image_preset")
+            )
+    return changes
+
+
+def _require_content(post: ScheduledPost, changes: Changes, image_count: int) -> None:
+    """The same "is there anything to send" rules as Compose."""
+    if post.content_type == "image":
+        if image_count == 0:
+            raise EditRejected("An image post needs at least one image.")
+        if image_count > MAX_POST_IMAGES:
+            raise EditRejected(
+                f"An image post takes at most {MAX_POST_IMAGES} images; "
+                f"this one has {image_count}."
+            )
+    elif post.content_type in ("custom_text", "news_link"):
+        if not changes.custom_text and image_count == 0:
+            raise EditRejected("Write something, or attach an image.")
+    elif post.content_type in PHOTO_TYPES and image_count > MAX_POST_IMAGES:
+        raise EditRejected(f"A post takes at most {MAX_POST_IMAGES} images.")
+
+
+async def _check_quote(db: AsyncSession, quote_id: int | None) -> None:
+    if quote_id is not None and await db.get(Quote, quote_id) is None:
+        raise EditRejected(f"There is no quote #{quote_id}.")
+
+
+def _copies_of(post_id: int, count: int) -> list[Path]:
+    """The sendable copies a post's photos may already have on disk.
+
+    A send reuses one that exists (so a retry does not redo the work), which
+    means a stale copy would go out in place of the photo now at its position.
+    """
+    files: list[Path] = []
+    for index in range(max(1, count)):
+        copy = public_image_path(post_id, index)
+        files += [copy, copy.with_name(f"{copy.stem}-ig.jpg")]
+    return files
+
+
+# --- Saving an edit ---------------------------------------------------------
+
+
+@router.post("/posts/{post_id}/edit")
+async def save_edit(
+    post_id: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    form = await request.form()
+    post = await _load(db, post_id)
+    if post is None:
+        return see_other("/posts", error=f"Post #{post_id} does not exist.")
+
+    rules = edit_rules(post)
+    if not rules.editable:
+        return see_other(f"/posts/{post_id}/edit", error=rules.reason)
+
+    new_paths: list[str] = []
+    try:
+        changes = read_changes(form, post, time_only=rules.time_only)
+        if not rules.time_only:
+            await _check_quote(db, changes.quote_id)
+            if post.content_type in PHOTO_TYPES:
+                new_paths = await _save_uploads(form.getlist("images"))
+            _require_content(post, changes, len(changes.kept_images) + len(new_paths))
+    except (EditRejected, UploadRejected) as exc:
+        discard(new_paths)
+        return see_other(f"/posts/{post_id}/edit", error=str(exc))
+
+    # Everything slow is done; now take the row and make sure it is still ours.
+    await db.rollback()
+    locked = (
+        await db.execute(
+            select(ScheduledPost)
+            .where(ScheduledPost.id == post_id)
+            .options(lazyload("*"))
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if locked is None or edit_rules(locked) != rules:
+        await db.rollback()
+        discard(new_paths)
+        status = locked.status if locked is not None else "gone"
+        return see_other(
+            "/posts",
+            error=f"Post #{post_id} changed while you were editing it (it is now "
+            f"{status}), so your changes were not saved.",
+        )
+
+    released: list[str] = []
+    locked.scheduled_time = changes.scheduled_time
+    if not rules.time_only:
+        released = _apply(locked, changes, new_paths)
+    await db.commit()
+
+    scheduler_service.register(post_id, changes.scheduled_time)
+    if not locked.recurrence:
+        # A series' earlier rows still name these files, and a retry of one
+        # would want them; housekeeping removes them once nothing does.
+        discard(released)
+    logger.info("Post %s edited", post_id)
+    return see_other("/posts", message=f"Post #{post_id} saved.")
+
+
+def _apply(post: ScheduledPost, changes: Changes, new_paths: list[str]) -> list[str]:
+    """Write ``changes`` onto a locked post. Returns the uploads it let go of."""
+    post.platforms = changes.platforms
+    post.recurrence = changes.recurrence
+    post.custom_headline = changes.custom_headline
+    if post.content_type in TYPED_TYPES:
+        post.custom_text = changes.custom_text
+    if post.content_type in ("quote", "quote_image"):
+        post.quote_id = changes.quote_id
+        if changes.cooldown_days is not None:
+            post.cooldown_days = changes.cooldown_days
+        if post.recurrence and post.source == "manual":
+            post.source = "recurring_quote"
+
+    options = dict(post.options or {})
+    released: list[str] = []
+    if post.content_type in PHOTO_TYPES:
+        before = list(options.get("image_paths") or [])
+        after = [before[i] for i in changes.kept_images] + new_paths
+        if after != before:
+            # Positions moved, so every copy made so far names the wrong photo.
+            discard([str(p) for p in _copies_of(post.id, len(before))])
+            if post.generated_image_path:
+                post.generated_image_path = None
+        released = [p for p in before if p not in after]
+        if after:
+            options["image_paths"] = after
+        else:
+            options.pop("image_paths", None)
+    for key in changes.option_removals:
+        options.pop(key, None)
+    options.update(changes.option_updates)
+    post.options = options or None
+    return released
+
+
+# --- Duplicating ------------------------------------------------------------
+
+
+def _copy_upload(raw: str) -> str | None:
+    """A fresh copy of one of a post's photos, or None if it is gone."""
+    source = Path(raw)
+    if not source.is_file():
+        return None
+    target = settings.uploads_dir / f"{uuid.uuid4().hex}{source.suffix.lower()}"
+    shutil.copyfile(source, target)
+    return str(target)
+
+
+@router.post("/posts/{post_id}/duplicate")
+async def save_duplicate(
+    post_id: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    form = await request.form()
+    original = await _load(db, post_id)
+    if original is None:
+        return see_other("/posts", error=f"Post #{post_id} does not exist.")
+
+    settings.ensure_media_dirs()
+    made: list[str] = []
+    try:
+        changes = read_changes(form, original, time_only=False)
+        await _check_quote(db, changes.quote_id)
+
+        options = {
+            k: v
+            for k, v in (original.options or {}).items()
+            # The copy is the operator's own post, not the Automation page's.
+            if k != automation_service.AUTOMATION_FLAG
+        }
+        paths = list(options.pop("image_paths", None) or [])
+        if original.content_type == "custom_card":
+            copied = _copy_upload(paths[0]) if paths else None
+            if copied is None:
+                raise EditRejected(
+                    "This card's photo is no longer on disk (it is deleted once a "
+                    "post has gone out), so it cannot be copied. Make a new card "
+                    "in Compose."
+                )
+            made.append(copied)
+        else:
+            for index in changes.kept_images:
+                copied = _copy_upload(paths[index])
+                if copied is None:
+                    raise EditRejected(
+                        "One of the photos you kept is no longer on disk. Untick "
+                        "it, or attach it again."
+                    )
+                made.append(copied)
+            made += await _save_uploads(form.getlist("images"))
+        _require_content(original, changes, len(made))
+    except (EditRejected, UploadRejected) as exc:
+        discard(made)
+        return see_other(f"/posts/{post_id}/duplicate", error=str(exc))
+
+    copy = ScheduledPost(
+        source="recurring_quote"
+        if changes.recurrence and original.content_type in ("quote", "quote_image")
+        else "manual",
+        content_type=original.content_type,
+        quote_id=changes.quote_id if original.content_type in ("quote", "quote_image") else None,
+        custom_text=changes.custom_text
+        if original.content_type in TYPED_TYPES
+        else original.custom_text,
+        custom_headline=changes.custom_headline,
+        platforms=changes.platforms,
+        scheduled_time=changes.scheduled_time,
+        recurrence=changes.recurrence,
+        cooldown_days=changes.cooldown_days
+        if changes.cooldown_days is not None
+        else original.cooldown_days,
+        max_retries=original.max_retries,
+        status="pending",
+    )
+    for key in changes.option_removals:
+        options.pop(key, None)
+    options.update(changes.option_updates)
+    if made:
+        options["image_paths"] = made
+    copy.options = options or None
+    db.add(copy)
+    await db.commit()
+    await db.refresh(copy)
+
+    scheduler_service.register(copy.id, copy.scheduled_time)
+    logger.info("Post %s duplicated as post %s", post_id, copy.id)
+    return see_other("/posts", message=f"Post #{copy.id} scheduled, a copy of #{post_id}.")
+
+
+# --- Checking what each platform would get ----------------------------------
+
+
+@router.post("/api/posts/{post_id}/check")
+async def check_post(
+    post_id: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    """The text each ticked platform would receive, and whether it would take it.
+
+    Built from the form as it stands, unsaved, through the same shaping and
+    validation a send uses. A quote's words are chosen when it fires, so a
+    quote post can only be checked for its platforms, not its text.
+    """
+    form = await request.form()
+    post = await _load(db, post_id)
+    if post is None:
+        return JSONResponse({"error": "No such post"}, status_code=404)
+    if post.content_type not in TYPED_TYPES:
+        return JSONResponse(
+            {"error": "A quote is picked when the post goes out, so there is no text to check yet."},
+            status_code=400,
+        )
+
+    platforms = _collect_platforms(form)
+    if not platforms:
+        return JSONResponse({"error": "Select at least one platform."}, status_code=400)
+
+    existing = list((post.options or {}).get("image_paths") or [])
+    images: list[Path] = []
+    if post.content_type == "custom_card":
+        images = [Path(p) for p in existing[:1]]
+    else:
+        for raw in form.getlist("keep_images"):
+            index = _optional_int(str(raw))
+            if index is not None and 0 <= index < len(existing):
+                images.append(Path(existing[index]))
+
+    scratch: list[str] = []
+    try:
+        settings.ensure_media_dirs()
+        for upload in form.getlist("images"):
+            if upload and getattr(upload, "filename", ""):
+                saved = await save_upload(
+                    upload,
+                    directory=settings.uploads_dir / "previews",
+                    allowed_types=ALLOWED_IMAGE_TYPES,
+                    max_bytes=settings.max_upload_mb * 1024 * 1024,
+                )
+                scratch.append(str(saved))
+                images.append(saved)
+        images = [p for p in images if p.is_file()]
+
+        options = post.options or {}
+        content = PostContent(
+            text=str(form.get("custom_text") or "").strip(),
+            headline=str(form.get("custom_headline") or "").strip() or None,
+            image_paths=images,
+            image_alt=str(form.get("image_alt") or "").strip() or None,
+            link=str(form.get("link") or "").strip() or None
+            if post.content_type == "news_link"
+            else None,
+            hashtags=[str(t) for t in options.get("hashtags") or []],
+            topic=options.get("topic") or None,
+        )
+        verdicts = await post_check.check_platforms(
+            db,
+            content,
+            platforms,
+            require_credentials=False,
+            scratch_prefix="preview-check",
+            include_text=True,
+        )
+    except UploadRejected as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    finally:
+        discard(scratch)
+    return JSONResponse({"ok": all(v["ok"] for v in verdicts.values()), "platforms": verdicts})
+
+
+# --- Bulk actions and removal ------------------------------------------------
+
+
+async def _cancel_one(db: AsyncSession, post: ScheduledPost) -> None:
+    leftovers = posting_service.image_post_files(post)
+    post.status = "cancelled"
+    await db.commit()
+    scheduler_service.unregister(post.id)
+    discard([str(path) for path in leftovers])
+
+
+@router.post("/api/posts/bulk")
+async def bulk_action(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    """Cancel or move several pending posts at once.
+
+    The quote schedule's own post is left alone: cancelling it turns the
+    schedule off and moving it fights the Automation page, and neither should
+    happen as a side effect of ticking a box. Each post is handled on its own,
+    so one that went out in the meantime does not stop the rest.
+    """
+    form = await request.form()
+    action = str(form.get("action") or "")
+    ids = [i for i in (_optional_int(str(v)) for v in form.getlist("ids")) if i is not None]
+    if not ids:
+        return JSONResponse({"error": "Tick at least one post."}, status_code=400)
+    if action not in ("cancel", "shift"):
+        return JSONResponse({"error": "Unknown action."}, status_code=400)
+
+    shift = timedelta(0)
+    if action == "shift":
+        try:
+            amount = int(str(form.get("amount") or ""))
+        except ValueError:
+            return JSONResponse({"error": "Enter how far to move them."}, status_code=400)
+        unit = str(form.get("unit") or "minutes")
+        if unit not in ("minutes", "hours", "days"):
+            return JSONResponse({"error": "Unknown unit."}, status_code=400)
+        shift = timedelta(**{unit: amount})
+        if not shift:
+            return JSONResponse({"error": "Enter how far to move them."}, status_code=400)
+
+    done: list[int] = []
+    skipped: dict[int, str] = {}
+    for post_id in dict.fromkeys(ids):
+        await db.rollback()
+        post = (
+            await db.execute(
+                select(ScheduledPost)
+                .where(ScheduledPost.id == post_id)
+                .options(lazyload("*"))
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        if post is None:
+            skipped[post_id] = "does not exist"
+            continue
+        if post.status != "pending":
+            skipped[post_id] = f"is {post.status}"
+            await db.rollback()
+            continue
+        if is_automation_head(post):
+            skipped[post_id] = "is the quote schedule's; change it on the Automation page"
+            await db.rollback()
+            continue
+
+        if action == "cancel":
+            await _cancel_one(db, post)
+        else:
+            when = post.scheduled_time + shift
+            if when < utcnow() - PAST_TOLERANCE:
+                skipped[post_id] = "would move into the past"
+                await db.rollback()
+                continue
+            post.scheduled_time = when
+            await db.commit()
+            scheduler_service.register(post_id, when)
+        done.append(post_id)
+
+    logger.info("Bulk %s: %s done, %s skipped", action, done, skipped)
+    return JSONResponse({"ok": True, "done": done, "skipped": skipped})
+
+
+@router.post("/api/posts/{post_id}/delete")
+async def delete_post(
+    post_id: int,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    """Remove a cancelled post for good.
+
+    Only a cancelled one, and only if nothing of it was ever published: a
+    post's delivery log goes with it, and that log is what stops a retry
+    double-posting -- for anything that reached a platform it must stay. A
+    curator post stays too, because the curator asks after it by id.
+    """
+    post = await db.get(ScheduledPost, post_id)
+    if post is None:
+        return JSONResponse({"error": "No such post"}, status_code=404)
+    if post.status != "cancelled":
+        return JSONResponse(
+            {"error": f"Post is {post.status}; only a cancelled post can be removed."},
+            status_code=400,
+        )
+    if is_curator_post(post):
+        return JSONResponse(
+            {"error": "The news curator still tracks this post, so it stays."},
+            status_code=400,
+        )
+    sent = await db.scalar(
+        select(PostLog.id).where(PostLog.post_id == post_id, PostLog.status == "success").limit(1)
+    )
+    if sent is not None:
+        return JSONResponse(
+            {"error": "Part of this post was published, so its record stays."},
+            status_code=400,
+        )
+
+    leftovers = posting_service.image_post_files(post)
+    await db.delete(post)
+    await db.commit()
+    scheduler_service.unregister(post_id)
+    discard([str(path) for path in leftovers])
+    logger.info("Post %s removed", post_id)
+    return JSONResponse({"ok": True})

@@ -13,9 +13,7 @@ platform's own way of counting characters.
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -33,10 +31,10 @@ from app.database import get_db
 from app.models import PostLog, PublishedPost, ScheduledPost
 from app.security import require_curator_token
 from app.timeutils import utcnow
-from app.uploads import UploadRejected, discard, save_upload
-from services import image_service, posting_service
+from app.uploads import UploadRejected, save_upload
+from services import post_check, posting_service
 from services.platforms import registry
-from services.platforms.base import PlatformError, PostContent
+from services.platforms.base import PostContent
 from services.scheduler_service import scheduler_service
 
 logger = logging.getLogger(__name__)
@@ -142,8 +140,8 @@ def resolve_images(media_ids: list[str]) -> tuple[list[Path], list[str]]:
     return found, unknown
 
 
-async def _check_with(
-    db: AsyncSession, body: CuratorPost, images: list[Path]
+async def _check(
+    db: AsyncSession, body: CuratorPost, images: list[Path] | None = None
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     """Each platform's verdict on this post, and the platforms mapping to store."""
     content = PostContent(
@@ -154,67 +152,11 @@ async def _check_with(
         hashtags=list(body.hashtags),
         topic=body.topic or None,
     )
-    verdicts: dict[str, dict[str, Any]] = {}
     platforms = posting_service.normalise_platforms(body.platforms)
-
-    for name, options in platforms.items():
-        if name not in registry.ADAPTERS:
-            verdicts[name] = {"ok": False, "error": f"Unknown platform {name!r}."}
-            continue
-        adapter = await registry.get_adapter(db, name)
-        # Under a dry run the real adapter is wrapped; its credentials still
-        # say whether a live send could happen.
-        real = getattr(adapter, "wrapped", None) or adapter
-        if not settings.dry_run and not real.has_credentials():
-            # get_adapter would quietly stand a dry run in for it, and the
-            # curator would report a post as sent that went nowhere.
-            verdicts[name] = {
-                "ok": False,
-                "error": f"{real.display_name} has no credentials stored here.",
-            }
-            continue
-
-        shaped = posting_service.shape_for_platform(content, adapter, options)
-        verdict: dict[str, Any] = {
-            "ok": True,
-            "link_placement": shaped.link_placement,
-            "length": adapter.text_length(shaped.content.text),
-            "limit": adapter.max_text_length,
-            "hashtags": shaped.tags_added,
-        }
-        try:
-            adapter.validate(shaped.content, shaped.options)
-        except PlatformError as exc:
-            verdict.update(ok=False, error=exc.message)
-        verdicts[name] = verdict
-
+    verdicts = await post_check.check_platforms(
+        db, content, platforms, require_credentials=True, scratch_prefix="curator-check"
+    )
     return verdicts, platforms
-
-
-async def _check(
-    db: AsyncSession, body: CuratorPost, images: list[Path] | None = None
-) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
-    """Each platform's verdict on this post, and the platforms mapping to store.
-
-    Photos are judged as they will be sent: a send never uses the private
-    upload but a public JPEG made from it (``content_builder``), and Threads
-    and Instagram refuse anything else. Those copies are named after the post,
-    which does not exist yet, so the check makes throwaway ones and removes
-    them again.
-    """
-    if not images:
-        return await _check_with(db, body, [])
-
-    stand_ins = [
-        settings.generated_dir / f"curator-check-{uuid.uuid4().hex}-{index}.jpg"
-        for index in range(len(images))
-    ]
-    try:
-        for original, copy in zip(images, stand_ins, strict=True):
-            await asyncio.to_thread(image_service.make_public_jpeg, original, copy)
-        return await _check_with(db, body, stand_ins)
-    finally:
-        discard([str(path) for path in stand_ins])
 
 
 def _summary(post: ScheduledPost) -> dict[str, Any]:

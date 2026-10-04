@@ -94,7 +94,7 @@
 </div>
 
 <div class="card" id="upcoming">
-  <h2>Coming up</h2>
+  <div class="page-head" style="margin-bottom:.5rem"><h2 style="margin:0">Coming up</h2><a class="btn btn-sm" href="/posts">All scheduled posts ({{ pending_count }})</a></div>
   {% if upcoming %}
   <div class="table-wrap">
     <table>
@@ -128,10 +128,14 @@
             {% endif %}
           </td>
           <td>
-            <button class="btn btn-sm btn-danger" data-cancel="{{ p.id }}"
-                    {% if p.recurrence and (p.options or {}).get('automation') %}data-automation="1"{% endif %}>
-              Cancel
-            </button>
+            {% set managed = p.recurrence and (p.options or {}).get('automation') %}
+            <div class="row-actions">
+              {% if p.status == 'pending' %}
+              <a class="btn btn-sm" href="/posts/{{ p.id }}/edit">{{ 'View' if managed else 'Edit' }}</a>
+              <button class="btn btn-sm btn-danger" data-cancel="{{ p.id }}"
+                      {% if managed %}data-automation="1"{% endif %}>Delete</button>
+              {% endif %}
+            </div>
           </td>
         </tr>
         {% endfor %}
@@ -172,6 +176,10 @@
                a first send of something the operator deliberately stopped. #}
             <button class="btn btn-sm" data-retry="{{ p.id }}"
                     data-status="{{ p.status }}">{{ 'Send anyway' if p.status == 'cancelled' else 'Retry' }}</button>
+            {% endif %}
+            {% if p.content_type != 'video' %}<a class="btn btn-sm" href="/posts/{{ p.id }}/duplicate">Duplicate</a>{% endif %}
+            {% if p.status == 'cancelled' and not (p.source == 'news_curator' and p.external_ref) %}
+            <button class="btn btn-sm btn-danger" data-remove="{{ p.id }}">Remove</button>
             {% endif %}
           </td>
         </tr>
@@ -214,6 +222,7 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="{{ static_url('js/post_actions.js') }}"></script>
 <script>
 async function act(url, confirmText) {
   if (confirmText && !confirm(confirmText)) return;
@@ -226,17 +235,7 @@ async function act(url, confirmText) {
   window.location.reload();
 }
 
-document.querySelectorAll('[data-cancel]').forEach(function (b) {
-  b.addEventListener('click', function () {
-    // Cancelling the managed head does not just drop one post -- it turns the
-    // whole quote schedule off, so say so before it happens.
-    const message = b.dataset.automation
-      ? 'This is the quote schedule\'s next post. Cancelling it turns the ' +
-        'whole schedule off, not just this one post. Carry on?'
-      : 'Cancel this scheduled post?';
-    act('/api/posts/' + b.dataset.cancel + '/cancel', message);
-  });
-});
+initPostActions();
 
 document.querySelectorAll('[data-retry]').forEach(function (b) {
   b.addEventListener('click', function () {

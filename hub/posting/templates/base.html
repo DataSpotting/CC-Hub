@@ -22,6 +22,7 @@
         {% set current = request.url.path %}
         <a href="/" class="{{ 'active' if current == '/' }}">Dashboard</a>
         <a href="/compose" class="{{ 'active' if current.startswith('/compose') }}">Compose</a>
+        <a href="/posts" class="{{ 'active' if current.startswith('/posts') }}">Scheduled</a>
         <a href="/quotes" class="{{ 'active' if current.startswith('/quotes') }}">Quotes</a>
         <a href="/authors" class="{{ 'active' if current.startswith('/authors') }}">Authors</a>
         <a href="/automation" class="{{ 'active' if current.startswith('/automation') }}">Automation</a>

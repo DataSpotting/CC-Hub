@@ -613,6 +613,22 @@ below 900px, then save and preview) and one "What gets posted, and where" card (
 platform boxes, then the card design), using the same macros. `p.selected` /
 `p.option_values` exist only there. Help text is a tooltip, to keep the boxes short.
 
+**Scheduled posts are edited under a row lock, and who owns a post decides what
+can change** (`app/routes/post_edit.py`). The save takes `SELECT ... FOR UPDATE`
+and re-checks `pending` -- the scheduler's claim is a conditional UPDATE, so it
+waits and then claims the edited row or finds it taken; an edit never lands
+mid-send. Uploads are saved before the lock, never while holding it. The
+Automation page's own series cannot be edited or bulk-changed here (that page
+owns it). A curator post can only *move*: its words are the curator's approved
+draft and training data, while its time is read back on every sync. Changing a
+post's photos deletes its `post-<id>[-n].jpg` copies, because a send reuses a copy
+that exists and would otherwise send the old photo at that position. "Delete" on a
+pending post is the old cancel (it stays in history, "Send anyway" revives it);
+"Remove" drops a *cancelled* row for good, refused once any platform succeeded
+(its `post_log` goes with it) and for curator posts (the curator asks by id).
+Duplicate builds a new manual post from the same form, with its own copies of the
+photos. The Check button and the curator's validation share `services/post_check.py`.
+
 **Platform icons are vendored inline** (`templates/_platform_icons.html`, Simple
 Icons, CC0, `currentColor`). A platform with no entry shows no icon, so a new adapter
 does not break a page; add its path there to give it one.

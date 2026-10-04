@@ -39,7 +39,7 @@
     names are opt__<platform>__<key>. `headline=true` (Compose) adds the Reddit
     title -- the one per-platform input that is not an adapter option. Help
     text is a tooltip so the boxes stay short. -#}
-{% macro platform_details(platforms, prefix, headline=false) %}
+{% macro platform_details(platforms, prefix, headline=false, headline_value="") %}
 <div class="platform-details" id="platform-details" hidden>
   <div class="details-grid">
     {% for p in platforms %}{% if p.options or (headline and p.key == 'reddit') %}
@@ -49,7 +49,7 @@
       <div class="field">
         <label for="custom_headline" title="Used as the Reddit submission title. For quote posts one is made from the quote if you leave this blank.">Title <span class="muted">(Reddit needs one)</span></label>
         <input type="text" id="custom_headline" name="custom_headline" maxlength="280"
-               placeholder="Reddit submission title">
+               value="{{ headline_value or '' }}" placeholder="Reddit submission title">
       </div>
       {% endif %}
       {% for f in p.options %}

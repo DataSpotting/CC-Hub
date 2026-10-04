@@ -1,0 +1,110 @@
+"""Each platform's verdict on a post, judged exactly as a send would shape it.
+
+Shared by the curator's hand-off and the edit page's Check button, so "this
+fits" can only ever mean one thing. The text goes through
+``posting_service.shape_for_platform`` -- the link placed, the hashtags fitted,
+each platform counting characters its own way -- and then the adapter's own
+``validate``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import settings
+from app.uploads import discard
+from services import image_service, posting_service
+from services.platforms import registry
+from services.platforms.base import PlatformError, PostContent
+
+
+async def check_platforms(
+    db: AsyncSession,
+    content: PostContent,
+    platforms: dict[str, dict],
+    *,
+    require_credentials: bool,
+    scratch_prefix: str,
+    include_text: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """``{platform: {"ok": bool, ...}}`` for every platform in ``platforms``.
+
+    Photos are judged as they will be sent: a send never uses the private
+    upload but a public JPEG made from it (``content_builder``), and Threads
+    and Instagram refuse anything else. Those copies are named after a post,
+    which may not exist yet, so throwaway ones are made under ``generated/``
+    with ``scratch_prefix`` and removed again before this returns.
+
+    ``require_credentials`` refuses a platform with nothing stored, outside a
+    dry run; without it the platform is reported as a dry run instead, which is
+    what a Compose post to it would really be.
+    """
+    if not content.image_paths:
+        return await _verdicts(db, content, platforms, require_credentials, include_text)
+
+    stand_ins = [
+        settings.generated_dir / f"{scratch_prefix}-{uuid.uuid4().hex}-{index}.jpg"
+        for index in range(len(content.image_paths))
+    ]
+    try:
+        for original, copy in zip(content.image_paths, stand_ins, strict=True):
+            await asyncio.to_thread(image_service.make_public_jpeg, Path(original), copy)
+        return await _verdicts(
+            db, replace(content, image_paths=stand_ins), platforms, require_credentials, include_text
+        )
+    finally:
+        discard([str(path) for path in stand_ins])
+
+
+async def _verdicts(
+    db: AsyncSession,
+    content: PostContent,
+    platforms: dict[str, dict],
+    require_credentials: bool,
+    include_text: bool,
+) -> dict[str, dict[str, Any]]:
+    verdicts: dict[str, dict[str, Any]] = {}
+    for name, options in platforms.items():
+        if name not in registry.ADAPTERS:
+            verdicts[name] = {"ok": False, "error": f"Unknown platform {name!r}."}
+            continue
+        adapter = await registry.get_adapter(db, name)
+        # Under a dry run the real adapter is wrapped; its credentials still
+        # say whether a live send could happen.
+        real = getattr(adapter, "wrapped", None) or adapter
+        no_credentials = not settings.dry_run and not real.has_credentials()
+        if no_credentials and require_credentials:
+            # get_adapter would quietly stand a dry run in for it, and the
+            # caller would report a post as sent that went nowhere.
+            verdicts[name] = {
+                "ok": False,
+                "error": f"{real.display_name} has no credentials stored here.",
+            }
+            continue
+
+        shaped = posting_service.shape_for_platform(content, adapter, options)
+        verdict: dict[str, Any] = {
+            "ok": True,
+            "link_placement": shaped.link_placement,
+            "length": adapter.text_length(shaped.content.text),
+            "limit": adapter.max_text_length,
+            "hashtags": shaped.tags_added,
+        }
+        if include_text:
+            verdict["text"] = shaped.content.text
+            verdict["display_name"] = real.display_name
+            verdict["dry_run"] = settings.dry_run or no_credentials
+            if shaped.trim_note:
+                verdict["note"] = shaped.trim_note
+        try:
+            adapter.validate(shaped.content, shaped.options)
+        except PlatformError as exc:
+            verdict.update(ok=False, error=exc.message)
+        verdicts[name] = verdict
+    return verdicts

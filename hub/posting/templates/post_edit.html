@@ -1,0 +1,243 @@
+{% extends "base.html" %}
+{% from "_platforms.html" import platform_picker, platform_details %}
+{% set copying = mode == 'copy' %}
+{% set locked = not rules.editable %}
+{% set time_only = rules.time_only %}
+{% set kind = post.content_type %}
+{% block title %}{{ 'Duplicate' if copying else 'Edit' }} post #{{ post.id }}{% endblock %}
+
+{% block jump %}
+{% if not locked %}<a href="#when">When</a>{% endif %}
+{% if not time_only and not locked %}<a href="#content">What &amp; where</a>{% endif %}
+{% if kind in typed_types and not locked and not time_only %}<a href="#check">Check</a>{% endif %}
+{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ 'Duplicate' if copying else 'Edit' }} post #{{ post.id }}</h1>
+    <p class="subtitle">
+      {% if copying %}A new post, starting from this one. The original is not changed.
+      {% else %}{{ kind|replace('_', ' ') }} · <span class="badge badge-{{ post.status }}">{{ post.status }}</span>
+      · due {{ post.scheduled_time|localtime }} ({{ post.scheduled_time|relative }}){% endif %}
+    </p>
+  </div>
+  <div class="actions">
+    <a href="/posts" class="btn">Back to scheduled posts</a>
+    {% if not copying and kind != 'video' %}<a href="/posts/{{ post.id }}/duplicate" class="btn">Duplicate</a>{% endif %}
+  </div>
+</div>
+
+{% if error %}<div class="alert alert-error">{{ error }}</div>{% endif %}
+{% if rules.reason %}<div class="alert {{ 'alert-warn' if locked else 'alert-info' }}">{{ rules.reason }}
+  {% if automation_head %}<a href="/automation">Open Automation</a>.{% endif %}</div>{% endif %}
+{% if copying and curator_post %}
+<div class="alert alert-info">The copy is your own post, not the curator's: you can change its words, and the curator will not know about it.</div>
+{% endif %}
+{% if copying and automation_head %}
+<div class="alert alert-info">The copy is a separate post, not part of the Automation page's schedule.</div>
+{% endif %}
+
+{% if not locked %}
+<form method="post" action="/posts/{{ post.id }}/{{ 'duplicate' if copying else 'edit' }}" enctype="multipart/form-data" id="post-form">
+  <div class="card" id="when">
+    <h2>When</h2>
+    <div class="field-row">
+      <div class="field">
+        <label for="scheduled_time">Date and time <span class="muted">({{ app_timezone }})</span></label>
+        <input type="datetime-local" id="scheduled_time" name="scheduled_time" required
+               value="{{ (post.scheduled_time if (not copying or post.scheduled_time > now) else none)|localinput }}">
+        {% if copying %}<p class="hint">Pick when the copy goes out.</p>{% endif %}
+      </div>
+      {% if not time_only and kind not in one_shot_types %}
+      <div class="field">
+        <label for="recurrence">Repeat <span class="muted">(optional)</span></label>
+        <input type="text" id="recurrence" name="recurrence" value="{{ post.recurrence or '' }}"
+               placeholder="0 9,12,15,18 * * *">
+        <p class="hint">
+          Leave blank for a one-off. Cron or a pattern, as on Compose.
+          {% if post.recurrence and not copying %}This is the next post of a repeating series:
+          what you save here applies to it and every one after it.{% endif %}
+        </p>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if not time_only %}
+  <div class="card" id="content">
+    <h2>What to post, and where</h2>
+
+    {{ platform_picker(platforms) }}
+
+    <div class="field">
+      <span class="muted small">Type:</span> <strong>{{ kind|replace('_', ' ') }}</strong>
+      <span class="hint">The type of a post cannot change; make a new one in Compose for that.</span>
+    </div>
+
+    {% if kind in typed_types %}
+    <div class="field">
+      <label for="custom_text">Message{% if kind in ('image', 'custom_card') %} <span class="muted">(caption sent with the image, optional)</span>{% endif %}</label>
+      <textarea id="custom_text" name="custom_text">{{ post.custom_text or '' }}</textarea>
+    </div>
+    {% endif %}
+
+    {% if kind == 'news_link' %}
+    <div class="field">
+      <label for="link">Link</label>
+      <input type="url" id="link" name="link" required value="{{ options.get('link', '') }}">
+      <p class="hint">Where it goes -- in the post, a first comment or a preview card -- is decided per platform when it is sent.</p>
+    </div>
+    {% endif %}
+
+    {% if kind in ('quote', 'quote_image') %}
+    <div class="field-row">
+      <div class="field">
+        <label for="author_id">Author</label>
+        <select id="author_id" name="author_id">
+          <option value="">Any author</option>
+          {% for a in authors %}
+          <option value="{{ a.id }}" {{ 'selected' if options.get('author_id') == a.id }}>{{ a.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label for="quote_id">Quote # <span class="muted">(optional)</span></label>
+        <input type="number" id="quote_id" name="quote_id" min="1" value="{{ post.quote_id or '' }}">
+        <p class="hint">{% if post.quote %}Now: “{{ post.quote.text|truncate(90) }}”. {% endif %}Blank picks one from the rotation when it fires.</p>
+      </div>
+      <div class="field">
+        <label for="cooldown_days">Cooldown (days)</label>
+        <input type="number" id="cooldown_days" name="cooldown_days" min="0" max="3650" value="{{ post.cooldown_days }}">
+      </div>
+    </div>
+    {% if kind == 'quote_image' %}
+    <div class="field">
+      <label for="image_preset">Card shape</label>
+      <select id="image_preset" name="image_preset">
+        <option value="square" {{ 'selected' if options.get('image_preset') != 'portrait' }}>Square — 1080 × 1080</option>
+        <option value="portrait" {{ 'selected' if options.get('image_preset') == 'portrait' }}>Portrait — 1080 × 1350</option>
+      </select>
+    </div>
+    {% endif %}
+    {% endif %}
+
+    {% if kind in ('quote_image', 'custom_card') %}
+    <p class="hint">The card's design{% if kind == 'custom_card' %}, words and photo{% endif %} cannot be changed here yet.</p>
+    {% endif %}
+
+    {{ platform_details(platforms, "opt", true, post.custom_headline) }}
+
+    {% if kind in photo_types %}
+    <div class="field">
+      <label>Images</label>
+      {% if images %}
+      <div class="thumb-strip kept-images">
+        {% for img in images %}
+        <label class="kept-image {{ '' if img.present else 'missing' }}">
+          {% if img.present %}<img src="{{ img.url }}" alt="Photo {{ loop.index }}">{% else %}<span class="small muted">gone</span>{% endif %}
+          <span class="small"><input type="checkbox" name="keep_images" value="{{ img.index }}"
+            {{ 'checked' if img.present }} {{ '' if img.present else 'disabled' }}> keep</span>
+        </label>
+        {% endfor %}
+      </div>
+      {% if images|rejectattr('present')|list %}<p class="hint">A photo marked “gone” was deleted after an earlier send. Attach it again below to include it.</p>{% endif %}
+      {% endif %}
+      <div class="drop-zone" id="image-drop" tabindex="0" style="margin-top:.5rem">
+        Add photos: paste (Ctrl+V / &#8984;V), drop here, or click to choose.
+      </div>
+      <input type="file" id="images" name="images" accept="image/*" multiple style="margin-top:.5rem">
+      <div class="thumb-strip" id="image-thumbs"></div>
+      <p class="hint">Kept photos come first, in their order, then new ones. JPEG, PNG, WebP or GIF, up to {{ max_upload_mb }} MB each, {{ max_post_images }} at most.</p>
+    </div>
+    {% endif %}
+
+    {% if kind == 'image' %}
+    <div class="field">
+      <label for="image_alt">Image description <span class="muted">(optional)</span></label>
+      <input type="text" id="image_alt" name="image_alt" maxlength="1000" value="{{ options.get('image_alt', '') }}">
+    </div>
+    {% endif %}
+  </div>
+
+  {% if kind in typed_types %}
+  <div class="card" id="check">
+    <h2>Check before saving</h2>
+    <p class="hint">Shows the exact text each ticked platform would get -- link placed, hashtags fitted -- and whether it would take it. Nothing is saved or sent.</p>
+    <button type="button" class="btn" id="check-btn">Check</button>
+    <div id="check-result" style="margin-top:.75rem"></div>
+  </div>
+  {% endif %}
+  {% endif %}
+
+  <button type="submit" class="btn btn-primary">{{ 'Schedule the copy' if copying else 'Save changes' }}</button>
+  <a href="/posts" class="btn">Discard</a>
+</form>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+{% if not locked and not time_only %}
+<script src="{{ static_url('js/card_style.js') }}"></script>
+<script src="{{ static_url('js/image_drop.js') }}"></script>
+<script src="{{ static_url('js/platform_form.js') }}"></script>
+<script>
+const form = document.getElementById('post-form');
+const textarea = document.getElementById('custom_text');
+const typed = {{ 'true' if kind in typed_types else 'false' }};
+initPlatformForm({ textarea: textarea, isTyped: function () { return typed; } });
+
+const imageInput = document.getElementById('images');
+if (imageInput) {
+  initImageDrop(imageInput, document.getElementById('image-drop'), document.getElementById('image-thumbs'), {
+    maxFiles: function () { return {{ max_post_images }}; },
+  });
+}
+
+// The verdicts are built with elements and textContent: the text is whatever
+// the operator typed, and a platform's error can quote it back.
+function cell(tag, text, className) {
+  const el = document.createElement(tag);
+  if (text !== undefined && text !== null) el.textContent = text;
+  if (className) el.className = className;
+  return el;
+}
+
+const checkBtn = document.getElementById('check-btn');
+if (checkBtn) checkBtn.addEventListener('click', async function () {
+  const out = document.getElementById('check-result');
+  out.replaceChildren(cell('p', 'Checking…', 'muted small'));
+  try {
+    const response = await fetch('/api/posts/{{ post.id }}/check', {
+      method: 'POST', body: new FormData(form), headers: { 'Accept': 'application/json' },
+    });
+    const data = await response.json().catch(function () { return {}; });
+    if (!response.ok) {
+      out.replaceChildren(cell('div', data.error || ('Check failed with ' + response.status), 'alert alert-error'));
+      return;
+    }
+    out.replaceChildren();
+    Object.entries(data.platforms).forEach(function ([key, v]) {
+      const box = cell('div', null, 'detail-box');
+      const head = cell('h3', (v.display_name || key) + (v.dry_run ? ' (dry run)' : ''));
+      head.append(' ', cell('span', v.ok ? 'OK' : 'Would be refused', 'badge ' + (v.ok ? 'badge-success' : 'badge-failed')));
+      box.append(head);
+      if (v.error) box.append(cell('p', v.error, 'small'));
+      if (v.text !== undefined) {
+        box.append(cell('pre', v.text || '(no text)', 'check-text'));
+        const facts = [];
+        if (v.limit) facts.push(v.length + '/' + v.limit);
+        if (v.hashtags && v.hashtags.length) facts.push('tags: #' + v.hashtags.join(' #'));
+        if (v.link_placement && {{ 'true' if kind == 'news_link' else 'false' }}) facts.push('link: ' + v.link_placement);
+        if (v.note) facts.push(v.note);
+        box.append(cell('p', facts.join(' · '), 'hint'));
+      }
+      out.append(box);
+    });
+  } catch (err) {
+    out.replaceChildren(cell('div', 'Request failed: ' + err.message, 'alert alert-error'));
+  }
+});
+</script>
+{% endif %}
+{% endblock %}

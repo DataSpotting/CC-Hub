@@ -587,3 +587,28 @@ input:focus, select:focus, textarea:focus {
   .schedule-col { padding: 1rem 0 0; margin-top: 1rem; border-left: 0; border-top: 1px solid var(--border); }
   .schedule-col:first-child { padding-top: 0; margin-top: 0; border-top: 0; }
 }
+
+/* --- Scheduled posts and the edit page --- */
+
+.kept-image {
+  display: flex; flex-direction: column; align-items: center; gap: .2rem;
+  font-weight: 400; margin: 0;
+}
+.kept-image.missing {
+  width: 84px; height: 84px; justify-content: center;
+  border: 1px dashed var(--border); border-radius: 6px;
+}
+.kept-image input { width: auto; margin: 0; }
+.check-text {
+  white-space: pre-wrap; word-break: break-word;
+  background: rgba(127, 127, 127, .08); border-radius: 6px;
+  padding: .5rem .7rem; margin: .4rem 0; font-size: .85rem;
+}
+#check-result { display: grid; gap: .6rem; }
+.bulk-bar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .75rem; }
+.bulk-bar input[type="number"] { width: 6rem; }
+.bulk-bar select { width: auto; }
+.row-actions { display: flex; flex-wrap: wrap; gap: .3rem; }
+.filters { display: flex; flex-wrap: wrap; gap: .5rem; align-items: end; margin-bottom: .75rem; }
+.filters .field { margin: 0; }
+td input[type="checkbox"], th input[type="checkbox"] { width: auto; margin: 0; }

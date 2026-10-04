@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import mimetypes
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -24,11 +25,13 @@ import httpx
 
 from services.platforms.base import (
     CredentialsMissing,
+    Metrics,
     PlatformAdapter,
     PlatformError,
     PlatformField,
     PostContent,
     PostResult,
+    RemotePost,
     VerifyResult,
 )
 from services.platforms.meta_graph import (
@@ -36,8 +39,11 @@ from services.platforms.meta_graph import (
     TIMEOUT,
     appsecret_proof,
     graph_error,
+    graph_get,
+    graph_insights,
     network_error,
 )
+from services.platforms.metrics_http import MAX_PAGES, as_int, parse_time
 
 logger = logging.getLogger(__name__)
 
@@ -313,6 +319,56 @@ class FacebookAdapter(PlatformAdapter):
 
 
 # --- Getting a token that lasts ---
+
+    # --- Numbers, and the Page's own posts ----------------------------------
+    # Reactions, comments and shares need pages_read_engagement; views and
+    # reach are insights and need read_insights besides. Without the second
+    # the first still count.
+
+    supports_metrics = True
+    metrics_permission = "pages_read_engagement and read_insights"
+
+    async def fetch_metrics(self, external_id: str) -> Metrics:
+        auth = self._auth()
+        async with build_client() as client:
+            post = await graph_get(
+                client, f"/{external_id}",
+                {**auth, "fields": "reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0),shares"},
+                platform=self.display_name, action="reading a post",
+            )
+            insights, missing = await graph_insights(
+                client, f"/{external_id}/insights",
+                {**auth, "metric": "post_impressions,post_impressions_unique"},
+                platform=self.display_name, permission="read_insights",
+            )
+        return Metrics(
+            likes=as_int(((post.get("reactions") or {}).get("summary") or {}).get("total_count")),
+            replies=as_int(((post.get("comments") or {}).get("summary") or {}).get("total_count")),
+            reposts=as_int((post.get("shares") or {}).get("count")) or 0,
+            views=insights.get("post_impressions"),
+            extra={"reach": insights["post_impressions_unique"]} if "post_impressions_unique" in insights else {},
+            missing=missing,
+        )
+
+    async def list_recent(self, since: datetime) -> list[RemotePost]:
+        auth = self._auth()
+        params = {**auth, "fields": "id,message,created_time,permalink_url",
+                  "since": int(since.replace(tzinfo=UTC).timestamp()), "limit": 100}
+        found: list[RemotePost] = []
+        async with build_client() as client:
+            path = f"/{self._page()}/posts"
+            for _ in range(MAX_PAGES):
+                data = await self._call(client, "GET", path, action="listing posts", params=params)
+                for row in data.get("data") or []:
+                    found.append(RemotePost(
+                        external_id=str(row.get("id")), posted_at=parse_time(row.get("created_time")),
+                        text=row.get("message"), url=row.get("permalink_url"),
+                    ))
+                after = ((data.get("paging") or {}).get("cursors") or {}).get("after")
+                if not after or not (data.get("paging") or {}).get("next"):
+                    break
+                params = {**params, "after": after}
+        return found
 
 
 async def page_tokens(

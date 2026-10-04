@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -25,20 +26,25 @@ import httpx
 from app.config import settings
 from services.platforms.base import (
     CredentialsMissing,
+    Metrics,
     PlatformAdapter,
     PlatformError,
     PlatformField,
     PostContent,
     PostResult,
+    RemotePost,
     VerifyResult,
 )
 from services.platforms.meta_graph import (
     TIMEOUT,
     graph_error,
+    graph_get,
+    graph_insights,
     is_container_not_ready,
     network_error,
     public_url_for,
 )
+from services.platforms.metrics_http import MAX_PAGES, parse_time
 
 logger = logging.getLogger(__name__)
 
@@ -459,6 +465,58 @@ class ThreadsAdapter(PlatformAdapter):
                 "Threads answered the token refresh without a token.", response=renewed
             )
         return {"access_token": token, "expires_in": renewed.get("expires_in")}
+
+    # --- Numbers, and the account's own posts -------------------------------
+    # Every Threads number is an insight: views, likes, replies, reposts and
+    # quotes all need threads_manage_insights.
+
+    supports_metrics = True
+    metrics_permission = "threads_manage_insights"
+
+    async def fetch_metrics(self, external_id: str) -> Metrics:
+        auth = {"access_token": self._token()}
+        async with build_client() as client:
+            await graph_get(
+                client, f"/v1.0/{external_id}", {**auth, "fields": "id"},
+                platform=self.display_name, action="reading a post",
+            )
+            insights, missing = await graph_insights(
+                client, f"/v1.0/{external_id}/insights",
+                {**auth, "metric": "views,likes,replies,reposts,quotes,shares"},
+                platform=self.display_name, permission="threads_manage_insights",
+            )
+        if missing:
+            missing = "all Threads numbers need the threads_manage_insights permission"
+        return Metrics(
+            likes=insights.get("likes"),
+            replies=insights.get("replies"),
+            reposts=insights.get("reposts"),
+            quotes=insights.get("quotes"),
+            views=insights.get("views"),
+            extra={"shares": insights["shares"]} if "shares" in insights else {},
+            missing=missing,
+        )
+
+    async def list_recent(self, since: datetime) -> list[RemotePost]:
+        user = (self.credentials.get("user_id") or "").strip() or "me"
+        params = {"access_token": self._token(), "fields": "id,text,timestamp,permalink,media_type,is_reply",
+                  "since": int(since.replace(tzinfo=UTC).timestamp()), "limit": 100}
+        found: list[RemotePost] = []
+        async with build_client() as client:
+            for _ in range(MAX_PAGES):
+                data = await self._call(client, "GET", f"/v1.0/{user}/threads", action="listing posts", params=params)
+                for row in data.get("data") or []:
+                    if row.get("media_type") == "REPOST_FACADE" or row.get("is_reply"):
+                        continue  # a repost of someone else's, or a reply
+                    found.append(RemotePost(
+                        external_id=str(row.get("id")), posted_at=parse_time(row.get("timestamp")),
+                        text=row.get("text"), url=row.get("permalink"),
+                    ))
+                after = ((data.get("paging") or {}).get("cursors") or {}).get("after")
+                if not after or not (data.get("paging") or {}).get("next"):
+                    break
+                params = {**params, "after": after}
+        return found
 
 
 async def exchange_for_long_lived(

@@ -17,6 +17,7 @@ import hashlib
 import logging
 import mimetypes
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -24,12 +25,23 @@ import httpx
 
 from services.platforms.base import (
     CredentialsMissing,
+    Metrics,
     PlatformAdapter,
     PlatformError,
     PlatformField,
     PostContent,
+    PostGone,
     PostResult,
+    RemotePost,
     VerifyResult,
+)
+from services.platforms.metrics_http import (
+    MAX_PAGES,
+    as_int,
+    http_error,
+    network_error,
+    parse_time,
+    strip_html,
 )
 
 logger = logging.getLogger(__name__)
@@ -477,3 +489,62 @@ class MastodonAdapter(PlatformAdapter):
             http_status=200,
             response={"id": status.get("id"), "url": status.get("url")},
         )
+
+    # --- Numbers, and the account's own posts ------------------------------
+
+    supports_metrics = True
+
+    async def fetch_metrics(self, external_id: str) -> Metrics:
+        async with self._client() as client:
+            try:
+                response = await client.get(f"/api/v1/statuses/{external_id}")
+            except httpx.RequestError as exc:
+                raise network_error("Mastodon", exc, "reading a post") from exc
+        if response.status_code == 404:
+            raise PostGone(external_id)
+        if response.status_code != 200:
+            raise http_error("Mastodon", response, "reading a post")
+        status = response.json()
+        return Metrics(
+            likes=as_int(status.get("favourites_count")),
+            reposts=as_int(status.get("reblogs_count")),
+            replies=as_int(status.get("replies_count")),
+        )
+
+    async def list_recent(self, since: datetime) -> list[RemotePost]:
+        found: list[RemotePost] = []
+        async with self._client() as client:
+            try:
+                me = await client.get("/api/v1/accounts/verify_credentials")
+                if me.status_code != 200:
+                    raise http_error("Mastodon", me, "finding the account")
+                account_id = me.json().get("id")
+                max_id = None
+                for _ in range(MAX_PAGES):
+                    params = {"exclude_replies": "true", "exclude_reblogs": "true", "limit": 40}
+                    if max_id:
+                        params["max_id"] = max_id
+                    page = await client.get(f"/api/v1/accounts/{account_id}/statuses", params=params)
+                    if page.status_code != 200:
+                        raise http_error("Mastodon", page, "listing posts")
+                    statuses = page.json() or []
+                    older = False
+                    for status in statuses:
+                        if status.get("in_reply_to_id"):
+                            # exclude_replies keeps replies to oneself, which is
+                            # what a thread's later posts are: top level only.
+                            continue
+                        when = parse_time(status.get("created_at"))
+                        if when is not None and when < since:
+                            older = True
+                            continue
+                        found.append(RemotePost(
+                            external_id=str(status.get("id")), posted_at=when,
+                            text=strip_html(status.get("content")), url=status.get("url"),
+                        ))
+                    if older or not statuses:
+                        break
+                    max_id = statuses[-1].get("id")
+            except httpx.RequestError as exc:
+                raise network_error("Mastodon", exc, "listing posts") from exc
+        return found

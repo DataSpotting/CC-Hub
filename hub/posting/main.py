@@ -25,6 +25,7 @@ from app.routes import (
     post_edit,
     posts,
     quotes,
+    results,
 )
 from app.security import LoginRedirect, login_redirect_response
 from services import automation_service
@@ -115,4 +116,5 @@ app.include_router(automation.router)
 app.include_router(media.router)
 app.include_router(memes.router)
 app.include_router(library.router)
+app.include_router(results.router)
 app.include_router(curator.router)

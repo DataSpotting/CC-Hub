@@ -827,3 +827,14 @@ td input[type="checkbox"], th input[type="checkbox"] { width: auto; margin: 0; }
 .sched-swatch { width: .7rem; height: .7rem; border-radius: 50%; display: inline-block; }
 .sched-swatch-0 { background: #2563eb; } .sched-swatch-1 { background: #d97706; } .sched-swatch-2 { background: #059669; }
 .sched-swatch-3 { background: #db2777; } .sched-swatch-4 { background: #7c3aed; } .sched-swatch-5 { background: #0891b2; }
+
+/* --- Results --- */
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: .8rem; }
+.stats .stat .value { font-size: 1.5rem; }
+.results-table td { vertical-align: top; }
+.results-table details summary { cursor: pointer; }
+.results-table table.history { margin-top: .3rem; }
+.results-table table.history td, .results-table table.history th { padding: .15rem .4rem; }
+.checkpoint { display: inline-block; min-width: 1.4rem; text-align: center; border: 1px solid var(--border); border-radius: 4px; margin-right: 2px; color: var(--muted); font-size: .75rem; }
+.checkpoint.done { background: var(--accent); border-color: var(--accent); color: #fff; }
+.nowrap { white-space: nowrap; }

@@ -153,3 +153,80 @@ def network_error(exc: httpx.RequestError, *, platform: str, action: str) -> Pla
         retryable=True,
         response=str(exc),
     )
+
+
+# --- Reading numbers back ------------------------------------------------------
+
+#: "Object does not exist, cannot be loaded due to missing permissions, or does
+#: not support this operation" -- for a post this token made, the first: it was
+#: deleted. Ambiguous on its own, which is why a post is only marked removed
+#: after it is seen gone on two days (engagement_service).
+GONE = (100, 33)
+
+
+def _error_body(response: httpx.Response) -> dict:
+    try:
+        return response.json().get("error") or {}
+    except (ValueError, AttributeError):
+        return {}
+
+
+def is_gone(response: httpx.Response) -> bool:
+    body = _error_body(response)
+    return (body.get("code"), body.get("error_subcode")) == GONE or response.status_code == 404
+
+
+def is_permission_error(response: httpx.Response) -> bool:
+    """A token that can post but may not read numbers: code 10, or the 200s."""
+    code = _error_body(response).get("code")
+    return code == 10 or (isinstance(code, int) and 200 <= code < 300)
+
+
+async def graph_get(
+    client: httpx.AsyncClient, path: str, params: dict, *, platform: str, action: str
+) -> dict:
+    """GET a Graph object for numbers: PostGone when it no longer exists."""
+    from services.platforms.base import PostGone
+
+    try:
+        response = await client.get(path, params=params)
+    except httpx.RequestError as exc:
+        raise network_error(exc, platform=platform, action=action) from exc
+    if response.status_code != 200:
+        if is_gone(response) and not is_permission_error(response):
+            raise PostGone(path)
+        raise graph_error(response, platform=platform, action=action)
+    return response.json()
+
+
+async def graph_insights(
+    client: httpx.AsyncClient, path: str, params: dict, *, platform: str, permission: str
+) -> tuple[dict[str, int], str | None]:
+    """A post's insights as {metric: value}, or why they could not be read.
+
+    Insights need their own permission; without it the basic numbers still
+    count, so this never raises for a permission -- it says which is missing.
+    """
+    try:
+        response = await client.get(path, params=params)
+    except httpx.RequestError as exc:
+        raise network_error(exc, platform=platform, action="reading insights") from exc
+    if response.status_code != 200:
+        if is_permission_error(response):
+            return {}, f"views and reach need the {permission} permission"
+        if _error_body(response).get("code") == 100:
+            # A metric this post does not offer (or Meta has retired); the
+            # basic numbers still stand.
+            return {}, "views and reach are not offered for this post"
+        raise graph_error(response, platform=platform, action="reading insights")
+    values: dict[str, int] = {}
+    for row in (response.json() or {}).get("data") or []:
+        name = row.get("name")
+        value = None
+        if isinstance(row.get("total_value"), dict):
+            value = row["total_value"].get("value")
+        elif row.get("values"):
+            value = (row["values"][0] or {}).get("value")
+        if name and isinstance(value, int | float):
+            values[name] = int(value)
+    return values, None

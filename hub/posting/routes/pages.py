@@ -13,6 +13,7 @@ from sqlalchemy.orm import joinedload
 from app.database import get_db
 from app.models import PostLog, Quote, ScheduledPost
 from app.routes import automation as automation_routes
+from app.routes import results as results_routes
 from app.routes.calendar_view import active_posts, finished_posts
 from app.security import require_login
 from app.templating import templates
@@ -25,6 +26,7 @@ from services import (
     settings_service,
     token_refresh,
 )
+from services.platforms import registry
 from services.posting_service import normalise_platforms
 from services.scheduler_service import scheduler_service
 
@@ -190,6 +192,8 @@ async def dashboard(
             for warning in card.warnings:
                 schedule_notes.append({"schedule": schedule, "kind": "warn", "text": warning})
 
+    best = await results_routes.top_posts(db)
+
     cooldown = await settings_service.default_cooldown_days(db)
     pool = await quote_service.pool_status(db, cooldown_days=cooldown)
 
@@ -219,6 +223,8 @@ async def dashboard(
             "created": created,
             "library_note": library,
             "schedule_notes": schedule_notes,
+            "best": best,
+            "platform_names": {k: c.display_name for k, c in registry.ADAPTERS.items()},
             "gap_days": gap_days,
             "threads": threads,
             "gap_window": calendar_service.GAP_WINDOW_DAYS,

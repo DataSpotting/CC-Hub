@@ -1,0 +1,172 @@
+{% extends "base.html" %}
+{% block title %}Results{% endblock %}
+
+{% block jump %}
+<a href="#totals">Totals</a>
+<a href="#posts">Posts</a>
+<a href="#accounts">Accounts</a>
+{% endblock %}
+
+{% macro num(v) %}{{ '—' if v is none else '{:,}'.format(v) }}{% endmacro %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Results</h1>
+    <p class="subtitle">How each post did. Numbers are read 1, 7, 15 and 30 days after a post goes out; “—” means the platform does not report that number, or has not been asked yet.</p>
+  </div>
+  <div class="row-actions">
+    <form method="post" action="/results/refresh"><button type="submit" class="btn">Refresh now</button></form>
+  </div>
+</div>
+
+{% if message %}<div class="alert alert-success">{{ message }}</div>{% endif %}
+{% if error %}<div class="alert alert-error">{{ error }}</div>{% endif %}
+{% for s in status_rows %}{% if s.configured and (s.missing or s.error) %}
+<div class="alert alert-warn small">
+  <strong>{{ s.name }}:</strong>
+  {% if s.missing %}{{ s.missing|capitalize }}. Regenerate the token with {{ s.permission }} ticked and save it in <a href="/settings">Settings</a>; the numbers start on the next reading.{% else %}{{ s.error }}{% endif %}
+</div>
+{% endif %}{% endfor %}
+
+<div class="card" id="totals">
+  <form class="filters" method="get" action="/results">
+    <div class="field">
+      <label for="f-period" class="small">When</label>
+      <select id="f-period" name="period">{% for k, label in periods.items() %}<option value="{{ k }}" {{ 'selected' if filters.period == k }}>{{ label }}</option>{% endfor %}</select>
+    </div>
+    <div class="field">
+      <label for="f-platform" class="small">Platform</label>
+      <select id="f-platform" name="platform"><option value="">All platforms</option>{% for k, name in platform_names.items() %}<option value="{{ k }}" {{ 'selected' if filters.platform == k }}>{{ name }}</option>{% endfor %}</select>
+    </div>
+    <div class="field">
+      <label for="f-origin" class="small">Made by</label>
+      <select id="f-origin" name="origin">
+        <option value="">This app or by hand</option>
+        <option value="system" {{ 'selected' if filters.origin == 'system' }}>This app</option>
+        <option value="manual" {{ 'selected' if filters.origin == 'manual' }}>By hand, on the platform</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="f-kind" class="small">Type</label>
+      <select id="f-kind" name="kind"><option value="">Any type</option>{% for k, name in type_names.items() %}<option value="{{ k }}" {{ 'selected' if filters.kind == k }}>{{ name }}</option>{% endfor %}</select>
+    </div>
+    {% if schedules %}
+    <div class="field">
+      <label for="f-schedule" class="small">Schedule</label>
+      <select id="f-schedule" name="schedule"><option value="">Any</option>{% for s in schedules %}<option value="{{ s.id }}" {{ 'selected' if filters.schedule == s.id|string }}>{{ s.name }}</option>{% endfor %}</select>
+    </div>
+    {% endif %}
+    <div class="field">
+      <label for="f-status" class="small">Still up</label>
+      <select id="f-status" name="status">
+        <option value="live" {{ 'selected' if filters.status == 'live' }}>Live</option>
+        <option value="removed" {{ 'selected' if filters.status == 'removed' }}>Removed</option>
+        <option value="all" {{ 'selected' if filters.status == 'all' }}>Both</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="f-sort" class="small">Order</label>
+      <select id="f-sort" name="sort">{% for k, label in sorts.items() %}<option value="{{ k }}" {{ 'selected' if filters.sort == k }}>{{ label }}</option>{% endfor %}</select>
+    </div>
+    <button type="submit" class="btn btn-sm">Show</button>
+  </form>
+
+  <div class="stats" style="margin-top:.8rem">
+    <div class="stat"><div class="label">Posts</div><div class="value">{{ summary.posts }}</div><div class="small muted">{{ summary.read }} read so far</div></div>
+    <div class="stat"><div class="label">Likes</div><div class="value">{{ num(summary.likes) }}</div></div>
+    <div class="stat"><div class="label">Reposts</div><div class="value">{{ num(summary.reposts) }}</div></div>
+    <div class="stat"><div class="label">Replies</div><div class="value">{{ num(summary.replies) }}</div></div>
+    <div class="stat"><div class="label">Views</div><div class="value">{{ num(summary.views) }}</div></div>
+  </div>
+</div>
+
+<div class="card" id="posts">
+  <h2>Posts</h2>
+  {% if rows %}
+  <div class="table-wrap">
+    <table class="results-table">
+      <thead><tr>
+        <th>Posted</th><th>Where</th><th>Post</th>
+        <th title="Likes, or score on Reddit">Likes</th><th title="Reposts, boosts, shares">Reposts</th><th title="Replies, comments">Replies</th><th>Quotes</th><th>Views</th><th>Saves</th><th title="Readings taken at 1, 7, 15 and 30 days">Read</th>
+      </tr></thead>
+      <tbody>
+      {% for r in rows %}
+        <tr>
+          <td class="small">{{ r.post.posted_at|localtime }}</td>
+          <td class="small">{{ platform_names.get(r.post.platform, r.post.platform) }}
+            {% if r.post.origin == 'manual' %}<br><span class="badge badge-neutral">by hand</span>{% endif %}
+            {% if r.post.status == 'removed' %}<br><span class="badge badge-warn">removed</span>{% endif %}
+          </td>
+          <td>
+            <details>
+              <summary>{{ r.text|truncate(110) or '(no text)' }}</summary>
+              <div class="small" style="margin:.4rem 0">
+                {% if r.post.permalink %}<a href="{{ r.post.permalink }}" target="_blank" rel="noopener">Open on {{ platform_names.get(r.post.platform, r.post.platform) }}</a>{% endif %}
+                {% if r.schedule_name %} · schedule “{{ r.schedule_name }}”{% endif %}
+                {% if r.post.author_name %} · {{ r.post.author_name }}{% endif %}
+                {% if r.post.post_id %} · <a href="/posts/{{ r.post.post_id }}/edit">post #{{ r.post.post_id }}</a>{% endif %}
+              </div>
+              {% if r.history %}
+              <table class="small history">
+                <thead><tr><th>Read</th><th>When</th><th>Likes</th><th>Reposts</th><th>Replies</th><th>Quotes</th><th>Views</th><th>Saves</th></tr></thead>
+                <tbody>
+                {% for h in r.history %}
+                  <tr><td class="nowrap">{{ 'day ' ~ h.checkpoint if h.checkpoint else 'refresh' }}</td><td class="nowrap">{{ h.fetched_at|localtime }}</td>
+                    <td>{{ num(h.likes) }}</td><td>{{ num(h.reposts) }}</td><td>{{ num(h.replies) }}</td><td>{{ num(h.quotes) }}</td><td>{{ num(h.views) }}</td><td>{{ num(h.saves) }}</td></tr>
+                {% endfor %}
+                </tbody>
+              </table>
+              {% else %}<p class="small muted">Not read yet: the first reading is a day after it went out.</p>{% endif %}
+            </details>
+          </td>
+          {% set l = r.latest %}
+          <td>{{ num(l.likes if l else none) }}</td>
+          <td>{{ num(l.reposts if l else none) }}</td>
+          <td>{{ num(l.replies if l else none) }}</td>
+          <td>{{ num(l.quotes if l else none) }}</td>
+          <td>{{ num(l.views if l else none) }}</td>
+          <td>{{ num(l.saves if l else none) }}</td>
+          <td class="small nowrap">{% for c in checkpoints %}<span class="checkpoint{{ ' done' if c in r.checkpoints }}" title="Day {{ c }}">{{ c }}</span>{% endfor %}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if page > 0 or more %}
+  <div class="row-actions" style="margin-top:.75rem">
+    {% set q = 'platform=' ~ filters.platform|urlencode ~ '&origin=' ~ filters.origin|urlencode ~ '&status=' ~ filters.status|urlencode ~ '&kind=' ~ filters.kind|urlencode ~ '&schedule=' ~ filters.schedule|urlencode ~ '&period=' ~ filters.period ~ '&sort=' ~ filters.sort %}
+    {% if page > 0 %}<a class="btn btn-sm" href="/results?{{ q }}&page={{ page - 1 }}">&larr; Previous</a>{% endif %}
+    {% if more %}<a class="btn btn-sm" href="/results?{{ q }}&page={{ page + 1 }}">Next &rarr;</a>{% endif %}
+  </div>
+  {% endif %}
+  {% else %}
+  <div class="empty">Nothing matches. Posts appear here once they have gone out; posts made by hand on a platform are found once a day.</div>
+  {% endif %}
+</div>
+
+<div class="card" id="accounts">
+  <h2>Accounts</h2>
+  <p class="subtitle small">Once a day each account's posts from the last 30 days are listed: one this app did not send is added as “by hand”, and one it sent that is gone is marked removed once the platform says so on two days.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Platform</th><th>Last read</th><th>Last matched</th><th>Needs</th><th></th></tr></thead>
+      <tbody>
+      {% for s in status_rows %}
+        <tr>
+          <td>{{ s.name }}</td>
+          {% if not s.configured %}
+          <td colspan="4" class="muted small">Not connected.</td>
+          {% else %}
+          <td class="small">{{ s.checked_at|localtime if s.checked_at else 'not yet' }}</td>
+          <td class="small">{{ s.matched_at|localtime if s.matched_at else 'not yet' }}</td>
+          <td class="small">{{ s.permission or 'nothing extra' }}</td>
+          <td class="small">{% if s.error %}<span style="color:var(--err)">{{ s.error|truncate(120) }}</span>{% elif s.missing %}<span style="color:var(--warn)">{{ s.missing }}</span>{% else %}<span class="muted">OK</span>{% endif %}</td>
+          {% endif %}
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

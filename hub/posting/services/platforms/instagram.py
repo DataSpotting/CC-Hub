@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -37,11 +38,13 @@ from app.config import settings
 from services.image_service import crop_to_ratio
 from services.platforms.base import (
     CredentialsMissing,
+    Metrics,
     PlatformAdapter,
     PlatformError,
     PlatformField,
     PostContent,
     PostResult,
+    RemotePost,
     VerifyResult,
 )
 from services.platforms.meta_graph import (
@@ -49,10 +52,13 @@ from services.platforms.meta_graph import (
     TIMEOUT,
     appsecret_proof,
     graph_error,
+    graph_get,
+    graph_insights,
     is_container_not_ready,
     network_error,
     public_url_for,
 )
+from services.platforms.metrics_http import MAX_PAGES, as_int, parse_time
 
 logger = logging.getLogger(__name__)
 
@@ -459,3 +465,58 @@ class InstagramAdapter(PlatformAdapter):
             http_status=200,
             response={"id": post_id, "container": container, "images": len(images)},
         )
+
+    # --- Numbers, and the account's own posts -------------------------------
+    # Likes and comments come with the media itself; reach, saves and views are
+    # insights and need instagram_manage_insights (instagram_business_manage_
+    # insights for an Instagram-login token).
+
+    supports_metrics = True
+    metrics_permission = "instagram_manage_insights"
+
+    async def fetch_metrics(self, external_id: str) -> Metrics:
+        auth = self._auth()
+        async with self._client() as client:
+            media = await graph_get(
+                client, f"/{external_id}", {**auth, "fields": "like_count,comments_count"},
+                platform=self.display_name, action="reading a post",
+            )
+            insights, missing = await graph_insights(
+                client, f"/{external_id}/insights", {**auth, "metric": "reach,saved,views,shares"},
+                platform=self.display_name, permission="instagram_manage_insights",
+            )
+        return Metrics(
+            likes=as_int(media.get("like_count")),
+            replies=as_int(media.get("comments_count")),
+            reposts=insights.get("shares"),
+            views=insights.get("views"),
+            saves=insights.get("saved"),
+            extra={"reach": insights["reach"]} if "reach" in insights else {},
+            missing=missing,
+        )
+
+    async def list_recent(self, since: datetime) -> list[RemotePost]:
+        auth = self._auth()
+        params = {**auth, "fields": "id,caption,timestamp,permalink,media_product_type", "limit": 50}
+        found: list[RemotePost] = []
+        async with self._client() as client:
+            path = f"/{self._user()}/media"
+            for _ in range(MAX_PAGES):
+                data = await self._call(client, "GET", path, action="listing posts", params=params)
+                older = False
+                for row in data.get("data") or []:
+                    when = parse_time(row.get("timestamp"))
+                    if when is not None and when < since:
+                        older = True
+                        continue
+                    if row.get("media_product_type") == "STORY":
+                        continue
+                    found.append(RemotePost(
+                        external_id=str(row.get("id")), posted_at=when,
+                        text=row.get("caption"), url=row.get("permalink"),
+                    ))
+                after = ((data.get("paging") or {}).get("cursors") or {}).get("after")
+                if older or not after or not (data.get("paging") or {}).get("next"):
+                    break
+                params = {**params, "after": after}
+        return found

@@ -45,6 +45,10 @@ JOB_PREFIX = "post:"
 #: Deliberately not under JOB_PREFIX: these are not posts, and the stale-job
 #: sweep in rehydrate() would cancel them.
 MEDIA_JOB_PREFIX = "media-cleanup:"
+#: Reading a published post's numbers (engagement_service); not posts either.
+METRICS_JOB_PREFIX = "metrics:"
+ENGAGEMENT_JOB_ID = "engagement-pass"
+ENGAGEMENT_STARTUP_DELAY_MINUTES = 5
 REFILL_JOB_ID = "horizon-refill"
 
 #: How long shutdown waits for posts that are mid-send. Comfortably inside the
@@ -136,6 +140,16 @@ class SchedulerService:
                 )
         except Exception:
             logger.exception("Could not sweep posted media at startup.")
+
+        # Readings a restart lost (their jobs were in memory). A few minutes
+        # out, so starting up is not held back by a round of API calls.
+        self.scheduler.add_job(
+            self._engagement_pass,
+            DateTrigger(run_date=aware_utcnow() + timedelta(minutes=ENGAGEMENT_STARTUP_DELAY_MINUTES)),
+            id=ENGAGEMENT_JOB_ID,
+            replace_existing=True,
+            misfire_grace_time=3600,
+        )
 
         logger.info(
             "Scheduler started: %d post job(s) registered, next wake %s",
@@ -327,6 +341,41 @@ class SchedulerService:
             misfire_grace_time=3600,
         )
         logger.debug("Post %s: photos will be deleted in %ss", post_id, delay)
+
+    def schedule_metrics(self, later: list[tuple[int, datetime]]) -> None:
+        """One-shot readings for the checkpoints due before the next pass."""
+        for published_id, when in later:
+            self.scheduler.add_job(
+                self._read_metrics,
+                DateTrigger(run_date=to_aware_utc(when)),
+                args=[published_id],
+                id=f"{METRICS_JOB_PREFIX}{published_id}",
+                replace_existing=True,
+                misfire_grace_time=6 * 3600,
+            )
+
+    async def _read_metrics(self, published_id: int) -> None:
+        """Never raises: a missed reading is taken by the next daily pass."""
+        try:
+            from services import engagement_service
+
+            await engagement_service.read_one(published_id)
+        except Exception:
+            logger.exception("Could not read the numbers of published post %s", published_id)
+
+    async def _engagement_pass(self) -> None:
+        """Readings that are due, matching the accounts, and the next jobs.
+
+        Rides on the daily refill, like token renewal, rather than a loop of
+        its own. Imported here: it reaches the platform registry.
+        """
+        try:
+            from services import engagement_service
+
+            _report, later = await engagement_service.daily()
+            self.schedule_metrics(later)
+        except Exception:
+            logger.exception("The engagement pass failed; posting is unaffected")
 
     async def _cleanup_media(self, post_id: int) -> None:
         """Never raises: a file that cannot be deleted is housekeeping's."""
@@ -533,6 +582,8 @@ class SchedulerService:
                 logger.info("Token refresh: %s", outcomes)
         except Exception:
             logger.exception("Token refresh failed; posting is unaffected")
+
+        await self._engagement_pass()
 
     # --- Firing ---
 

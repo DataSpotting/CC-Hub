@@ -646,3 +646,43 @@ class LibraryPhoto(Base):
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<LibraryPhoto {self.id} {self.name!r}>"
+
+
+# --- Engagement -------------------------------------------------------------
+
+
+class EngagementSnapshot(Base):
+    """One reading of a published post's numbers.
+
+    Kept, never overwritten, so a post's growth can be seen and the curator
+    can learn from it. Taken 1, 7, 15 and 30 days after a post went out
+    (``checkpoint``), or on demand (``checkpoint`` 0). A number is NULL where the
+    platform does not report it, which is not the same as zero.
+    """
+
+    __tablename__ = "engagement_snapshots"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    published_post_id: Mapped[int] = mapped_column(
+        ForeignKey("published_posts.id", ondelete="CASCADE"), nullable=False
+    )
+    platform: Mapped[str] = mapped_column(String(50), nullable=False)
+    checkpoint: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    likes: Mapped[int | None] = mapped_column(Integer)
+    reposts: Mapped[int | None] = mapped_column(Integer)
+    replies: Mapped[int | None] = mapped_column(Integer)
+    quotes: Mapped[int | None] = mapped_column(Integer)
+    views: Mapped[int | None] = mapped_column(Integer)
+    saves: Mapped[int | None] = mapped_column(Integer)
+    extra: Mapped[dict | None] = mapped_column(JSON)
+
+    __table_args__ = (
+        Index("ix_engagement_post_time", "published_post_id", "fetched_at"),
+        Index("ix_engagement_fetched_at", "fetched_at"),
+    )
+
+    @property
+    def interactions(self) -> int:
+        """Likes, reposts, replies and quotes together: the one number to sort by."""
+        return sum(v or 0 for v in (self.likes, self.reposts, self.replies, self.quotes))

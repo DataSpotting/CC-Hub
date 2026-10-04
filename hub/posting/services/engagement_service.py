@@ -1,0 +1,423 @@
+"""Reading each post's numbers back, and matching the accounts themselves.
+
+**When.** A post's numbers are read 1, 7, 15 and 30 days after it went out
+(``CHECKPOINTS``, the operator's choice), then never again: by a month they
+have stopped moving. The scheduler's daily refill registers a one-shot job for
+every check due within ``JOB_HORIZON`` and also takes any check that is overdue
+-- a restart loses in-memory jobs, so the daily pass is what guarantees each one
+happens. A check taken late is labelled with the latest checkpoint whose time
+has come, so a post first seen at 20 days old gets one "15" reading, not three.
+"Refresh now" takes a reading of everything recent, labelled 0.
+
+**Matching.** Once a day each account's own posts from the last
+``MATCH_DAYS`` are listed. One that this app did not send becomes a
+``published_posts`` row with ``origin = "manual"`` (and is then read like any
+other). One the app sent that the listing no longer has is looked up directly,
+and only a platform saying "does not exist" counts -- seen on two days at least
+``GONE_CONFIRM`` apart, it is marked ``status = "removed"``. A missing listing
+entry alone never marks anything: listings page, lag and leave things out.
+
+**Reading never touches posting.** Errors are recorded per platform for the
+Results page (often a missing permission, which it names) and the post loop
+never sees them. Dry-run rows (``dryrun-`` ids) are skipped. Credentials are
+read directly rather than through ``registry.get_adapter``, which would stand a
+dry run in for a platform with none.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app import database
+from app.models import EngagementSnapshot, PublishedPost
+from app.timeutils import utcnow
+from services import settings_service
+from services.platforms import registry
+from services.platforms.base import PlatformError, PostGone
+
+logger = logging.getLogger(__name__)
+
+CHECKPOINTS = (1, 7, 15, 30)
+#: Posts older than the last checkpoint are still read once, up to this age,
+#: so a first run fills in the recent past.
+BACKFILL_DAYS = 90
+MATCH_DAYS = 30
+JOB_HORIZON = timedelta(hours=26)
+GONE_CONFIRM = timedelta(hours=20)
+#: Readings in one pass at most; the rest wait for the next.
+MAX_PER_RUN = 300
+#: A post the app sent is not looked for in the listing until it is this old:
+#: a listing can lag behind a post made a moment ago.
+LISTING_LAG = timedelta(hours=2)
+REFRESH = 0
+
+STATUS_KEY = "engagement_status"
+DRY_RUN_PREFIX = "dryrun-"
+
+
+@dataclass
+class RunReport:
+    taken: int = 0
+    gone: int = 0
+    removed: int = 0
+    errors: dict[str, str] = field(default_factory=dict)
+    imported: int = 0
+    taken_by: dict[str, int] = field(default_factory=dict)
+
+    def summary(self) -> str:
+        parts = [f"{self.taken} reading{'' if self.taken == 1 else 's'}"]
+        if self.imported:
+            parts.append(f"{self.imported} post{'' if self.imported == 1 else 's'} found made by hand")
+        if self.removed:
+            parts.append(f"{self.removed} marked removed")
+        if self.errors:
+            parts.append("problems on " + ", ".join(sorted(self.errors)))
+        return ", ".join(parts)
+
+
+# --- When a reading is due -------------------------------------------------------
+
+
+def due_checkpoint(posted_at: datetime, taken: set[int], now: datetime) -> int | None:
+    """The checkpoint to read now, or None.
+
+    The latest one whose time has come, unless a reading at or after it was
+    already taken -- so a late first reading covers the ones it missed.
+    """
+    for checkpoint in reversed(CHECKPOINTS):
+        if posted_at + timedelta(days=checkpoint) <= now:
+            if any(t >= checkpoint for t in taken if t != REFRESH):
+                return None
+            return checkpoint
+    return None
+
+
+def next_check_at(posted_at: datetime, taken: set[int], now: datetime) -> datetime | None:
+    """When the next reading falls due, if one is still to come."""
+    done = max((t for t in taken if t != REFRESH), default=0)
+    for checkpoint in CHECKPOINTS:
+        when = posted_at + timedelta(days=checkpoint)
+        if checkpoint > done and when > now:
+            return when
+    return None
+
+
+def trackable_filter(now: datetime):
+    return (
+        PublishedPost.status == "live",
+        PublishedPost.external_id.is_not(None),
+        PublishedPost.external_id.not_like(f"{DRY_RUN_PREFIX}%"),
+        PublishedPost.posted_at >= now - timedelta(days=BACKFILL_DAYS),
+    )
+
+
+async def _taken(session: AsyncSession, ids: list[int]) -> dict[int, set[int]]:
+    out: dict[int, set[int]] = {i: set() for i in ids}
+    if not ids:
+        return out
+    rows = await session.execute(
+        select(EngagementSnapshot.published_post_id, EngagementSnapshot.checkpoint).where(
+            EngagementSnapshot.published_post_id.in_(ids)
+        )
+    )
+    for post_id, checkpoint in rows.all():
+        out[post_id].add(checkpoint)
+    return out
+
+
+async def plan(session: AsyncSession, now: datetime | None = None) -> tuple[list[PublishedPost], list[tuple[int, datetime]]]:
+    """What to read now, and what falls due within the horizon (id, when)."""
+    now = now or utcnow()
+    rows = list((await session.execute(select(PublishedPost).where(*trackable_filter(now)))).scalars())
+    taken = await _taken(session, [r.id for r in rows])
+    due, later = [], []
+    for row in rows:
+        if due_checkpoint(row.posted_at, taken[row.id], now) is not None:
+            due.append(row)
+            continue
+        when = next_check_at(row.posted_at, taken[row.id], now)
+        if when is not None and when - now <= JOB_HORIZON:
+            later.append((row.id, when))
+    return due, later
+
+
+# --- Taking a reading ----------------------------------------------------------------
+
+
+class _Adapters:
+    """One adapter per platform per pass, with real credentials or none."""
+
+    def __init__(self, session: AsyncSession):
+        self.session = session
+        self.cache: dict[str, object | None] = {}
+
+    async def get(self, platform: str):
+        if platform not in self.cache:
+            cls = registry.ADAPTERS.get(platform)
+            adapter = None
+            if cls is not None and getattr(cls, "supports_metrics", False):
+                candidate = cls(await registry.load_credentials(self.session, platform))
+                if candidate.has_credentials():
+                    adapter = candidate
+            self.cache[platform] = adapter
+        return self.cache[platform]
+
+
+async def take_reading(
+    session: AsyncSession,
+    row: PublishedPost,
+    checkpoint: int,
+    adapters: _Adapters,
+    report: RunReport,
+    *,
+    now: datetime | None = None,
+) -> EngagementSnapshot | None:
+    adapter = await adapters.get(row.platform)
+    if adapter is None:
+        return None
+    now = now or utcnow()
+    row_id, platform, external_id = row.id, row.platform, row.external_id
+    try:
+        metrics = await adapter.fetch_metrics(external_id)
+    except PostGone:
+        report.gone += 1
+        if await seen_gone(session, row, now=now):
+            report.removed += 1
+        return None
+    except PlatformError as exc:
+        report.errors[platform] = exc.message
+        logger.warning("Reading %s post %s failed: %s", platform, row_id, exc.message)
+        return None
+    except Exception as exc:  # a reading must never take the pass down
+        report.errors[platform] = f"Unexpected error: {exc}"
+        logger.exception("Reading %s post %s failed", platform, row_id)
+        return None
+
+    snapshot = EngagementSnapshot(
+        published_post_id=row_id,
+        platform=platform,
+        checkpoint=checkpoint,
+        fetched_at=now,
+        likes=metrics.likes,
+        reposts=metrics.reposts,
+        replies=metrics.replies,
+        quotes=metrics.quotes,
+        views=metrics.views,
+        saves=metrics.saves,
+        extra={**metrics.extra, **({"missing": metrics.missing} if metrics.missing else {})} or None,
+    )
+    session.add(snapshot)
+    if (row.extra or {}).get("gone_seen_at"):
+        # It answered after all: whatever was seen before was not a deletion.
+        extra = dict(row.extra)
+        extra.pop("gone_seen_at", None)
+        row.extra = extra
+    await session.commit()
+    report.taken += 1
+    report.taken_by[platform] = report.taken_by.get(platform, 0) + 1
+    if metrics.missing:
+        report.errors.setdefault(f"{platform}:missing", metrics.missing)
+    return snapshot
+
+
+async def seen_gone(session: AsyncSession, row: PublishedPost, *, now: datetime) -> bool:
+    """Note a "does not exist"; the second, a day on, marks it removed."""
+    extra = dict(row.extra or {})
+    first = extra.get("gone_seen_at")
+    first_at = datetime.fromisoformat(first) if first else None
+    removed = False
+    if first_at is None:
+        extra["gone_seen_at"] = now.isoformat()
+    elif now - first_at >= GONE_CONFIRM:
+        row.status = "removed"
+        extra["removed_at"] = now.isoformat()
+        removed = True
+        logger.info("%s post %s is gone from the account; marked removed", row.platform, row.id)
+    row.extra = extra
+    await session.commit()
+    return removed
+
+
+# --- Matching the accounts ------------------------------------------------------------
+
+
+async def match_account(
+    session: AsyncSession, platform: str, adapters: _Adapters, report: RunReport, *, now: datetime
+) -> None:
+    adapter = await adapters.get(platform)
+    if adapter is None:
+        return
+    since = now - timedelta(days=MATCH_DAYS)
+    try:
+        remote = await adapter.list_recent(since)
+    except PlatformError as exc:
+        report.errors[platform] = exc.message
+        return
+    except Exception as exc:
+        report.errors[platform] = f"Unexpected error: {exc}"
+        logger.exception("Listing %s posts failed", platform)
+        return
+
+    remote_ids = {r.external_id for r in remote if r.external_id}
+    ours = list(
+        (
+            await session.execute(
+                select(PublishedPost).where(
+                    PublishedPost.platform == platform,
+                    or_(
+                        PublishedPost.external_id.in_(remote_ids or {""}),
+                        PublishedPost.posted_at >= since,
+                    ),
+                )
+            )
+        ).scalars()
+    )
+    known = {row.external_id for row in ours}
+
+    for post in remote:
+        if not post.external_id or post.external_id in known:
+            continue
+        session.add(
+            PublishedPost(
+                platform=platform,
+                external_id=post.external_id[:500],
+                permalink=(post.url or None) and post.url[:1000],
+                origin="manual",
+                status="live",
+                posted_at=post.posted_at or now,
+                text_sent=post.text,
+            )
+        )
+        try:
+            await session.commit()
+            report.imported += 1
+        except IntegrityError:
+            await session.rollback()  # another pass got there first
+
+    # Ours, old enough to be listed, and not in the listing: ask directly.
+    for row in ours:
+        if (
+            row.status == "live"
+            and row.origin == "system"
+            and row.external_id
+            and not row.external_id.startswith(DRY_RUN_PREFIX)
+            and row.external_id not in remote_ids
+            and since <= row.posted_at <= now - LISTING_LAG
+        ):
+            try:
+                await adapter.fetch_metrics(row.external_id)
+            except PostGone:
+                report.gone += 1
+                if await seen_gone(session, row, now=now):
+                    report.removed += 1
+            except Exception as exc:
+                logger.info("Could not confirm %s post %s: %s", platform, row.id, exc)
+
+
+# --- The passes -----------------------------------------------------------------------
+
+
+async def daily(now: datetime | None = None) -> tuple[RunReport, list[tuple[int, datetime]]]:
+    """The daily pass: readings that are due, then matching every account.
+
+    Returns what falls due before the next one, for the scheduler to register.
+    """
+    now = now or utcnow()
+    report = RunReport()
+    async with database.SessionLocal() as session:
+        adapters = _Adapters(session)
+        due, _later = await plan(session, now)
+        taken = await _taken(session, [r.id for r in due])
+        for row in due[:MAX_PER_RUN]:
+            checkpoint = due_checkpoint(row.posted_at, taken[row.id], now)
+            if checkpoint is not None:
+                await take_reading(session, row, checkpoint, adapters, report, now=now)
+        for platform, cls in registry.ADAPTERS.items():
+            if getattr(cls, "supports_metrics", False):
+                await match_account(session, platform, adapters, report, now=now)
+        await _record(session, report, now, matched=True)
+        _due, later = await plan(session, now)
+    logger.info("Engagement pass: %s", report.summary())
+    return report, later
+
+
+async def read_one(published_post_id: int, now: datetime | None = None) -> None:
+    """The one-shot job for a post whose checkpoint has come."""
+    now = now or utcnow()
+    report = RunReport()
+    async with database.SessionLocal() as session:
+        row = await session.get(PublishedPost, published_post_id)
+        if row is None or row.status != "live":
+            return
+        taken = (await _taken(session, [row.id]))[row.id]
+        checkpoint = due_checkpoint(row.posted_at, taken, now)
+        if checkpoint is not None:
+            await take_reading(session, row, checkpoint, _Adapters(session), report, now=now)
+            await _record(session, report, now)
+
+
+async def refresh(session: AsyncSession, *, days: int = MATCH_DAYS, now: datetime | None = None) -> RunReport:
+    """Read everything recent now ("Refresh now"), labelled as a refresh."""
+    now = now or utcnow()
+    report = RunReport()
+    adapters = _Adapters(session)
+    rows = list(
+        (
+            await session.execute(
+                select(PublishedPost)
+                .where(*trackable_filter(now), PublishedPost.posted_at >= now - timedelta(days=days))
+                .order_by(PublishedPost.posted_at.desc())
+                .limit(MAX_PER_RUN)
+            )
+        ).scalars()
+    )
+    for row in rows:
+        await take_reading(session, row, REFRESH, adapters, report, now=now)
+    await _record(session, report, now)
+    return report
+
+
+async def refresh_in_background() -> None:
+    """The scheduler job behind the Results page's "Refresh now"."""
+    try:
+        async with database.SessionLocal() as session:
+            report = await refresh(session)
+        logger.info("Engagement refresh: %s", report.summary())
+    except Exception:
+        logger.exception("The engagement refresh failed")
+
+
+async def _record(session: AsyncSession, report: RunReport, now: datetime, *, matched: bool = False) -> None:
+    """Per platform: when it last answered, and the last problem, for the page."""
+    status = dict(await settings_service._read(session, STATUS_KEY) or {})
+    for platform, cls in registry.ADAPTERS.items():
+        if not getattr(cls, "supports_metrics", False):
+            continue
+        entry = dict(status.get(platform) or {})
+        error = report.errors.get(platform)
+        missing = report.errors.get(f"{platform}:missing")
+        answered = report.taken_by.get(platform, 0) > 0
+        if error:
+            entry["error"] = error[:300]
+            entry["error_at"] = now.isoformat()
+        elif answered or matched:
+            entry.pop("error", None)
+        if missing:
+            entry["missing"] = missing
+        elif answered:
+            entry.pop("missing", None)
+        entry["checked_at"] = now.isoformat()
+        if matched:
+            entry["matched_at"] = now.isoformat()
+        status[platform] = entry
+    await settings_service._write(session, STATUS_KEY, status)
+
+
+async def platform_status(session: AsyncSession) -> dict[str, dict]:
+    return dict(await settings_service._read(session, STATUS_KEY) or {})

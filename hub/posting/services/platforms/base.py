@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -98,6 +99,39 @@ class PostResult:
     url: str | None = None
     http_status: int | None = 200
     response: Any = None
+
+
+@dataclass(slots=True)
+class Metrics:
+    """A post's numbers at one moment. None is "this platform does not say",
+    never zero: a Bluesky post has no view count, which is not 0 views."""
+
+    likes: int | None = None
+    #: Reposts, boosts, shares.
+    reposts: int | None = None
+    #: Replies, comments.
+    replies: int | None = None
+    quotes: int | None = None
+    views: int | None = None
+    saves: int | None = None
+    #: Anything else the platform reports (Reddit's upvote ratio, reach).
+    extra: dict[str, Any] = field(default_factory=dict)
+    #: Numbers that could not be read, and why -- usually a missing permission.
+    missing: str | None = None
+
+
+@dataclass(slots=True)
+class RemotePost:
+    """A post found on the account itself."""
+
+    external_id: str
+    posted_at: datetime | None = None
+    text: str | None = None
+    url: str | None = None
+
+
+class PostGone(Exception):
+    """The platform says this post does not exist (deleted, or removed)."""
 
 
 @dataclass(slots=True)
@@ -198,6 +232,21 @@ class PlatformAdapter(ABC):
         answers is recorded as sent -- see ``posting_service._post_thread``.
         """
         raise NotImplementedError(f"{self.display_name} cannot post a thread")
+
+    #: Whether ``fetch_metrics`` and ``list_recent`` are implemented.
+    supports_metrics: bool = False
+    #: The permission a token needs for the numbers, named when one is missing.
+    metrics_permission: str | None = None
+
+    async def fetch_metrics(self, external_id: str) -> Metrics:
+        """The post's numbers now. Raises PostGone when the platform says it
+        no longer exists, PlatformError for anything else."""
+        raise NotImplementedError(f"{self.display_name} does not report numbers")
+
+    async def list_recent(self, since: datetime) -> list[RemotePost]:
+        """The account's own posts since ``since`` (naive UTC), newest first --
+        top-level posts only: no replies, no reposts of others' posts."""
+        raise NotImplementedError(f"{self.display_name} cannot list its posts")
 
     async def refresh_credentials(self) -> dict[str, Any] | None:
         """Renew a token that would otherwise expire, returning what changed.

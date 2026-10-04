@@ -12,18 +12,23 @@ stores per-platform options rather than a bare list.
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from services.platforms.base import (
     CredentialsMissing,
+    Metrics,
     PlatformAdapter,
     PlatformError,
     PlatformField,
     PostContent,
+    PostGone,
     PostResult,
+    RemotePost,
     VerifyResult,
 )
+from services.platforms.metrics_http import as_int, parse_time
 
 logger = logging.getLogger(__name__)
 
@@ -319,3 +324,62 @@ class RedditAdapter(PlatformAdapter):
             raise self._classify(exc) from exc
         finally:
             await reddit.close()
+
+    # --- Numbers, and the account's own posts ------------------------------
+    # Reddit has no likes: a post's score is upvotes minus downvotes, so it
+    # goes in ``likes`` with the upvote ratio beside it in ``extra``.
+
+    supports_metrics = True
+
+    async def fetch_metrics(self, external_id: str) -> Metrics:
+        reddit = self._reddit()
+        try:
+            submission = await reddit.submission(id=_bare_id(external_id))
+            removed = getattr(submission, "removed_by_category", None)
+            if removed or getattr(submission, "author", None) is None:
+                raise PostGone(external_id)
+            return Metrics(
+                likes=as_int(getattr(submission, "score", None)),
+                replies=as_int(getattr(submission, "num_comments", None)),
+                extra={"upvote_ratio": getattr(submission, "upvote_ratio", None)},
+            )
+        except PostGone:
+            raise
+        except Exception as exc:
+            if _is_not_found(exc):
+                raise PostGone(external_id) from exc
+            raise self._classify(exc) from exc
+        finally:
+            await reddit.close()
+
+    async def list_recent(self, since: datetime) -> list[RemotePost]:
+        reddit = self._reddit()
+        found: list[RemotePost] = []
+        try:
+            me = await reddit.user.me()
+            async for submission in me.submissions.new(limit=100):
+                when = parse_time(getattr(submission, "created_utc", None))
+                if when is not None and when < since:
+                    break
+                found.append(RemotePost(
+                    external_id=str(submission.id),
+                    posted_at=when,
+                    text="\n\n".join(p for p in (getattr(submission, "title", ""), getattr(submission, "selftext", "")) if p),
+                    url=f"https://www.reddit.com{getattr(submission, 'permalink', '')}" if getattr(submission, "permalink", None) else None,
+                ))
+        except Exception as exc:
+            raise self._classify(exc) from exc
+        finally:
+            await reddit.close()
+        return found
+
+
+def _bare_id(external_id: str) -> str:
+    """``t3_abc`` and ``abc`` are the same submission."""
+    return external_id[3:] if external_id.startswith("t3_") else external_id
+
+
+def _is_not_found(exc: Exception) -> bool:
+    from asyncprawcore.exceptions import NotFound
+
+    return isinstance(exc, NotFound)

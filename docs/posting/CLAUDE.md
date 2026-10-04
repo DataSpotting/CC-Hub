@@ -449,12 +449,41 @@ its `failed` log row and gets a new history row with `attempt_number=2` and
 `retry_count + 1` -- the manual Retry button does not reset `retry_count`, so the
 old formula gave two attempts the same number. Every foreign key is SET NULL so
 deleting a post or quote never erases the fact that something was published.
-`origin` (`system`) and `status` (`live`) are reserved for a later job that lists
-each account's posts, marks ones not found here `manual`, and flags deleted ones
-`removed`; the Quotes filters already exclude both. The migration backfills from
-`post_log` (permalink only where it can be read back safely: Mastodon's stored
-response, Facebook's id). Engagement metrics are not built: they need extra Meta
-insights permissions and belong in a snapshot table of their own, not columns here.
+`origin` is `system` for what this app sent and `manual` for a post found on an
+account that it did not send; `status` is `live` until the post is confirmed gone,
+then `removed` (see the engagement entry below); the Quotes filters exclude both
+kinds. The migration backfills from `post_log` (permalink only where it can be read
+back safely: Mastodon's stored response, Facebook's id).
+
+**Each post's numbers are read 1, 7, 15 and 30 days after it went out, and kept**
+(`engagement_snapshots`, `services/engagement_service.py`, the operator's choice of
+checkpoints). Never overwritten: the history is what shows growth, and what the
+curator learns from. A late reading takes the latest checkpoint whose time has come
+(`due_checkpoint`), so a post first read at 20 days gets one "15", not three; "Refresh
+now" readings are checkpoint 0 and count for none. The scheduler does not poll for
+these: the daily refill runs `engagement_service.daily()` (due readings, then account
+matching) and registers a one-shot `metrics:<id>` job for every checkpoint due within
+`JOB_HORIZON`; a restart loses those jobs, which is why the daily pass -- and one a few
+minutes after startup -- takes anything overdue. A NULL number means the platform
+does not report it (Bluesky has no views), never zero. Readings never touch posting:
+errors are recorded per platform in `app_settings` (`engagement_status`) for the
+Results page, which names a missing permission. Credentials are read directly, not
+through `registry.get_adapter`, which would stand a dry run in; `dryrun-` ids are
+skipped. Adapters opt in with `supports_metrics`, `fetch_metrics` (raises `PostGone`
+when the platform says it does not exist) and `list_recent` (top-level posts only --
+no replies, which is what a thread's later posts and link replies are, and no
+reposts of others). Bluesky reads the public AppView (`public.api.bsky.app`), no login.
+Meta's basic counts and its insights are separate calls (`meta_graph.graph_insights`),
+so a token without the insights permission still yields likes and comments; every
+Threads number is an insight. **Matching the accounts**: once a day each account's
+last `MATCH_DAYS` are listed; a post not in `published_posts` is added as `manual`
+(the unique `(platform, external_id)` makes a race harmless), and one of ours missing
+from the listing is looked up directly -- only "does not exist" on two days at least
+`GONE_CONFIRM` apart marks it `removed`, never a listing miss alone (listings page and
+lag; Meta's code 100/33 can also mean a permission). Reading back has only run against
+fakes: this environment reaches none of the six platforms, Bluesky's public API
+included. The curator is handed every reading for its posts in `GET /api/curator/posts`
+(`platforms.<name>.engagement`, plus `live`).
 
 **The Quotes "Posted" filters read `published_posts`, not `quotes.last_posted`.**
 `last_posted`/`times_posted` are rotation state and the Reset cooldown button

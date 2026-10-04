@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import get_db
-from app.models import PostLog, PublishedPost, ScheduledPost
+from app.models import EngagementSnapshot, PostLog, PublishedPost, ScheduledPost
 from app.security import require_curator_token
 from app.timeutils import utcnow
 from app.uploads import UploadRejected, save_upload
@@ -300,6 +300,9 @@ async def upload_media(image: UploadFile = File(...)):
     return JSONResponse({"media_id": target.name}, status_code=201)
 
 
+ENGAGEMENT_METRICS = ("likes", "reposts", "replies", "quotes", "views", "saves")
+
+
 @router.get("/posts")
 async def post_statuses(
     ids: str = Query(..., description="Comma-separated post ids"),
@@ -337,6 +340,17 @@ async def post_statuses(
         )
     ).all()
 
+    readings: dict[int, list[EngagementSnapshot]] = {}
+    if published:
+        for snap in (
+            await db.scalars(
+                select(EngagementSnapshot)
+                .where(EngagementSnapshot.published_post_id.in_([r.id for r in published]))
+                .order_by(EngagementSnapshot.fetched_at)
+            )
+        ).all():
+            readings.setdefault(snap.published_post_id, []).append(snap)
+
     answer = []
     for post in posts:
         per_platform: dict[str, dict[str, Any]] = {}
@@ -359,6 +373,19 @@ async def post_statuses(
                     permalink=row.permalink,
                     posted_at=row.posted_at.isoformat() if row.posted_at else None,
                     link_comment=(row.extra or {}).get("link_comment"),
+                    # How it did: every reading so far (1, 7, 15 and 30 days
+                    # after it went out; 0 is a refresh), for the curator to
+                    # keep as training data. A number is null where the
+                    # platform does not report it.
+                    live=row.status == "live",
+                    engagement=[
+                        {
+                            "checkpoint": snap.checkpoint,
+                            "fetched_at": snap.fetched_at.isoformat(),
+                            **{m: getattr(snap, m) for m in ENGAGEMENT_METRICS},
+                        }
+                        for snap in readings.get(row.id, [])
+                    ],
                 )
         answer.append(
             {

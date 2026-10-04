@@ -161,6 +161,29 @@
   {% endif %}
 </div>
 
+{% if best %}
+<div class="card" id="best">
+  <h2>Best this week</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Post</th><th>Where</th><th>Likes</th><th>Reposts</th><th>Replies</th></tr></thead>
+      <tbody>
+      {% for r in best %}
+        <tr>
+          <td>{% if r.post.permalink %}<a href="{{ r.post.permalink }}" target="_blank" rel="noopener">{{ r.text|truncate(90) or '(no text)' }}</a>{% else %}{{ r.text|truncate(90) }}{% endif %}</td>
+          <td class="small">{{ platform_names.get(r.post.platform, r.post.platform) }}</td>
+          <td>{{ r.latest.likes if r.latest.likes is not none else '—' }}</td>
+          <td>{{ r.latest.reposts if r.latest.reposts is not none else '—' }}</td>
+          <td>{{ r.latest.replies if r.latest.replies is not none else '—' }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="small"><a href="/results">All results &rarr;</a></p>
+</div>
+{% endif %}
+
 <div class="card" id="recent">
   <div class="page-head" style="margin-bottom:.5rem"><h2 style="margin:0">Recently finished</h2>{{ show_all('recent', recent_total) }}</div>
   {% if recent %}

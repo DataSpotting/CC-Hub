@@ -15,6 +15,7 @@ import logging
 import re
 import unicodedata
 from dataclasses import dataclass
+from datetime import datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
@@ -24,12 +25,22 @@ import httpx
 
 from services.platforms.base import (
     CredentialsMissing,
+    Metrics,
     PlatformAdapter,
     PlatformError,
     PlatformField,
     PostContent,
+    PostGone,
     PostResult,
+    RemotePost,
     VerifyResult,
+)
+from services.platforms.metrics_http import (
+    MAX_PAGES,
+    as_int,
+    http_error,
+    network_error,
+    parse_time,
 )
 
 logger = logging.getLogger(__name__)
@@ -628,3 +639,79 @@ class BlueskyAdapter(PlatformAdapter):
             http_status=200,
             response={"uri": uri, "cid": getattr(response, "cid", None)},
         )
+
+    # --- Numbers, and the account's own posts ------------------------------
+    # Both read Bluesky's public AppView, which needs no login: likes, reposts
+    # and a profile's posts are public on Bluesky. There is no view count.
+
+    supports_metrics = True
+
+    async def fetch_metrics(self, external_id: str) -> Metrics:
+        async with build_appview_client() as client:
+            data = await _appview(client, "app.bsky.feed.getPosts", {"uris": external_id}, "reading a post")
+        posts = data.get("posts") or []
+        if not posts:
+            raise PostGone(external_id)
+        post = posts[0]
+        return Metrics(
+            likes=as_int(post.get("likeCount")),
+            reposts=as_int(post.get("repostCount")),
+            replies=as_int(post.get("replyCount")),
+            quotes=as_int(post.get("quoteCount")),
+        )
+
+    async def list_recent(self, since: datetime) -> list[RemotePost]:
+        handle = (self.credentials.get("handle") or "").strip().lstrip("@")
+        if not handle:
+            raise CredentialsMissing(self.display_name)
+        found: list[RemotePost] = []
+        cursor = None
+        async with build_appview_client() as client:
+            for _ in range(MAX_PAGES):
+                params = {"actor": handle, "filter": "posts_no_replies", "limit": 100}
+                if cursor:
+                    params["cursor"] = cursor
+                data = await _appview(client, "app.bsky.feed.getAuthorFeed", params, "listing posts")
+                older = False
+                for item in data.get("feed") or []:
+                    if item.get("reason"):
+                        continue  # a repost of someone else's post
+                    post = item.get("post") or {}
+                    record = post.get("record") or {}
+                    if record.get("reply"):
+                        continue  # a thread's later post, or a link reply
+                    when = parse_time(record.get("createdAt") or post.get("indexedAt"))
+                    if when is not None and when < since:
+                        older = True
+                        continue
+                    uri = post.get("uri")
+                    if not uri or (post.get("author") or {}).get("handle", handle) != handle:
+                        continue
+                    found.append(RemotePost(
+                        external_id=uri, posted_at=when, text=record.get("text"),
+                        url=f"https://bsky.app/profile/{handle}/post/{uri.rsplit('/', 1)[-1]}",
+                    ))
+                cursor = data.get("cursor")
+                if older or not cursor:
+                    break
+        return found
+
+
+APPVIEW = "https://public.api.bsky.app"
+
+
+def build_appview_client() -> httpx.AsyncClient:
+    """The one place the public API client is made, so tests can swap it."""
+    return httpx.AsyncClient(base_url=APPVIEW, timeout=httpx.Timeout(20.0, connect=8.0))
+
+
+async def _appview(client: httpx.AsyncClient, method: str, params: dict, action: str) -> dict:
+    try:
+        response = await client.get(f"/xrpc/{method}", params=params)
+    except httpx.RequestError as exc:
+        raise network_error("Bluesky", exc, action) from exc
+    if response.status_code == 400 and "NotFound" in response.text:
+        raise PostGone(str(params))
+    if response.status_code != 200:
+        raise http_error("Bluesky", response, action)
+    return response.json()

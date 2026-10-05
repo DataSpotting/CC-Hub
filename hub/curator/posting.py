@@ -188,7 +188,7 @@ def apply_edits(
     link_placement: dict[str, str],
 ) -> None:
     """The operator's edits, validated. Raises EditRejected."""
-    text = (text or "").strip()
+    text = threads.normalise(text).strip()
     if not text:
         raise EditRejected("The post needs some text.")
     if not platforms:

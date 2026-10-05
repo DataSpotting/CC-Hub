@@ -528,6 +528,7 @@ async def posts_page(request: Request, db: AsyncSession = Depends(database.get_d
                 "kind": kind,
                 "thread": threads.settings_of(post),
                 "parts": len(parts),
+                "part_texts": parts,
                 "rating": post.article.latest_rating if post.article else None,
                 "placement": {name: rules[name].link_placement for name in rules},
                 "check": (post.results or {}).get("check") or {},

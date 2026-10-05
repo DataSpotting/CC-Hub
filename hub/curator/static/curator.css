@@ -218,3 +218,11 @@ fieldset.platforms { gap: .35rem; }
   width: 1.4rem; height: 1.4rem; background: rgba(0, 0, 0, .65); color: #fff;
   cursor: pointer; line-height: 1; padding: 0;
 }
+
+/* The thread a draft will be cut into, under its text box. */
+.thread-preview { border-left: 3px solid var(--border); padding: .2rem 0 .2rem .75rem; }
+.thread-preview p { margin: 0 0 .3rem; }
+.thread-preview ol { margin: 0; padding-left: 1.4rem; }
+.thread-preview li { margin: .25rem 0; }
+.thread-preview .part-text { white-space: pre-wrap; }
+.warn-text { color: var(--warn); }

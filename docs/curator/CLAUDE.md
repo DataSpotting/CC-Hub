@@ -286,7 +286,12 @@ post), the operator's choice per post. The droplet does the splitting and decide
 per platform; Facebook and Instagram get the parts joined. A counter shows "thread"
 rather than red only where the droplet's `/platforms` reports `supports_threads`.
 An edit of the thread on the droplet comes back as `content.thread` and is stored
-with the marks again.
+with the marks again. **Line breaks are normalised to `\n` first** (`threads.normalise`,
+also in `apply_edits`): a browser submits a textarea as `\r\n`, and the first cut
+of `SPLIT` missed every "---" line because of the `\r` -- the tests had used `\n`,
+so only a real form showed it. An em or en dash alone on a line counts too, for
+autocorrect. The draft shows the split live under the text box (`posts.js`,
+`updateThreadPreview`), and the server renders the same list for a saved draft.
 
 **Instagram is offered once a post has a photo** (`web._platform_choices`), and a
 post ticked for it without one is refused before it is sent: Instagram takes

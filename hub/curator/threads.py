@@ -12,20 +12,29 @@ from __future__ import annotations
 import re
 from typing import Any
 
-SPLIT = re.compile(r"^[ \t]*-{3,}[ \t]*$", re.MULTILINE)
+#: Three or more hyphens alone on a line -- or a dash that autocorrect made of
+#: them (Word and phones turn "---" into an em dash).
+SPLIT = re.compile(r"^[ \t]*(?:-{3,}|[\u2013\u2014]+)[ \t]*$", re.MULTILINE)
 LINK_POSITIONS = ("first", "last")
 
 
 def parts_of(text: str | None) -> list[str]:
     """The thread's parts, or [] when the text has no split in it."""
-    parts = [p.strip() for p in SPLIT.split(text or "") if p.strip()]
+    parts = [p.strip() for p in SPLIT.split(normalise(text)) if p.strip()]
     return parts if len(parts) >= 2 else []
+
+
+def normalise(text: str | None) -> str:
+    """Line breaks as \\n. A browser submits a textarea's as \\r\\n (the HTML
+    rule for forms), and a "---" line then ends in a \\r that the split
+    must not trip over -- it did, and no thread was ever seen."""
+    return (text or "").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def plain(text: str | None) -> str:
     """The text without split marks: what a single post would say."""
     parts = parts_of(text)
-    return "\n\n".join(parts) if parts else (text or "").strip()
+    return "\n\n".join(parts) if parts else normalise(text).strip()
 
 
 def with_marks(parts: list[str]) -> str:

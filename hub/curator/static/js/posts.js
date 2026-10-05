@@ -20,8 +20,9 @@ function countGraphemes(text) {
 // Yellow from here, red past the limit -- only on platforms that are ticked.
 const WARN_AT = 0.85;
 
-// A line of three dashes starts the next post of a thread (curator/threads.py).
-const SPLIT = /^[ \t]*-{3,}[ \t]*$/m;
+// A line of three dashes starts the next post of a thread (curator/threads.py),
+// or the em dash autocorrect makes of them.
+const SPLIT = /^[ \t]*(?:-{3,}|[\u2013\u2014]+)[ \t]*$/m;
 
 function postParts(text) {
   const parts = text.split(SPLIT).map(function (p) { return p.trim(); }).filter(Boolean);
@@ -60,6 +61,58 @@ function updateCounters(form) {
   });
 }
 
+// The thread as it will be cut: one line per post, with where a post is
+// still too long for a ticked platform (the droplet splits that one again).
+function updateThreadPreview(form) {
+  const box = form.querySelector('[data-thread-preview]');
+  const textarea = form.querySelector('[data-post-text]');
+  if (!box || !textarea) return;
+  const parts = postParts(textarea.value);
+  const auto = form.querySelector('[data-thread-auto]');
+  box.replaceChildren();
+  if (!parts.length) {
+    box.hidden = !(auto && auto.checked);
+    if (!box.hidden) {
+      box.append(el('p', 'small', 'Splits into a thread only where it is too long. Press Check to see exactly how, ' +
+                                   'or put a line of --- where you want each post to start.'));
+    }
+    return;
+  }
+  box.hidden = false;
+  const limits = [];
+  form.querySelectorAll('[data-counter]').forEach(function (counter) {
+    const chip = counter.closest('.platform-chip');
+    if (counter.dataset.threads === '1' && chip.querySelector('input[type=checkbox]').checked) {
+      limits.push({ name: chip.querySelector('.chip-name').textContent, limit: Number(counter.dataset.limit),
+                    graphemes: counter.dataset.counter === 'bluesky' });
+    }
+  });
+  const head = el('p', 'small');
+  head.append(el('strong', null, 'A thread of ' + parts.length + ' posts'),
+              document.createTextNode(' on Bluesky, Mastodon and Threads; one post on Facebook and Instagram.'));
+  const list = el('ol');
+  parts.forEach(function (part) {
+    const item = el('li');
+    item.append(el('span', 'part-text', part), document.createTextNode(' '),
+                el('span', 'muted small', part.length + ' characters'));
+    const over = limits.filter(function (l) { return (l.graphemes ? countGraphemes(part) : part.length) > l.limit; });
+    if (over.length) {
+      item.append(document.createTextNode(' '), el('span', 'warn-text small',
+        'too long for ' + over.map(function (l) { return l.name + ' (' + l.limit + ')'; }).join(', ') +
+        ': split again there'));
+    }
+    list.append(item);
+  });
+  box.append(head, list);
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
 function showForKind(form) {
   const kind = kindOf(form);
   form.querySelectorAll('[data-when-kind]').forEach(function (el) {
@@ -72,16 +125,19 @@ function showForKind(form) {
 
 document.querySelectorAll('form.draft-edit').forEach(function (form) {
   const textarea = form.querySelector('[data-post-text]');
-  if (textarea) textarea.addEventListener('input', function () { updateCounters(form); });
+  if (textarea) {
+    textarea.addEventListener('input', function () { updateCounters(form); updateThreadPreview(form); });
+  }
   const kind = form.querySelector('[data-post-kind]');
   if (kind) {
     kind.addEventListener('change', function () { showForKind(form); updateCounters(form); });
     showForKind(form);
   }
   const auto = form.querySelector('[data-thread-auto]');
-  if (auto) auto.addEventListener('change', function () { updateCounters(form); });
+  if (auto) auto.addEventListener('change', function () { updateCounters(form); updateThreadPreview(form); });
+  updateThreadPreview(form);
   form.querySelectorAll('[data-platform-toggle]').forEach(function (box) {
-    box.addEventListener('change', function () { updateCounters(form); });
+    box.addEventListener('change', function () { updateCounters(form); updateThreadPreview(form); });
   });
   updateCounters(form);
 

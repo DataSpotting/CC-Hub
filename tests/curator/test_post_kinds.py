@@ -167,3 +167,19 @@ def test_counters_know_where_a_thread_is_possible():
     assert counters["bluesky"]["threads"] and not counters["mastodon"]["threads"]
     assert counters["mastodon"]["link_cost"] == 0, "no link sent, nothing counted"
     assert _counters(rules, ["mastodon"], "https://x.test/a")["mastodon"]["link_cost"] == 25
+
+
+async def test_a_thread_typed_in_a_browser_is_seen(web, session, droplet):
+    """A browser sends a textarea's line breaks as \r\n; the split used to miss
+    every "---" line because of the \r, so nothing ever became a thread."""
+    post = await _draft(session)
+    post_id = post.id
+    await web.post(f"/posts/{post_id}/save", data=form(text="First post.\r\n---\r\nSecond post."),
+                   headers=LOCAL)
+    post = await fresh(session, post_id)
+    assert post.text == "First post.\n---\nSecond post."
+    await session.refresh(post, ["article"])
+    assert posting.payload_for(post)["thread"] == ["First post.", "Second post."]
+    page = (await web.get("/posts")).text
+    assert "A thread of 2 posts" in page and "Second post." in page
+    assert threads.parts_of("One.\n—\nTwo.") == ["One.", "Two."], "autocorrect's em dash"

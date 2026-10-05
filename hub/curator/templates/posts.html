@@ -63,6 +63,14 @@
         <label class="wide">Post text <span class="muted">— each platform's count is on the right below: the text plus the link where the link sits in the post. A line of <code>---</code> starts the next post of a thread. Paste a photo here to attach it.</span>
           <textarea name="text" rows="{{ 8 if card.parts else 4 }}" maxlength="5000" required data-post-text>{{ post.text or '' }}</textarea>
         </label>
+        <div class="wide thread-preview" data-thread-preview {{ 'hidden' if not card.part_texts }}>
+          {% if card.part_texts %}
+          <p class="small"><strong>A thread of {{ card.part_texts | length }} posts</strong> on Bluesky, Mastodon and Threads; one post on Facebook and Instagram.</p>
+          <ol>
+            {% for part in card.part_texts %}<li><span class="part-text">{{ part }}</span> <span class="muted small">{{ part | length }} characters</span></li>{% endfor %}
+          </ol>
+          {% endif %}
+        </div>
         <label class="wide" data-when-kind="article">Link <span class="muted">— the article's own address, or a gift link from your subscription. Blank uses the article's.</span>
           <input type="url" name="link" maxlength="2048" value="{{ post.link or '' }}" placeholder="{{ post.article.url if post.article else '' }}" data-post-link>
         </label>

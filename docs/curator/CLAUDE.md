@@ -303,7 +303,11 @@ adds a low `ArticleRating` (interest 2, the reason as feedback).
 
 ## Not built yet
 
-**Influencer topic.** Wanted, but news feeds rarely cover influencers, so it
+**Learning from engagement.** Planned in `docs/handoff-training.md`, including the
+operator's requirement that it be resilient to the many posts with no engagement.
+
+**Influencer topic.** The operator is still researching which source to use; it is
+noted in the README. Wanted, but news feeds rarely cover influencers, so it
 needs its own source: a `youtube` source type (channel RSS at
 `youtube.com/feeds/videos.xml?channel_id=...`, or the YouTube Data API for
 search), added to `SOURCE_TYPES` and `Source.is_fetchable` and fetched in

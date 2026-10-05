@@ -221,6 +221,20 @@ look at that page after the first run and fix or switch off any that fail.
 The same story from two sources is stored once and linked; the copy is never
 scored.
 
+## Not built yet
+
+- **Influencer news.** Wanted, but news feeds and searches rarely cover
+  influencers, so it needs a source of its own, and which one is still being
+  researched. YouTube channel feeds, the YouTube Data API, and other platforms'
+  own feeds are all candidates. Once a source is chosen it becomes a new source
+  type, fetched like the others. The topic is only added after that; until then
+  nothing could ever match it.
+- **Learning from how posts did.** The numbers from each post are kept, but
+  nothing uses them yet. The plan, including how to handle the many posts that
+  get no engagement at all, is in [`docs/handoff-training.md`](docs/handoff-training.md).
+- **Video** is a separate app, not part of the curator. Its plan is in the
+  posting app's `docs/handoff-video-encoder.md`.
+
 ## Data
 
 Everything lives in `curator/data/curator.db` (SQLite). Back it up by

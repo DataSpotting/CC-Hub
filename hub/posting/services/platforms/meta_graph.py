@@ -244,7 +244,12 @@ async def _insights_one_by_one(
 
 
 def _insight_values(response: httpx.Response) -> dict[str, int]:
+    """Each metric's total. Facebook can answer one metric twice -- its
+    lifetime total and then a row per day (post_total_media_view_unique does)
+    -- so a lifetime row wins and a daily one is used only when it is all there
+    is; taking the last row read recorded one day's number as the post's."""
     values: dict[str, int] = {}
+    lifetime: set[str] = set()
     for row in (response.json() or {}).get("data") or []:
         name = row.get("name")
         value = None
@@ -252,6 +257,11 @@ def _insight_values(response: httpx.Response) -> dict[str, int]:
             value = row["total_value"].get("value")
         elif row.get("values"):
             value = (row["values"][0] or {}).get("value")
-        if name and isinstance(value, int | float):
+        if not name or not isinstance(value, int | float) or name in lifetime:
+            continue
+        period = row.get("period")
+        if period in (None, "lifetime") or name not in values:
             values[name] = int(value)
+        if period in (None, "lifetime"):
+            lifetime.add(name)
     return values

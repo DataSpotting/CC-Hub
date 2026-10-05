@@ -178,6 +178,22 @@ async def test_facebook_reads_media_views_and_survives_a_retired_metric(monkeypa
     assert "post_total_media_view_unique" in m.missing and "permission" not in m.missing
 
 
+def test_a_lifetime_total_wins_over_the_daily_rows_meta_adds():
+    """The shape Facebook really answered with: the reach metric twice, the
+    lifetime total first and then per day."""
+    from services.platforms.meta_graph import _insight_values
+
+    response = httpx.Response(200, json={"data": [
+        {"name": "post_media_view", "period": "lifetime", "values": [{"value": 40}]},
+        {"name": "post_total_media_view_unique", "period": "lifetime", "values": [{"value": 31}]},
+        {"name": "post_total_media_view_unique", "period": "day",
+         "values": [{"value": 2, "end_time": "2026-10-01T07:00:00+0000"}, {"value": 9}]},
+        {"name": "only_daily", "period": "day", "values": [{"value": 5}]},
+    ]})
+    assert _insight_values(response) == {
+        "post_media_view": 40, "post_total_media_view_unique": 31, "only_daily": 5}
+
+
 async def test_instagram_and_threads_read_insights_when_the_token_allows(monkeypatch):
     def ig(request):
         if request.url.path.endswith("/insights"):

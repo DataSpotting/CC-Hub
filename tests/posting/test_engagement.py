@@ -453,3 +453,37 @@ async def test_the_daily_pass_registers_the_readings_due_before_the_next(monkeyp
     job = service.scheduler.get_job(f"{METRICS_JOB_PREFIX}41")
     assert job is not None and tuple(job.args) == (41,)
     assert 41 not in service.registered_post_ids(), "a reading is not a post"
+
+
+async def test_the_insights_check_prints_meta_s_own_answer(monkeypatch, capsys):
+    """scripts/check_insights.py: the raw reply behind the Results page's summary,
+    with no token printed."""
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location(
+        "check_insights", Path(__file__).resolve().parent.parent / "scripts" / "check_insights.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+
+    def handler(request):
+        if request.url.path == "/debug_token":
+            return httpx.Response(200, json={"data": {"type": "USER", "scopes": ["read_insights"]}})
+        if request.url.path.endswith("/insights"):
+            return httpx.Response(400, json={"error": {"code": 190, "message": "(#190) needs a Page token"}})
+        return httpx.Response(200, json={"reactions": {"summary": {"total_count": 2}}})
+
+    _mock(monkeypatch, facebook, "build_client", handler)
+
+    async def creds(session, platform):
+        return {"page_id": "111", "page_access_token": "SECRET-TOKEN"}
+
+    async def latest(session, platform):
+        return "111_222"
+
+    monkeypatch.setattr(script.registry, "load_credentials", creds)
+    monkeypatch.setattr(script, "_latest", latest)
+    await script.check("facebook", None)
+    out = capsys.readouterr().out
+    assert '"type": "USER"' in out and "needs a Page token" in out
+    assert "SECRET-TOKEN" not in out

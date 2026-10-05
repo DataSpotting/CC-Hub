@@ -485,7 +485,9 @@ class ThreadsAdapter(PlatformAdapter):
                 {**auth, "metric": "views,likes,replies,reposts,quotes,shares"},
                 platform=self.display_name, permission="threads_manage_insights",
             )
-        if missing:
+        if missing and "permission" in missing:
+            # Every Threads number is an insight, so say so -- but only for a
+            # permission; a metric Meta refused keeps its own note.
             missing = "all Threads numbers need the threads_manage_insights permission"
         return Metrics(
             likes=insights.get("likes"),

@@ -1035,5 +1035,7 @@ logging all derive from the adapter class.
 ## Known gaps
 
 - Video is unbuilt on purpose: Whisper and FFmpeg belong on a local machine,
-  not the droplet. `content_builder` returns a clear `ContentUnavailable`.
+  not the droplet. `content_builder` returns a clear `ContentUnavailable`. The
+  operator wants the encoder as a third app of its own, handing finished videos
+  to this one; the plan is `docs/handoff-video-encoder.md`.
 - Single operator, one password. No multi-user model.

@@ -119,6 +119,12 @@ and restart `serve`. The **Posts** page says so if either is missing.
      platforms where it doesn't fit. Bluesky, Mastodon and Threads post a
      thread; Facebook and Instagram get it as one post. You choose whether the
      link goes on the first post or the last.
+   - **Links:** type `[link]` where the article's link should go. Put more
+     links in **More links** and place them with `[link 2]`, `[link 3]`.
+     The article keeps its preview card. Links you don't place go at the
+     end. Threads takes no link in a thread's first post.
+   - **Hashtags** that won't fit on Bluesky or Mastodon are left off (Check
+     says which), never put in a post of their own.
    - **Instagram** is offered once a post has a photo.
 2. **You edit it on the Posts page.** Check the text, the hashtags, the
    Threads topic and the platforms. **Check** asks the droplet whether each

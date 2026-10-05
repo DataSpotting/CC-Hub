@@ -119,6 +119,7 @@ def payload_for(post: PublishedPost) -> dict[str, Any]:
         **({"images": media.media_ids(post)} if post.images else {}),
         # A thread where a platform threads; an older droplet ignores these
         # and judges the joined text as one post.
+        **({"links": list(post.extra_links)} if post.extra_links else {}),
         **({"thread": parts} if parts else {}),
         **({"auto_thread": True} if shape["auto"] and not parts else {}),
         **({"thread_numbered": True} if shape["numbered"] else {}),
@@ -216,6 +217,10 @@ async def check_ready_to_send(session: AsyncSession, post: PublishedPost) -> Non
             raise EditRejected(NEEDS_RATING)
     if "instagram" in (post.platforms or {}) and not post.images:
         raise EditRejected(INSTAGRAM_NEEDS_PHOTO)
+    link_count = (1 if post_kind(post) == "article" else 0) + len(post.extra_links or [])
+    problems = threads.marker_problems(post.text, link_count, post.platforms)
+    if problems:
+        raise EditRejected(" ".join(problems))
 
 
 # --- sending -------------------------------------------------------------------

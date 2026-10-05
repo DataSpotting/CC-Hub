@@ -74,16 +74,20 @@
         <label class="wide" data-when-kind="article">Link <span class="muted">— the article's own address, or a gift link from your subscription. Blank uses the article's.</span>
           <input type="url" name="link" maxlength="2048" value="{{ post.link or '' }}" placeholder="{{ post.article.url if post.article else '' }}" data-post-link>
         </label>
+        <label class="wide">More links <span class="muted">— one per line, optional. Type <code>[link 1]</code> (the article), <code>[link 2]</code>... in the text where each goes; any you don't place close the post. The article keeps its preview card. Threads takes no link in a thread's first post.</span>
+          <textarea name="extra_links" rows="2" placeholder="https://...">{{ (post.extra_links or []) | join('\n') }}</textarea>
+        </label>
         <fieldset class="wide thread-options">
           <legend>Thread <span class="muted">— on Bluesky, Mastodon and Threads; Facebook and Instagram get it as one post</span></legend>
           <input type="hidden" name="thread_shown" value="1">
           <label class="check"><input type="checkbox" name="thread_auto" {{ 'checked' if card.thread.auto }} data-thread-auto> Make it a thread where it is too long</label>
           <label class="check"><input type="checkbox" name="thread_numbered" {{ 'checked' if card.thread.numbered }}> Number the posts (1/3)</label>
-          <label data-when-kind="article">Link on the
+          <label data-when-kind="article">Without a <code>[link]</code> marker, the link goes on the
             <select name="thread_link">
               <option value="first" {{ 'selected' if card.thread.link == 'first' }}>first post</option>
               <option value="last" {{ 'selected' if card.thread.link == 'last' }}>last post</option>
             </select>
+            <span class="muted">(always the last on Threads)</span>
           </label>
         </fieldset>
         {% if card.kind != 'article' or not card.rating %}
@@ -150,6 +154,7 @@
             {% if name == 'instagram' and not card.images %}<span class="chip-note muted">needs a photo</span>{% endif %}
             {% if verdict %}
               {% if verdict.ok %}<span class="ok-text chip-verdict" title="The droplet's last check">✓ checked{% if verdict.thread %}, {{ verdict.thread | length }} posts{% endif %}</span>
+              {% for warning in verdict.warnings or [] %}<span class="warn-text chip-verdict">⚠ {{ warning }}</span>{% endfor %}
               {% else %}<span class="error-text chip-verdict">✗ {{ verdict.error }}</span>{% endif %}
             {% endif %}
             {% if counter %}

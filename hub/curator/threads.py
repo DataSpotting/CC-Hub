@@ -65,3 +65,26 @@ def from_form(form) -> dict[str, Any] | None:
 
 def is_thread(post: Any) -> bool:
     return bool(parts_of(post.text)) or settings_of(post)["auto"]
+
+
+#: Where a link goes in the text, as the droplet reads it: [link 1], [link 2]...
+LINK_MARKER = re.compile(r"\[\s*link(?:\s*(\d{1,2}))?\s*\]", re.IGNORECASE)
+
+
+def marker_problems(text: str | None, link_count: int, platforms) -> list[str]:
+    """What the droplet would refuse about this post's markers, said before
+    it is sent: a marker with no link behind it, or one in the first post of a
+    thread going to Threads (its link posts are ranked down)."""
+    problems = []
+    numbers = [int(m.group(1) or 1) for m in LINK_MARKER.finditer(normalise(text))]
+    missing = sorted({n for n in numbers if not 1 <= n <= link_count})
+    if missing:
+        problems.append(
+            "The text has " + ", ".join(f"[link {n}]" for n in missing)
+            + f" but the post has {link_count} link{'' if link_count == 1 else 's'}."
+        )
+    parts = parts_of(text)
+    if "threads" in (platforms or {}) and parts and LINK_MARKER.search(parts[0]):
+        problems.append("Threads can't take a link in the first post of a thread: "
+                        "move the [link] marker to a later post, or untick Threads.")
+    return problems

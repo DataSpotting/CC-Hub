@@ -183,3 +183,50 @@ async def test_a_thread_typed_in_a_browser_is_seen(web, session, droplet):
     page = (await web.get("/posts")).text
     assert "A thread of 2 posts" in page and "Second post." in page
     assert threads.parts_of("One.\n—\nTwo.") == ["One.", "Two."], "autocorrect's em dash"
+
+
+# --- More links, markers and the droplet's warnings ---------------------------------
+
+STATEMENT = "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261005a.htm"
+
+
+async def test_more_links_are_kept_sent_and_their_markers_checked(web, session, droplet):
+    post = await _draft(session)
+    post_id = post.id
+    await web.post(f"/posts/{post_id}/save", headers=LOCAL, data=form(
+        text="The Fed held [link 1]. The statement: [link 2]",
+        extra_links=f"{STATEMENT}\n\n{STATEMENT}\n"))
+    post = await fresh(session, post_id)
+    assert post.extra_links == [STATEMENT]
+    await session.refresh(post, ["article"])
+    assert posting.payload_for(post)["links"] == [STATEMENT]
+
+    bad = await web.post(f"/posts/{post_id}/save", headers=LOCAL,
+                         data=form(extra_links="ftp://nope"))
+    assert "error=" in bad.headers["location"]
+
+    too_many = await web.post(f"/posts/{post_id}/approve", headers=LOCAL,
+                              data=form(text="See [link 3]", extra_links=STATEMENT))
+    assert "link+3" in too_many.headers["location"] or "link%203" in too_many.headers["location"]
+    assert droplet.submitted == []
+
+
+async def test_threads_first_post_link_is_refused_before_sending(web, session, droplet):
+    post = await _draft(session)
+    response = await web.post(f"/posts/{post.id}/approve", headers=LOCAL, data=form(
+        text="Read it: [link]\n---\nWhat it means.", platforms=["bluesky", "threads"]))
+    assert "Threads+can" in response.headers["location"]
+    assert droplet.submitted == []
+    # Without Threads the same thread goes.
+    ok = await web.post(f"/posts/{post.id}/approve", headers=LOCAL, data=form(
+        text="Read it: [link]\n---\nWhat it means.", platforms=["bluesky"]))
+    assert "Sending" in ok.headers["location"]
+
+
+async def test_a_check_shows_hashtags_the_droplet_will_leave_off(web, session):
+    post = await _draft(session)
+    post.results = {"check": {"bluesky": {"ok": True, "warnings": [
+        "Bluesky: #Economy won't fit and will be left off."]}}}
+    await session.commit()
+    page = (await web.get("/posts")).text
+    assert "#Economy won&#39;t fit and will be left off" in page or "#Economy won't fit" in page

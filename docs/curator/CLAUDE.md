@@ -293,6 +293,16 @@ so only a real form showed it. An em or en dash alone on a line counts too, for
 autocorrect. The draft shows the split live under the text box (`posts.js`,
 `updateThreadPreview`), and the server renders the same list for a saved draft.
 
+**Links are placed with `[link 1]`, `[link 2]`... markers** (the droplet's rules; see
+its CLAUDE.md). Link 1 is the article's (`post_link`), the rest are
+`published_posts.extra_links`, sent as `links`. The droplet decides placement per
+platform: the article keeps its card, an unplaced link closes the post, a thread never
+gets a link comment, and Threads refuses a marker in a thread's first post.
+`threads.marker_problems` says the two refusals it can see here -- a marker with no
+link, and a marker in the first `---` part with Threads ticked -- before anything is
+sent; a split only the droplet makes is caught by Check. The droplet's `warnings`
+(hashtags it will leave off; a post of only hashtags is never made) show on each chip.
+
 **Instagram is offered once a post has a photo** (`web._platform_choices`), and a
 post ticked for it without one is refused before it is sent: Instagram takes
 nothing else.

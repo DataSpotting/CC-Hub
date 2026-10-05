@@ -291,6 +291,9 @@ class PublishedPost(Base):
     #: "summary": the operator's summary and commentary, no link. "commentary":
     #: only their own words. All three stay tied to the article and its rating.
     kind: Mapped[str | None] = mapped_column(String(20))
+    #: Links after the story's own, in order: placed with [link 2], [link 3]...
+    #: in the text, or closing the post where none is typed.
+    extra_links: Mapped[list | None] = mapped_column(JSON)
     #: How it threads where a platform does: {"auto": split only where too
     #: long, "numbered": add 1/3, "link": "first" or "last" post}. The split
     #: points themselves are "---" lines in ``text`` (curator/threads.py).

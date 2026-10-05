@@ -583,6 +583,19 @@ async def _save_form(db: AsyncSession, post: PublishedPost, form, *, sending: bo
         post.link = link[:2048] if link and link != article_url else None
     if form.get("kind") in POST_KINDS:
         post.kind = form.get("kind")
+    if "extra_links" in form:
+        extra = []
+        for line in str(form.get("extra_links") or "").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            if normalise_url(line) is None:
+                raise posting.EditRejected(f"{line[:80]} is not an http(s) address.")
+            if line not in extra:
+                extra.append(line[:2048])
+        if len(extra) > 9:
+            raise posting.EditRejected("A post takes at most 10 links, the story's included.")
+        post.extra_links = extra or None
     if any(key in form for key in ("thread_auto", "thread_numbered", "thread_link", "thread_shown")):
         post.thread = threads.from_form(form)
     if form.get("interest") or form.get("factuality"):

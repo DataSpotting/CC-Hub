@@ -206,6 +206,9 @@ async def graph_insights(
 
     Insights need their own permission; without it the basic numbers still
     count, so this never raises for a permission -- it says which is missing.
+    One metric Meta refuses ("invalid metric", code 100) fails the whole call,
+    so the metrics are then asked for one at a time: a retired one costs only
+    itself, and the note names it.
     """
     try:
         response = await client.get(path, params=params)
@@ -215,10 +218,32 @@ async def graph_insights(
         if is_permission_error(response):
             return {}, f"views and reach need the {permission} permission"
         if _error_body(response).get("code") == 100:
-            # A metric this post does not offer (or Meta has retired); the
-            # basic numbers still stand.
-            return {}, "views and reach are not offered for this post"
+            metrics = [m for m in str(params.get("metric") or "").split(",") if m]
+            if len(metrics) > 1:
+                return await _insights_one_by_one(client, path, params, metrics,
+                                                  platform=platform, permission=permission)
+            return {}, f"Meta does not offer {metrics[0] if metrics else 'that metric'} for this post"
         raise graph_error(response, platform=platform, action="reading insights")
+    return _insight_values(response), None
+
+
+async def _insights_one_by_one(
+    client: httpx.AsyncClient, path: str, params: dict, metrics: list[str], *, platform: str, permission: str
+) -> tuple[dict[str, int], str | None]:
+    values: dict[str, int] = {}
+    refused: list[str] = []
+    for metric in metrics:
+        got, note = await graph_insights(client, path, {**params, "metric": metric},
+                                         platform=platform, permission=permission)
+        if note and "permission" in note:
+            return values, note
+        values.update(got)
+        if note:
+            refused.append(metric)
+    return values, (f"Meta does not offer {', '.join(refused)} for this post" if refused else None)
+
+
+def _insight_values(response: httpx.Response) -> dict[str, int]:
     values: dict[str, int] = {}
     for row in (response.json() or {}).get("data") or []:
         name = row.get("name")
@@ -229,4 +254,4 @@ async def graph_insights(
             value = (row["values"][0] or {}).get("value")
         if name and isinstance(value, int | float):
             values[name] = int(value)
-    return values, None
+    return values

@@ -475,7 +475,11 @@ no replies, which is what a thread's later posts and link replies are, and no
 reposts of others). Bluesky reads the public AppView (`public.api.bsky.app`), no login.
 Meta's basic counts and its insights are separate calls (`meta_graph.graph_insights`),
 so a token without the insights permission still yields likes and comments; every
-Threads number is an insight. **Matching the accounts**: once a day each account's
+Threads number is an insight. Facebook reads `post_media_view` and
+`post_total_media_view_unique`: Meta retired `post_impressions(_unique)` for every
+API version and answers them "invalid metric" (code 100) -- which read as "not
+offered" on the Results page however the token was set up. On a code 100 the metrics
+are asked for one at a time, so one Meta retires next costs only itself and is named. **Matching the accounts**: once a day each account's
 last `MATCH_DAYS` are listed; a post not in `published_posts` is added as `manual`
 (the unique `(platform, external_id)` makes a race harmless), and one of ours missing
 from the listing is looked up directly -- only "does not exist" on two days at least

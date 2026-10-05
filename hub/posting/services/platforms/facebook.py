@@ -338,15 +338,21 @@ class FacebookAdapter(PlatformAdapter):
             )
             insights, missing = await graph_insights(
                 client, f"/{external_id}/insights",
-                {**auth, "metric": "post_impressions,post_impressions_unique"},
+                # Meta retired post_impressions and post_impressions_unique for
+                # every API version (November 2025, then June 2026) and answers
+                # them with "invalid metric"; these are the replacements. Media
+                # views count a post shown on screen, not delivered to a feed,
+                # so they read lower than impressions did.
+                {**auth, "metric": "post_media_view,post_total_media_view_unique"},
                 platform=self.display_name, permission="read_insights",
             )
         return Metrics(
             likes=as_int(((post.get("reactions") or {}).get("summary") or {}).get("total_count")),
             replies=as_int(((post.get("comments") or {}).get("summary") or {}).get("total_count")),
             reposts=as_int((post.get("shares") or {}).get("count")) or 0,
-            views=insights.get("post_impressions"),
-            extra={"reach": insights["post_impressions_unique"]} if "post_impressions_unique" in insights else {},
+            views=insights.get("post_media_view"),
+            extra={"reach": insights["post_total_media_view_unique"]}
+            if "post_total_media_view_unique" in insights else {},
             missing=missing,
         )
 

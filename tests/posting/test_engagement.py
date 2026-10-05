@@ -143,6 +143,41 @@ async def test_facebook_counts_without_insights_say_which_permission_is_missing(
     assert listed.external_id == "111_5" and listed.posted_at == datetime(2026, 9, 30, 10, 0)
 
 
+async def test_facebook_reads_media_views_and_survives_a_retired_metric(monkeypatch):
+    """Meta retired post_impressions(_unique) and answers them with code 100,
+    whatever the token may do. The reading asks for the replacements, and one
+    metric refused costs only itself."""
+    asked = []
+    retired = set()
+    values = {"post_media_view": 90, "post_total_media_view_unique": 70}
+
+    def handler(request):
+        if request.url.path.endswith("/insights"):
+            metric = request.url.params["metric"]
+            asked.append(metric)
+            names = metric.split(",")
+            if any(n in retired or n not in values for n in names):
+                return httpx.Response(400, json={"error": {"code": 100, "message": "(#100) invalid metric"}})
+            return httpx.Response(200, json={"data": [
+                {"name": n, "period": "lifetime", "values": [{"value": values[n]}]} for n in names]})
+        return httpx.Response(200, json={"reactions": {"summary": {"total_count": 1}},
+                                         "comments": {"summary": {"total_count": 0}}})
+
+    _mock(monkeypatch, facebook, "build_client", handler)
+    adapter = facebook.FacebookAdapter({"page_id": "111", "page_access_token": "t"})
+    m = await adapter.fetch_metrics("111_222")
+    assert asked == ["post_media_view,post_total_media_view_unique"]
+    assert (m.views, m.extra.get("reach"), m.missing) == (90, 70, None)
+
+    asked.clear()
+    retired.add("post_total_media_view_unique")
+    m = await adapter.fetch_metrics("111_222")
+    assert asked == ["post_media_view,post_total_media_view_unique", "post_media_view",
+                     "post_total_media_view_unique"]
+    assert m.views == 90 and "reach" not in m.extra
+    assert "post_total_media_view_unique" in m.missing and "permission" not in m.missing
+
+
 async def test_instagram_and_threads_read_insights_when_the_token_allows(monkeypatch):
     def ig(request):
         if request.url.path.endswith("/insights"):

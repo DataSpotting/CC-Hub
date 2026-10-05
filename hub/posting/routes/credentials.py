@@ -40,6 +40,7 @@ async def settings_page(
     preset_deleted: bool = False,
     tags_saved: bool = False,
     tags_error: str | None = None,
+    tokens_checked: str | None = None,
     db: AsyncSession = Depends(get_db),
     _user: str = Depends(require_login),
 ):
@@ -60,8 +61,18 @@ async def settings_page(
             "theme_error": theme_error,
             "preset_saved": preset_saved,
             "preset_deleted": preset_deleted,
+            "tokens_checked": tokens_checked,
         },
     )
+
+
+@router.post("/settings/tokens/check")
+async def check_tokens_now(_user: str = Depends(require_login)):
+    """Ask Meta about every token now, rather than at the next daily pass."""
+    outcomes = await token_refresh.check_tokens()
+    words = {"ok": "fine", "invalid": "not working", "failed": "could not reach Meta"}
+    summary = ", ".join(f"{name} {words.get(o, o)}" for name, o in sorted(outcomes.items()))
+    return see_other("/settings", tokens_checked=summary or "nothing to check")
 
 
 def _theme_from_form(form) -> settings_service.CardTheme:

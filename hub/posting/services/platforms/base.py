@@ -133,6 +133,20 @@ class RemotePost:
     url: str | None = None
 
 
+@dataclass(slots=True)
+class TokenCheck:
+    """What the platform itself says about a token right now.
+
+    ``expires_at`` None means it never expires. ``data_access_expires_at`` is
+    Meta's separate deadline after which the token may no longer read.
+    """
+
+    valid: bool
+    expires_at: datetime | None = None
+    data_access_expires_at: datetime | None = None
+    reason: str | None = None
+
+
 class PostGone(Exception):
     """The platform says this post does not exist (deleted, or removed)."""
 
@@ -258,6 +272,23 @@ class PlatformAdapter(ABC):
         Otherwise a dict of new values keyed by credential field, plus
         ``expires_in`` (seconds) when the platform says. token_refresh stores
         them; the adapter only asks.
+        """
+        return None
+
+    def renews_token(self) -> bool:
+        """Whether these particular credentials are renewed by refresh_credentials.
+
+        Usually whether the adapter implements it at all; Instagram renews an
+        Instagram-login token but not one made through Facebook.
+        """
+        return type(self).refresh_credentials is not PlatformAdapter.refresh_credentials
+
+    async def check_token(self) -> TokenCheck | None:
+        """Ask the platform when this token expires. None: it cannot say.
+
+        A live lookup, so a warning does not rest on a date anyone remembered.
+        Raises PlatformError only when the platform could not be asked; a dead
+        token is ``TokenCheck(valid=False)``.
         """
         return None
 

@@ -1070,3 +1070,143 @@ def test_instagram_login_token_uses_the_instagram_host():
     page = InstagramAdapter({"ig_user_id": "1", "access_token": "EAAxyz", "app_secret": "s"})
     assert str(page._client().base_url).startswith("https://graph.facebook.com/")
     assert "appsecret_proof" in page._auth()
+
+
+# --- Live token checks -----------------------------------------------------------
+
+
+def _debug_answer(**data):
+    return httpx.Response(200, json={"data": {"is_valid": True, **data}})
+
+
+async def test_facebook_asks_meta_when_its_page_token_ends(monkeypatch):
+    from datetime import datetime
+
+    from services.platforms import facebook
+
+    answers = iter([
+        _debug_answer(expires_at=1796353806, data_access_expires_at=1798949668),
+        _debug_answer(expires_at=0),
+        httpx.Response(200, json={"data": {"is_valid": False, "error": {"message": "Session has expired"}}}),
+        httpx.Response(400, json={"error": {"code": 190, "message": "Malformed access token"}}),
+    ])
+
+    def handler(request):
+        assert request.url.path.endswith("/debug_token")
+        assert request.url.params["input_token"] == "page-token"
+        return next(answers)
+
+    graph_client(monkeypatch, facebook, handler)
+    adapter = facebook.FacebookAdapter({"page_id": "1", "page_access_token": "page-token"})
+    check = await adapter.check_token()
+    assert check.valid and check.expires_at == datetime(2026, 12, 4, 3, 10, 6)
+    assert check.data_access_expires_at is not None
+    assert (await adapter.check_token()).expires_at is None, "0 is Meta's never"
+    dead = await adapter.check_token()
+    assert not dead.valid and "expired" in dead.reason
+    assert not (await adapter.check_token()).valid
+
+
+async def test_the_daily_check_stores_meta_s_answer_and_warns_in_time(session, monkeypatch):
+    from services.platforms import facebook
+    from services.platforms.base import TokenCheck
+
+    session.add(ApiCredential(platform="facebook", other_config={"page_id": "1"}, is_active=True))
+    await session.commit()
+
+    async def creds(_session, platform):
+        return {"page_id": "1", "page_access_token": "t"}
+
+    monkeypatch.setattr(token_refresh.registry, "load_credentials", creds)
+    now = utcnow()
+    answer = {"check": TokenCheck(valid=True, expires_at=now + timedelta(days=60))}
+
+    async def check(self):
+        if isinstance(answer["check"], Exception):
+            raise answer["check"]
+        return answer["check"]
+
+    monkeypatch.setattr(facebook.FacebookAdapter, "check_token", check)
+
+    async def reload():
+        # check_tokens commits from its own session; drop this one's snapshot.
+        await session.rollback()
+        return (await session.execute(
+            select(ApiCredential).where(ApiCredential.platform == "facebook"))).scalar_one()
+
+    def status():
+        return token_refresh.token_status("facebook", row.other_config, now=now)
+
+    assert await token_refresh.check_tokens(now=now) == {"facebook": "ok"}
+    row = await reload()
+    assert status()["days_left"] == 60 and not status()["warn"] and not status()["renews"]
+
+    answer["check"] = TokenCheck(valid=True, expires_at=now + timedelta(days=10))
+    await token_refresh.check_tokens(now=now)
+    row = await reload()
+    assert status()["warn"], "ten days left"
+
+    answer["check"] = PlatformError("Meta could not be reached")
+    assert await token_refresh.check_tokens(now=now) == {"facebook": "failed"}
+    row = await reload()
+    assert status()["days_left"] == 10 and status()["check_failed"], "the last good answer stands"
+
+    answer["check"] = TokenCheck(valid=True, expires_at=None)
+    await token_refresh.check_tokens(now=now)
+    row = await reload()
+    assert status()["never_expires"] and not status()["warn"]
+
+    answer["check"] = TokenCheck(valid=False, reason="Session has expired")
+    assert await token_refresh.check_tokens(now=now) == {"facebook": "invalid"}
+    row = await reload()
+    assert status()["warn"] and "expired" in status()["invalid"]
+
+
+async def test_an_instagram_login_token_is_renewed_and_a_facebook_one_is_checked(monkeypatch):
+    seen = []
+
+    def handler(request):
+        seen.append((request.url.host, request.url.path))
+        if request.url.path == "/refresh_access_token":
+            assert request.url.params["grant_type"] == "ig_refresh_token"
+            return httpx.Response(200, json={"access_token": "IGnew", "expires_in": 5184000})
+        if request.url.path.endswith("/debug_token"):
+            return _debug_answer(expires_at=0)
+        return httpx.Response(404)
+
+    monkeypatch.setattr(instagram, "build_client", lambda *a, **k: httpx.AsyncClient(
+        base_url=a[0] if a else instagram.API_BASE, transport=httpx.MockTransport(handler)))
+
+    ig_login = InstagramAdapter({"ig_user_id": "1", "access_token": "IGAAold"})
+    assert ig_login.renews_token() and await ig_login.check_token() is None
+    assert await ig_login.refresh_credentials() == {"access_token": "IGnew", "expires_in": 5184000}
+    assert ("graph.instagram.com", "/refresh_access_token") in seen
+
+    via_facebook = InstagramAdapter({"ig_user_id": "1", "access_token": "EAAxyz"})
+    assert not via_facebook.renews_token() and await via_facebook.refresh_credentials() is None
+    assert (await via_facebook.check_token()).expires_at is None
+    assert token_refresh.checkable("instagram") and token_refresh.checkable("facebook")
+    assert not token_refresh.checkable("threads")
+
+
+async def test_settings_offers_a_check_now(monkeypatch):
+    from httpx import ASGITransport, AsyncClient
+
+    from app import main, security
+
+    async def noop():
+        return None
+
+    async def checked(**_):
+        return {"facebook": "ok", "instagram": "failed"}
+
+    monkeypatch.setattr(main.scheduler_service, "start", noop)
+    monkeypatch.setattr(main.scheduler_service, "stop", noop)
+    monkeypatch.setattr(main, "dispose_engine", noop)
+    monkeypatch.setattr(token_refresh, "check_tokens", checked)
+    monkeypatch.setattr(security.settings, "admin_password_hash", security.hash_password("pw"))
+    async with AsyncClient(transport=ASGITransport(app=main.app), base_url="http://t", follow_redirects=True) as c:
+        await c.post("/login", data={"password": "pw", "next": "/"})
+        assert "Check tokens now" in (await c.get("/settings")).text
+        page = (await c.post("/settings/tokens/check")).text
+    assert "Tokens checked: facebook fine, instagram could not reach Meta" in page

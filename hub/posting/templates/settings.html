@@ -19,6 +19,9 @@
 {% if saved %}
 <div class="alert alert-success">Saved credentials for <strong>{{ saved }}</strong>.</div>
 {% endif %}
+{% if tokens_checked %}
+<div class="alert alert-success">Tokens checked: {{ tokens_checked }}.</div>
+{% endif %}
 {% if theme_saved %}
 <div class="alert alert-success">Saved card appearance.</div>
 {% endif %}
@@ -190,6 +193,13 @@
   </form>
 </div>
 
+<div class="card">
+  <div class="row-actions" style="justify-content:space-between">
+    <p class="small muted" style="margin:0">Facebook and Instagram tokens are checked with Meta every day, and the dashboard warns two weeks before one ends. Threads and Instagram-login tokens are renewed automatically.</p>
+    <form method="post" action="/settings/tokens/check"><button type="submit" class="btn btn-sm">Check tokens now</button></form>
+  </div>
+</div>
+
 {% for key, p in platforms.items() %}
 <div class="card" id="{{ key }}">
   <div class="page-head" style="margin-bottom:.75rem">
@@ -206,17 +216,26 @@
       {% set token = tokens.get(key) %}
       {% if p.configured and token %}
       <p class="small {{ '' if token.warn else 'muted' }}" style="margin:.35rem 0 0">
+        {% if token.invalid %}
+        <span class="badge badge-failed">token not working</span> {{ token.invalid }}
+        {% endif %}
         {% if token.error %}
         <span class="badge badge-failed">renewal failed</span> {{ token.error }}
         {% endif %}
-        {% if token.days_left is not none %}
-        Token expires in {{ token.days_left }} day(s).
+        {% if token.never_expires %}
+        Token does not expire.
+        {% elif token.days_left is not none %}
+        Token expires in {{ token.days_left }} day(s){% if token.expires_at %} ({{ token.expires_at|localtime }}){% endif %}.
         {% endif %}
-        {% if token.refreshed_at %}
-        Renewed automatically every week; last {{ token.refreshed_at|relative }}.
-        {% else %}
-        Will be renewed automatically every week.
+        {% if token.data_access_days_left is not none and token.data_access_days_left < 30 %}
+        Its data access ends in {{ token.data_access_days_left }} day(s).
         {% endif %}
+        {% if token.renews %}
+        {% if token.refreshed_at %}Renewed automatically every week; last {{ token.refreshed_at|relative }}.{% else %}Will be renewed automatically every week.{% endif %}
+        {% elif token.checked_at %}
+        Checked with Meta {{ token.checked_at|relative }}; not renewed automatically, so make a new one before it ends.
+        {% endif %}
+        {% if token.check_failed %}<span class="muted">(The last check could not reach Meta: {{ token.check_failed }})</span>{% endif %}
       </p>
       {% endif %}
     </div>

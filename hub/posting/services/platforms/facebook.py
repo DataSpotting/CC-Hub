@@ -38,6 +38,7 @@ from services.platforms.meta_graph import (
     GRAPH_VERSION,
     TIMEOUT,
     appsecret_proof,
+    debug_token,
     graph_error,
     graph_get,
     graph_insights,
@@ -327,6 +328,13 @@ class FacebookAdapter(PlatformAdapter):
 
     supports_metrics = True
     metrics_permission = "pages_read_engagement and read_insights"
+
+    async def check_token(self):
+        # A Page token from a long-lived user token often never expires -- but
+        # not always: Meta gave the operator's one a date, and nothing here
+        # renews Page tokens. So ask, rather than assume.
+        async with build_client() as client:
+            return await debug_token(client, self._auth(), platform=self.display_name)
 
     async def fetch_metrics(self, external_id: str) -> Metrics:
         auth = self._auth()

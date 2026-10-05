@@ -40,9 +40,12 @@
 {% for name, token in token_warnings.items() %}
 <div class="alert alert-warn">
   <strong>{{ name|capitalize }} token needs attention.</strong>
+  {% if token.invalid %}Meta says it no longer works: {{ token.invalid }}{% endif %}
   {% if token.error %}The last automatic renewal failed: {{ token.error }}{% endif %}
-  {% if token.days_left is not none %}It expires in {{ token.days_left }} day(s);
+  {% if token.days_left is not none and not token.invalid %}It expires in {{ token.days_left }} day(s);
   after that, posts to {{ name|capitalize }} fail.{% endif %}
+  {% if token.data_access_days_left is not none and token.data_access_days_left < 14 %}Its data access ends in
+  {{ token.data_access_days_left }} day(s), after which its numbers stop coming in.{% endif %}
   Generate a new token and save it in <a href="/settings#{{ name }}">Settings</a>.
 </div>
 {% endfor %}

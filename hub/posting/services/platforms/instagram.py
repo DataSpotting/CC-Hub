@@ -51,6 +51,7 @@ from services.platforms.meta_graph import (
     GRAPH_VERSION,
     TIMEOUT,
     appsecret_proof,
+    debug_token,
     graph_error,
     graph_get,
     graph_insights,
@@ -467,6 +468,35 @@ class InstagramAdapter(PlatformAdapter):
         )
 
     # --- Numbers, and the account's own posts -------------------------------
+    # --- Keeping the token alive -------------------------------------------
+    # An Instagram-login token lasts 60 days and can be renewed, like Threads';
+    # one made through Facebook cannot be renewed here, but debug_token says
+    # when it ends.
+
+    def renews_token(self) -> bool:
+        return bool(self.credentials.get("access_token")) and is_instagram_login_token(self._token())
+
+    async def refresh_credentials(self) -> dict[str, Any] | None:
+        if not self.renews_token():
+            return None
+        async with build_client(INSTAGRAM_LOGIN_API_BASE) as client:
+            # Unversioned, unlike the rest of the Instagram-login API.
+            renewed = await self._call(
+                client, "GET", "https://graph.instagram.com/refresh_access_token",
+                action="token refresh",
+                params={"grant_type": "ig_refresh_token", "access_token": self._token()},
+            )
+        token = renewed.get("access_token")
+        if not token:
+            raise PlatformError("Instagram answered the token refresh without a token.", response=renewed)
+        return {"access_token": token, "expires_in": renewed.get("expires_in")}
+
+    async def check_token(self):
+        if self.renews_token():
+            return None  # renewal reports the expiry instead
+        async with build_client() as client:
+            return await debug_token(client, self._auth(), platform=self.display_name)
+
     # Likes and comments come with the media itself; reach, saves and views are
     # insights and need instagram_manage_insights (instagram_business_manage_
     # insights for an Instagram-login token).

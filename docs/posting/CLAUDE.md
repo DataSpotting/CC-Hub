@@ -924,7 +924,19 @@ implementing `refresh_credentials()`. Bookkeeping lives in
 `token_refresh_error`); saving a new secret in Settings clears it. The first
 sighting of a token only records a timestamp, because Meta refuses to refresh
 a token less than a day old. A failed renewal must leave the old token in
-place.
+place. Instagram renews too, but only an Instagram-login token (`IG...`,
+`refresh_access_token` with `ig_refresh_token`); `renews_token()` says so per
+token, and one made through Facebook is skipped.
+
+**Tokens that cannot be renewed are asked about, daily** (`token_refresh.check_tokens`,
+after the refresh, plus Settings' "Check tokens now"). An adapter opts in with
+`check_token()`; Facebook and Facebook-login Instagram ask Meta's `debug_token`
+with the token itself (`meta_graph.debug_token`: `expires_at` 0 is "never", plus
+`data_access_expires_at` and `is_valid`). The operator asked for this rather than
+a date someone remembered: their Page token, made from a long-lived user token,
+still came with an end date. A check that cannot reach Meta keeps the last good
+answer and does not warn; a dead token, under `WARN_WITHIN` left, or data access
+ending that soon does.
 
 ## News curator
 

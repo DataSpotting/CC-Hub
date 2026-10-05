@@ -580,6 +580,11 @@ class SchedulerService:
             outcomes = await token_refresh.refresh_due_tokens()
             if outcomes:
                 logger.info("Token refresh: %s", outcomes)
+            # Then ask Meta how long the rest have left, so the dashboard's
+            # warning comes from the platform, not a remembered date.
+            checked = await token_refresh.check_tokens()
+            if checked:
+                logger.info("Token check: %s", checked)
         except Exception:
             logger.exception("Token refresh failed; posting is unaffected")
 

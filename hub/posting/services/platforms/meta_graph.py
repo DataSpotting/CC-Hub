@@ -182,6 +182,44 @@ def is_permission_error(response: httpx.Response) -> bool:
     return code == 10 or (isinstance(code, int) and 200 <= code < 300)
 
 
+def _from_epoch(value: object):
+    from datetime import UTC, datetime
+
+    try:
+        seconds = int(value or 0)
+    except (TypeError, ValueError):
+        return None
+    # 0 is Meta's "never".
+    return datetime.fromtimestamp(seconds, UTC).replace(tzinfo=None) if seconds > 0 else None
+
+
+async def debug_token(client: httpx.AsyncClient, auth: dict, *, platform: str):
+    """Meta's own account of a token: valid or not, and when it and its data
+    access expire. Asked with the token itself, so no app token is needed."""
+    from services.platforms.base import TokenCheck
+
+    try:
+        response = await client.get(
+            "/debug_token", params={**auth, "input_token": auth["access_token"]}
+        )
+    except httpx.RequestError as exc:
+        raise network_error(exc, platform=platform, action="token check") from exc
+    if response.status_code != 200:
+        body = _error_body(response)
+        if body.get("code") == 190:
+            return TokenCheck(valid=False, reason=str(body.get("message") or "Meta says the token is invalid."))
+        raise graph_error(response, platform=platform, action="token check")
+    data = (response.json() or {}).get("data") or {}
+    if not data.get("is_valid"):
+        reason = (data.get("error") or {}).get("message") or "Meta says the token is no longer valid."
+        return TokenCheck(valid=False, reason=str(reason))
+    return TokenCheck(
+        valid=True,
+        expires_at=_from_epoch(data.get("expires_at")),
+        data_access_expires_at=_from_epoch(data.get("data_access_expires_at")),
+    )
+
+
 async def graph_get(
     client: httpx.AsyncClient,
     path: str,

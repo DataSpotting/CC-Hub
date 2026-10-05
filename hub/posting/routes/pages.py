@@ -68,6 +68,7 @@ async def scheduler_status(_user: str = Depends(require_login)):
 async def dashboard(
     request: Request,
     created: int | None = None,
+    note: str | None = None,
     library: str | None = None,
     full: str = "",
     db: AsyncSession = Depends(get_db),
@@ -222,6 +223,7 @@ async def dashboard(
             "heartbeat": scheduler_service.heartbeat,
             "created": created,
             "library_note": library,
+            "created_note": note,
             "schedule_notes": schedule_notes,
             "best": best,
             "platform_names": {k: c.display_name for k, c in registry.ADAPTERS.items()},

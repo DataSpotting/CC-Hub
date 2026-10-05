@@ -196,7 +196,10 @@ async def test_the_link_reply_answers_the_post(monkeypatch):
     reply_uri = await adapter.add_link_comment(result, LINK)
 
     [reply] = client.posts
-    assert _text(reply["text"]) == LINK
+    # Shown as a tidy label; the link facet still opens the whole address.
+    assert _text(reply["text"]) == "npr.org/2026/10/02/budget-deal"
+    facets = reply["text"].build_facets()
+    assert facets[0].features[0].uri == LINK
     assert reply["reply_to"].parent.uri == "at://did:x/app.bsky.feed.post/1"
     assert reply["reply_to"].root.cid == "cid1"
     assert reply_uri

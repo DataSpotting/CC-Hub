@@ -71,6 +71,10 @@ class PostContent:
     # Alt text applied to every image. Accessibility, and Bluesky surfaces it.
     image_alt: str | None = None
     link: str | None = None
+    #: Every link the post carries, in order: ``link`` is the first. The text
+    #: can say where each goes with ``[link 1]``, ``[link 2]``... (``[link]``
+    #: is the first); posting_service puts the addresses in per platform.
+    links: list[str] = field(default_factory=list)
     #: Hashtag candidates in priority order, without the "#". Not part of
     #: ``text``: each platform gets as many as fit under its own limit, decided
     #: per platform at send time (see services.hashtags).
@@ -196,6 +200,9 @@ class PlatformAdapter(ABC):
     #: Whether a thread goes out here as a chain of replies (``post_reply``).
     #: Elsewhere a thread is sent as one post with its parts joined.
     supports_threads: bool = False
+    #: A thread here must not carry a link in its first post (Threads: link
+    #: posts are reported to be ranked down); placing one there is refused.
+    no_link_in_first_post: bool = False
     #: Where a post's link goes when the post does not say: in a first comment
     #: (True) or in the text. Meta platforms are reported to rank link posts
     #: down, and Facebook has tested capping link posts for Pages -- links in

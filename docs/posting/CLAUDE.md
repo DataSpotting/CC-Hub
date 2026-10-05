@@ -430,7 +430,8 @@ standard tags) go through the same `_fit_tags` as quote tags, so `uses_hashtags`
 keeps them off Reddit and Threads and a tag that does not fit is dropped on that
 platform with any after it. On a platform where the post *is* a thread they are
 never dropped: `thread_posts(tail=...)` puts them on the last post, or a post of
-their own when it is full -- the operator's rule, "dropped unless it is a thread".
+their own when it is full -- the operator's rule then; it is now "never a post of only
+tags", see the links entry below.
 
 **`published_posts` is the record for analysis; `post_log` stays the authority on
 "already sent".** One row per successful platform send: the permalink and
@@ -1017,6 +1018,29 @@ post carries photos *or* a card, so with photos the link goes in the first reply
 (`add_link_comment`). This applies to Compose posts too. A per-post `link_placement`
 option (`post`, `comment`, `card`) overrides, falling back to what the platform can do.
 This rests on industry reports, not documentation -- hence an option, not a rule.
+
+**Links are placed with markers, and a thread is never broken by a link comment**
+(`posting_service.shape_for_platform`, the operator's rules). A post carries
+`PostContent.links` (`options.link` first, then `options.links`; Compose and the edit
+page have a Links box, the curator sends `links`), and the text says where each goes
+with `[link 1]`, `[link 2]`... (`[link]` is the first; `LINK_MARKER`). A marker's
+address goes exactly there; link 1 without one goes where the platform puts a link
+(card, first comment, text), and further unmarked links close the post. **Link 1
+keeps its card** even when typed into the text -- the operator wants the cards. In a
+thread the first comment is never used: posted as a reply to the first post it landed
+between the thread's posts (seen on Threads), so an unmarked link that would go there
+closes the thread instead (`split_thread(end=...)`, which splits the last post again
+rather than leave a link alone in a post). `no_link_in_first_post` (Threads) refuses
+a marker that lands in a thread's first post -- a PlatformError from shaping, which
+Check and Compose report and a send logs as that platform's failure; one Threads post
+sends its links in the first comment as before, markers taken out of its text.
+**Bluesky shows every address as a short label** (`bluesky.short_label`, 30 characters,
+as Bluesky's own app does) and counts it at that length; the facet keeps the address.
+
+**No post is ever only hashtags.** `split_thread` puts a thread's tags on its last post
+as far as they fit and leaves the rest off, like `_fit_tags` on one post; Bluesky once
+posted a reply of nothing but tags. What is left off is `Shaped.warnings`, shown by
+Check, the curator, and Compose's "created" message.
 
 **`_place_link` runs before `_fit_tags`.** The adapters used to append the link
 themselves, *after* tags were fitted, so a Bluesky post with its tags could overflow

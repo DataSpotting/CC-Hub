@@ -60,6 +60,7 @@ MAX_AHEAD = timedelta(days=366)
 MAX_IMAGES = 10
 #: As many posts as Compose lets a thread have.
 MAX_THREAD_PARTS = 25
+MAX_LINKS = 10
 #: Same types Compose takes, so a curator photo goes out by the same code.
 ALLOWED_IMAGE_TYPES = {
     "image/jpeg": ".jpg",
@@ -75,6 +76,9 @@ class CuratorPost(BaseModel):
     #: The story's link. None for a post that is the operator's own summary or
     #: commentary: still a curator post, tied to its story, with no link sent.
     link: str | None = Field(default=None, max_length=MAX_LINK)
+    #: More links after the story's own, placed with [link 2], [link 3]... in
+    #: the text, or closing the post where none is typed.
+    links: list[str] = Field(default_factory=list, max_length=MAX_LINKS)
     headline: str | None = Field(default=None, max_length=280)
     hashtags: list[str] = Field(default_factory=list, max_length=10)
     topic: str | None = Field(default=None, max_length=100)
@@ -99,6 +103,9 @@ class CuratorPost(BaseModel):
 
     def link_or_none(self) -> str | None:
         return (self.link or "").strip() or None
+
+    def extra_links(self) -> list[str]:
+        return [link.strip() for link in self.links if link and link.strip()]
 
     def thread_parts(self) -> list[str]:
         parts = [p.strip() for p in self.thread if p and p.strip()]
@@ -175,6 +182,7 @@ async def _check(
         text=body.full_text(),
         headline=(body.headline or None),
         link=body.link_or_none(),
+        links=[link for link in [body.link_or_none(), *body.extra_links()] if link],
         hashtags=list(body.hashtags),
         topic=body.topic or None,
         thread=body.thread_parts(),
@@ -226,6 +234,11 @@ async def platforms(db: AsyncSession = Depends(get_db)):
 
 @router.post("/posts")
 async def create_post(body: CuratorPost, db: AsyncSession = Depends(get_db)):
+    if any(not _is_web_link(extra) for extra in body.links):
+        return JSONResponse(
+            {"error": "Every link must be an http(s) address.", "platforms": {}},
+            status_code=422,
+        )
     if body.link_or_none() is not None and not _is_web_link(body.link):
         return JSONResponse(
             {"error": "The link must be an http(s) address.", "platforms": {}},
@@ -269,6 +282,8 @@ async def create_post(body: CuratorPost, db: AsyncSession = Depends(get_db)):
 
     link = body.link_or_none()
     options: dict[str, Any] = {"link": link} if link else {}
+    if body.extra_links():
+        options["links"] = body.extra_links()
     if body.hashtags:
         options["hashtags"] = list(body.hashtags)
     if body.topic:

@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import weakref
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -366,10 +367,11 @@ async def _execute_post(
             )
             continue
 
-        shaped = shape_for_platform(content, adapter, options)
-        sent, options = shaped.content, shaped.options
-
         try:
+            # Inside the try: shaping refuses a link the platform will not
+            # take (Threads' first post), which is that platform's failure.
+            shaped = shape_for_platform(content, adapter, options)
+            sent, options = shaped.content, shaped.options
             result = await adapter.post(sent, options)
         except PlatformError as exc:
             logger.warning("Post %s -> %s failed: %s", post.id, platform, exc.message)
@@ -462,8 +464,8 @@ async def _execute_post(
         # Only after the success is committed: the post is live, and the log
         # row is what stops a re-attempt posting it twice. A crash or failure
         # from here on can cost the comment, never duplicate the post.
-        if shaped.link_placement == "comment" and content.link:
-            note = await _post_link_comment(adapter, result, content.link)
+        if shaped.comment_link:
+            note = await _post_link_comment(adapter, result, shaped.comment_link)
             await _annotate_success(session, success_log, published, note)
         if thread is not None:
             await _post_thread(session, adapter, options, success_log, published, thread)
@@ -640,64 +642,171 @@ class Shaped:
     #: The posts of a thread on this platform, the first being ``content``'s
     #: text; empty when this is a single post.
     thread: list[str] = field(default_factory=list)
+    #: What goes in the first comment, when anything does.
+    comment_link: str | None = None
+    #: Things the operator should know before sending: hashtags left off.
+    warnings: list[str] = field(default_factory=list)
+
+
+#: Where a link goes in the text: ``[link 1]``, ``[link 2]``... ``[link]`` is the first.
+LINK_MARKER = re.compile(r"\[\s*link(?:\s*(\d{1,2}))?\s*\]", re.IGNORECASE)
+
+
+def post_links(content: PostContent) -> list[str]:
+    """Every link on the post, the first being ``content.link``."""
+    links = [str(link).strip() for link in content.links or [] if str(link).strip()]
+    if content.link and content.link not in links:
+        links.insert(0, content.link)
+    return links
+
+
+def _fill_markers(text: str, links: list[str], used: set[int], *, blank: bool = False) -> str:
+    """The text with each marker replaced by its address (or by nothing)."""
+
+    def put(match: re.Match) -> str:
+        number = int(match.group(1) or 1)
+        if not 1 <= number <= len(links):
+            have = f"{len(links)} link{'' if len(links) == 1 else 's'}"
+            raise PlatformError(
+                f"The text has [link {number}], but the post has {have}.", invalid_content=True
+            )
+        used.add(number - 1)
+        return "" if blank else links[number - 1]
+
+    filled = LINK_MARKER.sub(put, text or "")
+    if blank:
+        filled = re.sub(r"[ \t]{2,}", " ", filled)
+        filled = re.sub(r" +([.,;:!?])", r"\1", filled).strip()
+    return filled
+
+
+def _dropped_warning(adapter: Any, dropped: list[str]) -> list[str]:
+    if not dropped:
+        return []
+    tags = " ".join(f"#{t.lstrip('#')}" for t in dropped)
+    return [f"{_platform_name(adapter)}: {tags} won't fit and will be left off."]
+
+
+def _platform_name(adapter: Any) -> str:
+    # The platform's own name, not "Bluesky (dry run)".
+    return (getattr(adapter, "wrapped", None) or adapter).display_name
 
 
 def shape_for_platform(content: PostContent, adapter: Any, options: dict | None) -> Shaped:
     """Everything that turns the shared content into what one platform gets.
 
-    The order matters: the link is placed *before* hashtags are fitted, so the
+    The order matters: links are placed *before* hashtags are fitted, so the
     tag fitting measures the text as it will really be sent. The curator's
     validation endpoint calls this too, so "would this fit?" and "what was
     sent" can never disagree.
+
+    Links: a ``[link N]`` marker puts that address where it was typed. Link 1
+    without a marker goes where the platform puts a link (a card, the first
+    comment, the text); further unmarked links close the post. In a thread the
+    first comment is never used -- it would land between the thread's posts --
+    so an unmarked link 1 that would go there closes the thread instead, and a
+    platform with ``no_link_in_first_post`` (Threads) refuses a marker that
+    lands in the first post. Raises PlatformError (invalid content) for a
+    marker the post has no link for, or one Threads will not take.
     """
     sent, trim_note = _fit_images(content, adapter)
-    thread: list[str] = []
-    thread_tags: list[str] = []
-    link_last = False
-    if content.thread and getattr(adapter, "supports_threads", False):
-        parts = list(content.thread)
-        tagline = None
+    links = post_links(content)
+    first = links[0] if links else None
+    keep_off_first = getattr(adapter, "no_link_in_first_post", False)
+    threading = bool(content.thread) and getattr(adapter, "supports_threads", False)
+    used: set[int] = set()
+    parts = [_fill_markers(part, links, used) for part in content.thread] if threading else []
+    text = _fill_markers(sent.text, links, used)
+    first_marked = 0 in used
+    extras = [link for i, link in enumerate(links) if i > 0 and i not in used]
+    limited = getattr(adapter, "uses_hashtags", True) and getattr(adapter, "max_text_length", None) is not None
+
+    if threading:
+        candidates: list[str] = []
         if content.hashtags and adapter.uses_hashtags:
-            # In a thread nothing is dropped: the tags go on the last post,
-            # or in a post of their own if the last one is full.
-            thread_tags = hashtags.tags_to_add("\n".join(parts), content.hashtags)
-            tagline = " ".join(f"#{t}" for t in thread_tags) or None
-
-        def split(tail: str | None, lead_cost: int = 0) -> list[str]:
-            # Split for this platform before anything is fitted to the text,
-            # so the link is measured against one post, not the whole thread.
-            return thread_split.thread_posts(
-                parts,
-                adapter.max_text_length,
-                adapter.text_length,
-                numbered=content.thread_numbered,
-                tail=tail,
-                lead_cost=lead_cost,
+            candidates = hashtags.tags_to_add("\n".join(parts), content.hashtags)
+        tagline = " ".join(f"#{t}" for t in candidates) or None
+        probe = replace(sent, text=text, link=first)
+        placement = _link_placement(probe, adapter, options) if first else None
+        unmarked = bool(first) and not first_marked
+        first_at_end = unmarked and (
+            content.thread_link_last or keep_off_first or placement == "comment"
+        )
+        end_links = ([first] if first_at_end else []) + extras
+        lead_cost = 0
+        if unmarked and not first_at_end and placement == "post":
+            lead_cost = adapter.text_length(f"x\n\n{first}") - adapter.text_length("x")
+        split = thread_split.split_thread(
+            parts,
+            adapter.max_text_length,
+            adapter.text_length,
+            numbered=content.thread_numbered,
+            tail=tagline,
+            lead_cost=lead_cost,
+            end="\n".join(end_links) or None,
+        )
+        if len(split.posts) > 1:
+            posts = split.posts
+            if keep_off_first and any(links[i] in posts[0] for i in used):
+                markers = ", ".join(f"[link {i + 1}]" for i in sorted(used) if links[i] in posts[0])
+                raise PlatformError(
+                    f"{_platform_name(adapter)} can't take a link in the first post of a thread: "
+                    f"move {markers} to a later post.",
+                    invalid_content=True,
+                )
+            head = replace(
+                sent, text=posts[0], hashtags=[],
+                link=None if (first_at_end or first_marked) else first,
             )
+            head, placement = _place_link(head, adapter, options)
+            if first_at_end:
+                placement = "thread_last"
+            elif first_marked and placement is None:
+                placement = "inline"
+            return Shaped(
+                content=head,
+                options=_with_topic(options, content, adapter),
+                trim_note=trim_note,
+                tags_added=[f"#{t.lstrip('#')}" for t in split.tags_added],
+                link_placement=placement,
+                thread=[head.text, *posts[1:]],
+                comment_link=head.link if placement == "comment" else None,
+                warnings=_dropped_warning(adapter, split.tags_dropped) if limited else [],
+            )
+        # It fits in one post here: shaped as a single post below.
 
-        if content.link and content.thread_link_last:
-            # The operator's choice: the link closes the thread, in the text of
-            # its last post, ahead of the tags.
-            thread = split("\n\n".join(t for t in (content.link, tagline) if t))
-            link_last = len(thread) > 1
-        if not link_last:
-            lead_cost = 0
-            if content.link and _link_placement(sent, adapter, options) == "post":
-                lead_cost = adapter.text_length(f"x\n\n{content.link}") - adapter.text_length("x")
-            thread = split(tagline, lead_cost)
-        if thread:
-            sent = replace(sent, text=thread[0], hashtags=[] if thread_tags else sent.hashtags)
-    if link_last:
-        sent, placement = replace(sent, link=None), "thread_last"
+    comment_extra: list[str] = []
+    if keep_off_first and used:
+        # One post on Threads: a link typed into it goes to the first comment
+        # instead, as an unmarked one does, and its marker leaves the text.
+        text = _fill_markers(sent.text, links, set(), blank=True)
+        comment_extra = [links[i] for i in sorted(used) if i > 0]
+        first_marked = False
+    if extras and keep_off_first:
+        comment_extra += extras
+    elif extras:
+        text = f"{text}\n\n" + "\n".join(extras)
+    sent = replace(sent, text=text, link=first)
+    if first_marked:
+        # Already in the text: keep only a card for it, where cards are made.
+        placement = _link_placement(sent, adapter, options)
+        if placement == "card":
+            sent, placement = replace(sent, link=None, card_link=first), "card"
+        else:
+            sent, placement = replace(sent, link=None), "inline"
     else:
         sent, placement = _place_link(sent, adapter, options)
+    comment = None
+    if placement == "comment":
+        comment = "\n".join([first, *comment_extra]) if first else None
+    elif comment_extra:
+        sent = replace(sent, text=f"{sent.text}\n\n" + "\n".join(comment_extra))
+    candidates = (
+        hashtags.tags_to_add(sent.text, content.hashtags)
+        if content.hashtags and getattr(adapter, "uses_hashtags", True) else []
+    )
     sent, tag_note, tags_added = _fit_tags(sent, adapter)
-    tags_added = tags_added or [f"#{t}" for t in thread_tags]
-    if len(thread) > 1:
-        thread = [sent.text, *thread[1:]]
-    else:
-        # It fitted in one post here, tags included: no thread on this platform.
-        thread = []
+    dropped = candidates[len(tags_added):] if limited else []
     return Shaped(
         content=sent,
         options=_with_topic(options, content, adapter),
@@ -705,7 +814,9 @@ def shape_for_platform(content: PostContent, adapter: Any, options: dict | None)
         tag_note=tag_note,
         tags_added=tags_added,
         link_placement=placement,
-        thread=thread,
+        thread=[],
+        comment_link=comment,
+        warnings=_dropped_warning(adapter, dropped),
     )
 
 

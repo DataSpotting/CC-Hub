@@ -87,6 +87,7 @@ class ThreadsAdapter(PlatformAdapter):
     topic_option = "topic_tag"
     supports_link_comment = True
     supports_threads = True
+    no_link_in_first_post = True
     link_in_comment_default = True
     requires_headline = False
 

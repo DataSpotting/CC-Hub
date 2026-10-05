@@ -63,10 +63,20 @@ def test_too_long_for_bluesky_becomes_a_thread_there_and_one_post_elsewhere():
     assert _shape(FacebookAdapter({}), **content).thread == []
 
 
-def test_with_a_thread_on_a_tag_is_not_dropped_but_moved_to_the_end():
+def test_a_tag_that_does_not_fit_is_left_off_with_a_warning_never_a_post_of_its_own():
+    """The operator's rule: no post is ever only hashtags. (It used to be moved
+    into a post of its own; Bluesky then posted a reply of nothing but tags.)"""
     shaped = _shape(BlueskyAdapter({}), text=NEARLY_FULL, thread=[NEARLY_FULL], hashtags=["savings"])
-    assert shaped.thread == [NEARLY_FULL, "#savings"]
-    assert shaped.tags_added == ["#savings"]
+    assert shaped.thread == [] and shaped.content.text == NEARLY_FULL
+    assert shaped.tags_added == []
+    assert shaped.warnings == ["Bluesky: #savings won't fit and will be left off."]
+
+    long_thread = ["A first post. " * 10, NEARLY_FULL]
+    shaped = _shape(BlueskyAdapter({}), text="\n\n".join(long_thread), thread=long_thread,
+                    hashtags=["savings", "money"])
+    assert len(shaped.thread) == 2 and shaped.thread[-1] == NEARLY_FULL
+    assert not any(post.lstrip().startswith("#") for post in shaped.thread)
+    assert "#savings #money" in shaped.warnings[0]
 
 
 def test_a_post_that_fits_with_its_tags_stays_one_post():

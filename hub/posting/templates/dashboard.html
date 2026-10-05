@@ -29,6 +29,7 @@
 
 {% if created %}
 <div class="alert alert-success">Post #{{ created }} created.{% if library_note %} {{ library_note }}{% endif %}</div>
+{% if created_note %}<div class="alert alert-warn">{{ created_note }}</div>{% endif %}
 {% endif %}
 
 {% for note in schedule_notes %}

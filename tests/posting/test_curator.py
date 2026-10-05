@@ -273,7 +273,10 @@ def test_link_placement_post_restores_the_in_text_link():
 
 def test_hashtags_are_fitted_after_the_link_is_placed():
     adapter = DryRunAdapter(BlueskyAdapter({}))
-    text = "z" * (300 - len(LINK) - 2 - 12)  # room for about one short tag
+    from services.platforms.bluesky import short_label
+
+    # Bluesky counts a link as its short label. Room for about one short tag.
+    text = "z" * (300 - len(short_label(LINK)) - 2 - 12)
     shaped = posting_service.shape_for_platform(
         _content(text=text, hashtags=["Economy", "FederalReserve", "News"]), adapter,
         {"link_placement": "post"},

@@ -54,6 +54,7 @@ from app.routes.posts import (
     _optional_int,
     _save_uploads,
     hashtag_platforms,
+    read_links,
     read_post_hashtags,
     read_thread,
     thread_limits,
@@ -69,7 +70,7 @@ from services import (
     post_check,
     posting_service,
 )
-from services.content_builder import public_image_path, thread_options
+from services.content_builder import post_links, public_image_path, thread_options
 from services.platforms import registry
 from services.platforms.base import PostContent
 from services.recurrence import is_valid_recurrence
@@ -419,6 +420,16 @@ def read_changes(form, post: ScheduledPost, *, curator: bool) -> Changes:
                 kept.append(index)
         changes.kept_images = sorted(kept)
 
+    if post.content_type in ("custom_text", "news_link") and not curator:
+        try:
+            links = read_links(form)
+        except ValueError as exc:
+            raise EditRejected(str(exc)) from exc
+        if links:
+            changes.option_updates["links"] = links
+        else:
+            changes.option_removals.add("links")
+
     if post.content_type == "news_link" and not curator:
         link = str(form.get("link") or "").strip()
         if not _is_web_link(link):
@@ -471,6 +482,18 @@ def _require_content(post: ScheduledPost, changes: Changes, image_count: int) ->
             raise EditRejected("Write something, or attach an image.")
     elif post.content_type in PHOTO_TYPES and image_count > MAX_POST_IMAGES:
         raise EditRejected(f"A post takes at most {MAX_POST_IMAGES} images.")
+
+
+def _check_links(post: ScheduledPost, form, options: dict, curator: bool) -> list[str]:
+    """The links a Check should place: a curator post's as sent, else the form's."""
+    if curator or post.content_type not in ("custom_text", "news_link"):
+        return post_links(options)
+    try:
+        typed = read_links(form)
+    except ValueError:
+        typed = []
+    own = str(form.get("link") or "").strip() if post.content_type == "news_link" else ""
+    return [link for link in [own, *typed] if link]
 
 
 async def _check_quote(db: AsyncSession, quote_id: int | None) -> None:
@@ -579,6 +602,7 @@ async def _check_curator_edit(db: AsyncSession, post: ScheduledPost, changes: Ch
         text=changes.custom_text or "",
         headline=changes.custom_headline,
         link=options.get("link"),
+        links=post_links(options),
         thread=parts,
         thread_numbered=bool(thread["numbered"]) if thread else bool(options.get("thread_numbered")),
         thread_link_last=options.get("thread_link") == "last",
@@ -815,6 +839,7 @@ async def check_post(
             link=(options.get("link") if curator else str(form.get("link") or "").strip() or None)
             if post.content_type == "news_link"
             else None,
+            links=_check_links(post, form, options, curator),
             hashtags=own_tags,
             topic=options.get("topic") or None,
         )

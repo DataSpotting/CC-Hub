@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from dataclasses import dataclass, field
 
 #: The space after a sentence end: punctuation, maybe a closing quote or
 #: bracket. Only the space is consumed, so the quote stays with its sentence.
@@ -104,6 +105,7 @@ def thread_posts(
     numbered: bool,
     tail: str | None = None,
     lead_cost: int = 0,
+    end: str | None = None,
 ) -> list[str]:
     """The posts one platform gets for a thread written as ``parts``.
 
@@ -111,27 +113,75 @@ def thread_posts(
     widest suffix there can be, so a suffix can never push a post over --
     a few characters spare, rather than a count that changes the split that
     changes the count. ``lead_cost`` is room kept free on the first post for
-    a link added to it afterwards.
+    a link added to it afterwards. ``end`` (links) closes the last post and
+    ``tail`` (a hashtag line) follows it; see ``split_thread``.
+    """
+    return split_thread(parts, limit, length, numbered=numbered, tail=tail,
+                        lead_cost=lead_cost, end=end).posts
+
+
+@dataclass
+class ThreadSplit:
+    posts: list[str]
+    #: Hashtags from ``tail`` that made it onto the last post, and those left off.
+    tags_added: list[str] = field(default_factory=list)
+    tags_dropped: list[str] = field(default_factory=list)
+
+
+def split_thread(
+    parts: list[str],
+    limit: int | None,
+    length: Length,
+    *,
+    numbered: bool,
+    tail: str | None = None,
+    lead_cost: int = 0,
+    end: str | None = None,
+) -> ThreadSplit:
+    """``thread_posts`` with what became of the hashtags.
+
+    Two rules the operator set: no post is ever only hashtags -- tags go on
+    the last post as far as they fit, in order, and the rest are left off --
+    and links at the ``end`` stay with words: when they do not fit on the
+    last post, that post is split again so its final piece carries them.
     """
     clean = [p.strip() for p in parts if p and p.strip()]
+    room = limit
     if limit is None:
         posts = clean
     else:
-        room = limit
         if numbered:
             room = max(1, limit - length(_suffix(MAX_PARTS, MAX_PARTS)))
         posts = [piece for part in clean for piece in split_text(part, room, length)]
         if lead_cost and posts and length(posts[0]) + lead_cost > room:
             posts = [*split_text(posts[0], max(1, room - lead_cost), length), *posts[1:]]
-    if tail:
-        # A hashtag line: on the last post if it has room, else a post (or
-        # more) of its own -- in a thread it is never dropped.
-        if posts and (limit is None or length(f"{posts[-1]}\n\n{tail}") <= room):
-            posts[-1] = f"{posts[-1]}\n\n{tail}"
+    if end and posts:
+        joined = f"{posts[-1]}\n\n{end}"
+        if room is None or length(joined) <= room:
+            posts[-1] = joined
         else:
-            posts += split_text(tail, room, length) if limit is not None else [tail]
+            cost = length(f"x\n\n{end}") - length("x")
+            pieces = split_text(posts[-1], max(1, room - cost), length)
+            posts = [*posts[:-1], *pieces[:-1], f"{pieces[-1]}\n\n{end}"]
+    elif end:
+        posts = [end]
+    added: list[str] = []
+    dropped: list[str] = []
+    if tail and posts:
+        line = ""
+        for tag in tail.split():
+            candidate = f"{line} {tag}".strip()
+            if not dropped and (room is None or length(f"{posts[-1]}\n\n{candidate}") <= room):
+                line = candidate
+                added.append(tag)
+            else:
+                # The first that does not fit ends the line, as on one post:
+                # never "#qotd" without the "#quote" before it.
+                dropped.append(tag)
+        if line:
+            posts[-1] = f"{posts[-1]}\n\n{line}"
     posts = posts[:MAX_PARTS]
     if numbered and len(posts) > 1:
         total = len(posts)
         posts = [f"{post}{_suffix(i, total)}" for i, post in enumerate(posts, start=1)]
-    return posts
+    return ThreadSplit(posts, added, dropped)

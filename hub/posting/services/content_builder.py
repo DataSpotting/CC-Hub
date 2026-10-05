@@ -51,10 +51,14 @@ async def build_content(
 
     if content_type == "custom_text":
         parts, numbered = thread_parts(post)
+        links = post_links(post.options)
         return (
             PostContent(
                 text=post.custom_text or "",
                 headline=post.custom_headline,
+                link=links[0] if links else None,
+                links=links,
+                thread_link_last=(post.options or {}).get("thread_link") == "last",
                 image_paths=await _attached_public_copies(post),
                 thread=parts,
                 thread_numbered=numbered,
@@ -83,6 +87,7 @@ async def build_content(
                 text=post.custom_text or "",
                 headline=post.custom_headline,
                 link=link or None,
+                links=post_links(options),
                 thread=parts,
                 thread_numbered=numbered,
                 thread_link_last=options.get("thread_link") == "last",
@@ -107,6 +112,18 @@ async def build_content(
         )
 
     raise ContentUnavailable(f"Unknown content type: {content_type!r}")
+
+
+def post_links(options: dict | None) -> list[str]:
+    """A post's links in order: ``options["link"]`` (a news post's own) first,
+    then ``options["links"]``. The text places them with [link 1], [link 2]..."""
+    options = options or {}
+    found: list[str] = []
+    for raw in [options.get("link"), *(options.get("links") or [])]:
+        link = str(raw or "").strip()
+        if link and link not in found:
+            found.append(link)
+    return found
 
 
 def post_hashtags(options: dict | None) -> list[str]:

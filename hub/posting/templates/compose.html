@@ -2,7 +2,7 @@
 {% from "_card_style.html" import card_style_fields %}
 {% from "_platforms.html" import platform_picker, platform_details %}
 {% from "_thread.html" import thread_editor %}
-{% from "_post_extras.html" import hashtag_field, auto_thread_offer %}
+{% from "_post_extras.html" import hashtag_field, auto_thread_offer, links_field %}
 {% from "_image_editor.html" import image_editor %}
 {% from "_meme_maker.html" import meme_maker %}
 {% from "_library_picker.html" import library_picker, keep_in_library_field %}
@@ -98,6 +98,9 @@
       {{ thread_editor([], false, thread_limits) }}
     </div>
 
+    <div data-when-type="custom_text thread" hidden>
+      {{ links_field('') }}
+    </div>
     <div data-when-type="custom_text thread image custom_card">
       {{ hashtag_field('', hashtag_platforms) }}
     </div>

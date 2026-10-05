@@ -88,7 +88,11 @@ async def _verdicts(
             }
             continue
 
-        shaped = posting_service.shape_for_platform(content, adapter, options)
+        try:
+            shaped = posting_service.shape_for_platform(content, adapter, options)
+        except PlatformError as exc:
+            verdicts[name] = {"ok": False, "error": exc.message}
+            continue
         verdict: dict[str, Any] = {
             "ok": True,
             "link_placement": shaped.link_placement,
@@ -96,6 +100,8 @@ async def _verdicts(
             "limit": adapter.max_text_length,
             "hashtags": shaped.tags_added,
         }
+        if shaped.warnings:
+            verdict["warnings"] = shaped.warnings
         if shaped.thread:
             # The curator shows how many posts a thread makes on each platform.
             verdict["thread"] = shaped.thread

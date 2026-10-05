@@ -14,6 +14,7 @@ import shutil
 import uuid
 import weakref
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -39,6 +40,7 @@ from services import (
     settings_service,
 )
 from services.platforms import registry
+from services.platforms.base import PlatformError, PostContent
 from services.recurrence import is_valid_recurrence, next_occurrence
 from services.scheduler_service import scheduler_service
 
@@ -424,6 +426,58 @@ TAGGED_TYPES = ("custom_text", "image", "custom_card")
 MAX_POST_HASHTAGS = 15
 
 
+MAX_POST_LINKS = 10
+
+
+def _shaping_notes(
+    text: str, thread: dict | None, options: dict, platforms: dict, image_paths: list[str]
+) -> tuple[list[str], list[str]]:
+    """What each platform would refuse, and what it would quietly leave off."""
+    from services.content_builder import post_links
+
+    parts = thread["parts"] if thread else ([text] if options.get("auto_thread") and text else [])
+    links = post_links(options)
+    content = PostContent(
+        text=text,
+        thread=parts,
+        thread_numbered=bool(thread and thread["numbered"]),
+        link=links[0] if links else None,
+        links=links,
+        hashtags=[str(t) for t in options.get("hashtags") or []],
+        image_paths=[Path(p) for p in image_paths],
+    )
+    problems: list[str] = []
+    notes: list[str] = []
+    for name, platform_options in platforms.items():
+        cls = registry.ADAPTERS.get(name)
+        if cls is None:
+            continue
+        try:
+            shaped = posting_service.shape_for_platform(content, cls({}), platform_options)
+        except PlatformError as exc:
+            problems.append(exc.message)
+            continue
+        notes += shaped.warnings
+    return problems, notes
+
+
+def read_links(form) -> list[str]:
+    """The Links box: one http(s) address per line. Raises ValueError for the form."""
+    links: list[str] = []
+    for line in str(form.get("links") or "").splitlines():
+        link = line.strip()
+        if not link:
+            continue
+        parts = urlsplit(link)
+        if parts.scheme not in ("http", "https") or not parts.netloc:
+            raise ValueError(f"{link[:80]} is not an http(s) address.")
+        if link not in links:
+            links.append(link[:2048])
+    if len(links) > MAX_POST_LINKS:
+        raise ValueError(f"A post takes at most {MAX_POST_LINKS} links.")
+    return links
+
+
 def read_post_hashtags(form) -> list[str]:
     """The post's own hashtags, as typed: spaces or commas, ``#`` optional."""
     return settings_service.parse_hashtag_list(str(form.get("hashtags") or ""))[:MAX_POST_HASHTAGS]
@@ -604,6 +658,13 @@ async def create_post(
             options["hashtags"] = tags
     if content_type == "custom_text" and thread is None and form.get("auto_thread") == "on":
         options["auto_thread"] = True
+    if content_type == "custom_text":
+        try:
+            links = read_links(form)
+        except ValueError as exc:
+            return fail(str(exc))
+        if links:
+            options["links"] = links
     headline = (form.get("custom_headline") or "").strip() or None
     quote_id = None
     source = "manual"
@@ -626,6 +687,15 @@ async def create_post(
             return fail("That quote is not a valid choice.")
     elif not custom_text and not image_paths:
         return fail("Write something, or attach an image.")
+
+    send_notes: list[str] = []
+    if content_type == "custom_text":
+        # Shaped now as it will be sent, so a link Threads will not take is
+        # refused here and hashtags that will be left off are said, rather
+        # than either being found out when the post goes.
+        problems, send_notes = _shaping_notes(custom_text or "", thread, options, platforms, image_paths)
+        if problems:
+            return fail(" ".join(problems))
 
     fallback_cooldown = await settings_service.default_cooldown_days(db)
     cooldown_raw = (form.get("cooldown_days") or "").strip()
@@ -669,7 +739,7 @@ async def create_post(
     else:
         scheduler_service.register(post.id, post.scheduled_time)
 
-    return see_other("/", created=post.id, library=library_note)
+    return see_other("/", created=post.id, library=library_note, note=" ".join(send_notes) or None)
 
 
 @router.post("/api/posts/{post_id}/cancel")

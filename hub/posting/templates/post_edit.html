@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_platforms.html" import platform_picker, platform_details %}
 {% from "_thread.html" import thread_editor %}
-{% from "_post_extras.html" import hashtag_field, auto_thread_offer %}
+{% from "_post_extras.html" import hashtag_field, auto_thread_offer, links_field %}
 {% from "_image_editor.html" import image_editor %}
 {% from "_meme_maker.html" import meme_maker %}
 {% from "_library_picker.html" import library_picker, keep_in_library_field %}
@@ -110,6 +110,18 @@
       {% endif %}
       <p class="hint">Where it goes -- in the post, a first comment or a preview card -- is decided per platform when it is sent.</p>
     </div>
+    {% endif %}
+
+    {% if kind in ('custom_text', 'news_link') %}
+    {% if curator_edit %}
+    {% if options.get('links') %}
+    <div class="field"><span class="muted small">More links, as the curator sent them:</span>
+      {% for link in options.get('links') %}<p class="mono small" style="margin:0">{{ link }}</p>{% endfor %}
+    </div>
+    {% endif %}
+    {% else %}
+    {{ links_field((options.get('links') or [])|join('\n')) }}
+    {% endif %}
     {% endif %}
 
     {% if kind in ('quote', 'quote_image') %}
@@ -301,6 +313,7 @@ if (checkBtn) checkBtn.addEventListener('click', async function () {
       head.append(' ', cell('span', v.ok ? 'OK' : 'Would be refused', 'badge ' + (v.ok ? 'badge-success' : 'badge-failed')));
       box.append(head);
       if (v.error) box.append(cell('p', v.error, 'small'));
+      (v.warnings || []).forEach(function (w) { box.append(cell('p', w, 'small warn-text')); });
       if (v.thread && v.thread.length > 1) {
         const list = cell('ol', null, 'check-thread');
         v.thread.forEach(function (post) { list.append(cell('li', null)); list.lastChild.append(cell('pre', post, 'check-text')); });
@@ -311,7 +324,7 @@ if (checkBtn) checkBtn.addEventListener('click', async function () {
         const facts = [];
         if (v.limit) facts.push(v.length + '/' + v.limit);
         if (v.hashtags && v.hashtags.length) facts.push('tags: #' + v.hashtags.join(' #'));
-        if (v.link_placement && {{ 'true' if kind == 'news_link' else 'false' }}) facts.push('link: ' + v.link_placement);
+        if (v.link_placement) facts.push('link: ' + v.link_placement);
         if (v.note) facts.push(v.note);
         box.append(cell('p', facts.join(' · '), 'hint'));
       }

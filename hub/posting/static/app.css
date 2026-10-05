@@ -838,3 +838,4 @@ td input[type="checkbox"], th input[type="checkbox"] { width: auto; margin: 0; }
 .checkpoint { display: inline-block; min-width: 1.4rem; text-align: center; border: 1px solid var(--border); border-radius: 4px; margin-right: 2px; color: var(--muted); font-size: .75rem; }
 .checkpoint.done { background: var(--accent); border-color: var(--accent); color: #fff; }
 .nowrap { white-space: nowrap; }
+.warn-text { color: var(--warn); }

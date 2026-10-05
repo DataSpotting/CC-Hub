@@ -7,8 +7,22 @@
   <input type="text" id="hashtags" name="hashtags" value="{{ value }}" placeholder="#savings #money">
   <p class="hint">
     Added on {{ platforms|join(', ') }}, as many as fit. A tag that would take a post over
-    the limit is dropped there, with any after it; when the post goes out as a thread, they
-    go at the end of it instead. Other platforms never get them.
+    the limit is left off there, with any after it -- in a thread too, where they go on the
+    last post: a post of only hashtags is never made. Check says which would be left off.
+    Other platforms never get them.
+  </p>
+</div>
+{% endmacro %}
+
+{% macro links_field(value) %}
+<div class="field">
+  <label for="links">Links <span class="muted">(optional, one per line)</span></label>
+  <textarea id="links" name="links" rows="2" placeholder="https://...">{{ value }}</textarea>
+  <p class="hint">
+    Type <code>[link 1]</code>, <code>[link 2]</code>... in the message where each should go
+    (<code>[link]</code> is the first). Link 1 still gets its preview card where the platform
+    makes one; any link you do not place closes the post. On Bluesky an address shows as a
+    short label. Threads takes no link in the first post of a thread.
   </p>
 </div>
 {% endmacro %}

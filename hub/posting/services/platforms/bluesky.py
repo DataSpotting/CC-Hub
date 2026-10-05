@@ -50,6 +50,23 @@ MAX_BLOB_BYTES = 950_000
 MAX_IMAGES = 4
 
 _URL_RE = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
+#: A link's label is at most this many characters, ending in "…" if cut.
+LINK_LABEL_MAX = 30
+
+
+def short_label(url: str) -> str:
+    """How a link reads in a Bluesky post: no scheme, no "www.", and cut to
+    ``LINK_LABEL_MAX`` -- "nytimes.com/2026/10/05/busin…" -- so the post reads
+    cleanly and a long address does not eat the 300 characters. Trailing
+    sentence punctuation is not part of the link."""
+    core = url.rstrip(".,;:!?")
+    tail = url[len(core):]
+    label = re.sub(r"^https?://(www\.)?", "", core, flags=re.IGNORECASE).rstrip("/")
+    if len(label) > LINK_LABEL_MAX:
+        label = label[: LINK_LABEL_MAX - 1] + "…"
+    return label + tail
+
+
 #: Not preceded by a word character, so "foo#bar" is not a tag -- matches
 #: Bluesky's own reading of where a hashtag starts.
 _TAG_RE = re.compile(r"(?<!\w)#(\w+)")
@@ -289,7 +306,8 @@ class BlueskyAdapter(PlatformAdapter):
     )
 
     def text_length(self, text: str) -> int:
-        return count_graphemes(text)
+        # A link is shown -- and so counted -- as its short label.
+        return count_graphemes(_URL_RE.sub(lambda m: short_label(m.group(0)), text))
 
     def validate(
         self, content: PostContent, options: dict[str, Any] | None = None
@@ -430,7 +448,9 @@ class BlueskyAdapter(PlatformAdapter):
                 while url and url[-1] in ".,;:!?":
                     trailing = url[-1] + trailing
                     url = url[:-1]
-                builder.link(url, url)
+                # Shown as a short label, as Bluesky's own app does with a
+                # pasted link; the facet still opens the whole address.
+                builder.link(short_label(url), url)
                 if trailing:
                     builder.text(trailing)
             else:

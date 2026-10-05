@@ -335,6 +335,8 @@ class FacebookAdapter(PlatformAdapter):
                 client, f"/{external_id}",
                 {**auth, "fields": "reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0),shares"},
                 platform=self.display_name, action="reading a post",
+                # A deleted post comes back as code 10, like a token problem.
+                account_path=f"/{self._page()}",
             )
             insights, missing = await graph_insights(
                 client, f"/{external_id}/insights",

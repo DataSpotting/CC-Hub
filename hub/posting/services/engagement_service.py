@@ -72,6 +72,8 @@ class RunReport:
     #: Posts whose reading failed, per platform. Next to ``taken_by`` it tells
     #: one odd post (Meta refuses some kinds outright) from a broken token.
     failed_by: dict[str, int] = field(default_factory=dict)
+    #: Platforms that answered "that post is gone": the token works there.
+    reached: set[str] = field(default_factory=set)
 
     def summary(self) -> str:
         parts = [f"{self.taken} reading{'' if self.taken == 1 else 's'}"]
@@ -190,6 +192,8 @@ async def take_reading(
         metrics = await adapter.fetch_metrics(external_id)
     except PostGone:
         report.gone += 1
+        report.reached.add(platform)
+        logger.info("%s post %s does not answer; it looks deleted", platform, row_id)
         if await seen_gone(session, row, now=now):
             report.removed += 1
         return None
@@ -422,7 +426,7 @@ async def _record(session: AsyncSession, report: RunReport, now: datetime, *, ma
         entry = dict(status.get(platform) or {})
         error = report.errors.get(platform)
         missing = report.errors.get(f"{platform}:missing")
-        answered = report.taken_by.get(platform, 0) > 0
+        answered = report.taken_by.get(platform, 0) > 0 or platform in report.reached
         failed = report.failed_by.get(platform, 0)
         if error and answered and failed:
             # Others on this account were read, so the token works: it is

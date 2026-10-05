@@ -183,9 +183,25 @@ def is_permission_error(response: httpx.Response) -> bool:
 
 
 async def graph_get(
-    client: httpx.AsyncClient, path: str, params: dict, *, platform: str, action: str
+    client: httpx.AsyncClient,
+    path: str,
+    params: dict,
+    *,
+    platform: str,
+    action: str,
+    account_path: str | None = None,
 ) -> dict:
-    """GET a Graph object for numbers: PostGone when it no longer exists."""
+    """GET a Graph object for numbers: PostGone when it no longer exists.
+
+    Facebook answers a deleted Page post with code 10 -- "does not exist,
+    cannot be loaded due to missing permission ..." -- the same code as a
+    token that may not read. With ``account_path`` (the Page) that answer is
+    told apart with the same token: the Page reads but the post will not even
+    give its id, so the post is gone; the post gives its id, so it exists and
+    only its numbers are refused; the Page will not read, so it is the token.
+    A "gone" here is only a sighting -- ``seen_gone`` wants two, a day apart,
+    before a post is marked removed.
+    """
     from services.platforms.base import PostGone
 
     try:
@@ -195,6 +211,15 @@ async def graph_get(
     if response.status_code != 200:
         if is_gone(response) and not is_permission_error(response):
             raise PostGone(path)
+        if account_path and _error_body(response).get("code") == 10:
+            auth = {k: v for k, v in params.items() if k in ("access_token", "appsecret_proof")}
+            try:
+                account = await client.get(account_path, params={**auth, "fields": "id"})
+                bare = await client.get(path, params={**auth, "fields": "id"})
+            except httpx.RequestError:
+                account = bare = None
+            if account is not None and account.status_code == 200 and bare.status_code != 200:
+                raise PostGone(path)
         raise graph_error(response, platform=platform, action=action)
     return response.json()
 

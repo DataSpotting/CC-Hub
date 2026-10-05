@@ -178,6 +178,34 @@ async def test_facebook_reads_media_views_and_survives_a_retired_metric(monkeypa
     assert "post_total_media_view_unique" in m.missing and "permission" not in m.missing
 
 
+async def test_a_deleted_facebook_post_is_told_from_a_token_problem(monkeypatch):
+    """Facebook answers a deleted Page post with code 10, the same as a token
+    that may not read; the Page and the post's bare id tell them apart."""
+    code10 = {"error": {"code": 10, "message": "(#10) Object does not exist, cannot be loaded due to missing permission"}}
+    state = {"page_reads": True, "post_has_id": False}
+
+    def handler(request):
+        path, fields = request.url.path, request.url.params.get("fields")
+        if path == "/111":
+            return httpx.Response(200, json={"id": "111"}) if state["page_reads"] else httpx.Response(400, json=code10)
+        if path == "/111_222" and fields == "id" and state["post_has_id"]:
+            return httpx.Response(200, json={"id": "111_222"})
+        return httpx.Response(400, json=code10)
+
+    _mock(monkeypatch, facebook, "build_client", handler)
+    adapter = facebook.FacebookAdapter({"page_id": "111", "page_access_token": "t"})
+    with pytest.raises(PostGone):
+        await adapter.fetch_metrics("111_222")
+
+    state["post_has_id"] = True  # it exists; only its numbers are refused
+    with pytest.raises(PlatformError):
+        await adapter.fetch_metrics("111_222")
+
+    state.update(page_reads=False, post_has_id=False)  # nothing reads: the token
+    with pytest.raises(PlatformError):
+        await adapter.fetch_metrics("111_222")
+
+
 def test_a_lifetime_total_wins_over_the_daily_rows_meta_adds():
     """The shape Facebook really answered with: the reach metric twice, the
     lifetime total first and then per day."""
@@ -400,6 +428,17 @@ async def test_one_post_meta_refuses_is_marked_on_it_not_blamed_on_the_token(ses
     odd = await session.get(PublishedPost, odd_id, populate_existing=True)
     assert "read_error" not in (odd.extra or {})
     assert "error" not in (await eng.platform_status(session))["bluesky"]
+
+    # The only post read this time turns out deleted: that is an answer too,
+    # so the warning from before does not linger.
+    fake.refuse["at://odd"] = "(#10) refused"
+    await eng.refresh(session, now=now)
+    fake.refuse.clear()
+    fake.gone = {"at://ok", "at://odd"}
+    await eng.refresh(session, now=now)
+    await session.rollback()
+    assert "error" not in (await eng.platform_status(session))["bluesky"]
+    fake.gone = set()
 
     # Nothing on the account reads: that is the token, and says so plainly.
     fake.refuse.update({"at://ok": "token expired", "at://odd": "token expired"})

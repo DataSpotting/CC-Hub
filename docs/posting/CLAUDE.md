@@ -473,7 +473,12 @@ and when others on the same account were read in that pass the platform's messag
 says how many failed rather than repeating Meta's text as if the token were bad:
 Meta refuses some single posts with code 10 ("missing permission ... or does not
 support this operation") while every other post reads, and that once looked like a
-broken token on the page. Credentials are read directly, not
+broken token on the page. **Facebook answers a deleted Page post with that same code
+10**, not 100/33, so `graph_get(account_path=...)` asks again with the same token: the
+Page reads but the post will not give even its `id` -- gone (a sighting; `seen_gone`
+still wants two a day apart); the post gives its id -- it exists and only its numbers
+are refused; the Page will not read -- the token. A "gone" answer counts as the
+account answering, so it clears the platform's warning like a reading does. Credentials are read directly, not
 through `registry.get_adapter`, which would stand a dry run in; `dryrun-` ids are
 skipped. Adapters opt in with `supports_metrics`, `fetch_metrics` (raises `PostGone`
 when the platform says it does not exist) and `list_recent` (top-level posts only --

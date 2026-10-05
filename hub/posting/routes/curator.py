@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile
@@ -33,6 +33,7 @@ from app.security import require_curator_token
 from app.timeutils import utcnow
 from app.uploads import UploadRejected, save_upload
 from services import post_check, posting_service
+from services.content_builder import thread_options
 from services.platforms import registry
 from services.platforms.base import PostContent
 from services.scheduler_service import scheduler_service
@@ -57,6 +58,8 @@ MAX_AHEAD = timedelta(days=366)
 #: Instagram and Facebook stop at ten; each platform's own limit is checked
 #: by its adapter, as for a Compose post.
 MAX_IMAGES = 10
+#: As many posts as Compose lets a thread have.
+MAX_THREAD_PARTS = 25
 #: Same types Compose takes, so a curator photo goes out by the same code.
 ALLOWED_IMAGE_TYPES = {
     "image/jpeg": ".jpg",
@@ -69,7 +72,9 @@ ALLOWED_IMAGE_TYPES = {
 class CuratorPost(BaseModel):
     idempotency_key: str = Field(min_length=8, max_length=64)
     text: str = Field(min_length=1, max_length=MAX_TEXT)
-    link: str = Field(min_length=1, max_length=MAX_LINK)
+    #: The story's link. None for a post that is the operator's own summary or
+    #: commentary: still a curator post, tied to its story, with no link sent.
+    link: str | None = Field(default=None, max_length=MAX_LINK)
     headline: str | None = Field(default=None, max_length=280)
     hashtags: list[str] = Field(default_factory=list, max_length=10)
     topic: str | None = Field(default=None, max_length=100)
@@ -82,7 +87,28 @@ class CuratorPost(BaseModel):
     scheduled_time: datetime | None = None
     #: media_ids from POST /api/curator/media, in the order they should show.
     images: list[str] = Field(default_factory=list, max_length=MAX_IMAGES)
+    #: The posts of a thread as the operator split them; ``text`` is then
+    #: ignored for their joined form. Two or more, or none.
+    thread: list[str] = Field(default_factory=list, max_length=MAX_THREAD_PARTS)
+    #: Thread the text only where a platform's limit makes it too long.
+    auto_thread: bool = False
+    thread_numbered: bool = False
+    #: In a thread, the link on the "first" post or at the end of the "last".
+    thread_link: Literal["first", "last"] = "first"
     validate_only: bool = False
+
+    def link_or_none(self) -> str | None:
+        return (self.link or "").strip() or None
+
+    def thread_parts(self) -> list[str]:
+        parts = [p.strip() for p in self.thread if p and p.strip()]
+        if len(parts) >= 2:
+            return parts
+        return [self.full_text()] if self.auto_thread else []
+
+    def full_text(self) -> str:
+        parts = [p.strip() for p in self.thread if p and p.strip()]
+        return "\n\n".join(parts) if len(parts) >= 2 else self.text.strip()
 
 
 class Reschedule(BaseModel):
@@ -146,11 +172,14 @@ async def _check(
     """Each platform's verdict on this post, and the platforms mapping to store."""
     content = PostContent(
         image_paths=list(images or []),
-        text=body.text.strip(),
+        text=body.full_text(),
         headline=(body.headline or None),
-        link=body.link.strip(),
+        link=body.link_or_none(),
         hashtags=list(body.hashtags),
         topic=body.topic or None,
+        thread=body.thread_parts(),
+        thread_numbered=body.thread_numbered,
+        thread_link_last=body.thread_link == "last",
     )
     platforms = posting_service.normalise_platforms(body.platforms)
     verdicts = await post_check.check_platforms(
@@ -188,6 +217,7 @@ async def platforms(db: AsyncSession = Depends(get_db)):
                 ),
                 "supports_link_card": cls.supports_link_card,
                 "supports_link_comment": cls.supports_link_comment,
+                "supports_threads": getattr(cls, "supports_threads", False),
                 "options": [f.key for f in cls.post_option_fields],
             }
         )
@@ -196,7 +226,7 @@ async def platforms(db: AsyncSession = Depends(get_db)):
 
 @router.post("/posts")
 async def create_post(body: CuratorPost, db: AsyncSession = Depends(get_db)):
-    if not _is_web_link(body.link):
+    if body.link_or_none() is not None and not _is_web_link(body.link):
         return JSONResponse(
             {"error": "The link must be an http(s) address.", "platforms": {}},
             status_code=422,
@@ -237,12 +267,22 @@ async def create_post(body: CuratorPost, db: AsyncSession = Depends(get_db)):
             status_code=422,
         )
 
-    options: dict[str, Any] = {"link": body.link.strip()}
+    link = body.link_or_none()
+    options: dict[str, Any] = {"link": link} if link else {}
     if body.hashtags:
         options["hashtags"] = list(body.hashtags)
     if body.topic:
         options["topic"] = body.topic
-    options["news"] = {"link": body.link.strip(), "source": body.source}
+    options["news"] = {"link": link, "source": body.source}
+    parts = [p.strip() for p in body.thread if p and p.strip()]
+    if len(parts) >= 2:
+        options["thread"] = {"parts": parts, "numbered": body.thread_numbered}
+    elif body.auto_thread:
+        options["auto_thread"] = True
+        if body.thread_numbered:
+            options["thread_numbered"] = True
+    if link and (len(parts) >= 2 or body.auto_thread) and body.thread_link == "last":
+        options["thread_link"] = "last"
     if images:
         # Where news_link posts read their photos from, as from Compose; the
         # post deletes them once it has gone out.
@@ -251,7 +291,7 @@ async def create_post(body: CuratorPost, db: AsyncSession = Depends(get_db)):
     post = ScheduledPost(
         source=SOURCE,
         content_type="news_link",
-        custom_text=body.text.strip(),
+        custom_text=body.full_text(),
         custom_headline=(body.headline or None),
         platforms=platforms,
         options=options,
@@ -399,6 +439,9 @@ async def post_statuses(
                 "content": {
                     "text": post.custom_text,
                     "headline": post.custom_headline,
+                    # A thread's posts as they stand, so a split changed here
+                    # is kept too; empty for a single post.
+                    "thread": (thread_options(post.options) or {}).get("parts", []),
                     "platforms": posting_service.normalise_platforms(post.platforms),
                     "edited_at": (post.options or {}).get("edited_at"),
                 },

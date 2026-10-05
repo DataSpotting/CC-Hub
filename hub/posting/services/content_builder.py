@@ -50,19 +50,14 @@ async def build_content(
     side_effects: dict = {}
 
     if content_type == "custom_text":
-        thread = thread_options(post.options)
-        parts = thread["parts"] if thread else []
-        if not parts and (post.options or {}).get("auto_thread") and post.custom_text:
-            # One part: split into a thread only where it is too long, and
-            # sent as the single post it is everywhere else.
-            parts = [post.custom_text]
+        parts, numbered = thread_parts(post)
         return (
             PostContent(
                 text=post.custom_text or "",
                 headline=post.custom_headline,
                 image_paths=await _attached_public_copies(post),
                 thread=parts,
-                thread_numbered=bool(thread and thread["numbered"]),
+                thread_numbered=numbered,
                 hashtags=post_hashtags(post.options),
             ),
             side_effects,
@@ -80,11 +75,17 @@ async def build_content(
         # hashtags and Threads topic that describe the kind of story.
         if options.get("news"):
             side_effects["news"] = options["news"]
+        # A curator post can be a thread too, with its link on the first post
+        # or the last; a post that is only commentary has no link at all.
+        parts, numbered = thread_parts(post)
         return (
             PostContent(
                 text=post.custom_text or "",
                 headline=post.custom_headline,
-                link=link,
+                link=link or None,
+                thread=parts,
+                thread_numbered=numbered,
+                thread_link_last=options.get("thread_link") == "last",
                 image_paths=await _attached_public_copies(post),
                 hashtags=[str(t) for t in options.get("hashtags") or []],
                 topic=(options.get("topic") or None),
@@ -112,6 +113,21 @@ def post_hashtags(options: dict | None) -> list[str]:
     """The hashtags typed on the post itself, in order. Each platform that
     uses hashtags gets as many as fit (posting_service._fit_tags)."""
     return [str(t) for t in (options or {}).get("hashtags") or [] if str(t).strip()]
+
+
+def thread_parts(post: ScheduledPost) -> tuple[list[str], bool]:
+    """The parts a post is sent as where a platform threads, and numbering.
+
+    With ``auto_thread`` and no parts of its own the text is one part: split
+    into a thread only where it is too long, and sent as the single post it
+    is everywhere else.
+    """
+    thread = thread_options(post.options)
+    if thread:
+        return thread["parts"], thread["numbered"]
+    if (post.options or {}).get("auto_thread") and post.custom_text:
+        return [post.custom_text], bool((post.options or {}).get("thread_numbered"))
+    return [], False
 
 
 def thread_options(options: dict | None) -> dict | None:

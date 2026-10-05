@@ -87,6 +87,8 @@ PAST_TOLERANCE = timedelta(minutes=1)
 TYPED_TYPES = ("custom_text", "news_link", "image", "custom_card")
 #: Types that can carry photos the operator chose (a custom card's one photo is
 #: part of its design, which this page does not change).
+#: Types whose posts can be a thread: Compose's text posts, and curator posts.
+THREAD_TYPES = ("custom_text", "news_link")
 PHOTO_TYPES = ("custom_text", "news_link", "quote", "image")
 #: Sending these deletes their photos, so they cannot repeat.
 ONE_SHOT_TYPES = ("image", "custom_card")
@@ -275,7 +277,7 @@ async def _render_form(
             "max_post_images": MAX_POST_IMAGES,
             "automation_head": is_automation_head(post),
             "curator_post": is_curator_post(post),
-            "thread": thread_options(post.options) if post.content_type == "custom_text" else None,
+            "thread": thread_options(post.options) if post.content_type in THREAD_TYPES else None,
             "thread_limits": thread_limits(),
             "hashtag_platforms": hashtag_platforms(),
             "tagged_types": TAGGED_TYPES,
@@ -385,7 +387,7 @@ def read_changes(form, post: ScheduledPost, *, curator: bool) -> Changes:
 
     if post.content_type in TYPED_TYPES:
         changes.custom_text = str(form.get("custom_text") or "").strip() or None
-    if post.content_type == "custom_text" and thread_options(post.options):
+    if post.content_type in THREAD_TYPES and thread_options(post.options):
         try:
             thread = read_thread(form)
         except ValueError as exc:
@@ -569,10 +571,17 @@ async def _check_curator_edit(db: AsyncSession, post: ScheduledPost, changes: Ch
     keeps that true rather than turning it into a failure at send time.
     """
     options = post.options or {}
+    thread = changes.option_updates.get("thread") or thread_options(options)
+    parts = thread["parts"] if thread else []
+    if not parts and options.get("auto_thread") and changes.custom_text:
+        parts = [changes.custom_text]
     content = PostContent(
         text=changes.custom_text or "",
         headline=changes.custom_headline,
         link=options.get("link"),
+        thread=parts,
+        thread_numbered=bool(thread["numbered"]) if thread else bool(options.get("thread_numbered")),
+        thread_link_last=options.get("thread_link") == "last",
         image_paths=[Path(p) for p in options.get("image_paths") or [] if Path(p).is_file()],
         hashtags=[str(t) for t in options.get("hashtags") or []],
         topic=options.get("topic") or None,
@@ -787,7 +796,8 @@ async def check_post(
         )
         text = "\n\n".join(thread["parts"]) if thread else str(form.get("custom_text") or "").strip()
         parts = thread["parts"] if thread else []
-        if not parts and form.get("auto_thread") == "on" and text:
+        auto = form.get("auto_thread") == "on" or (curator and options.get("auto_thread"))
+        if not parts and auto and text:
             parts = [text]
         own_tags = (
             read_post_hashtags(form)
@@ -797,7 +807,8 @@ async def check_post(
         content = PostContent(
             text=text,
             thread=parts,
-            thread_numbered=bool(thread and thread["numbered"]),
+            thread_numbered=bool(thread["numbered"]) if thread else bool(options.get("thread_numbered")),
+            thread_link_last=options.get("thread_link") == "last",
             headline=str(form.get("custom_headline") or "").strip() or None,
             image_paths=images,
             image_alt=str(form.get("image_alt") or "").strip() or None,

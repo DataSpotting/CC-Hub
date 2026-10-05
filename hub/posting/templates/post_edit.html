@@ -99,8 +99,12 @@
     <div class="field">
       <label for="link">Link</label>
       {% if curator_edit %}
-      <p class="mono small">{{ options.get('link', '') }}</p>
-      <p class="hint">The story's link stays as the curator sent it.</p>
+      {% if options.get('link') %}
+      <p class="mono small">{{ options.get('link') }}</p>
+      <p class="hint">The story's link stays as the curator sent it{% if options.get('thread_link') == 'last' %}; in a thread it ends the last post{% endif %}.</p>
+      {% else %}
+      <p class="small muted">No link: this is the operator's own take on the story.</p>
+      {% endif %}
       {% else %}
       <input type="url" id="link" name="link" required value="{{ options.get('link', '') }}">
       {% endif %}

@@ -721,3 +721,115 @@ async def test_platforms_report_bluesky_s_link_card(client):
     assert by_name["bluesky"]["supports_link_card"] is True
     assert by_name["bluesky"]["link_placement"] == "card"
     assert by_name["mastodon"]["supports_link_card"] is False
+
+
+# --- Commentary without a link, and threads ----------------------------------
+
+
+LONG = " ".join(f"Sentence number {i} says a little more about the story." for i in range(1, 16))
+
+
+async def test_a_post_without_a_link_is_a_curator_post_all_the_same(client, session, registered):
+    response = await client.post(
+        "/api/curator/posts", json=body(link=None, text="My own take on the Fed."), headers=AUTH
+    )
+    assert response.status_code == 201, response.text
+    verdicts = response.json()["platforms"]
+    assert all(v["ok"] and v["link_placement"] is None for v in verdicts.values())
+    await session.rollback()
+    post = await session.get(ScheduledPost, response.json()["id"])
+    assert post.source == "news_curator" and "link" not in post.options
+    assert post.options["news"] == {"link": None, "source": "Reuters"}
+
+    outcome = await posting_service.execute_post(session, post)
+    assert outcome.status == "posted", outcome.message
+    rows = await _history(session, response.json()["id"])
+    assert all("http" not in row.text_sent for row in rows.values())
+    assert not any("link_comment" in (row.extra or {}) for row in rows.values())
+    # An empty link is no link, not a refusal.
+    response = await client.post("/api/curator/posts", json=body(link=""), headers=AUTH)
+    assert response.status_code == 201
+
+
+async def test_a_thread_is_stored_and_split_where_platforms_thread(client, session, registered):
+    parts = ["First, what happened. " * 6, "Then what I make of it. " * 6, "And what to watch. " * 6]
+    response = await client.post(
+        "/api/curator/posts",
+        json=body(thread=parts, thread_numbered=True, validate_only=True),
+        headers=AUTH,
+    )
+    verdicts = response.json()["platforms"]
+    assert all(v["ok"] for v in verdicts.values()), verdicts
+    assert len(verdicts["bluesky"]["thread"]) == 3
+    assert verdicts["bluesky"]["thread"][0].endswith("1/3")
+    assert "thread" not in verdicts["facebook"]
+
+    response = await client.post("/api/curator/posts", json=body(thread=parts), headers=AUTH)
+    await session.rollback()
+    post = await session.get(ScheduledPost, response.json()["id"])
+    assert post.options["thread"]["parts"] == [p.strip() for p in parts]
+    assert post.custom_text == "\n\n".join(p.strip() for p in parts)
+
+    listed = await client.get("/api/curator/posts", params={"ids": post.id}, headers=AUTH)
+    (entry,) = listed.json()["posts"]
+    assert entry["content"]["thread"] == [p.strip() for p in parts]
+
+
+def _thread_content(**overrides) -> PostContent:
+    data = {"text": LONG, "thread": [LONG], "link": LINK, "hashtags": ["Economy"]}
+    data.update(overrides)
+    return PostContent(**data)
+
+
+def test_a_thread_s_link_goes_on_the_first_post_by_default():
+    from services.platforms.mastodon import MastodonAdapter
+
+    shaped = posting_service.shape_for_platform(_thread_content(), BlueskyAdapter({}), {})
+    assert len(shaped.thread) > 1 and shaped.link_placement == "card"
+    assert shaped.content.card_link == LINK
+    assert all(LINK not in post for post in shaped.thread)
+
+    mastodon = MastodonAdapter({})
+    shaped = posting_service.shape_for_platform(_thread_content(text=LONG * 3, thread=[LONG * 3]), mastodon, {})
+    assert shaped.link_placement == "post" and LINK in shaped.thread[0]
+    assert all(mastodon.text_length(post) <= mastodon.max_text_length for post in shaped.thread)
+
+
+def test_a_thread_s_link_can_close_it_instead():
+    adapter = BlueskyAdapter({})
+    shaped = posting_service.shape_for_platform(_thread_content(thread_link_last=True), adapter, {})
+    assert shaped.link_placement == "thread_last"
+    assert shaped.content.card_link is None and shaped.content.link is None
+    assert LINK in shaped.thread[-1] and LINK not in shaped.thread[0]
+    assert shaped.thread[-1].rstrip().endswith("#Economy")
+    assert all(adapter.text_length(post) <= 300 for post in shaped.thread)
+
+    # One post on this platform: the link goes wherever it usually would.
+    short = _thread_content(text="Short.", thread=["Short."], thread_link_last=True)
+    shaped = posting_service.shape_for_platform(short, adapter, {})
+    assert shaped.thread == [] and shaped.link_placement == "card"
+    # And a platform that does not thread never sees a "last post".
+    shaped = posting_service.shape_for_platform(_thread_content(thread_link_last=True), FacebookAdapter({}), {})
+    assert shaped.link_placement == "comment"
+
+
+async def test_auto_thread_splits_only_where_it_is_too_long(client, session, registered):
+    response = await client.post(
+        "/api/curator/posts",
+        json=body(text=LONG, auto_thread=True, thread_link="last", validate_only=True),
+        headers=AUTH,
+    )
+    verdicts = response.json()["platforms"]
+    assert all(v["ok"] for v in verdicts.values()), verdicts
+    assert len(verdicts["bluesky"]["thread"]) > 1
+    assert verdicts["bluesky"]["link_placement"] == "thread_last"
+    assert "thread" not in verdicts["facebook"]
+
+    response = await client.post(
+        "/api/curator/posts", json=body(text=LONG, auto_thread=True, thread_link="last"), headers=AUTH
+    )
+    await session.rollback()
+    post = await session.get(ScheduledPost, response.json()["id"])
+    assert post.options["auto_thread"] is True and post.options["thread_link"] == "last"
+    outcome = await posting_service.execute_post(session, post)
+    assert outcome.status == "posted", outcome.message

@@ -653,26 +653,44 @@ def shape_for_platform(content: PostContent, adapter: Any, options: dict | None)
     sent, trim_note = _fit_images(content, adapter)
     thread: list[str] = []
     thread_tags: list[str] = []
+    link_last = False
     if content.thread and getattr(adapter, "supports_threads", False):
         parts = list(content.thread)
-        tail = None
+        tagline = None
         if content.hashtags and adapter.uses_hashtags:
             # In a thread nothing is dropped: the tags go on the last post,
             # or in a post of their own if the last one is full.
             thread_tags = hashtags.tags_to_add("\n".join(parts), content.hashtags)
-            tail = " ".join(f"#{t}" for t in thread_tags) or None
-        # Split for this platform before anything is fitted to the text, so
-        # the link is measured against the first post, not the whole thread.
-        thread = thread_split.thread_posts(
-            parts,
-            adapter.max_text_length,
-            adapter.text_length,
-            numbered=content.thread_numbered,
-            tail=tail,
-        )
+            tagline = " ".join(f"#{t}" for t in thread_tags) or None
+
+        def split(tail: str | None, lead_cost: int = 0) -> list[str]:
+            # Split for this platform before anything is fitted to the text,
+            # so the link is measured against one post, not the whole thread.
+            return thread_split.thread_posts(
+                parts,
+                adapter.max_text_length,
+                adapter.text_length,
+                numbered=content.thread_numbered,
+                tail=tail,
+                lead_cost=lead_cost,
+            )
+
+        if content.link and content.thread_link_last:
+            # The operator's choice: the link closes the thread, in the text of
+            # its last post, ahead of the tags.
+            thread = split("\n\n".join(t for t in (content.link, tagline) if t))
+            link_last = len(thread) > 1
+        if not link_last:
+            lead_cost = 0
+            if content.link and _link_placement(sent, adapter, options) == "post":
+                lead_cost = adapter.text_length(f"x\n\n{content.link}") - adapter.text_length("x")
+            thread = split(tagline, lead_cost)
         if thread:
             sent = replace(sent, text=thread[0], hashtags=[] if thread_tags else sent.hashtags)
-    sent, placement = _place_link(sent, adapter, options)
+    if link_last:
+        sent, placement = replace(sent, link=None), "thread_last"
+    else:
+        sent, placement = _place_link(sent, adapter, options)
     sent, tag_note, tags_added = _fit_tags(sent, adapter)
     tags_added = tags_added or [f"#{t}" for t in thread_tags]
     if len(thread) > 1:
@@ -713,6 +731,15 @@ def link_placement_for(adapter: Any, options: dict | None) -> str:
     return wanted
 
 
+def _link_placement(content: PostContent, adapter: Any, options: dict | None) -> str:
+    placement = link_placement_for(adapter, options)
+    if placement == "card" and content.has_images():
+        # A Bluesky post carries photos or a link card, not both: the photos
+        # stay, and the link goes in the first reply instead.
+        placement = "comment" if getattr(adapter, "supports_link_comment", False) else "post"
+    return placement
+
+
 def _place_link(
     content: PostContent, adapter: Any, options: dict | None
 ) -> tuple[PostContent, str | None]:
@@ -727,11 +754,7 @@ def _place_link(
     """
     if not content.link:
         return content, None
-    placement = link_placement_for(adapter, options)
-    if placement == "card" and content.has_images():
-        # A Bluesky post carries photos or a link card, not both: the photos
-        # stay, and the link goes in the first reply instead.
-        placement = "comment" if getattr(adapter, "supports_link_comment", False) else "post"
+    placement = _link_placement(content, adapter, options)
     if placement == "card":
         return replace(content, link=None, card_link=content.link), "card"
     if placement == "comment":

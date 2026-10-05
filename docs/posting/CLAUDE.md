@@ -940,6 +940,19 @@ or over a year ahead. `/reschedule` moves a `pending` post and calls `register()
 again, which replaces the job. The text can also be changed on the droplet's edit
 page; the status answer's `content` (with `edited_at`) is how the curator learns it.
 
+**A curator post may have no link, and may be a thread.** `link` is optional in the
+hand-off: the operator's own summary or commentary on a story is still a `news_link`
+post from `news_curator` (so the edit rules, Results and the numbers sent back all
+apply) with no `options.link`, and nothing is placed. `thread` (parts),
+`auto_thread`, `thread_numbered` and `thread_link` ride in options as on Compose's
+posts, read by `content_builder.thread_parts` for `custom_text` and `news_link`
+alike. In a thread the link goes on the first post by default -- `thread_posts(lead_cost=)`
+keeps room for it where it sits in the text -- or, with `thread_link: "last"`, at
+the end of the last post ahead of its tags (`link_placement` "thread_last"): no card
+or comment then. Where the post fits in one, `thread_link` changes nothing.
+`/platforms` reports `supports_threads`, and every check now returns `thread` per
+platform, so the curator can say how many posts it makes.
+
 **Curator photos arrive ahead of the post** (`POST /api/curator/media`, one image
 per request, stored by `save_upload` in `uploads/` like a Compose photo). The answer
 is a `media_id` -- the generated file name -- which the hand-off lists in `images`;

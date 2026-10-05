@@ -103,13 +103,15 @@ def thread_posts(
     *,
     numbered: bool,
     tail: str | None = None,
+    lead_cost: int = 0,
 ) -> list[str]:
     """The posts one platform gets for a thread written as ``parts``.
 
     With no limit every part is one post. Numbering reserves room for the
     widest suffix there can be, so a suffix can never push a post over --
     a few characters spare, rather than a count that changes the split that
-    changes the count.
+    changes the count. ``lead_cost`` is room kept free on the first post for
+    a link added to it afterwards.
     """
     clean = [p.strip() for p in parts if p and p.strip()]
     if limit is None:
@@ -119,6 +121,8 @@ def thread_posts(
         if numbered:
             room = max(1, limit - length(_suffix(MAX_PARTS, MAX_PARTS)))
         posts = [piece for part in clean for piece in split_text(part, room, length)]
+        if lead_cost and posts and length(posts[0]) + lead_cost > room:
+            posts = [*split_text(posts[0], max(1, room - lead_cost), length), *posts[1:]]
     if tail:
         # A hashtag line: on the last post if it has room, else a post (or
         # more) of its own -- in a thread it is never dropped.

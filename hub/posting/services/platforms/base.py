@@ -86,6 +86,9 @@ class PostContent:
     thread: list[str] = field(default_factory=list)
     #: Add "1/5"-style numbering to each post of the thread.
     thread_numbered: bool = False
+    #: Where a thread's link goes: False on the first post (as a card, comment
+    #: or in its text, as for any post), True in the text of the last post.
+    thread_link_last: bool = False
 
     def has_images(self) -> bool:
         return bool(self.image_paths)

@@ -96,10 +96,11 @@ async def _verdicts(
             "limit": adapter.max_text_length,
             "hashtags": shaped.tags_added,
         }
+        if shaped.thread:
+            # The curator shows how many posts a thread makes on each platform.
+            verdict["thread"] = shaped.thread
         if include_text:
             verdict["text"] = shaped.content.text
-            if shaped.thread:
-                verdict["thread"] = shaped.thread
             verdict["display_name"] = real.display_name
             verdict["dry_run"] = settings.dry_run or no_credentials
             if shaped.trim_note:

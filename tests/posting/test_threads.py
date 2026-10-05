@@ -313,3 +313,32 @@ async def test_the_dashboard_offers_to_finish_a_stopped_thread(client, session, 
     html = (await client.get("/")).text
     assert f'data-finish-thread="{post_id}"' not in html
     assert "all 2 posts sent" in html
+
+
+async def test_a_curator_thread_is_edited_as_a_thread_and_keeps_its_link(client, session):
+    link = "https://www.reuters.com/fed"
+    post = await _thread_post(
+        session, ["One.", "Two."], status="pending", source="news_curator", external_ref="k" * 16,
+        content_type="news_link", scheduled_time=utcnow() + timedelta(days=1),
+        options={"thread": {"parts": ["One.", "Two."], "numbered": False}, "link": link,
+                 "thread_link": "last", "news": {"link": link, "source": "Reuters"}},
+    )
+    post_id = post.id
+    html = (await client.get(f"/posts/{post_id}/edit")).text
+    assert 'id="thread-editor"' in html and "ends the last post" in html
+
+    check = await client.post(
+        f"/api/posts/{post_id}/check", data={"platforms": "bluesky", "thread_part": [LONG, "End."]}
+    )
+    verdict = check.json()["platforms"]["bluesky"]
+    assert verdict["link_placement"] == "thread_last" and link in verdict["thread"][-1]
+
+    response = await client.post(
+        f"/posts/{post_id}/edit",
+        data={"scheduled_time": _later(), "platforms": "bluesky", "thread_part": ["New one.", "New two."]},
+    )
+    assert response.status_code == 303, response.text
+    await session.rollback()
+    post = await session.get(ScheduledPost, post_id, populate_existing=True)
+    assert post.options["thread"]["parts"] == ["New one.", "New two."]
+    assert post.options["link"] == link and post.options["edited_at"]

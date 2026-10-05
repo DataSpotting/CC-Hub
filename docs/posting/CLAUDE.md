@@ -467,7 +467,13 @@ matching) and registers a one-shot `metrics:<id>` job for every checkpoint due w
 minutes after startup -- takes anything overdue. A NULL number means the platform
 does not report it (Bluesky has no views), never zero. Readings never touch posting:
 errors are recorded per platform in `app_settings` (`engagement_status`) for the
-Results page, which names a missing permission. Credentials are read directly, not
+Results page, which names a missing permission. **A failed reading is also kept on
+its own post** (`published_posts.extra["read_error"]`, cleared when it next reads),
+and when others on the same account were read in that pass the platform's message
+says how many failed rather than repeating Meta's text as if the token were bad:
+Meta refuses some single posts with code 10 ("missing permission ... or does not
+support this operation") while every other post reads, and that once looked like a
+broken token on the page. Credentials are read directly, not
 through `registry.get_adapter`, which would stand a dry run in; `dryrun-` ids are
 skipped. Adapters opt in with `supports_metrics`, `fetch_metrics` (raises `PostGone`
 when the platform says it does not exist) and `list_recent` (top-level posts only --

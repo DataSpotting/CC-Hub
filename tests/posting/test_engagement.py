@@ -16,7 +16,7 @@ from app.models import EngagementSnapshot, PublishedPost, ScheduledPost
 from app.timeutils import utcnow
 from services import engagement_service as eng
 from services.platforms import bluesky, facebook, instagram, mastodon, reddit, threads
-from services.platforms.base import Metrics, PostGone, RemotePost
+from services.platforms.base import Metrics, PlatformError, PostGone, RemotePost
 
 DAY = timedelta(days=1)
 T0 = datetime(2026, 9, 1, 12, 0)
@@ -259,6 +259,7 @@ class FakeAdapter:
     def __init__(self):
         self.numbers: dict[str, Metrics] = {}
         self.gone: set[str] = set()
+        self.refuse: dict[str, str] = {}
         self.listing: list[RemotePost] = []
         self.asked: list[str] = []
 
@@ -266,6 +267,8 @@ class FakeAdapter:
         self.asked.append(external_id)
         if external_id in self.gone:
             raise PostGone(external_id)
+        if external_id in self.refuse:
+            raise PlatformError(self.refuse[external_id])
         return self.numbers.get(external_id, Metrics(likes=1))
 
     async def list_recent(self, since):
@@ -373,6 +376,38 @@ async def test_a_missing_permission_is_recorded_for_the_page(session, fake):
     assert status["bluesky"]["matched_at"]
 
 
+async def test_one_post_meta_refuses_is_marked_on_it_not_blamed_on_the_token(session, fake):
+    """Seen live: three Facebook posts of 47 answered code 10, and the page said
+    the token was rejected while the rest read fine."""
+    now = utcnow()
+    good = await _published(session, "at://ok", now - 2 * DAY)
+    odd = await _published(session, "at://odd", now - 2 * DAY)
+    good_id, odd_id = good.id, odd.id
+    fake.refuse["at://odd"] = "(#10) Object does not exist, cannot be loaded due to missing permission"
+    report = await eng.refresh(session, now=now)
+    assert report.taken == 1 and report.failed_by == {"bluesky": 1}
+    await session.rollback()
+    status = (await eng.platform_status(session))["bluesky"]
+    assert status["error"].startswith("1 post could not be read (the others were)")
+    odd = await session.get(PublishedPost, odd_id, populate_existing=True)
+    assert "(#10)" in odd.extra["read_error"]
+    assert not ((await session.get(PublishedPost, good_id)).extra or {}).get("read_error")
+
+    # It reads next time: the post's note goes, and so does the warning.
+    fake.refuse.clear()
+    await eng.refresh(session, now=now)
+    await session.rollback()
+    odd = await session.get(PublishedPost, odd_id, populate_existing=True)
+    assert "read_error" not in (odd.extra or {})
+    assert "error" not in (await eng.platform_status(session))["bluesky"]
+
+    # Nothing on the account reads: that is the token, and says so plainly.
+    fake.refuse.update({"at://ok": "token expired", "at://odd": "token expired"})
+    await eng.refresh(session, now=now)
+    await session.rollback()
+    assert (await eng.platform_status(session))["bluesky"]["error"] == "token expired"
+
+
 async def test_refresh_reads_everything_recent_as_a_refresh(session, fake):
     now = utcnow()
     recent = await _published(session, "at://r", now - 3 * DAY)
@@ -405,7 +440,8 @@ async def client(engine, monkeypatch):
 async def test_the_results_page_shows_numbers_history_and_filters(client, session):
     now = utcnow()
     best = await _published(session, "at://best", now - 6 * DAY, quote_text="The best quote")
-    hand = await _published(session, "at://hand", now - 2 * DAY, origin="manual")
+    hand = await _published(session, "at://hand", now - 2 * DAY, origin="manual",
+                            extra={"read_error": "(#10) refused", "read_error_at": now.isoformat()})
     for checkpoint, likes in ((1, 3), (7, 40)):
         session.add(EngagementSnapshot(published_post_id=best.id, platform="bluesky", checkpoint=checkpoint,
                                        fetched_at=best.posted_at + checkpoint * DAY, likes=likes, reposts=5))
@@ -416,6 +452,7 @@ async def test_the_results_page_shows_numbers_history_and_filters(client, sessio
     html = (await client.get("/results", params={"sort": "likes"})).text
     assert html.index("text at://best") < html.index("text at://hand"), "most likes first"
     assert ">40<" in html and "day 7" in html and "by hand" in html
+    assert "could not be read" in html and "(#10) refused" in html
     only_hand = (await client.get("/results", params={"origin": "manual"})).text
     assert "text at://hand" in only_hand and "text at://best" not in only_hand
 

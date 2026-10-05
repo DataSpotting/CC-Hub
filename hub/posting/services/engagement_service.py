@@ -69,6 +69,9 @@ class RunReport:
     errors: dict[str, str] = field(default_factory=dict)
     imported: int = 0
     taken_by: dict[str, int] = field(default_factory=dict)
+    #: Posts whose reading failed, per platform. Next to ``taken_by`` it tells
+    #: one odd post (Meta refuses some kinds outright) from a broken token.
+    failed_by: dict[str, int] = field(default_factory=dict)
 
     def summary(self) -> str:
         parts = [f"{self.taken} reading{'' if self.taken == 1 else 's'}"]
@@ -191,12 +194,12 @@ async def take_reading(
             report.removed += 1
         return None
     except PlatformError as exc:
-        report.errors[platform] = exc.message
         logger.warning("Reading %s post %s failed: %s", platform, row_id, exc.message)
+        await _note_failure(session, row, report, exc.message, now)
         return None
     except Exception as exc:  # a reading must never take the pass down
-        report.errors[platform] = f"Unexpected error: {exc}"
         logger.exception("Reading %s post %s failed", platform, row_id)
+        await _note_failure(session, row, report, f"Unexpected error: {exc}", now)
         return None
 
     snapshot = EngagementSnapshot(
@@ -213,10 +216,12 @@ async def take_reading(
         extra={**metrics.extra, **({"missing": metrics.missing} if metrics.missing else {})} or None,
     )
     session.add(snapshot)
-    if (row.extra or {}).get("gone_seen_at"):
-        # It answered after all: whatever was seen before was not a deletion.
+    if any(key in (row.extra or {}) for key in ("gone_seen_at", "read_error")):
+        # It answered after all: whatever was seen before was not a deletion,
+        # and an earlier failure no longer stands.
         extra = dict(row.extra)
-        extra.pop("gone_seen_at", None)
+        for key in ("gone_seen_at", "read_error", "read_error_at"):
+            extra.pop(key, None)
         row.extra = extra
     await session.commit()
     report.taken += 1
@@ -224,6 +229,21 @@ async def take_reading(
     if metrics.missing:
         report.errors.setdefault(f"{platform}:missing", metrics.missing)
     return snapshot
+
+
+async def _note_failure(
+    session: AsyncSession, row: PublishedPost, report: RunReport, message: str, now: datetime
+) -> None:
+    """Keep why this post could not be read on the post itself, for its row on
+    the Results page, and count it against its platform."""
+    report.errors[row.platform] = message
+    report.failed_by[row.platform] = report.failed_by.get(row.platform, 0) + 1
+    try:
+        row.extra = {**(row.extra or {}), "read_error": message[:300], "read_error_at": now.isoformat()}
+        await session.commit()
+    except Exception:  # bookkeeping only; the reading already failed
+        logger.exception("Could not note the failed reading of %s post %s", row.platform, row.id)
+        await session.rollback()
 
 
 async def seen_gone(session: AsyncSession, row: PublishedPost, *, now: datetime) -> bool:
@@ -403,7 +423,16 @@ async def _record(session: AsyncSession, report: RunReport, now: datetime, *, ma
         error = report.errors.get(platform)
         missing = report.errors.get(f"{platform}:missing")
         answered = report.taken_by.get(platform, 0) > 0
-        if error:
+        failed = report.failed_by.get(platform, 0)
+        if error and answered and failed:
+            # Others on this account were read, so the token works: it is
+            # those posts, and the page says how many rather than blaming it.
+            entry["error"] = (
+                f"{failed} post{'' if failed == 1 else 's'} could not be read (the others were); "
+                f"marked on their rows below. {platform_name(platform)} said: {error}"
+            )[:400]
+            entry["error_at"] = now.isoformat()
+        elif error:
             entry["error"] = error[:300]
             entry["error_at"] = now.isoformat()
         elif answered or matched:
@@ -417,6 +446,11 @@ async def _record(session: AsyncSession, report: RunReport, now: datetime, *, ma
             entry["matched_at"] = now.isoformat()
         status[platform] = entry
     await settings_service._write(session, STATUS_KEY, status)
+
+
+def platform_name(platform: str) -> str:
+    cls = registry.ADAPTERS.get(platform)
+    return cls.display_name if cls is not None else platform
 
 
 async def platform_status(session: AsyncSession) -> dict[str, dict]:

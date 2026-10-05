@@ -97,6 +97,7 @@
           <td class="small">{{ platform_names.get(r.post.platform, r.post.platform) }}
             {% if r.post.origin == 'manual' %}<br><span class="badge badge-neutral">by hand</span>{% endif %}
             {% if r.post.status == 'removed' %}<br><span class="badge badge-warn">removed</span>{% endif %}
+            {% if (r.post.extra or {}).get('read_error') %}<br><span class="badge badge-warn" title="{{ r.post.extra.read_error }}">could not be read</span>{% endif %}
           </td>
           <td>
             <details>
@@ -107,6 +108,9 @@
                 {% if r.post.author_name %} · {{ r.post.author_name }}{% endif %}
                 {% if r.post.post_id %} · <a href="/posts/{{ r.post.post_id }}/edit">post #{{ r.post.post_id }}</a>{% endif %}
               </div>
+              {% if (r.post.extra or {}).get('read_error') %}
+              <p class="small" style="color:var(--warn)">Its last reading failed ({{ r.post.extra.read_error_at[:16]|replace('T', ' ') }} UTC): {{ r.post.extra.read_error }}</p>
+              {% endif %}
               {% if r.history %}
               <table class="small history">
                 <thead><tr><th>Read</th><th>When</th><th>Likes</th><th>Reposts</th><th>Replies</th><th>Quotes</th><th>Views</th><th>Saves</th></tr></thead>

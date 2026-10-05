@@ -157,7 +157,7 @@ async def test_a_draft_from_google_links_to_the_article_or_says_it_cannot(sessio
     article = await make_article(session, source, "Fed holds", url="https://news.google.com/rss/articles/AU_yqLA")
     rules: dict = {}
 
-    async def fake_write(ollama, article, credit, budget, examples):
+    async def fake_write(ollama, article, credit, budget, examples, kind="article"):
         return type("R", (), {"headline": "Fed holds", "text": "The Fed held, according to Reuters."})(), []
 
     monkeypatch.setattr(drafting, "write_draft", fake_write)

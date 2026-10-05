@@ -27,10 +27,10 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from curator import links, media
+from curator import links, media, threads
 from curator.droplet import DropletClient, DropletRejected, DropletUnavailable
 from curator.models import LIVE_STATUSES as ON_DROPLET
-from curator.models import ArticleRating, PublishedPost, post_link
+from curator.models import ArticleRating, PublishedPost, post_kind, post_link
 from curator.timeutils import utcnow
 
 logger = logging.getLogger(__name__)
@@ -53,6 +53,9 @@ MAX_AHEAD = timedelta(days=366)
 #: A post stuck in ``sending`` this long was interrupted (the page or PC was
 #: closed mid-send); the next sync sends it again.
 STALE_SENDING = timedelta(minutes=10)
+INSTAGRAM_NEEDS_PHOTO = "Instagram only takes posts with a photo: add one, or untick Instagram."
+NEEDS_RATING = ("Rate the story before sending a post that does not link to it: "
+                "the rating is what ties your own words to the story.")
 #: After a hand-off, how often and how many times to ask how it went. The
 #: droplet posts within a second or two of accepting; this catches the result
 #: without waiting for the next cycle.
@@ -93,12 +96,19 @@ def payload_for(post: PublishedPost) -> dict[str, Any]:
     article = post.article
     if article is None:
         raise EditRejected("The article this post was about has been pruned.")
-    if links.is_google_news(post_link(post)):
+    # Only an article post sends the link; a summary or commentary is the
+    # operator's own words, tied to the story here but not linking to it.
+    link = post_link(post) if post_kind(post) == "article" else None
+    if link and links.is_google_news(link):
         raise EditRejected(links.NEEDS_LINK_NOTE)
+    if "instagram" in (post.platforms or {}) and not post.images:
+        raise EditRejected(INSTAGRAM_NEEDS_PHOTO)
+    parts = threads.parts_of(post.text)
+    shape = threads.settings_of(post)
     return {
         "idempotency_key": post.idempotency_key,
-        "text": (post.text or "").strip(),
-        "link": post_link(post),
+        "text": threads.plain(post.text),
+        "link": link,
         "headline": post.headline or article.title[:280],
         "hashtags": list(post.hashtags or []),
         "topic": post.topic or None,
@@ -107,6 +117,12 @@ def payload_for(post: PublishedPost) -> dict[str, Any]:
         # Sent with an offset, so the droplet cannot read it as its own zone.
         "scheduled_time": _iso_utc(post.scheduled_for) if post.scheduled_for else None,
         **({"images": media.media_ids(post)} if post.images else {}),
+        # A thread where a platform threads; an older droplet ignores these
+        # and judges the joined text as one post.
+        **({"thread": parts} if parts else {}),
+        **({"auto_thread": True} if shape["auto"] and not parts else {}),
+        **({"thread_numbered": True} if shape["numbered"] else {}),
+        **({"thread_link": "last"} if link and shape["link"] == "last" else {}),
     }
 
 
@@ -184,6 +200,22 @@ def apply_edits(
         name: ({"link_placement": link_placement[name]} if name in link_placement else {})
         for name in platforms
     }
+
+
+async def check_ready_to_send(session: AsyncSession, post: PublishedPost) -> None:
+    """What only the operator can fix before a post goes. Raises EditRejected.
+
+    A summary or commentary sends no link, so the rating is the one record of
+    what the operator made of the story behind it (their ask): it is required.
+    """
+    if post_kind(post) != "article" and post.article_id is not None:
+        rated = await session.scalar(
+            select(ArticleRating.id).where(ArticleRating.article_id == post.article_id).limit(1)
+        )
+        if rated is None:
+            raise EditRejected(NEEDS_RATING)
+    if "instagram" in (post.platforms or {}) and not post.images:
+        raise EditRejected(INSTAGRAM_NEEDS_PHOTO)
 
 
 # --- sending -------------------------------------------------------------------
@@ -337,7 +369,11 @@ def _take_droplet_edit(post: PublishedPost, content: dict[str, Any] | None) -> N
     """
     if not content or not content.get("edited_at"):
         return
-    if content.get("text"):
+    if content.get("thread"):
+        # Kept as the split marks the draft box uses, so a split changed on
+        # the droplet is kept too.
+        post.text = threads.with_marks(content["thread"])
+    elif content.get("text"):
         post.text = content["text"]
     if "headline" in content:
         post.headline = content.get("headline") or None

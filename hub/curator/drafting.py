@@ -28,13 +28,13 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator import links
+from curator import links, threads
 from curator.collection import get_state, set_state
 from curator.config import CuratorSettings
-from curator.models import Article, ArticleScore, PublishedPost, Topic
+from curator.models import Article, ArticleScore, PublishedPost, Topic, post_kind
 from curator.scoring import (
     MAX_ARTICLE_CHARS,
     OllamaClient,
@@ -65,6 +65,10 @@ UNCAPPED_TARGET = 400
 FALLBACK_TAG = "News"
 FALLBACK_TOPIC = "News"
 EXAMPLE_POSTS = 3
+#: Characters a summary leaves for the operator's commentary after it; a
+#: post that runs over becomes a thread where a platform threads.
+COMMENTARY_ROOM = 100
+MIN_SUMMARY = 120
 
 
 # --- tags and topic ------------------------------------------------------------
@@ -99,6 +103,8 @@ class PlatformRule:
     name: str
     limit: int | None
     link_placement: str  # "post", "comment" or "card"
+    #: Posts a long text as a thread of replies (the droplet says which).
+    threads: bool = False
 
 
 async def platform_rules(
@@ -125,6 +131,7 @@ async def platform_rules(
     # Only what the droplet says: an older droplet, or rules cached before it
     # learnt cards, would put the link in the text and count it there.
     card_capable: set[str] = set()
+    thread_capable: set[str] = set()
     for item in known:
         if isinstance(item, dict) and item.get("name"):
             limits[item["name"]] = item.get("max_text_length")
@@ -134,6 +141,8 @@ async def platform_rules(
                 comment_capable.add(item["name"])
             if item.get("supports_link_card"):
                 card_capable.add(item["name"])
+            if item.get("supports_threads"):
+                thread_capable.add(item["name"])
 
     rules = {}
     for name, limit in limits.items():
@@ -143,7 +152,7 @@ async def platform_rules(
             placement = "card"
         else:
             placement = "post"
-        rules[name] = PlatformRule(name, limit, placement)
+        rules[name] = PlatformRule(name, limit, placement, threads=name in thread_capable)
     return rules
 
 
@@ -235,32 +244,52 @@ def parse_draft(raw: str) -> DraftReply | None:
     return DraftReply(headline=headline[:280], text=text[:2_000])
 
 
-async def approved_examples(session: AsyncSession) -> list[str]:
-    """Recent posts as the operator approved them -- their edits are their voice."""
+async def approved_examples(session: AsyncSession, kind: str = "article") -> list[str]:
+    """Recent posts as the operator approved them -- their edits are their voice.
+
+    Only posts of the same kind: a summary with commentary is longer and says
+    what the operator thinks, which an article post must not learn to do.
+    """
+    same_kind = (
+        or_(PublishedPost.kind.is_(None), PublishedPost.kind == "article")
+        if kind == "article"
+        else PublishedPost.kind == kind
+    )
     rows = (
         await session.scalars(
             select(PublishedPost.text)
             .where(
                 PublishedPost.status.in_(("scheduled", "queued", "posted", "partial")),
                 PublishedPost.text.is_not(None),
+                same_kind,
             )
             .order_by(PublishedPost.approved_at.desc(), PublishedPost.id.desc())
             .limit(EXAMPLE_POSTS)
         )
     ).all()
-    return [text for text in rows if text]
+    return [threads.plain(text) for text in rows if text]
 
 
 def build_messages(
-    article: Article, credit: str, budget: int, examples: list[str]
+    article: Article, credit: str, budget: int, examples: list[str], kind: str = "article"
 ) -> list[dict]:
-    system = (
-        "You write short social media posts that share a news story. Write one or "
-        "two plain, factual sentences saying what happened -- no opinion, no hype, "
-        "no emoji, no hashtags, no link. The post must credit the outlet with the "
-        f'exact words "{attribution_phrase(credit)}". Keep the text under {budget} '
-        "characters. Also give a short headline (under 100 characters). Answer in JSON."
-    )
+    if kind == "summary":
+        system = (
+            "You summarise a news story for a social media post. In two or three "
+            "plain, factual sentences say what happened and why it matters -- no "
+            "opinion, no hype, no emoji, no hashtags, no link: the account's editor "
+            "adds their own commentary after your summary. Credit the outlet with the "
+            f'exact words "{attribution_phrase(credit)}". Keep the text under {budget} '
+            "characters. Also give a short headline (under 100 characters). Answer in JSON."
+        )
+    else:
+        system = (
+            "You write short social media posts that share a news story. Write one or "
+            "two plain, factual sentences saying what happened -- no opinion, no hype, "
+            "no emoji, no hashtags, no link. The post must credit the outlet with the "
+            f'exact words "{attribution_phrase(credit)}". Keep the text under {budget} '
+            "characters. Also give a short headline (under 100 characters). Answer in JSON."
+        )
     if examples:
         system += (
             "\n\nPosts this account has published, as its editor approved them -- "
@@ -276,10 +305,11 @@ def build_messages(
 
 
 async def write_draft(
-    ollama: OllamaClient, article: Article, credit: str, budget: int, examples: list[str]
+    ollama: OllamaClient, article: Article, credit: str, budget: int, examples: list[str],
+    kind: str = "article",
 ) -> tuple[DraftReply | None, list[str]]:
     """The model's draft and whatever is still wrong with it after one retry."""
-    messages = build_messages(article, credit, budget, examples)
+    messages = build_messages(article, credit, budget, examples, kind)
     reply = parse_draft(await ollama.chat(messages, REPLY_SCHEMA))
     if reply is None:
         return None, ["The model's reply was not usable."]
@@ -344,37 +374,43 @@ async def draft_for_article(
     rules: dict[str, PlatformRule],
     *,
     post: PublishedPost | None = None,
+    kind: str | None = None,
     now: datetime | None = None,
 ) -> PublishedPost:
     """Write (or rewrite) the draft for one article. Commits.
 
-    Raises OllamaUnavailable/OllamaError; the caller decides whether that stops
-    a batch.
+    ``kind`` is "article" or "summary"; a rewrite keeps the post's own. Raises
+    OllamaUnavailable/OllamaError; the caller decides whether that stops a
+    batch.
     """
+    kind = kind or (post_kind(post) if post is not None else "article")
+    if kind not in ("article", "summary"):
+        raise ValueError(f"The model does not draft {kind!r} posts.")
     platforms = list(post.platforms or {}) if post and post.platforms else settings.default_platforms
     credit = article.source.credit
     link = (post.link if post is not None else None) or article.url
     link_note = None
-    if links.is_google_news(link):
+    if kind == "article" and links.is_google_news(link):
         # A post must link to the article, not to Google's page for it.
         resolved = await links.resolve(ollama.client, link)
         if resolved:
             link = resolved
         else:
             link_note = links.NEEDS_LINK_NOTE
-    budget = text_budget(link, platforms, rules)
-    examples = await approved_examples(session)
-    reply, problems = await write_draft(ollama, article, credit, budget, examples)
+    if kind == "summary":
+        # No link to make room for, but the operator's commentary follows.
+        budget = max(text_budget("", platforms, rules) - COMMENTARY_ROOM, MIN_SUMMARY)
+    else:
+        budget = text_budget(link, platforms, rules)
+    examples = await approved_examples(session, kind)
+    reply, problems = await write_draft(ollama, article, credit, budget, examples, kind)
     if link_note:
         problems = [link_note, *problems]
-    hashtags, topic = post_tags(article.topic)
 
     if post is None:
-        post = PublishedPost(article_id=article.id, idempotency_key=uuid.uuid4().hex)
+        post = _new_post(article, platforms, rules)
         session.add(post)
-        post.platforms = platform_options(platforms, rules)
-        post.hashtags = hashtags
-        post.topic = topic
+    post.kind = kind
     post.status = "draft"
     post.link = link if link != article.url else post.link
     post.headline = reply.headline if reply else None
@@ -383,6 +419,40 @@ async def draft_for_article(
     post.model_version = ollama.model
     post.draft_note = " ".join(problems)[:500] or None
     post.created_at = post.created_at or (now or utcnow())
+    await session.commit()
+    return post
+
+
+def _new_post(article: Article, platforms: list[str], rules: dict[str, PlatformRule]) -> PublishedPost:
+    hashtags, topic = post_tags(article.topic)
+    return PublishedPost(
+        article_id=article.id,
+        idempotency_key=uuid.uuid4().hex,
+        platforms=platform_options(platforms, rules),
+        hashtags=hashtags,
+        topic=topic,
+    )
+
+
+async def blank_post(
+    session: AsyncSession,
+    settings: CuratorSettings,
+    article: Article,
+    rules: dict[str, PlatformRule],
+    *,
+    now: datetime | None = None,
+) -> PublishedPost:
+    """A draft for the operator's own commentary on a story: no model, no link.
+
+    Still a post about the article, so its numbers come back to that story,
+    and sending it asks for the story's rating first. Commits.
+    """
+    post = _new_post(article, settings.default_platforms, rules)
+    post.kind = "commentary"
+    post.status = "draft"
+    post.text = ""
+    post.created_at = now or utcnow()
+    session.add(post)
     await session.commit()
     return post
 

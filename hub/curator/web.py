@@ -26,17 +26,25 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from curator import articles as article_service
-from curator import database, drafting, links, media, posting
+from curator import database, drafting, links, media, posting, threads
 from curator.collection import NEWSAPI_USAGE_KEY, TRENDS_STATUS_KEY, get_state
 from curator.config import get_settings
 from curator.droplet import DropletClient, DropletError, DropletRejected
 from curator.ingest import normalise_url
 from curator.jobs import ALL_STAGES, CuratorScheduler
-from curator.models import Article, PublishedPost, Source, Topic, post_link
+from curator.models import (
+    POST_KINDS,
+    Article,
+    PublishedPost,
+    Source,
+    Topic,
+    post_kind,
+    post_link,
+)
 from curator.scoring import OllamaClient
 from curator.timeutils import (
     QUICK_PICKS,
@@ -445,28 +453,35 @@ PLATFORM_NAMES = {
 }
 
 
-def _counters(rules: dict[str, drafting.PlatformRule], names: list[str], link: str) -> dict:
+def _counters(rules: dict[str, drafting.PlatformRule], names: list[str], link: str | None) -> dict:
     """Per platform: what its counter starts from and counts up to.
 
     Same arithmetic as ``drafting.text_budget``: the link's cost when it sits
-    in the post, nothing when it goes in a comment. Hashtags are left out --
-    the droplet fits as many as there is room for.
+    in the post, nothing when it goes in a comment or there is none. Hashtags
+    are left out -- the droplet fits as many as there is room for.
     """
     counters = {}
     for name in names:
         rule = rules.get(name)
         if rule is None or rule.limit is None:
             continue
-        counters[name] = {"limit": rule.limit, "link_cost": drafting.link_cost(name, link, rule)}
+        counters[name] = {
+            "limit": rule.limit,
+            "link_cost": drafting.link_cost(name, link, rule) if link else 0,
+            "threads": rule.threads,
+        }
     return counters
 
 
 def _platform_choices(rules: dict[str, drafting.PlatformRule], post: PublishedPost) -> list[str]:
-    """The defaults, plus anything this post already targets."""
+    """The defaults, plus anything this post already targets -- and Instagram
+    once it has a photo, since Instagram takes nothing without one."""
     names = list(get_settings().default_platforms)
     for name in post.platforms or {}:
         if name not in names:
             names.append(name)
+    if post.images and "instagram" in rules and "instagram" not in names:
+        names.append("instagram")
     return names
 
 
@@ -495,8 +510,11 @@ async def posts_page(request: Request, db: AsyncSession = Depends(database.get_d
     cards = []
     for post in rows:
         platforms = list(post.platforms or {})
-        link = post_link(post)
+        kind = post_kind(post)
+        link = post_link(post) if kind == "article" else None
         choices = _platform_choices(rules, post)
+        text = threads.plain(post.text)
+        parts = threads.parts_of(post.text)
         cards.append(
             {
                 "post": post,
@@ -504,8 +522,13 @@ async def posts_page(request: Request, db: AsyncSession = Depends(database.get_d
                 "counters": _counters(rules, choices, link),
                 "images": media.images_of(post),
                 "chosen": set(platforms),
-                "budget": drafting.text_budget(link, platforms, rules) if platforms else None,
-                "length": len(post.text or ""),
+                "budget": drafting.text_budget(link or "", platforms, rules) if platforms else None,
+                # The longest single post: the whole text, or a thread's longest part.
+                "length": max((len(p) for p in parts), default=len(text)),
+                "kind": kind,
+                "thread": threads.settings_of(post),
+                "parts": len(parts),
+                "rating": post.article.latest_rating if post.article else None,
                 "placement": {name: rules[name].link_placement for name in rules},
                 "check": (post.results or {}).get("check") or {},
                 "outcome": (post.results or {}).get("platforms") or {},
@@ -527,6 +550,7 @@ async def posts_page(request: Request, db: AsyncSession = Depends(database.get_d
             "threshold": settings.suggest_threshold,
             "quick_picks": QUICK_PICKS,
             "platform_names": PLATFORM_NAMES,
+            "post_kinds": POST_KINDS,
             "max_images": media.MAX_IMAGES,
             # The picker's floor; the server checks again, since min is advice.
             "schedule_min": format_local_input(utcnow() + posting.MIN_LEAD),
@@ -556,7 +580,19 @@ async def _save_form(db: AsyncSession, post: PublishedPost, form, *, sending: bo
             raise posting.EditRejected("The link must start with http:// or https://.")
         # The article's own address needs no copy; blank goes back to it.
         post.link = link[:2048] if link and link != article_url else None
-    if sending and links.is_google_news(post_link(post)):
+    if form.get("kind") in POST_KINDS:
+        post.kind = form.get("kind")
+    if any(key in form for key in ("thread_auto", "thread_numbered", "thread_link", "thread_shown")):
+        post.thread = threads.from_form(form)
+    if form.get("interest") or form.get("factuality"):
+        # The rating sits on the draft for a post that sends no link: rating
+        # there is the same append-only rating as on Articles.
+        try:
+            await article_service.rate_article(db, post.article_id, form.get("interest"),
+                                        form.get("factuality"), form.get("feedback"))
+        except article_service.RatingRejected as exc:
+            raise posting.EditRejected(str(exc)) from exc
+    if sending and post_kind(post) == "article" and links.is_google_news(post_link(post)):
         # Saved as a draft is fine; sent, it would link to Google, not the story.
         raise posting.EditRejected(links.NEEDS_LINK_NOTE)
     posting.apply_edits(
@@ -571,6 +607,8 @@ async def _save_form(db: AsyncSession, post: PublishedPost, form, *, sending: bo
         await media.add_images(post, form.getlist("images"))
     except media.ImageRejected as exc:
         raise posting.EditRejected(str(exc)) from exc
+    if sending:
+        await posting.check_ready_to_send(db, post)
 
 
 @app.post("/posts/{post_id}/save")
@@ -735,10 +773,18 @@ async def reschedule_post(post_id: int, request: Request,
 
 
 @app.post("/posts/{post_id}/redraft")
-async def redraft_post(post_id: int, db: AsyncSession = Depends(database.get_db)):
+async def redraft_post(post_id: int, request: Request, db: AsyncSession = Depends(database.get_db)):
     post = await _post_or_none(db, post_id)
     if post is None or post.status != "draft" or post.article is None:
         return _redirect("/posts", error="That draft can no longer be rewritten.")
+    # The button sits in the draft form: a kind just picked there is the one
+    # to draft (switching a post to a summary and pressing Redraft).
+    kind = (await request.form()).get("kind")
+    if kind in POST_KINDS:
+        post.kind = kind
+    if post_kind(post) == "commentary":
+        return _redirect("/posts", error="Commentary is yours to write; choose a summary to have one drafted.",
+                         anchor=f"p{post_id}")
     settings = get_settings()
     async with httpx.AsyncClient() as client:
         try:
@@ -803,21 +849,38 @@ async def refresh_posts(request: Request, db: AsyncSession = Depends(database.ge
 
 
 @app.post("/articles/{article_id}/draft")
-async def draft_article(article_id: int, db: AsyncSession = Depends(database.get_db)):
-    """A draft for any article, including ones under the threshold."""
-    existing = await db.scalar(
-        select(PublishedPost.id).where(PublishedPost.article_id == article_id)
-    )
-    if existing:
-        return _redirect("/posts", msg="This story already has a post.", anchor=f"p{existing}")
+async def draft_article(article_id: int, request: Request,
+                        db: AsyncSession = Depends(database.get_db)):
+    """A draft for any article, including ones under the threshold.
+
+    ``kind`` picks what it is: the model's post sharing the article (one per
+    story), the model's summary for the operator's commentary, or a blank
+    post for commentary alone. The last two can be made as often as wanted:
+    a story can prompt more than one thought.
+    """
+    kind = (await request.form()).get("kind") or "article"
+    if kind not in POST_KINDS:
+        return _redirect("/", error="Unknown kind of post.", anchor=f"a{article_id}")
+    if kind == "article":
+        existing = await db.scalar(
+            select(PublishedPost.id).where(
+                PublishedPost.article_id == article_id,
+                or_(PublishedPost.kind.is_(None), PublishedPost.kind == "article"),
+            )
+        )
+        if existing:
+            return _redirect("/posts", msg="This story already has a post.", anchor=f"p{existing}")
     article = await db.get(Article, article_id)
     if article is None:
         return _redirect("/", error="That article no longer exists.")
     settings = get_settings()
+    if kind == "commentary":
+        post = await drafting.blank_post(db, settings, article, await _rules(db))
+        return _redirect("/posts", msg="Write your post below.", anchor=f"p{post.id}")
     async with httpx.AsyncClient() as client:
         try:
             post = await drafting.draft_for_article(
-                db, OllamaClient(client, settings), settings, article, await _rules(db)
+                db, OllamaClient(client, settings), settings, article, await _rules(db), kind=kind
             )
         except Exception as exc:
             return _redirect("/", error=f"Could not draft: {exc}", anchor=f"a{article_id}")

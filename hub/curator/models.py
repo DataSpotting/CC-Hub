@@ -287,6 +287,14 @@ class PublishedPost(Base):
     #: Photos to post with it: [{"file": name under data/media, "media_id":
     #: the droplet's id once uploaded, else null}] (see curator/media.py).
     images: Mapped[list | None] = mapped_column(JSON)
+    #: "article" (None on older rows): shares the story with its link.
+    #: "summary": the operator's summary and commentary, no link. "commentary":
+    #: only their own words. All three stay tied to the article and its rating.
+    kind: Mapped[str | None] = mapped_column(String(20))
+    #: How it threads where a platform does: {"auto": split only where too
+    #: long, "numbered": add 1/3, "link": "first" or "last" post}. The split
+    #: points themselves are "---" lines in ``text`` (curator/threads.py).
+    thread: Mapped[dict | None] = mapped_column(JSON)
     metrics: Mapped[dict | None] = mapped_column(JSON)
     metrics_updated_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(
@@ -296,6 +304,17 @@ class PublishedPost(Base):
     article: Mapped[Article | None] = relationship(lazy="joined")
 
     __table_args__ = (Index("ix_published_posts_status", "status"),)
+
+
+POST_KINDS = {
+    "article": "Share the article",
+    "summary": "My summary and commentary",
+    "commentary": "Just my commentary",
+}
+
+
+def post_kind(post: "PublishedPost") -> str:
+    return post.kind if post.kind in POST_KINDS else "article"
 
 
 def post_link(post: "PublishedPost") -> str:

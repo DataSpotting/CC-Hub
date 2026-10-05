@@ -90,7 +90,9 @@
           {% endif %}
 
           <form method="post" action="/articles/{{ article.id }}/draft" class="draft-form">
-            <button type="submit" class="btn btn-ghost btn-sm">Draft a post</button>
+            <button type="submit" name="kind" value="article" class="btn btn-ghost btn-sm" title="The model writes a post that shares the article and its link">Draft a post</button>
+            <button type="submit" name="kind" value="summary" class="btn btn-ghost btn-sm" title="The model summarises it; you add what you make of it. No link is sent.">Draft a summary</button>
+            <button type="submit" name="kind" value="commentary" class="btn btn-ghost btn-sm" title="A blank post for your own thoughts. No link is sent; the post stays tied to this story.">Write my own</button>
           </form>
 
           <details class="rate" {{ 'open' if not rating and score and score.combined_score >= 65 }}>

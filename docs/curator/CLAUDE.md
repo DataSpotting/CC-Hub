@@ -265,6 +265,33 @@ asked about. A droplet too old to report numbers answers without them and nothin
 is written. The Posts page shows the latest reading. Nothing reads them into a
 prompt yet: they are the training data, waiting for the training.
 
+**A post is one of three kinds** (`published_posts.kind`, `models.POST_KINDS`; None
+reads as `article`). `article` shares the story with its link, as before. `summary`
+is the model's summary (`build_messages(kind="summary")`, budget less
+`COMMENTARY_ROOM` for what the operator adds) and `commentary` is a blank post the
+operator writes (`drafting.blank_post`, no model); neither sends a link (`link: null`
+in the hand-off), and both keep `article_id`, so the story's numbers and rating stay
+tied to it. The operator's ask: a link-free post cannot be sent until the story is
+rated (`posting.check_ready_to_send`), and the draft carries the rating fields for
+that -- the same append-only `rate_article`. Only one `article` post per story;
+summaries and commentary as many as wanted. `approved_examples` reads only the same
+kind, so commentary never teaches an article post to have opinions.
+
+**A thread is "---" lines in the text, not a column of parts** (`curator/threads.py`).
+The draft box stays one textarea that reads naturally, and the hand-off sends the
+parts as `thread`. `published_posts.thread` holds only the settings: `auto` (split
+only where a platform's limit makes it too long), `numbered`, and `link` -- `first`
+(a card, comment or in the text, as for one post) or `last` (the end of the last
+post), the operator's choice per post. The droplet does the splitting and decides
+per platform; Facebook and Instagram get the parts joined. A counter shows "thread"
+rather than red only where the droplet's `/platforms` reports `supports_threads`.
+An edit of the thread on the droplet comes back as `content.thread` and is stored
+with the marks again.
+
+**Instagram is offered once a post has a photo** (`web._platform_choices`), and a
+post ticked for it without one is refused before it is sent: Instagram takes
+nothing else.
+
 **Rejecting a draft is not a rating unless the operator says so.** Turning down
 the wording says nothing about the story; the "not worth posting" tick is what
 adds a low `ArticleRating` (interest 2, the reason as feedback).

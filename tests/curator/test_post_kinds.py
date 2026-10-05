@@ -1,0 +1,169 @@
+"""Posts that are the operator's own take, threads, and Instagram with a photo."""
+
+from __future__ import annotations
+
+from sqlalchemy import select
+
+from curator import drafting, posting, threads
+from curator.models import ArticleRating, PublishedPost
+from curator.tests import test_posts_page
+from curator.tests.conftest import make_article, make_source
+from curator.tests.test_posts_page import LOCAL, _draft, form, fresh
+
+#: The Posts page tests' fake droplet, as a fixture here too.
+droplet = test_posts_page.droplet
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+
+
+def test_a_line_of_dashes_splits_a_thread():
+    text = "First thought.\n---\nSecond thought.\n  ----  \nThird."
+    assert threads.parts_of(text) == ["First thought.", "Second thought.", "Third."]
+    assert threads.plain(text) == "First thought.\n\nSecond thought.\n\nThird."
+    assert threads.parts_of("No split -- just a dash.\n---") == []
+    assert threads.with_marks(["One.", "Two."]) == "One.\n---\nTwo."
+
+
+async def test_commentary_sends_no_link_and_needs_a_rating(web, session, droplet):
+    post = await _draft(session, kind="commentary")
+    post_id, article_id = post.id, post.article_id
+    response = await web.post(f"/posts/{post_id}/approve",
+                              data=form(kind="commentary", text="What this made me think."), headers=LOCAL)
+    assert "Rate+the+story" in response.headers["location"] or "Rate%20the%20story" in response.headers["location"]
+    assert (await fresh(session, post_id)).status == "draft"
+    assert droplet.submitted == []
+
+    response = await web.post(
+        f"/posts/{post_id}/approve",
+        data=form(kind="commentary", text="What this made me think.", interest="4", factuality="5",
+                  feedback="Made me think about housing."),
+        headers=LOCAL,
+    )
+    assert "Sending" in response.headers["location"]
+    from curator.web import app
+
+    await posting.wait_for(app.state.send_tasks)
+    sent = droplet.submitted[0]
+    assert sent["link"] is None and sent["text"] == "What this made me think."
+    (rating,) = (await session.scalars(select(ArticleRating).where(ArticleRating.article_id == article_id))).all()
+    assert (rating.interest, rating.factuality, rating.feedback_text) == (4, 5, "Made me think about housing.")
+    assert (await fresh(session, post_id)).article_id == article_id, "still tied to its story"
+
+
+async def test_an_article_post_needs_no_rating_and_keeps_its_link(web, session, droplet):
+    post = await _draft(session)
+    await web.post(f"/posts/{post.id}/approve", data=form(), headers=LOCAL)
+    from curator.web import app
+
+    await posting.wait_for(app.state.send_tasks)
+    assert droplet.submitted[0]["link"].startswith("http")
+
+
+async def test_a_thread_goes_to_the_droplet_as_its_parts(session):
+    post = await _draft(session, text="Opening.\n---\nMiddle.\n---\nClose.",
+                        thread={"numbered": True, "link": "last"})
+    await session.refresh(post, ["article"])
+    payload = posting.payload_for(post)
+    assert payload["thread"] == ["Opening.", "Middle.", "Close."]
+    assert payload["text"] == "Opening.\n\nMiddle.\n\nClose."
+    assert payload["thread_numbered"] is True and payload["thread_link"] == "last"
+    assert "auto_thread" not in payload
+
+    post.text, post.thread = "One long post.", {"auto": True, "link": "last"}
+    post.kind = "summary"
+    payload = posting.payload_for(post)
+    assert payload["auto_thread"] is True and "thread" not in payload
+    assert payload["link"] is None and "thread_link" not in payload, "no link, nowhere to put it"
+
+
+async def test_the_form_saves_the_thread_settings(web, session, droplet):
+    post = await _draft(session)
+    await web.post(f"/posts/{post.id}/save",
+                   data=form(thread_shown="1", thread_auto="on", thread_link="last"), headers=LOCAL)
+    assert (await fresh(session, post.id)).thread == {"auto": True, "numbered": False, "link": "last"}
+    await web.post(f"/posts/{post.id}/save", data=form(thread_shown="1"), headers=LOCAL)
+    assert (await fresh(session, post.id)).thread is None
+
+
+async def test_a_thread_edited_on_the_droplet_keeps_its_split(session):
+    post = await _draft(session)
+    posting._take_droplet_edit(post, {"text": "A\n\nB", "thread": ["A", "B"], "edited_at": "x"})
+    assert post.text == "A\n---\nB"
+
+
+async def test_write_my_own_and_summaries_can_be_made_alongside_the_article_post(
+        web, session, monkeypatch):
+    source = await make_source(session, "Reuters", source_type="publisher")
+    article = await make_article(session, source, "Fed holds")
+    article_id = article.id
+    seen = []
+
+    async def fake_write(ollama, article, credit, budget, examples, kind="article"):
+        seen.append(kind)
+        return drafting.DraftReply(headline="Fed holds", text="The Fed held, according to Reuters."), []
+
+    monkeypatch.setattr(drafting, "write_draft", fake_write)
+    for kind in ("article", "summary", "commentary", "commentary"):
+        response = await web.post(f"/articles/{article_id}/draft", data={"kind": kind}, headers=LOCAL)
+        assert response.status_code == 303
+    posts = (await session.scalars(
+        select(PublishedPost).where(PublishedPost.article_id == article_id).order_by(PublishedPost.id)
+    )).unique().all()
+    assert [p.kind for p in posts] == ["article", "summary", "commentary", "commentary"]
+    assert seen == ["article", "summary"]
+    assert posts[2].text == "" and posts[2].status == "draft"
+
+    response = await web.post(f"/articles/{article_id}/draft", data={"kind": "article"}, headers=LOCAL)
+    assert "already+has+a+post" in response.headers["location"]
+
+    page = await web.get("/posts")
+    assert "Just my commentary" in page.text and "Write my own" not in page.text
+    assert (await web.get("/")).text.count("Write my own") >= 1
+
+
+def test_summary_and_article_prompts_differ():
+    from types import SimpleNamespace
+
+    article = SimpleNamespace(title="T", summary="S", content=None)
+    article_prompt = drafting.build_messages(article, "Reuters", 200, [])[0]["content"]
+    summary_prompt = drafting.build_messages(article, "Reuters", 200, [], "summary")[0]["content"]
+    assert "commentary" in summary_prompt and "commentary" not in article_prompt
+    assert "according to Reuters" in summary_prompt
+
+
+async def test_examples_come_from_the_same_kind_of_post(session):
+    for kind, text in ((None, "Old article post."), ("summary", "A summary.\n---\nMy view.")):
+        post = await _draft(session, text=text, kind=kind, title=f"Story {kind}")
+        post.status = "posted"
+    await session.commit()
+    assert await drafting.approved_examples(session) == ["Old article post."]
+    assert await drafting.approved_examples(session, "summary") == ["A summary.\n\nMy view."]
+
+
+async def test_instagram_is_offered_once_there_is_a_photo_and_needs_one(web, session, droplet):
+    post = await _draft(session)
+    post_id = post.id
+    assert 'value="instagram"' not in (await web.get("/posts")).text
+    files = {"images": ("p.png", PNG, "image/png")}
+    await web.post(f"/posts/{post_id}/save", data=form(), files=files, headers=LOCAL)
+    assert 'value="instagram"' in (await web.get("/posts")).text
+
+    post = await fresh(session, post_id)
+    post.images = []
+    await session.commit()
+    response = await web.post(f"/posts/{post_id}/approve",
+                              data=form(platforms=["bluesky", "instagram"]), headers=LOCAL)
+    assert "Instagram+only+takes" in response.headers["location"]
+
+
+def test_counters_know_where_a_thread_is_possible():
+    rules = {
+        "bluesky": drafting.PlatformRule("bluesky", 300, "card", threads=True),
+        "mastodon": drafting.PlatformRule("mastodon", 500, "post"),
+    }
+    from curator.web import _counters
+
+    counters = _counters(rules, ["bluesky", "mastodon"], None)
+    assert counters["bluesky"]["threads"] and not counters["mastodon"]["threads"]
+    assert counters["mastodon"]["link_cost"] == 0, "no link sent, nothing counted"
+    assert _counters(rules, ["mastodon"], "https://x.test/a")["mastodon"]["link_cost"] == 25

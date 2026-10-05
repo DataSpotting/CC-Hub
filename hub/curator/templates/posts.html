@@ -34,6 +34,8 @@
     <div class="article-body">
       <p class="meta">
         <span class="tag status-{{ post.status }}">{{ 'Sending…' if post.status == 'sending' else post.status }}</span>
+        {% if card.kind != 'article' %}<span class="tag">{{ 'summary + commentary' if card.kind == 'summary' else 'commentary' }}</span>{% endif %}
+        {% if card.parts or card.thread.auto %}<span class="tag">thread</span>{% endif %}
         {% if article %}
         · <a href="{{ article.url }}" target="_blank" rel="noopener noreferrer">{{ article.title }}</a>
         · {{ article.source.credit }}
@@ -48,12 +50,57 @@
 
       {% if post.status == 'draft' %}
       <form method="post" action="/posts/{{ post.id }}/save" class="draft-edit" enctype="multipart/form-data">
-        <label class="wide">Post text <span class="muted">— each platform's count is on the right below: the text plus the link where the link sits in the post. Paste a photo here to attach it.</span>
-          <textarea name="text" rows="4" maxlength="5000" required data-post-text>{{ post.text or '' }}</textarea>
+        <label class="wide">What it is
+          <select name="kind" data-post-kind>
+            {% for key, label in post_kinds.items() %}
+            <option value="{{ key }}" {{ 'selected' if card.kind == key }}>{{ label }}</option>
+            {% endfor %}
+          </select>
+          <span class="muted" data-when-kind="article">The link to the article goes with the post.</span>
+          <span class="muted" data-when-kind="summary">No link is sent. Redraft writes a summary; add what you make of it after.</span>
+          <span class="muted" data-when-kind="commentary">No link is sent: your own words, still tied to this story and its rating.</span>
         </label>
-        <label class="wide">Link <span class="muted">— the article's own address, or a gift link from your subscription. Blank uses the article's.</span>
+        <label class="wide">Post text <span class="muted">— each platform's count is on the right below: the text plus the link where the link sits in the post. A line of <code>---</code> starts the next post of a thread. Paste a photo here to attach it.</span>
+          <textarea name="text" rows="{{ 8 if card.parts else 4 }}" maxlength="5000" required data-post-text>{{ post.text or '' }}</textarea>
+        </label>
+        <label class="wide" data-when-kind="article">Link <span class="muted">— the article's own address, or a gift link from your subscription. Blank uses the article's.</span>
           <input type="url" name="link" maxlength="2048" value="{{ post.link or '' }}" placeholder="{{ post.article.url if post.article else '' }}" data-post-link>
         </label>
+        <fieldset class="wide thread-options">
+          <legend>Thread <span class="muted">— on Bluesky, Mastodon and Threads; Facebook and Instagram get it as one post</span></legend>
+          <input type="hidden" name="thread_shown" value="1">
+          <label class="check"><input type="checkbox" name="thread_auto" {{ 'checked' if card.thread.auto }} data-thread-auto> Make it a thread where it is too long</label>
+          <label class="check"><input type="checkbox" name="thread_numbered" {{ 'checked' if card.thread.numbered }}> Number the posts (1/3)</label>
+          <label data-when-kind="article">Link on the
+            <select name="thread_link">
+              <option value="first" {{ 'selected' if card.thread.link == 'first' }}>first post</option>
+              <option value="last" {{ 'selected' if card.thread.link == 'last' }}>last post</option>
+            </select>
+          </label>
+        </fieldset>
+        {% if card.kind != 'article' or not card.rating %}
+        <fieldset class="wide rating-inline" data-when-kind="summary commentary">
+          <legend>The story's rating <span class="muted">— needed before a post without its link goes out</span></legend>
+          {% if card.rating %}
+          <p class="small">You rated it interest {{ card.rating.interest }}/5, factuality {{ card.rating.factuality }}/5. Pick new values to rate it again.</p>
+          {% endif %}
+          <label>Interest
+            <select name="interest">
+              <option value="">—</option>
+              {% for n, label in [(1, "1 · boring"), (2, "2"), (3, "3"), (4, "4"), (5, "5 · must read")] %}<option value="{{ n }}">{{ label }}</option>{% endfor %}
+            </select>
+          </label>
+          <label>Factuality
+            <select name="factuality">
+              <option value="">—</option>
+              {% for n, label in [(1, "1 · not credible"), (2, "2"), (3, "3"), (4, "4"), (5, "5 · verified")] %}<option value="{{ n }}">{{ label }}</option>{% endfor %}
+            </select>
+          </label>
+          <label class="wide">Why? <span class="muted">(this is what teaches the model)</span>
+            <textarea name="feedback" rows="2" maxlength="4000"></textarea>
+          </label>
+        </fieldset>
+        {% endif %}
         <div class="wide photos">
           {% if card.images %}
           <div class="thumb-strip">
@@ -83,19 +130,24 @@
           {% set counter = card.counters.get(name) %}
           {% set used = card.length + (counter.link_cost if counter else 0) %}
           {% set verdict = card.check.get(name) %}
-          <label class="platform-chip{% if counter and name in card.chosen and used > counter.limit %} over{% endif %}">
+          {% set threads_here = counter and counter.threads and (card.parts or card.thread.auto) %}
+          <label class="platform-chip{% if counter and name in card.chosen and used > counter.limit and not threads_here %} over{% endif %}">
             <input type="checkbox" name="platforms" value="{{ name }}" {{ 'checked' if name in card.chosen }} data-platform-toggle>
             {{ platform_icon(name) }}
             <span class="chip-name">{{ platform_names.get(name, name | title) }}</span>
             {% set placed = card.placement.get(name) %}
+            {% if card.kind == 'article' %}
             <span class="chip-note muted">link {{ 'in first comment' if placed == 'comment' else 'as preview card' if placed == 'card' else 'in post' }}</span>
+            {% endif %}
+            {% if name == 'instagram' and not card.images %}<span class="chip-note muted">needs a photo</span>{% endif %}
             {% if verdict %}
-              {% if verdict.ok %}<span class="ok-text chip-verdict" title="The droplet's last check">✓ checked</span>
+              {% if verdict.ok %}<span class="ok-text chip-verdict" title="The droplet's last check">✓ checked{% if verdict.thread %}, {{ verdict.thread | length }} posts{% endif %}</span>
               {% else %}<span class="error-text chip-verdict">✗ {{ verdict.error }}</span>{% endif %}
             {% endif %}
             {% if counter %}
             <span class="chip-count" data-counter="{{ name }}" data-limit="{{ counter.limit }}" data-link-cost="{{ counter.link_cost }}"
-                  title="{{ counter.limit - used }} left">{{ used }}/{{ counter.limit }}</span>
+                  data-threads="{{ '1' if counter.threads else '' }}"
+                  title="{{ counter.limit - used }} left">{{ used }}/{{ counter.limit }}{% if threads_here and used > counter.limit %} · thread{% endif %}</span>
             {% endif %}
           </label>
           {% endfor %}
@@ -103,7 +155,9 @@
         <div class="run-buttons">
           <button type="submit" class="btn btn-ghost btn-sm">Save</button>
           <button type="submit" formaction="/posts/{{ post.id }}/check" class="btn btn-ghost btn-sm">Check</button>
+          {% if card.kind != 'commentary' %}
           <button type="submit" formaction="/posts/{{ post.id }}/redraft" class="btn btn-ghost btn-sm" formnovalidate>Redraft</button>
+          {% endif %}
           <button type="submit" formaction="/posts/{{ post.id }}/approve" class="btn btn-primary btn-sm">Approve &amp; post now</button>
         </div>
         <fieldset class="schedule wide">

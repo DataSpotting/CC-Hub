@@ -109,7 +109,17 @@ and restart `serve`. The **Posts** page says so if either is missing.
    `SUGGEST_THRESHOLD` (65) or more gets a draft, and so does any article you
    press **Draft a post** on. The model writes one or two factual sentences
    that end "…, according to <outlet>." A draft that leaves the outlet out is
-   flagged for you rather than patched.
+   flagged for you rather than patched. Next to **Draft a post**, **Draft a
+   summary** has the model summarise the story for you to add your view to, and
+   **Write my own** opens a blank post for your own thoughts. Neither sends the
+   article's link, and both stay tied to the story. The story must be rated
+   before either goes out; the draft has the rating fields for that.
+   - **Threads:** a line of `---` starts the next post of a thread. Or tick
+     **Make it a thread where it is too long**, and it splits only on the
+     platforms where it doesn't fit. Bluesky, Mastodon and Threads post a
+     thread; Facebook and Instagram get it as one post. You choose whether the
+     link goes on the first post or the last.
+   - **Instagram** is offered once a post has a photo.
 2. **You edit it on the Posts page.** Check the text, the hashtags, the
    Threads topic and the platforms. **Check** asks the droplet whether each
    platform would take the post, with its real character count.

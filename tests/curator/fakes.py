@@ -43,10 +43,12 @@ class FakeDroplet:
         if path == "/api/curator/platforms":
             return httpx.Response(200, json={"platforms": [
                 {"name": "bluesky", "max_text_length": 300, "supports_link_comment": True,
-                 "supports_link_card": True},
-                {"name": "mastodon", "max_text_length": 500, "supports_link_comment": False},
+                 "supports_link_card": True, "supports_threads": True},
+                {"name": "mastodon", "max_text_length": 500, "supports_link_comment": False,
+                 "supports_threads": True},
                 {"name": "facebook", "max_text_length": None, "supports_link_comment": True},
-                {"name": "threads", "max_text_length": 500, "supports_link_comment": True},
+                {"name": "threads", "max_text_length": 500, "supports_link_comment": True,
+                 "supports_threads": True},
             ]})
         if path == "/api/curator/media" and request.method == "POST":
             if self.no_media:

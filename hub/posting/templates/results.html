@@ -26,6 +26,7 @@
 <div class="alert alert-warn small">
   <strong>{{ s.name }}:</strong>
   {% if s.missing %}{{ s.missing|capitalize }}. Regenerate the token with {{ s.permission }} ticked and save it in <a href="/settings">Settings</a>; the numbers start on the next reading.{% else %}{{ s.error }}{% endif %}
+  {% if s.error and s.error_at %}<span class="muted">(seen {{ s.error_at|localtime }}{% if s.checked_at %}; last read {{ s.checked_at|localtime }}{% endif %}. It clears once a pass reads this account without it.)</span>{% endif %}
 </div>
 {% endif %}{% endfor %}
 

@@ -203,6 +203,8 @@ async def results_page(
                 "checked_at": _when(entry.get("checked_at")),
                 "matched_at": _when(entry.get("matched_at")),
                 "error": entry.get("error"),
+                # Shown with the warning: one from an older pass looked current.
+                "error_at": _when(entry.get("error_at")),
                 "missing": entry.get("missing"),
                 "permission": cls.metrics_permission,
             }

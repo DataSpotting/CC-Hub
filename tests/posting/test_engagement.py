@@ -437,7 +437,7 @@ async def client(engine, monkeypatch):
         yield c
 
 
-async def test_the_results_page_shows_numbers_history_and_filters(client, session):
+async def test_the_results_page_shows_numbers_history_and_filters(client, session, monkeypatch):
     now = utcnow()
     best = await _published(session, "at://best", now - 6 * DAY, quote_text="The best quote")
     hand = await _published(session, "at://hand", now - 2 * DAY, origin="manual",
@@ -453,6 +453,16 @@ async def test_the_results_page_shows_numbers_history_and_filters(client, sessio
     assert html.index("text at://best") < html.index("text at://hand"), "most likes first"
     assert ">40<" in html and "day 7" in html and "by hand" in html
     assert "could not be read" in html and "(#10) refused" in html
+
+    from services import settings_service
+    from services.platforms.bluesky import BlueskyAdapter
+
+    monkeypatch.setattr(BlueskyAdapter, "has_credentials", lambda self: True)
+    await settings_service._write(session, eng.STATUS_KEY, {"bluesky": {
+        "error": "token expired", "error_at": now.isoformat(), "checked_at": now.isoformat()}})
+    await session.commit()
+    html = (await client.get("/results")).text
+    assert "token expired" in html and "(seen " in html and "last read" in html
     only_hand = (await client.get("/results", params={"origin": "manual"})).text
     assert "text at://hand" in only_hand and "text at://best" not in only_hand
 

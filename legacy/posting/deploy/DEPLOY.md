@@ -301,8 +301,13 @@ automate.
 Watch a few dry runs first:
 
 ```bash
-sudo tail -f /var/log/social-posting/app.log
+sudo tail -f /var/log/social-posting/error.log
 ```
+
+The app's own messages -- posts, dry runs, readings, warnings -- are in
+`error.log` despite the name: Python's logging writes to stderr, and the service
+sends stderr there. `app.log` holds only uvicorn's request lines. `journalctl -u
+social-posting` shows starts and stops, not these messages.
 
 Compose a post scheduled a couple of minutes out and confirm the log shows
 `[DRY RUN] would post to ...` at the right second. When you are satisfied:

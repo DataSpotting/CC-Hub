@@ -293,6 +293,20 @@ so only a real form showed it. An em or en dash alone on a line counts too, for
 autocorrect. The draft shows the split live under the text box (`posts.js`,
 `updateThreadPreview`), and the server renders the same list for a saved draft.
 
+**Each post of a thread can have its own photos, hashtags and Threads topic, set by
+directive lines at the top of its part** (`threads.read_part`): `@photo 2` /
+`@photos 1,3` (numbers of the attached photos, which the draft page captions
+"Photo n"), `@tags #a #b`, `@topic Economy`. They are not words: `parts_of` and
+`plain` leave them out, so the text, counters and preview see only what is sent,
+and a lone post never sends one. The hand-off carries them as `thread_meta`
+(aligned with `thread`, left out when nothing is set); a photo no post claims goes
+on the first, and a GIF has to be in a post of its own (the droplet's Check says
+so). `marker_problems` refuses a photo number the post does not have and a topic
+Threads would refuse, before anything is sent. A thread edited on the droplet comes
+back with `thread_meta` and `with_marks` writes the directives back. There is no
+GIF search here: GIFs attach like any photo, and the search lives on the droplet's
+Compose page.
+
 **Links are placed with `[link 1]`, `[link 2]`... markers** (the droplet's rules; see
 its CLAUDE.md). Link 1 is the article's (`post_link`), the rest are
 `published_posts.extra_links`, sent as `links`. The droplet decides placement per

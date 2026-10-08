@@ -63,6 +63,10 @@
         <label class="wide">Post text <span class="muted">— each platform's count is on the right below: the text plus the link where the link sits in the post. A line of <code>---</code> starts the next post of a thread. Paste a photo here to attach it.</span>
           <textarea name="text" rows="{{ 8 if card.parts else 4 }}" maxlength="5000" required data-post-text>{{ post.text or '' }}</textarea>
         </label>
+        <p class="wide hint small muted">In a thread, lines at the top of a post set things for that post alone:
+          <code>@photo 2</code> (or <code>@photos 1,3</code>) puts those attached photos on it &mdash; photos you don't place go on the first post &mdash;
+          <code>@tags #economy #markets</code> adds its own hashtags, and <code>@topic Economy</code> gives it its own Threads topic.
+          A GIF goes in a post of its own.</p>
         <div class="wide thread-preview" data-thread-preview {{ 'hidden' if not card.part_texts }}>
           {% if card.part_texts %}
           <p class="small"><strong>A thread of {{ card.part_texts | length }} posts</strong> on Bluesky, Mastodon and Threads; one post on Facebook and Instagram.</p>
@@ -119,6 +123,7 @@
             {% for image in card.images %}
             <figure>
               <img src="/posts/{{ post.id }}/images/{{ image.file }}" alt="Attached photo {{ loop.index }}">
+              <figcaption class="small muted">Photo {{ loop.index }}</figcaption>
               <button type="submit" formaction="/posts/{{ post.id }}/images/{{ image.file }}/delete" formnovalidate
                       aria-label="Remove photo {{ loop.index }}" title="Remove">×</button>
             </figure>

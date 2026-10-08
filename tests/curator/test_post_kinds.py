@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from sqlalchemy import select
 
 from curator import drafting, posting, threads
@@ -230,3 +231,62 @@ async def test_a_check_shows_hashtags_the_droplet_will_leave_off(web, session):
     await session.commit()
     page = (await web.get("/posts")).text
     assert "#Economy won&#39;t fit and will be left off" in page or "#Economy won't fit" in page
+
+
+# --- per-post settings in a thread -------------------------------------------------
+
+TEXT = "@photo 2\n@tags #Economy, markets\nFirst thought.\n---\n@topic Sport\nSecond.\n---\nThird."
+
+
+def test_directive_lines_set_things_for_one_post_and_are_not_sent():
+    assert threads.parts_of(TEXT) == ["First thought.", "Second.", "Third."]
+    assert threads.plain(TEXT) == "First thought.\n\nSecond.\n\nThird."
+    assert threads.part_settings(TEXT) == [
+        {"images": [1], "hashtags": ["Economy", "markets"]}, {"topic": "Sport"}, {},
+    ]
+    # No settings, no list; and a lone post never sends a directive as words.
+    assert threads.part_settings("One.\n---\nTwo.") == []
+    assert threads.plain("@topic Economy\nJust a post.") == "Just a post."
+
+
+def test_directives_round_trip_through_the_draft_box():
+    marked = threads.with_marks(["One.", "Two."], [{"images": [0, 2], "topic": "Sport"}, {"hashtags": ["a"]}])
+    assert marked == "@photos 1,3\n@topic Sport\nOne.\n---\n@tags #a\nTwo."
+    assert threads.part_settings(marked) == [{"images": [0, 2], "topic": "Sport"}, {"hashtags": ["a"]}]
+
+
+def test_bad_directives_are_said_before_sending():
+    text = "@photo 3\nOne.\n---\n@topic A & B\nTwo.\n---\n@photo x\nThree."
+    problems = threads.marker_problems(text, 0, {}, photo_count=2)
+    assert any("Post 1 asks for photo 3" in p for p in problems)
+    assert any("Post 2" in p and "topic" in p for p in problems)
+    assert any("Post 3" in p and "@photo" in p for p in problems)
+    assert threads.marker_problems("@photo 2\nOne.\n---\nTwo.", 0, {}, photo_count=2) == []
+
+
+async def test_per_post_settings_go_to_the_droplet_as_thread_meta(session):
+    post = await _draft(session, text="@photo 2\nOpening.\n---\n@topic Sport\n@tags #a\nClose.")
+    post.images = [{"file": "a.png"}, {"file": "b.png"}]
+    await session.refresh(post, ["article"])
+    payload = posting.payload_for(post)
+    assert payload["thread"] == ["Opening.", "Close."]
+    assert payload["thread_meta"] == [{"images": [1]}, {"hashtags": ["a"], "topic": "Sport"}]
+    # A thread with nothing set sends no meta at all, as before.
+    post.text = "Opening.\n---\nClose."
+    assert "thread_meta" not in posting.payload_for(post)
+
+
+async def test_a_thread_edited_on_the_droplet_keeps_each_posts_settings(session):
+    post = await _draft(session)
+    posting._take_droplet_edit(post, {
+        "text": "A\n\nB", "thread": ["A", "B"], "edited_at": "x",
+        "thread_meta": [{}, {"images": [0], "topic": "Sport"}],
+    })
+    assert post.text == "A\n---\n@photos 1\n@topic Sport\nB"
+
+
+async def test_a_photo_the_post_does_not_have_is_refused_before_sending(session):
+    post = await _draft(session, text="@photo 4\nOne.\n---\nTwo.")
+    post.images = [{"file": "a.png"}]
+    with pytest.raises(posting.EditRejected, match="photo 4"):
+        await posting.check_ready_to_send(session, post)

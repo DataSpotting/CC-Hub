@@ -24,8 +24,18 @@ const WARN_AT = 0.85;
 // or the em dash autocorrect makes of them.
 const SPLIT = /^[ \t]*(?:-{3,}|[\u2013\u2014]+)[ \t]*$/m;
 
+// Lines at the top of a post that set something for it alone (@photo 2,
+// @tags #a #b, @topic Economy) are not words that get sent.
+const DIRECTIVE = /^[ \t]*@(photos?|tags?|hashtags?|topic)\b/i;
+
+function withoutDirectives(part) {
+  const lines = part.split('\n');
+  while (lines.length && (!lines[0].trim() || DIRECTIVE.test(lines[0]))) lines.shift();
+  return lines.join('\n').trim();
+}
+
 function postParts(text) {
-  const parts = text.split(SPLIT).map(function (p) { return p.trim(); }).filter(Boolean);
+  const parts = text.split(SPLIT).map(withoutDirectives).filter(Boolean);
   return parts.length >= 2 ? parts : [];
 }
 

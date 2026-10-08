@@ -18,10 +18,88 @@ SPLIT = re.compile(r"^[ \t]*(?:-{3,}|[\u2013\u2014]+)[ \t]*$", re.MULTILINE)
 LINK_POSITIONS = ("first", "last")
 
 
+#: A line at the top of a part that sets something for that post alone:
+#: ``@photo 2`` (or ``@photos 1,3``: which of the post's photos go on it),
+#: ``@tags #economy #markets``, ``@topic Economy`` (Threads). They stay out of
+#: the words that are sent, so the text still reads naturally.
+DIRECTIVE = re.compile(r"^[ \t]*@(photos?|tags?|hashtags?|topic)\b[ \t:]*(.*?)[ \t]*$", re.IGNORECASE)
+MAX_TOPIC = 50
+TOPIC_FORBIDDEN = "#.&"
+
+
+def _split_raw(text: str | None) -> list[str]:
+    return list(SPLIT.split(normalise(text)))
+
+
+def read_part(raw: str) -> tuple[str, dict[str, Any], list[str]]:
+    """One part as (words, settings, problems): the directive lines at its top
+    are read and taken out. ``settings`` has ``images`` (0-based positions in
+    the post's photos), ``hashtags`` and ``topic`` where given."""
+    lines = raw.strip("\n").split("\n")
+    settings: dict[str, Any] = {}
+    problems: list[str] = []
+    while lines and (not lines[0].strip() or DIRECTIVE.match(lines[0])):
+        found = DIRECTIVE.match(lines[0])
+        lines.pop(0)
+        if not found:
+            continue
+        kind, value = found.group(1).lower(), found.group(2)
+        if kind.startswith("photo"):
+            for number in re.split(r"[\s,]+", value.strip()):
+                if not number:
+                    continue
+                if number.isdigit() and int(number) >= 1:
+                    settings.setdefault("images", []).append(int(number) - 1)
+                else:
+                    problems.append(f"@photo wants numbers like 1 or 2,3, not {number!r}.")
+        elif kind == "topic":
+            topic = " ".join(value.split())
+            if len(topic) > MAX_TOPIC or any(c in topic for c in TOPIC_FORBIDDEN):
+                problems.append(f"A Threads topic is at most {MAX_TOPIC} characters and cannot contain #, a period or &.")
+            elif topic:
+                settings["topic"] = topic
+        else:
+            tags = [t.lstrip("#") for t in re.split(r"[\s,]+", value) if t.strip("#")]
+            if tags:
+                settings.setdefault("hashtags", []).extend(tags)
+    return "\n".join(lines).strip(), settings, problems
+
+
+def _parts(text: str | None) -> list[tuple[str, dict[str, Any], list[str]]]:
+    read = [read_part(raw) for raw in _split_raw(text)]
+    return [item for item in read if item[0]]
+
+
 def parts_of(text: str | None) -> list[str]:
     """The thread's parts, or [] when the text has no split in it."""
-    parts = [p.strip() for p in SPLIT.split(normalise(text)) if p.strip()]
+    parts = [words for words, _s, _p in _parts(text)]
     return parts if len(parts) >= 2 else []
+
+
+def part_settings(text: str | None) -> list[dict[str, Any]]:
+    """Per part of ``parts_of``, what its directive lines set; [] when no part
+    sets anything (or the text is no thread)."""
+    items = _parts(text)
+    if len(items) < 2:
+        return []
+    settings = [s for _w, s, _p in items]
+    return settings if any(settings) else []
+
+
+def directive_problems(text: str | None, photo_count: int) -> list[str]:
+    """What is wrong with the directive lines, said before anything is sent: a
+    photo number the post does not have, a topic Threads would refuse."""
+    problems: list[str] = []
+    items = _parts(text)
+    if len(items) < 2:
+        return problems
+    for number, (_words, settings, found) in enumerate(items, start=1):
+        problems += [f"Post {number}: {p}" for p in found]
+        late = [i + 1 for i in settings.get("images", []) if i >= photo_count]
+        if late:
+            have = f"{photo_count} photo{'' if photo_count == 1 else 's'}"
+            problems.append(f"Post {number} asks for photo {late[0]}, but the post has {have}.")
+    return problems
 
 
 def normalise(text: str | None) -> str:
@@ -34,12 +112,27 @@ def normalise(text: str | None) -> str:
 def plain(text: str | None) -> str:
     """The text without split marks: what a single post would say."""
     parts = parts_of(text)
-    return "\n\n".join(parts) if parts else normalise(text).strip()
+    if parts:
+        return "\n\n".join(parts)
+    # Directive lines mean nothing outside a thread; they are not words to send.
+    return read_part(normalise(text))[0]
 
 
-def with_marks(parts: list[str]) -> str:
-    """Parts back as the text the draft box shows."""
-    return "\n---\n".join(p.strip() for p in parts if p and p.strip())
+def with_marks(parts: list[str], meta: list[dict] | None = None) -> str:
+    """Parts back as the text the draft box shows, each with the directive
+    lines for what it sets (``meta``, aligned with ``parts``)."""
+    out = []
+    for index, part in enumerate(p for p in parts if p and p.strip()):
+        own = meta[index] if meta and index < len(meta) and isinstance(meta[index], dict) else {}
+        lines = []
+        if own.get("images"):
+            lines.append("@photos " + ",".join(str(i + 1) for i in own["images"]))
+        if own.get("hashtags"):
+            lines.append("@tags " + " ".join("#" + t for t in own["hashtags"]))
+        if own.get("topic"):
+            lines.append("@topic " + own["topic"])
+        out.append("\n".join([*lines, part.strip()]))
+    return "\n---\n".join(out)
 
 
 def settings_of(post: Any) -> dict[str, Any]:
@@ -71,7 +164,7 @@ def is_thread(post: Any) -> bool:
 LINK_MARKER = re.compile(r"\[\s*link(?:\s*(\d{1,2}))?\s*\]", re.IGNORECASE)
 
 
-def marker_problems(text: str | None, link_count: int, platforms) -> list[str]:
+def marker_problems(text: str | None, link_count: int, platforms, photo_count: int = 0) -> list[str]:
     """What the droplet would refuse about this post's markers, said before
     it is sent: a marker with no link behind it, or one in the first post of a
     thread going to Threads (its link posts are ranked down)."""
@@ -84,6 +177,7 @@ def marker_problems(text: str | None, link_count: int, platforms) -> list[str]:
             + f" but the post has {link_count} link{'' if link_count == 1 else 's'}."
         )
     parts = parts_of(text)
+    problems += directive_problems(text, photo_count)
     if "threads" in (platforms or {}) and parts and LINK_MARKER.search(parts[0]):
         problems.append("Threads can't take a link in the first post of a thread: "
                         "move the [link] marker to a later post, or untick Threads.")

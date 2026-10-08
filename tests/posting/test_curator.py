@@ -836,3 +836,59 @@ async def test_auto_thread_splits_only_where_it_is_too_long(client, session, reg
     assert post.options["auto_thread"] is True and post.options["thread_link"] == "last"
     outcome = await posting_service.execute_post(session, post)
     assert outcome.status == "posted", outcome.message
+
+
+async def _media(client, color):
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (40, 30), color).save(buffer, "PNG")
+    return (await _upload(client, buffer.getvalue())).json()["media_id"]
+
+
+async def test_a_thread_carries_each_posts_photo_hashtags_and_topic(client, session, registered, media_root):
+    first, second = await _media(client, (200, 0, 0)), await _media(client, (0, 200, 0))
+    response = await client.post(
+        "/api/curator/posts",
+        json=body(
+            thread=["One.", "", "Two.", "Three."],
+            images=[first, second],
+            thread_meta=[
+                {"images": [0], "hashtags": ["Economy"]},
+                {"topic": "dropped with its blank post"},
+                {"images": [1], "topic": "Markets"},
+            ],
+        ),
+        headers=AUTH,
+    )
+    assert response.status_code == 201, response.json()
+    await session.rollback()
+    post = await session.get(ScheduledPost, response.json()["id"])
+    assert post.options["thread"]["parts"] == ["One.", "Two.", "Three."]
+    assert post.options["thread"]["meta"] == [
+        {"images": [0], "hashtags": ["Economy"]},
+        {"images": [1], "topic": "Markets"},
+        {},
+    ]
+    listed = await client.get("/api/curator/posts", params={"ids": post.id}, headers=AUTH)
+    assert listed.json()["posts"][0]["content"]["thread_meta"][1] == {"images": [1], "topic": "Markets"}
+
+
+@pytest.mark.parametrize(
+    ("meta", "words"),
+    [
+        ([{"images": [5]}], "names photo 6"),
+        ([{"topic": "A & B"}], "topic"),
+        ([{"topic": "x" * 60}], "topic"),
+    ],
+)
+async def test_bad_thread_meta_is_refused_not_healed(client, registered, media_root, meta, words):
+    media = await _media(client, (1, 2, 3))
+    response = await client.post(
+        "/api/curator/posts",
+        json=body(thread=["One.", "Two."], images=[media], thread_meta=meta),
+        headers=AUTH,
+    )
+    assert response.status_code == 422 and words in response.json()["error"]

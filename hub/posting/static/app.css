@@ -853,3 +853,6 @@ select.photo-post { width: auto; max-width: 100%; margin: .2rem 0 0; font-size: 
 .kind-fold { margin: .2rem 0 1rem; }
 .kind-fold summary { cursor: pointer; font-size: .85rem; color: var(--muted); }
 .kind-fold select { margin-top: .3rem; }
+/* The menu under a thumbnail makes the figure taller than the picture, so the
+   Edit button is pinned to the picture's own bottom edge. */
+.thumb-strip figure .thumb-edit { bottom: auto; top: 62px; }

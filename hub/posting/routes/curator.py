@@ -33,7 +33,12 @@ from app.security import require_curator_token
 from app.timeutils import utcnow
 from app.uploads import UploadRejected, save_upload
 from services import post_check, posting_service
-from services.content_builder import thread_options
+from services.content_builder import (
+    TOPIC_FORBIDDEN,
+    extras_for,
+    part_meta,
+    thread_options,
+)
 from services.platforms import registry
 from services.platforms.base import PostContent
 from services.scheduler_service import scheduler_service
@@ -70,6 +75,17 @@ ALLOWED_IMAGE_TYPES = {
 }
 
 
+class ThreadPartMeta(BaseModel):
+    """One post of a thread beyond its words, aligned with ``thread``."""
+
+    #: Positions in the post's ``images`` (0 is the first) that go on this post.
+    #: A photo no post claims goes on the first.
+    images: list[int] = Field(default_factory=list, max_length=MAX_IMAGES)
+    hashtags: list[str] = Field(default_factory=list, max_length=10)
+    #: A Threads topic for this post alone.
+    topic: str | None = Field(default=None, max_length=100)
+
+
 class CuratorPost(BaseModel):
     idempotency_key: str = Field(min_length=8, max_length=64)
     text: str = Field(min_length=1, max_length=MAX_TEXT)
@@ -94,6 +110,9 @@ class CuratorPost(BaseModel):
     #: The posts of a thread as the operator split them; ``text`` is then
     #: ignored for their joined form. Two or more, or none.
     thread: list[str] = Field(default_factory=list, max_length=MAX_THREAD_PARTS)
+    #: Per post of ``thread``, in the same order (a shorter list leaves the
+    #: rest plain): its photos, hashtags and Threads topic.
+    thread_meta: list[ThreadPartMeta] = Field(default_factory=list, max_length=MAX_THREAD_PARTS)
     #: Thread the text only where a platform's limit makes it too long.
     auto_thread: bool = False
     thread_numbered: bool = False
@@ -112,6 +131,34 @@ class CuratorPost(BaseModel):
         if len(parts) >= 2:
             return parts
         return [self.full_text()] if self.auto_thread else []
+
+    def thread_settings(self) -> list[dict]:
+        """``thread_meta`` for the posts ``thread_parts`` keeps -- a blank part
+        is dropped with its settings -- or an empty list when none has any."""
+        if len([p for p in self.thread if p and p.strip()]) < 2:
+            return []
+        kept: list[dict] = []
+        for index, part in enumerate(self.thread):
+            if not (part and part.strip()):
+                continue
+            own = self.thread_meta[index] if index < len(self.thread_meta) else None
+            kept.append(part_meta(own.model_dump() if own else None))
+        return kept if any(kept) else []
+
+    def thread_meta_problem(self, image_count: int) -> str | None:
+        """Why ``thread_meta`` cannot be used, or None. Said, not healed: the
+        curator should know a topic or photo it asked for was not taken."""
+        for number, own in enumerate(self.thread_meta, start=1):
+            late = [i for i in own.images if not 0 <= i < image_count]
+            if late:
+                return (
+                    f"Post {number} of the thread names photo {late[0] + 1}, "
+                    f"but {image_count} were sent."
+                )
+            topic = " ".join((own.topic or "").split())
+            if len(topic) > 50 or any(c in topic for c in TOPIC_FORBIDDEN):
+                return f"Post {number}: a Threads topic is at most 50 characters and cannot contain #, a period or &."
+        return None
 
     def full_text(self) -> str:
         parts = [p.strip() for p in self.thread if p and p.strip()]
@@ -188,6 +235,11 @@ async def _check(
         thread=body.thread_parts(),
         thread_numbered=body.thread_numbered,
         thread_link_last=body.thread_link == "last",
+        **extras_for(
+            thread_options({"thread": {"parts": body.thread_parts(), "meta": body.thread_settings()}})
+            if body.thread_settings() else None,
+            dict(enumerate(images or [])),
+        ),
     )
     platforms = posting_service.normalise_platforms(body.platforms)
     verdicts = await post_check.check_platforms(
@@ -270,6 +322,10 @@ async def create_post(body: CuratorPost, db: AsyncSession = Depends(get_db)):
             status_code=422,
         )
 
+    problem = body.thread_meta_problem(len(images))
+    if problem:
+        return JSONResponse({"error": problem, "platforms": {}}, status_code=422)
+
     verdicts, platforms = await _check(db, body, images)
     ok = all(v["ok"] for v in verdicts.values())
     if body.validate_only:
@@ -292,6 +348,8 @@ async def create_post(body: CuratorPost, db: AsyncSession = Depends(get_db)):
     parts = [p.strip() for p in body.thread if p and p.strip()]
     if len(parts) >= 2:
         options["thread"] = {"parts": parts, "numbered": body.thread_numbered}
+        if body.thread_settings():
+            options["thread"]["meta"] = body.thread_settings()
     elif body.auto_thread:
         options["auto_thread"] = True
         if body.thread_numbered:
@@ -457,6 +515,9 @@ async def post_statuses(
                     # A thread's posts as they stand, so a split changed here
                     # is kept too; empty for a single post.
                     "thread": (thread_options(post.options) or {}).get("parts", []),
+                    # Each post's photos (positions in the story's photos),
+                    # hashtags and topic; empty entries for a plain post.
+                    "thread_meta": (thread_options(post.options) or {}).get("meta", []),
                     "platforms": posting_service.normalise_platforms(post.platforms),
                     "edited_at": (post.options or {}).get("edited_at"),
                 },

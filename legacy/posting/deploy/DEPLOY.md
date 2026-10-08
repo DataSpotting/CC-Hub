@@ -96,6 +96,8 @@ SESSION_MAX_AGE_SECONDS=604800
 
 MEDIA_ROOT=/home/social-media-posting/media
 MAX_UPLOAD_MB=25
+# Optional: GIF search on Compose (free key from developers.giphy.com). Blank = search off; GIF uploads still work.
+GIPHY_API_KEY=
 
 MISFIRE_GRACE_HOURS=2
 SCHEDULER_HORIZON_HOURS=24

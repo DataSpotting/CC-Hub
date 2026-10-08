@@ -433,6 +433,51 @@ never dropped: `thread_posts(tail=...)` puts them on the last post, or a post of
 their own when it is full -- the operator's rule then; it is now "never a post of only
 tags", see the links entry below.
 
+**A thread's posts each carry their own photos, hashtags and Threads topic**
+(`options.thread.meta`, one dict per part, read only through `thread_options` /
+`content_builder.part_meta`; stored only when some part uses it, so a plain thread
+keeps its old shape). Photos are positions in `options.image_paths`; Compose sends
+`photo_post` (one value per photo, the number of the box it goes on, boxes counted
+blank ones included) and `place_photos` stores nothing unless a photo is on a later
+post -- all on the first is how threads always went. `PostContent.thread_images /
+thread_hashtags / thread_topics` are aligned with `thread`; `split_thread` reports
+`origins` (which part each post was cut from) so a part's photos go on the first
+post cut from it, its tags on the last, its topic on all of them. Per-part tags are
+fitted like the post's own (never a post of only tags; a part's tag is not repeated
+by the post-level line; same-line join on the last post), and are not used where
+`uses_hashtags` is False. A topic needs `topic_option` (Threads); a post with no
+topic of its own gets none -- replies never inherited the post's. `post_reply` takes
+`images`, and the progress saved on the success log (`media`) is what
+`finish_thread` replays, so a finished thread sends the same photos. A photo gone by
+then is left off and counted in `skipped_images`, not a reason to stop the thread
+for good. Threads' topic on a *reply* is unverified against the real API: if Threads
+refuses one (invalid content) the reply is sent without it. The curator API takes
+`thread_meta` (422 for a photo it did not send or a bad topic, never healed).
+
+**GIFs are the one photo that is not turned into a JPEG.** An *animated* GIF is
+copied byte for byte to `generated/post-<id>[-n].gif` (`make_public_gif`;
+`copy_variants` lists every file a position can have so cleanup finds the `.gif`
+too); a still GIF is an ordinary photo. `supports_gif` (Mastodon, Facebook) says who
+can send one -- Bluesky, Threads, Instagram, Reddit cannot as built, and a post with
+one is refused *for that platform* (`_check_gifs`; Compose's notes refuse it at once,
+as for any shaping problem). A GIF goes in a post of its own: never beside another
+photo, which for a thread means placing it alone. The editor is not offered for a GIF
+(it would keep one frame). Nothing here has run against a real platform.
+`services/gif_catalog.py` searches GIPHY (`GIPHY_API_KEY`, `GIPHY_RATING`; blank key
+= the picker says how to get one, uploads still work): like the meme catalog it
+stores nothing, fetches only from GIPHY's media hosts over HTTPS with each redirect
+checked, only for an id GIPHY itself answered for, size-capped to `MAX_UPLOAD_MB`
+(it picks the largest rendition that fits) and must decode as a GIF; the picker
+shows "Powered by GIPHY" as GIPHY asks. Tested only against `httpx.MockTransport`.
+
+**Compose has no post type to pick for an ordinary post.** The kind select sits in a
+fold for the two things made differently (a quote from the library, a quote card);
+"Make it a thread" swaps the message box for the thread boxes by setting the same
+select to a `thread` option only that button chooses, so every `data-when-type`
+rule and the server's `content_type` values are unchanged. A post with only photos
+needs no type either (`custom_text` takes images and an empty message), and
+`image_alt` is stored for any `custom_text` post.
+
 **`published_posts` is the record for analysis; `post_log` stays the authority on
 "already sent".** One row per successful platform send: the permalink and
 `external_id` (the id an API takes to fetch the post, never a container id), the

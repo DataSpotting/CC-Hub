@@ -839,3 +839,17 @@ td input[type="checkbox"], th input[type="checkbox"] { width: auto; margin: 0; }
 .checkpoint.done { background: var(--accent); border-color: var(--accent); color: #fff; }
 .nowrap { white-space: nowrap; }
 .warn-text { color: var(--warn); }
+
+/* --- Per-post settings in a thread --- */
+
+.thread-part-extra { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .8rem; margin-top: .3rem; }
+.thread-part-extra label { display: flex; align-items: center; gap: .3rem; margin: 0; font-weight: 400; }
+.thread-part-extra input { width: 11rem; margin: 0; }
+.thread-part-extra [hidden] { display: none !important; }
+select.photo-post { width: auto; max-width: 100%; margin: .2rem 0 0; font-size: .8rem; padding: .1rem .3rem; }
+.thumb-strip figure select.photo-post { display: block; width: 84px; }
+.thumb-strip figure select.photo-post[hidden] { display: none; }
+.gp-grid .lp-tile img { aspect-ratio: auto; height: 110px; object-fit: cover; }
+.kind-fold { margin: .2rem 0 1rem; }
+.kind-fold summary { cursor: pointer; font-size: .85rem; color: var(--muted); }
+.kind-fold select { margin-top: .3rem; }

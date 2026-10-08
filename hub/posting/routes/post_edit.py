@@ -51,9 +51,11 @@ from app.routes.posts import (
     TAGGED_TYPES,
     _collect_platforms,
     _keep_in_library,
+    _kept_parts,
     _optional_int,
     _save_uploads,
     hashtag_platforms,
+    place_photos,
     read_links,
     read_post_hashtags,
     read_thread,
@@ -66,11 +68,12 @@ from app.uploads import UploadRejected, discard, save_upload
 from services import (
     automation_service,
     calendar_service,
+    content_builder,
     image_service,
     post_check,
     posting_service,
 )
-from services.content_builder import post_links, public_image_path, thread_options
+from services.content_builder import copy_variants, post_links, thread_options
 from services.platforms import registry
 from services.platforms.base import PostContent
 from services.recurrence import is_valid_recurrence
@@ -258,6 +261,7 @@ async def _render_form(
     status_code: int = 200,
 ):
     rules = edit_rules(post) if mode == "edit" else EditRules(True)
+    thread = thread_options(post.options) if post.content_type in THREAD_TYPES else None
     authors = (await db.execute(select(Author).order_by(Author.name))).scalars().all()
     return templates.TemplateResponse(
         request,
@@ -278,7 +282,12 @@ async def _render_form(
             "max_post_images": MAX_POST_IMAGES,
             "automation_head": is_automation_head(post),
             "curator_post": is_curator_post(post),
-            "thread": thread_options(post.options) if post.content_type in THREAD_TYPES else None,
+            "thread": thread,
+            "image_parts": {
+                image: number
+                for number, meta in enumerate((thread or {}).get("meta") or [], start=1)
+                for image in meta.get("images", [])
+            },
             "thread_limits": thread_limits(),
             "hashtag_platforms": hashtag_platforms(),
             "tagged_types": TAGGED_TYPES,
@@ -436,7 +445,7 @@ def read_changes(form, post: ScheduledPost, *, curator: bool) -> Changes:
             raise EditRejected("The link must be an http(s) address.")
         changes.option_updates["link"] = link
 
-    if post.content_type == "image":
+    if post.content_type in ("image", "custom_text") and not curator:
         alt = str(form.get("image_alt") or "").strip()
         if alt:
             changes.option_updates["image_alt"] = alt[:1000]
@@ -465,6 +474,21 @@ def read_changes(form, post: ScheduledPost, *, curator: bool) -> Changes:
                 form.get("image_preset")
             )
     return changes
+
+
+def _keep_part_photos(post: ScheduledPost, thread: dict) -> None:
+    """A curator post's photos belong to the story and are not on the form, so
+    where they sit in the thread is kept from before -- as long as the thread
+    still has the same number of posts to put them on."""
+    before = thread_options(post.options)
+    if not before or len(before["parts"]) != len(thread["parts"]):
+        return
+    meta = [dict(m) for m in thread.get("meta") or [{} for _ in thread["parts"]]]
+    for entry, old in zip(meta, before["meta"], strict=True):
+        if old.get("images"):
+            entry["images"] = old["images"]
+    if any(meta):
+        thread["meta"] = meta
 
 
 def _require_content(post: ScheduledPost, changes: Changes, image_count: int) -> None:
@@ -509,8 +533,7 @@ def _copies_of(post_id: int, count: int) -> list[Path]:
     """
     files: list[Path] = []
     for index in range(max(1, count)):
-        copy = public_image_path(post_id, index)
-        files += [copy, copy.with_name(f"{copy.stem}-ig.jpg")]
+        files += copy_variants(post_id, index)
     return files
 
 
@@ -540,6 +563,12 @@ async def save_edit(
         if post.content_type in PHOTO_TYPES and not rules.curator:
             new_paths = await _save_uploads(form.getlist("images"))
         _require_content(post, changes, len(changes.kept_images) + len(new_paths))
+        thread = changes.option_updates.get("thread")
+        if thread is not None:
+            if rules.curator:
+                _keep_part_photos(post, thread)
+            else:
+                place_photos(form, thread, len(changes.kept_images) + len(new_paths))
         if rules.curator:
             await _check_curator_edit(db, post, changes)
     except (EditRejected, UploadRejected) as exc:
@@ -595,7 +624,9 @@ async def _check_curator_edit(db: AsyncSession, post: ScheduledPost, changes: Ch
     """
     options = post.options or {}
     thread = changes.option_updates.get("thread") or thread_options(options)
+    thread = thread_options({"thread": thread}) if thread else None
     parts = thread["parts"] if thread else []
+    images = [Path(p) for p in options.get("image_paths") or [] if Path(p).is_file()]
     if not parts and options.get("auto_thread") and changes.custom_text:
         parts = [changes.custom_text]
     content = PostContent(
@@ -606,9 +637,10 @@ async def _check_curator_edit(db: AsyncSession, post: ScheduledPost, changes: Ch
         thread=parts,
         thread_numbered=bool(thread["numbered"]) if thread else bool(options.get("thread_numbered")),
         thread_link_last=options.get("thread_link") == "last",
-        image_paths=[Path(p) for p in options.get("image_paths") or [] if Path(p).is_file()],
+        image_paths=images,
         hashtags=[str(t) for t in options.get("hashtags") or []],
         topic=options.get("topic") or None,
+        **content_builder.extras_for(thread, dict(enumerate(images))),
     )
     verdicts = await post_check.check_platforms(
         db, content, changes.platforms, require_credentials=True, scratch_prefix="preview-check"
@@ -815,9 +847,17 @@ async def check_post(
         images = [p for p in images if p.is_file()]
 
         options = post.options or {}
-        thread = thread_options(
-            {"thread": {"parts": form.getlist("thread_part"), "numbered": form.get("thread_numbered") == "on"}}
-        )
+        thread = None
+        if len(_kept_parts(form)) >= 2:
+            try:
+                thread = read_thread(form)
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
+            if curator:
+                _keep_part_photos(post, thread)
+            else:
+                place_photos(form, thread, len(images))
+        thread = thread_options({"thread": thread}) if thread else None
         text = "\n\n".join(thread["parts"]) if thread else str(form.get("custom_text") or "").strip()
         parts = thread["parts"] if thread else []
         auto = form.get("auto_thread") == "on" or (curator and options.get("auto_thread"))
@@ -836,6 +876,7 @@ async def check_post(
             headline=str(form.get("custom_headline") or "").strip() or None,
             image_paths=images,
             image_alt=str(form.get("image_alt") or "").strip() or None,
+            **content_builder.extras_for(thread, dict(enumerate(images))),
             link=(options.get("link") if curator else str(form.get("link") or "").strip() or None)
             if post.content_type == "news_link"
             else None,

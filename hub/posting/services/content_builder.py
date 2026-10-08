@@ -52,6 +52,7 @@ async def build_content(
     if content_type == "custom_text":
         parts, numbered = thread_parts(post)
         links = post_links(post.options)
+        copies = await _attached_copy_map(post)
         return (
             PostContent(
                 text=post.custom_text or "",
@@ -59,10 +60,12 @@ async def build_content(
                 link=links[0] if links else None,
                 links=links,
                 thread_link_last=(post.options or {}).get("thread_link") == "last",
-                image_paths=await _attached_public_copies(post),
+                image_paths=list(copies.values()),
+                image_alt=((post.options or {}).get("image_alt") or None),
                 thread=parts,
                 thread_numbered=numbered,
                 hashtags=post_hashtags(post.options),
+                **thread_extras(post, copies),
             ),
             side_effects,
         )
@@ -82,6 +85,7 @@ async def build_content(
         # A curator post can be a thread too, with its link on the first post
         # or the last; a post that is only commentary has no link at all.
         parts, numbered = thread_parts(post)
+        copies = await _attached_copy_map(post)
         return (
             PostContent(
                 text=post.custom_text or "",
@@ -91,9 +95,10 @@ async def build_content(
                 thread=parts,
                 thread_numbered=numbered,
                 thread_link_last=options.get("thread_link") == "last",
-                image_paths=await _attached_public_copies(post),
+                image_paths=list(copies.values()),
                 hashtags=[str(t) for t in options.get("hashtags") or []],
                 topic=(options.get("topic") or None),
+                **thread_extras(post, copies),
             ),
             side_effects,
         )
@@ -148,44 +153,157 @@ def thread_parts(post: ScheduledPost) -> tuple[list[str], bool]:
 
 
 def thread_options(options: dict | None) -> dict | None:
-    """A post's thread, ``{"parts": [...], "numbered": bool}``, or None.
+    """A post's thread, ``{"parts": [...], "numbered": bool, "meta": [...]}``, or None.
 
-    The only reader of ``options["thread"]``: anything malformed is no thread,
-    and a thread of one part is just a post.
+    ``meta`` has one entry per part -- ``{"images": [position, ...], "hashtags":
+    [...], "topic": "..."}``, any key left out when the part has none -- and is
+    stored only when some part has something, so a plain thread keeps the shape
+    it always had. The only reader of ``options["thread"]``: anything malformed
+    is no thread, and a thread of one part is just a post.
     """
     raw = (options or {}).get("thread")
     if not isinstance(raw, dict):
         return None
-    parts = [str(p).strip() for p in raw.get("parts") or [] if str(p).strip()]
+    stored_meta = raw.get("meta") if isinstance(raw.get("meta"), list) else []
+    parts: list[str] = []
+    meta: list[dict] = []
+    for index, part in enumerate(raw.get("parts") or []):
+        if not str(part).strip():
+            continue
+        parts.append(str(part).strip())
+        meta.append(part_meta(stored_meta[index] if index < len(stored_meta) else None))
     if len(parts) < 2:
         return None
-    return {"parts": parts, "numbered": bool(raw.get("numbered"))}
+    return {"parts": parts, "numbered": bool(raw.get("numbered")), "meta": meta}
+
+
+#: More than this on one part of a thread reads as spam, as on one post.
+MAX_PART_HASHTAGS = 15
+#: Threads rejects a topic over this or containing any of these.
+MAX_PART_TOPIC = 50
+TOPIC_FORBIDDEN = "#.&"
+
+
+def part_meta(raw: object) -> dict:
+    """One thread part's own settings, healed: photo positions (indices into
+    ``options["image_paths"]``), cleaned hashtags and a Threads topic.
+
+    Saving a form checks harder (see ``app.routes.posts.read_thread``); this is
+    what a stored value is read through, so old or hand-edited data cannot
+    break a send.
+    """
+    from services.hashtags import clean_tag
+
+    if not isinstance(raw, dict):
+        return {}
+    out: dict = {}
+    images = [i for i in raw.get("images") or [] if isinstance(i, int) and not isinstance(i, bool) and i >= 0]
+    if images:
+        out["images"] = list(dict.fromkeys(images))
+    tags: list[str] = []
+    for tag in raw["hashtags"] if isinstance(raw.get("hashtags"), list) else []:
+        cleaned = clean_tag(str(tag))
+        if cleaned and cleaned.lower() not in {t.lower() for t in tags}:
+            tags.append(cleaned)
+    if tags:
+        out["hashtags"] = tags[:MAX_PART_HASHTAGS]
+    topic = " ".join(str(raw.get("topic") or "").split())
+    if topic and not any(c in topic for c in TOPIC_FORBIDDEN):
+        out["topic"] = topic[:MAX_PART_TOPIC]
+    return out
+
+
+def thread_extras(post: ScheduledPost, copies: dict[int, Path]) -> dict:
+    """The per-part photos, hashtags and topics of a thread, as ``PostContent``
+    fields (``thread_images`` ...), or nothing for a thread without any.
+
+    A photo no part claims goes on the first post, which is where every photo
+    went before photos could be placed. ``copies`` maps a photo's position to
+    its sendable copy; a photo whose copy could not be made is simply absent.
+    """
+    return extras_for(thread_options(post.options), copies)
+
+
+def extras_for(thread: dict | None, copies: dict[int, Path]) -> dict:
+    """``thread_extras`` for a thread already read with ``thread_options``."""
+    if not thread or not any(thread["meta"]):
+        return {}
+    claimed = {i for m in thread["meta"] for i in m.get("images", [])}
+    images: list[list[Path]] = []
+    for index, meta in enumerate(thread["meta"]):
+        mine = [copies[i] for i in meta.get("images", []) if i in copies]
+        if index == 0:
+            mine += [path for i, path in copies.items() if i not in claimed]
+        images.append(mine)
+    return {
+        "thread_images": images if any(m.get("images") for m in thread["meta"]) else [],
+        "thread_hashtags": [m.get("hashtags", []) for m in thread["meta"]],
+        "thread_topics": [m.get("topic", "") for m in thread["meta"]],
+    }
 
 
 async def _public_copy(original: Path, target: Path) -> None:
-    """Make the sendable JPEG of one photo, unless a retry already made it."""
+    """Make the sendable copy of one photo, unless a retry already made it.
+
+    An animated GIF is copied as it is -- flattening it to a JPEG would keep one
+    frame -- and every other photo is normalised to a JPEG.
+    """
     import asyncio
 
     from services import image_service
 
     if not target.is_file():
-        await asyncio.to_thread(image_service.make_public_jpeg, original, target)
+        if target.suffix == ".gif":
+            await asyncio.to_thread(image_service.make_public_gif, original, target)
+        else:
+            await asyncio.to_thread(image_service.make_public_jpeg, original, target)
 
 
-async def _attached_public_copies(post: ScheduledPost) -> list[Path]:
-    """The operator's photos on a text, quote or link post, as public copies.
+def sendable_path(path: Path) -> Path:
+    """``path`` named as it will be sent: a GIF that does not move is sent as a
+    JPEG, so only an animated one keeps ``.gif``. For checks that run before
+    any copy is made (Compose's notes and the curator's validation)."""
+    from services import image_service
+
+    path = Path(path)
+    if path.suffix.lower() == ".gif" and not image_service.is_animated_gif(path):
+        return path.with_suffix(".jpg")
+    return path
+
+
+async def _copy_target(post_id: int, index: int, original: Path) -> Path:
+    """Where photo ``index`` is sent from: ``.gif`` for an animated GIF, else
+    the usual ``.jpg``. A retry whose upload is already gone finds the copy it
+    made by whichever of the two exists."""
+    import asyncio
+
+    from services import image_service
+
+    jpg, gif = public_image_path(post_id, index), public_image_path(post_id, index, gif=True)
+    if original.suffix.lower() != ".gif":
+        return jpg
+    if not original.is_file():
+        return gif if gif.is_file() else jpg
+    animated = await asyncio.to_thread(image_service.is_animated_gif, original)
+    return gif if animated else jpg
+
+
+async def _attached_copy_map(post: ScheduledPost) -> dict[int, Path]:
+    """The operator's photos on a text, quote or link post, as public copies,
+    keyed by the photo's position in ``image_paths``.
 
     Sent from ``generated/post-<id>.jpg`` exactly as an image post is, never
     from the upload: uploads are private, and Instagram and Threads fetch by
     URL, so a raw upload path was refused by both. Unlike an image post the
     photo is an extra here -- one that is missing or unreadable is logged and
     left out rather than stopping the post. Named by the photo's position in
-    ``image_paths`` so ``image_post_files`` can find every copy again.
+    ``image_paths`` so ``image_post_files`` can find every copy again; the
+    position is also what a thread's per-post photos refer to.
     """
-    copies: list[Path] = []
+    copies: dict[int, Path] = {}
     for index, raw in enumerate((post.options or {}).get("image_paths", []) or []):
         original = Path(raw)
-        target = public_image_path(post.id, index)
+        target = await _copy_target(post.id, index, original)
         if not original.is_file() and not target.is_file():
             logger.warning("Post %s references a missing image: %s", post.id, raw)
             continue
@@ -194,22 +312,35 @@ async def _attached_public_copies(post: ScheduledPost) -> list[Path]:
         except (OSError, ValueError) as exc:
             logger.warning("Post %s: image %s could not be read: %s", post.id, raw, exc)
             continue
-        copies.append(target)
+        copies[index] = target
     return copies
 
 
-def public_image_path(post_id: int, index: int = 0) -> Path:
+async def _attached_public_copies(post: ScheduledPost) -> list[Path]:
+    """``_attached_copy_map`` as a list, for posts that cannot place photos."""
+    return list((await _attached_copy_map(post)).values())
+
+
+def public_image_path(post_id: int, index: int = 0, *, gif: bool = False) -> Path:
     """Where one of an image post's sendable copies lives.
 
     Under ``generated/`` because that is the only folder Meta can fetch from.
     A fixed name per post and position, so a retry reuses the file rather than
     making another, and so the files can be found again to delete. The first
-    keeps the plain ``post-<id>.jpg`` a single-photo post always had.
+    keeps the plain ``post-<id>.jpg`` a single-photo post always had. An
+    animated GIF is the one photo sent as ``.gif``.
     """
     from app.config import settings
 
     suffix = "" if index == 0 else f"-{index + 1}"
-    return settings.generated_dir / f"post-{post_id}{suffix}.jpg"
+    return settings.generated_dir / f"post-{post_id}{suffix}{'.gif' if gif else '.jpg'}"
+
+
+def copy_variants(post_id: int, index: int) -> list[Path]:
+    """Every file one photo position can have put on disk: the JPEG copy,
+    Instagram's cropped variant of it, and the GIF copy."""
+    jpg = public_image_path(post_id, index)
+    return [jpg, jpg.with_name(f"{jpg.stem}-ig.jpg"), public_image_path(post_id, index, gif=True)]
 
 
 async def _build_custom_card_content(
@@ -296,7 +427,7 @@ async def _build_image_content(
 
     copies: list[Path] = []
     for index, original in enumerate(raw_paths):
-        target = public_image_path(post.id, index)
+        target = await _copy_target(post.id, index, original)
         # Rebuilt only when absent, so a retry reuses the copy it already made.
         if not target.is_file():
             if not original.is_file():

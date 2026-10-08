@@ -3,18 +3,31 @@
     adds and removes boxes and counts each against the tightest ticked
     platform that posts threads -- a longer part is not refused, it is split
     again on that platform when sent. -#}
-{% macro thread_editor(parts, numbered, limits) %}
+{% macro thread_editor(parts, numbered, limits, meta=None) %}
 <div class="thread-editor" id="thread-editor" data-limits='{{ limits|tojson }}'>
   <p class="hint">
     Each box is one post. On Bluesky, Mastodon and Threads they go out as a chain
     of replies, and a box too long for that platform is split again at sentence
     breaks -- nothing is cut off. Facebook, Instagram and Reddit get the whole
-    thread as one post. Photos go on the first post.
+    thread as one post. Choose which post each photo goes on beside the photo
+    itself; a post can also have hashtags of its own, and on Threads its own topic.
   </p>
   <ol class="thread-parts" id="thread-parts">
     {% for part in (parts or ['', '']) %}
+    {% set own = meta[loop.index0] if (meta and loop.index0 < meta|length) else {} %}
     <li class="thread-part">
       <textarea name="thread_part" rows="3" aria-label="Post {{ loop.index }} of the thread">{{ part }}</textarea>
+      <div class="thread-part-extra">
+        <label class="thread-tags small">Hashtags for this post
+          <input type="text" name="thread_tags" placeholder="#economy #markets"
+                 value="{{ ('#' ~ own.get('hashtags')|join(' #')) if own.get('hashtags') else '' }}">
+        </label>
+        <label class="thread-topic small">Threads topic
+          <input type="text" name="thread_topic" maxlength="50" placeholder="Economy"
+                 value="{{ own.get('topic', '') }}">
+        </label>
+        <span class="thread-photos small muted"></span>
+      </div>
       <div class="thread-part-foot">
         <span class="thread-count small muted"></span>
         <button type="button" class="btn btn-sm" data-thread-remove>Remove</button>

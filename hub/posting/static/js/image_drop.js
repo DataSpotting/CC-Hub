@@ -34,7 +34,8 @@ function initImageDrop(input, zone, strip, options) {
         sync();
       });
       figure.append(img, remove);
-      if (options.editable && typeof openImageEditor === 'function') {
+      // An animated GIF is sent as it is; the editor would flatten it to one frame.
+      if (options.editable && typeof openImageEditor === 'function' && file.type !== 'image/gif') {
         const edit = document.createElement('button');
         edit.type = 'button';
         edit.className = 'thumb-edit';
@@ -42,12 +43,14 @@ function initImageDrop(input, zone, strip, options) {
         edit.setAttribute('aria-label', 'Edit ' + file.name);
         edit.addEventListener('click', function () {
           openImageEditor(files[index], function (edited) {
+            if (options.onReplace) options.onReplace(files[index], edited);
             files[index] = edited;
             sync();
           });
         });
         figure.append(edit);
       }
+      if (options.decorate) options.decorate(figure, file, index);
       strip.append(figure);
     });
     if (options.onChange) options.onChange();

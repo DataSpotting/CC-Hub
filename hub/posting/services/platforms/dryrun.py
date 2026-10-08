@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from pathlib import Path
 from typing import Any
 
 from services.platforms.base import (
@@ -49,6 +50,7 @@ class DryRunAdapter(PlatformAdapter):
             self.max_text_length = wrapped.max_text_length
             self.supports_images = wrapped.supports_images
             self.max_images = wrapped.max_images
+            self.supports_gif = wrapped.supports_gif
             self.uses_hashtags = wrapped.uses_hashtags
             self.topic_option = wrapped.topic_option
             self.supports_link_comment = wrapped.supports_link_comment
@@ -125,13 +127,28 @@ class DryRunAdapter(PlatformAdapter):
         )
 
     async def post_reply(
-        self, root: PostResult, parent: PostResult, text: str, options: dict[str, Any] | None = None
+        self,
+        root: PostResult,
+        parent: PostResult,
+        text: str,
+        options: dict[str, Any] | None = None,
+        images: list[Path] | None = None,
     ) -> PostResult:
         reply_id = f"dryrun-reply-{uuid.uuid4().hex[:12]}"
         logger.info(
-            "[DRY RUN] would reply on %s to %s: %r", self.name, parent.external_id, text[:200]
+            "[DRY RUN] would reply on %s to %s: %r | images=%s | options=%s",
+            self.name, parent.external_id, text[:200], [str(p) for p in images or []], options or {},
         )
-        return PostResult(external_id=reply_id, http_status=200, response={"id": reply_id, "dry_run": True})
+        return PostResult(
+            external_id=reply_id,
+            http_status=200,
+            response={
+                "id": reply_id,
+                "dry_run": True,
+                "images": [str(p) for p in images or []],
+                "options": options or {},
+            },
+        )
 
     async def add_link_comment(self, result: PostResult, link: str) -> str | None:
         logger.info(

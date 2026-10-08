@@ -18,6 +18,7 @@ from app.routes import (
     calendar_view,
     credentials,
     curator,
+    gifs,
     library,
     media,
     memes,
@@ -115,6 +116,7 @@ app.include_router(quotes.router)
 app.include_router(automation.router)
 app.include_router(media.router)
 app.include_router(memes.router)
+app.include_router(gifs.router)
 app.include_router(library.router)
 app.include_router(results.router)
 app.include_router(curator.router)

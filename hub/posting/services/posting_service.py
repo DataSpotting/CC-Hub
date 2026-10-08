@@ -28,7 +28,7 @@ from app.models import AuthorImage, PostLog, PublishedPost, Quote, ScheduledPost
 from app.timeutils import utcnow
 from app.uploads import discard
 from services import hashtags, thread_split
-from services.content_builder import ContentUnavailable, build_content, public_image_path
+from services.content_builder import ContentUnavailable, build_content, copy_variants
 from services.hashtags import fit_hashtags
 from services.platforms import registry
 from services.platforms.base import PlatformError, PostContent, PostResult
@@ -430,7 +430,9 @@ async def _execute_post(
             _with_note(result.response, shaped.trim_note), shaped.tag_note, key="hashtags"
         )
         thread = (
-            _thread_progress(result, shaped.thread, dry_run=isinstance(adapter, DryRunAdapter))
+            _thread_progress(
+                result, shaped.thread, shaped.thread_media, dry_run=isinstance(adapter, DryRunAdapter)
+            )
             if len(shaped.thread) > 1
             else None
         )
@@ -601,21 +603,51 @@ async def _finish(
     return PostOutcome(status=status, results=results or [], message=message)
 
 
-def _fit_images(content: PostContent, adapter: Any) -> tuple[PostContent, str | None]:
+def _check_gifs(paths: list[Path], adapter: Any) -> None:
+    """Refuse an animated GIF where it cannot go, or cannot go with company.
+
+    That platform fails with a message that says why; the others, which take
+    it, still send. A GIF is always alone in its post: Mastodon and Facebook
+    take one GIF or some photos, never both.
+    """
+    gifs = [p for p in paths if Path(p).suffix.lower() == ".gif"]
+    if not gifs:
+        return
+    name = _platform_name(adapter)
+    if not getattr(adapter, "supports_gif", False):
+        raise PlatformError(
+            f"{name} does not take an animated GIF here. Leave {name} unticked, "
+            "or use a photo instead.",
+            invalid_content=True,
+        )
+    if len(paths) > 1:
+        raise PlatformError(
+            f"{name} sends a GIF on its own: it cannot go in the same post as "
+            "another photo. Put the GIF in a post of its own.",
+            invalid_content=True,
+        )
+
+
+def _fit_images(
+    content: PostContent, adapter: Any, images: list[Path] | None = None
+) -> tuple[PostContent, str | None]:
     """The content as one platform can take it, plus a note if it was trimmed.
 
     A post with more photos than a platform allows still goes out: that
     platform gets the first few and the log says so, rather than the whole
     platform failing over a count. A copy, so the others see the full list.
+    ``images`` stands in for ``content.image_paths`` -- one post of a thread.
     """
+    paths = list(content.image_paths if images is None else images)
+    _check_gifs(paths, adapter)
     cap = getattr(adapter, "max_images", None)
-    total = len(content.image_paths)
+    total = len(paths)
     if cap is None or total <= cap:
-        return content, None
+        return (content if images is None else replace(content, image_paths=paths)), None
 
     note = f"{cap} of {total} images"
     logger.info("%s takes at most %d images; sending the first %d of %d", adapter.name, cap, cap, total)
-    return replace(content, image_paths=content.image_paths[:cap]), note
+    return replace(content, image_paths=paths[:cap]), note
 
 
 def _with_note(response: Any, note: str | None, *, key: str = "images_sent") -> Any:
@@ -642,6 +674,9 @@ class Shaped:
     #: The posts of a thread on this platform, the first being ``content``'s
     #: text; empty when this is a single post.
     thread: list[str] = field(default_factory=list)
+    #: What each post of ``thread`` carries beyond its text, aligned with it:
+    #: ``{"images": [path, ...], "topic": str | None}``. Empty for a single post.
+    thread_media: list[dict] = field(default_factory=list)
     #: What goes in the first comment, when anything does.
     comment_link: str | None = None
     #: Things the operator should know before sending: hashtags left off.
@@ -709,11 +744,17 @@ def shape_for_platform(content: PostContent, adapter: Any, options: dict | None)
     lands in the first post. Raises PlatformError (invalid content) for a
     marker the post has no link for, or one Threads will not take.
     """
-    sent, trim_note = _fit_images(content, adapter)
     links = post_links(content)
     first = links[0] if links else None
     keep_off_first = getattr(adapter, "no_link_in_first_post", False)
     threading = bool(content.thread) and getattr(adapter, "supports_threads", False)
+    # Photos placed on particular posts are checked post by post below; with
+    # none placed they are all the first post's, as they always were.
+    placed = threading and any(content.thread_images)
+    if placed:
+        sent, trim_note = content, None
+    else:
+        sent, trim_note = _fit_images(content, adapter)
     used: set[int] = set()
     parts = [_fill_markers(part, links, used) for part in content.thread] if threading else []
     text = _fill_markers(sent.text, links, used)
@@ -726,6 +767,17 @@ def shape_for_platform(content: PostContent, adapter: Any, options: dict | None)
         if content.hashtags and adapter.uses_hashtags:
             candidates = hashtags.tags_to_add("\n".join(parts), content.hashtags)
         tagline = " ".join(f"#{t}" for t in candidates) or None
+        part_lines: list[str | None] = []
+        if adapter.uses_hashtags and any(content.thread_hashtags):
+            for i, part in enumerate(parts):
+                own = content.thread_hashtags[i] if i < len(content.thread_hashtags) else []
+                found = hashtags.tags_to_add(part, own) if own else []
+                part_lines.append(" ".join(f"#{t}" for t in found) or None)
+            if candidates:
+                # A tag a part already carries is not repeated on the last post.
+                taken = {t.lower().lstrip("#") for line in part_lines if line for t in line.split()}
+                candidates = [t for t in candidates if t.lower() not in taken]
+                tagline = " ".join(f"#{t}" for t in candidates) or None
         probe = replace(sent, text=text, link=first)
         placement = _link_placement(probe, adapter, options) if first else None
         unmarked = bool(first) and not first_marked
@@ -744,9 +796,13 @@ def shape_for_platform(content: PostContent, adapter: Any, options: dict | None)
             tail=tagline,
             lead_cost=lead_cost,
             end="\n".join(end_links) or None,
+            part_tags=part_lines or None,
         )
         if len(split.posts) > 1:
             posts = split.posts
+            media, media_notes = _thread_media(content, adapter, split.origins, placed)
+            if placed:
+                trim_note = media_notes[0] if media_notes else None
             if keep_off_first and any(links[i] in posts[0] for i in used):
                 markers = ", ".join(f"[link {i + 1}]" for i in sorted(used) if links[i] in posts[0])
                 raise PlatformError(
@@ -758,6 +814,8 @@ def shape_for_platform(content: PostContent, adapter: Any, options: dict | None)
                 sent, text=posts[0], hashtags=[],
                 link=None if (first_at_end or first_marked) else first,
             )
+            if placed:
+                head = replace(head, image_paths=media[0]["fitted"])
             head, placement = _place_link(head, adapter, options)
             if first_at_end:
                 placement = "thread_last"
@@ -770,10 +828,16 @@ def shape_for_platform(content: PostContent, adapter: Any, options: dict | None)
                 tags_added=[f"#{t.lstrip('#')}" for t in split.tags_added],
                 link_placement=placement,
                 thread=[head.text, *posts[1:]],
+                thread_media=[
+                    {"images": [str(p) for p in m["fitted"]], "topic": m["topic"]} for m in media
+                ],
                 comment_link=head.link if placement == "comment" else None,
-                warnings=_dropped_warning(adapter, split.tags_dropped) if limited else [],
+                warnings=_dropped_warning(adapter, split.tags_dropped + split.part_tags_dropped)
+                if limited else [],
             )
         # It fits in one post here: shaped as a single post below.
+        if placed:
+            sent, trim_note = _fit_images(content, adapter)
 
     comment_extra: list[str] = []
     if keep_off_first and used:
@@ -818,6 +882,37 @@ def shape_for_platform(content: PostContent, adapter: Any, options: dict | None)
         comment_link=comment,
         warnings=_dropped_warning(adapter, dropped),
     )
+
+
+def _thread_media(
+    content: PostContent, adapter: Any, origins: list[int], placed: bool
+) -> tuple[list[dict], list[str]]:
+    """What each post of a thread carries besides its text.
+
+    A part's photos go on the first post cut from it, its topic on every post
+    cut from it (only where the platform has a topic field at all). With no
+    photos placed, the first post keeps all of them, as before. Raises
+    PlatformError for a post whose photos this platform cannot take -- a GIF
+    beside another photo, or any GIF where GIFs are not supported.
+    """
+    has_topic = bool(getattr(adapter, "topic_option", None))
+    media: list[dict] = []
+    notes: list[str] = []
+    seen: set[int] = set()
+    for at, part in enumerate(origins):
+        first_of_part = part not in seen
+        seen.add(part)
+        if placed:
+            mine = content.thread_images[part] if first_of_part and part < len(content.thread_images) else []
+            fitted_content, note = _fit_images(content, adapter, list(mine))
+            fitted = list(fitted_content.image_paths)
+            if note:
+                notes.append(f"post {at + 1}: {note}")
+        else:
+            fitted = []
+        topic = content.thread_topics[part] if has_topic and part < len(content.thread_topics) else ""
+        media.append({"fitted": fitted, "topic": topic or None})
+    return media, notes
 
 
 def link_placement_for(adapter: Any, options: dict | None) -> str:
@@ -876,12 +971,16 @@ def _place_link(
     return replace(content, text=text), "post"
 
 
-def _thread_progress(result: PostResult, posts: list[str], *, dry_run: bool) -> dict[str, Any]:
+def _thread_progress(
+    result: PostResult, posts: list[str], media: list[dict] | None = None, *, dry_run: bool
+) -> dict[str, Any]:
     """What a thread needs to carry on: its posts, how many went, the first and
-    the latest post's ids. Stored on the success log row."""
+    the latest post's ids. Stored on the success log row. ``media`` is each
+    post's photos and topic, so a thread finished later sends the same."""
     head = {"external_id": result.external_id, "response": result.response}
     return {
         "posts": list(posts),
+        "media": list(media or []),
         "sent": 1,
         "ids": [result.external_id],
         "root": head,
@@ -907,14 +1006,31 @@ def thread_incomplete(progress: dict[str, Any] | None) -> bool:
     return bool(progress) and int(progress.get("sent") or 0) < len(progress.get("posts") or [])
 
 
-async def _reply(adapter: Any, root: PostResult, parent: PostResult, text: str, options: dict | None) -> PostResult:
-    """One reply, re-tried briefly on a retryable error."""
+async def _reply(
+    adapter: Any,
+    root: PostResult,
+    parent: PostResult,
+    text: str,
+    options: dict | None,
+    *,
+    images: list[Path] | None = None,
+    topic: str | None = None,
+) -> PostResult:
+    """One reply, re-tried briefly on a retryable error.
+
+    ``images`` and ``topic`` are this post's own; the topic fills the
+    platform's topic option for this reply alone.
+    """
+    topic_option = getattr(getattr(adapter, "wrapped", None) or adapter, "topic_option", None)
+    if topic and topic_option:
+        options = {**(options or {}), topic_option: topic}
+    extra = {"images": images} if images else {}
     delays = (0.0, *THREAD_REPLY_DELAYS)
     for attempt, delay in enumerate(delays):
         if delay:
             await asyncio.sleep(delay)
         try:
-            return await adapter.post_reply(root, parent, text, options)
+            return await adapter.post_reply(root, parent, text, options, **extra)
         except PlatformError as exc:
             if not exc.retryable or attempt == len(delays) - 1:
                 raise
@@ -941,10 +1057,19 @@ async def _post_thread(
     root = PostResult(**progress["root"])
     parent = PostResult(**progress["last"])
     posts = progress["posts"]
+    media = progress.get("media") or []
     while progress["sent"] < len(posts):
         text = posts[progress["sent"]]
+        mine = media[progress["sent"]] if progress["sent"] < len(media) else {}
+        # A photo that is no longer on disk is left off rather than stopping the
+        # thread for good: a finished post's copies are cleared a minute after.
+        images = [Path(p) for p in mine.get("images") or [] if Path(p).is_file()]
+        if len(images) < len(mine.get("images") or []):
+            progress["skipped_images"] = progress.get("skipped_images", 0) + len(mine["images"]) - len(images)
         try:
-            reply = await _reply(adapter, root, parent, text, options)
+            reply = await _reply(
+                adapter, root, parent, text, options, images=images, topic=mine.get("topic")
+            )
         except PlatformError as exc:
             progress["error"] = exc.message
             logger.warning("Thread on %s stopped at %s of %s: %s", adapter.name, progress["sent"], len(posts), exc.message)
@@ -1112,8 +1237,7 @@ def image_post_files(post: ScheduledPost) -> list[Path]:
     # One copy per photo, and Instagram's cropped variant of each. Named by
     # position rather than globbed, so post-1 can never pick up post-12.
     for index in range(max(1, len(uploads))):
-        copy = public_image_path(post.id, index)
-        files += [copy, copy.with_name(f"{copy.stem}-ig.jpg")]
+        files += copy_variants(post.id, index)
     return files
 
 

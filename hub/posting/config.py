@@ -50,6 +50,12 @@ class Settings(BaseSettings):
     # sends to hand over approved posts. Empty turns that API off entirely.
     curator_api_token: str = ""
 
+    # Key for the GIF search on Compose (GIPHY, free from developers.giphy.com).
+    # Empty turns the search off; uploading a GIF still works.
+    giphy_api_key: str = ""
+    #: GIPHY's content rating ceiling: g, pg, pg-13 or r.
+    giphy_rating: str = "pg-13"
+
     # --- Media ---
     media_root: Path = PROJECT_ROOT / "media"
     max_upload_mb: int = 25

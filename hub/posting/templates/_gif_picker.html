@@ -1,0 +1,22 @@
+{#- Finding a GIF. gif_picker.js searches GIPHY through /api/gifs, fetches the
+    chosen one and hands it to the page's photo field, as if it had been chosen
+    there. GIPHY asks that its name be shown with its results. -#}
+{% macro gif_picker() %}
+<dialog id="gif-picker" class="card image-editor lp-dialog" aria-labelledby="gif-picker-title">
+  <div class="ie-head">
+    <h2 id="gif-picker-title" style="margin:0">Find a GIF</h2>
+    <span class="hint" id="gp-hint">Click a GIF to add it.</span>
+  </div>
+  <div class="lp-body">
+    <input type="search" id="gp-search" placeholder="Search GIFs (blank shows what is trending)" aria-label="Search GIFs">
+    <p class="hint" id="gp-status"></p>
+    <div class="lp-grid gp-grid" id="gp-grid"></div>
+    <button type="button" class="btn btn-sm" id="gp-more" hidden>More</button>
+  </div>
+  <div class="ie-foot">
+    <span class="small muted">Powered by GIPHY</span>
+    <span class="ie-spacer"></span>
+    <button type="button" class="btn" id="gp-cancel">Cancel</button>
+  </div>
+</dialog>
+{% endmacro %}

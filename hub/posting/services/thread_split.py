@@ -126,6 +126,12 @@ class ThreadSplit:
     #: Hashtags from ``tail`` that made it onto the last post, and those left off.
     tags_added: list[str] = field(default_factory=list)
     tags_dropped: list[str] = field(default_factory=list)
+    #: For each post, the index of the part it was cut from -- a part over the
+    #: limit becomes several posts, and a part's photos, topic and hashtags
+    #: belong to the posts of that part.
+    origins: list[int] = field(default_factory=list)
+    #: Hashtags of a part's own that did not fit and were left off.
+    part_tags_dropped: list[str] = field(default_factory=list)
 
 
 def split_thread(
@@ -137,24 +143,34 @@ def split_thread(
     tail: str | None = None,
     lead_cost: int = 0,
     end: str | None = None,
+    part_tags: list[str | None] | None = None,
 ) -> ThreadSplit:
     """``thread_posts`` with what became of the hashtags.
+
+    ``part_tags`` is one hashtag line (or None) per entry of ``parts``: it goes
+    on the last post of that part, as far as it fits, ahead of ``tail``.
 
     Two rules the operator set: no post is ever only hashtags -- tags go on
     the last post as far as they fit, in order, and the rest are left off --
     and links at the ``end`` stay with words: when they do not fit on the
     last post, that post is split again so its final piece carries them.
     """
-    clean = [p.strip() for p in parts if p and p.strip()]
+    clean = [(i, p.strip()) for i, p in enumerate(parts) if p and p.strip()]
     room = limit
     if limit is None:
-        posts = clean
+        items = list(clean)
     else:
         if numbered:
             room = max(1, limit - length(_suffix(MAX_PARTS, MAX_PARTS)))
-        posts = [piece for part in clean for piece in split_text(part, room, length)]
-        if lead_cost and posts and length(posts[0]) + lead_cost > room:
-            posts = [*split_text(posts[0], max(1, room - lead_cost), length), *posts[1:]]
+        items = [(i, piece) for i, part in clean for piece in split_text(part, room, length)]
+        if lead_cost and items and length(items[0][1]) + lead_cost > room:
+            first, text = items[0]
+            items = [
+                *((first, piece) for piece in split_text(text, max(1, room - lead_cost), length)),
+                *items[1:],
+            ]
+    posts = [text for _, text in items]
+    origins = [index for index, _ in items]
     if end and posts:
         joined = f"{posts[-1]}\n\n{end}"
         if room is None or length(joined) <= room:
@@ -162,16 +178,40 @@ def split_thread(
         else:
             cost = length(f"x\n\n{end}") - length("x")
             pieces = split_text(posts[-1], max(1, room - cost), length)
+            origins = [*origins[:-1], *([origins[-1]] * len(pieces))]
             posts = [*posts[:-1], *pieces[:-1], f"{pieces[-1]}\n\n{end}"]
     elif end:
         posts = [end]
+        origins = [clean[0][0] if clean else 0]
+    part_dropped: list[str] = []
+    part_tags_on_last = False
+    if part_tags and posts:
+        last_of = {index: at for at, index in enumerate(origins)}
+        for index, at in last_of.items():
+            line_of_tags = part_tags[index] if index < len(part_tags) else None
+            if not line_of_tags:
+                continue
+            line = ""
+            stopped = False
+            for tag in line_of_tags.split():
+                candidate = f"{line} {tag}".strip()
+                if not stopped and (room is None or length(f"{posts[at]}\n\n{candidate}") <= room):
+                    line = candidate
+                else:
+                    stopped = True
+                    part_dropped.append(tag)
+            if line:
+                posts[at] = f"{posts[at]}\n\n{line}"
+                part_tags_on_last = part_tags_on_last or at == len(posts) - 1
     added: list[str] = []
     dropped: list[str] = []
     if tail and posts:
         line = ""
+        # Joins the line the last part's own tags already made, not a second one.
+        joiner = " " if part_tags and part_tags_on_last else "\n\n"
         for tag in tail.split():
             candidate = f"{line} {tag}".strip()
-            if not dropped and (room is None or length(f"{posts[-1]}\n\n{candidate}") <= room):
+            if not dropped and (room is None or length(f"{posts[-1]}{joiner}{candidate}") <= room):
                 line = candidate
                 added.append(tag)
             else:
@@ -179,9 +219,10 @@ def split_thread(
                 # never "#qotd" without the "#quote" before it.
                 dropped.append(tag)
         if line:
-            posts[-1] = f"{posts[-1]}\n\n{line}"
+            posts[-1] = f"{posts[-1]}{joiner}{line}"
     posts = posts[:MAX_PARTS]
+    origins = origins[:MAX_PARTS]
     if numbered and len(posts) > 1:
         total = len(posts)
         posts = [f"{post}{_suffix(i, total)}" for i, post in enumerate(posts, start=1)]
-    return ThreadSplit(posts, added, dropped)
+    return ThreadSplit(posts, added, dropped, origins, part_dropped)

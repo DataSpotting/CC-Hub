@@ -514,6 +514,21 @@ class BlueskyAdapter(PlatformAdapter):
             invalid_content=True,
         )
 
+    async def _images_embed(self, client, paths: list[Path], alt: str | None):
+        """Upload ``paths`` and return the images embed that names them."""
+        from atproto import models
+        from atproto_client.exceptions import AtProtocolError
+
+        images = []
+        for path in paths:
+            blob_data = await asyncio.to_thread(self._read_image, Path(path))
+            try:
+                upload = await client.upload_blob(blob_data)
+            except AtProtocolError as exc:
+                raise self._classify(exc, "Bluesky rejected the image upload") from exc
+            images.append(models.AppBskyEmbedImages.Image(alt=alt or "", image=upload.blob))
+        return models.AppBskyEmbedImages.Main(images=images)
+
     async def _card_embed(self, client, content: PostContent):
         """The external embed for ``content.card_link``.
 
@@ -565,7 +580,12 @@ class BlueskyAdapter(PlatformAdapter):
         return getattr(reply, "uri", None)
 
     async def post_reply(
-        self, root: PostResult, parent: PostResult, text: str, options: dict[str, Any] | None = None
+        self,
+        root: PostResult,
+        parent: PostResult,
+        text: str,
+        options: dict[str, Any] | None = None,
+        images: list[Path] | None = None,
     ) -> PostResult:
         """A reply in a thread: ``parent`` is the post above, ``root`` the first."""
         from atproto import models
@@ -578,9 +598,11 @@ class BlueskyAdapter(PlatformAdapter):
                 raise PlatformError("Bluesky: a post in this thread has no recorded id to reply to.")
             refs.append(models.ComAtprotoRepoStrongRef.Main(uri=response["uri"], cid=response["cid"]))
         client, profile = await self._client()
+        embed = await self._images_embed(client, images, None) if images else None
         try:
             reply = await client.send_post(
                 text=self._build_text(PostContent(text=text)),
+                embed=embed,
                 reply_to=models.AppBskyFeedPost.ReplyRef(root=refs[0], parent=refs[1]),
                 langs=["en"],
             )
@@ -612,7 +634,6 @@ class BlueskyAdapter(PlatformAdapter):
     async def post(
         self, content: PostContent, options: dict[str, Any] | None = None
     ) -> PostResult:
-        from atproto import models
         from atproto_client.exceptions import AtProtocolError
 
         self.validate(content, options)
@@ -620,21 +641,7 @@ class BlueskyAdapter(PlatformAdapter):
 
         embed = None
         if content.has_images():
-            images = []
-            for path in content.image_paths:
-                blob_data = await asyncio.to_thread(self._read_image, Path(path))
-                try:
-                    upload = await client.upload_blob(blob_data)
-                except AtProtocolError as exc:
-                    raise self._classify(
-                        exc, "Bluesky rejected the image upload"
-                    ) from exc
-                images.append(
-                    models.AppBskyEmbedImages.Image(
-                        alt=content.image_alt or "", image=upload.blob
-                    )
-                )
-            embed = models.AppBskyEmbedImages.Main(images=images)
+            embed = await self._images_embed(client, content.image_paths, content.image_alt)
         elif content.card_link:
             embed = await self._card_embed(client, content)
 

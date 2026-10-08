@@ -5,6 +5,7 @@
 {% from "_image_editor.html" import image_editor %}
 {% from "_meme_maker.html" import meme_maker %}
 {% from "_library_picker.html" import library_picker, keep_in_library_field %}
+{% from "_gif_picker.html" import gif_picker %}
 {% set copying = mode == 'copy' %}
 {% set locked = not rules.editable %}
 {% set curator_edit = rules.curator %}
@@ -80,7 +81,7 @@
     </div>
 
     {% if thread %}
-    {{ thread_editor(thread.parts, thread.numbered, thread_limits) }}
+    {{ thread_editor(thread.parts, thread.numbered, thread_limits, thread.meta) }}
     {% elif kind in typed_types %}
     <div class="field">
       <label for="custom_text">Message{% if kind in ('image', 'custom_card') %} <span class="muted">(caption sent with the image, optional)</span>{% endif %}</label>
@@ -174,7 +175,7 @@
       {% if images %}
       <div class="thumb-strip kept-images">
         {% for img in images %}
-        <label class="kept-image {{ '' if img.present else 'missing' }}">
+        <label class="kept-image {{ '' if img.present else 'missing' }}"{% if thread and img.present %} data-post="{{ image_parts.get(img.index, 1) }}"{% endif %}>
           {% if img.present %}<img src="{{ img.url }}" alt="Photo {{ loop.index }}">{% else %}<span class="small muted">gone</span>{% endif %}
           <span class="small"><input type="checkbox" name="keep_images" value="{{ img.index }}"
             {{ 'checked' if img.present }} {{ '' if img.present else 'disabled' }}> keep</span>
@@ -189,6 +190,7 @@
       </div>
       <input type="file" id="images" name="images" accept="image/*" multiple style="margin-top:.5rem">
       <button type="button" class="btn btn-sm" id="from-library" style="margin-top:.4rem">From the library</button>
+      <button type="button" class="btn btn-sm" id="find-gif" style="margin-top:.4rem">Find a GIF</button>
       <button type="button" class="btn btn-sm" id="make-meme" style="margin-top:.4rem">Make a meme</button>
       <div class="thumb-strip" id="image-thumbs"></div>
       {{ keep_in_library_field() }}
@@ -196,7 +198,7 @@
     </div>
     {% endif %}
 
-    {% if kind == 'image' %}
+    {% if kind in ('image', 'custom_text') and not curator_edit %}
     <div class="field">
       <label for="image_alt">Image description <span class="muted">(optional)</span></label>
       <input type="text" id="image_alt" name="image_alt" maxlength="1000" value="{{ options.get('image_alt', '') }}">
@@ -217,6 +219,7 @@
   {{ image_editor() }}
   {{ meme_maker() }}
   {{ library_picker() }}
+  {{ gif_picker() }}
   <button type="submit" class="btn btn-primary">{{ 'Schedule the copy' if copying else 'Save changes' }}</button>
   <a href="/posts" class="btn">Discard</a>
 </form>
@@ -229,10 +232,12 @@
 <script src="{{ static_url('js/image_drop.js') }}"></script>
 <script src="{{ static_url('js/platform_form.js') }}"></script>
 <script src="{{ static_url('js/thread_editor.js') }}"></script>
+<script src="{{ static_url('js/thread_photos.js') }}"></script>
 <script src="{{ static_url('js/post_extras.js') }}"></script>
 <script src="{{ static_url('js/image_editor.js') }}"></script>
 <script src="{{ static_url('js/meme_maker.js') }}"></script>
 <script src="{{ static_url('js/library_picker.js') }}"></script>
+<script src="{{ static_url('js/gif_picker.js') }}"></script>
 <script>
 initThreadEditor(document.getElementById('thread-editor'));
 initAutoThreadOffer({ textarea: document.getElementById('custom_text'), tagsInput: document.getElementById('hashtags') });
@@ -242,11 +247,17 @@ const typed = {{ 'true' if kind in typed_types else 'false' }};
 initPlatformForm({ textarea: textarea, isTyped: function () { return typed; } });
 
 const imageInput = document.getElementById('images');
+// Which post of a thread each photo goes on; a single post has no such menu.
+const placement = {{ 'true' if thread else 'false' }}
+  ? initPhotoPlacement({ editor: document.getElementById('thread-editor'), isThread: function () { return true; } })
+  : null;
 let drop = null;
 if (imageInput) {
   drop = initImageDrop(imageInput, document.getElementById('image-drop'), document.getElementById('image-thumbs'), {
     maxFiles: function () { return {{ max_post_images }}; },
     editable: true,
+    decorate: placement ? placement.decorate : null,
+    onReplace: placement ? placement.onReplace : null,
   });
 }
 
@@ -259,6 +270,14 @@ if (libraryButton) libraryButton.addEventListener('click', function () {
   const room = limit - kept - drop.count();
   if (room < 1) { alert('This post already has ' + limit + ' photos, the most it takes.'); return; }
   openLibraryPicker(function (files) { drop.add(files); }, { max: room });
+});
+
+const gifButton = document.getElementById('find-gif');
+if (gifButton) gifButton.addEventListener('click', function () {
+  if (!drop) return;
+  const kept = document.querySelectorAll('input[name="keep_images"]:checked').length;
+  if (kept + drop.count() >= {{ max_post_images }}) { alert('This post already has {{ max_post_images }} photos, the most it takes.'); return; }
+  openGifPicker(function (files) { drop.add(files); });
 });
 
 const memeButton = document.getElementById('make-meme');

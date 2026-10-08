@@ -41,7 +41,7 @@ PREVIEW_DIR = "previews"
 PREVIEW_MAX_AGE_SECONDS = 24 * 3600
 
 #: post-<id>.jpg, post-<id>-<n>.jpg and either of those with an -ig suffix.
-_COPY_NAME = re.compile(r"^post-(\d+)(?:-\d+)?(?:-ig)?\.jpg$")
+_COPY_NAME = re.compile(r"^post-(\d+)(?:-\d+)?(?:-ig)?\.(?:jpg|gif)$")
 
 
 @dataclass(frozen=True)
@@ -139,7 +139,10 @@ async def plan_cleanup(
     # Sendable copies carry their post id in the name.
     old_copies = [
         (path, size, int(match.group(1)))
-        for path, size in _old_files(settings.generated_dir, "post-*.jpg", cutoff)
+        for path, size in [
+            *_old_files(settings.generated_dir, "post-*.jpg", cutoff),
+            *_old_files(settings.generated_dir, "post-*.gif", cutoff),
+        ]
         if (match := _COPY_NAME.match(path.name))
     ]
     if old_copies:

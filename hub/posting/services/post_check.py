@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.uploads import discard
-from services import image_service, posting_service
+from services import content_builder, image_service, posting_service
 from services.platforms import registry
 from services.platforms.base import PlatformError, PostContent
 
@@ -48,15 +48,29 @@ async def check_platforms(
     if not content.image_paths:
         return await _verdicts(db, content, platforms, require_credentials, include_text)
 
+    # An animated GIF keeps its .gif name, as the real copy does: the platforms
+    # that cannot take one are judged on that.
     stand_ins = [
-        settings.generated_dir / f"{scratch_prefix}-{uuid.uuid4().hex}-{index}.jpg"
-        for index in range(len(content.image_paths))
+        settings.generated_dir
+        / f"{scratch_prefix}-{uuid.uuid4().hex}-{index}{content_builder.sendable_path(Path(original)).suffix}"
+        for index, original in enumerate(content.image_paths)
     ]
     try:
         for original, copy in zip(content.image_paths, stand_ins, strict=True):
-            await asyncio.to_thread(image_service.make_public_jpeg, Path(original), copy)
+            make = image_service.make_public_gif if copy.suffix == ".gif" else image_service.make_public_jpeg
+            await asyncio.to_thread(make, Path(original), copy)
+        stood_for = {str(o): c for o, c in zip(content.image_paths, stand_ins, strict=True)}
         return await _verdicts(
-            db, replace(content, image_paths=stand_ins), platforms, require_credentials, include_text
+            db,
+            replace(
+                content,
+                image_paths=stand_ins,
+                thread_images=[
+                    [stood_for[str(p)] for p in group if str(p) in stood_for]
+                    for group in content.thread_images
+                ],
+            ),
+            platforms, require_credentials, include_text,
         )
     finally:
         discard([str(path) for path in stand_ins])
@@ -113,6 +127,14 @@ async def _verdicts(
                 verdict["note"] = shaped.trim_note
         try:
             adapter.validate(shaped.content, shaped.options)
+            # Each later post of a thread is judged with its own photos, as the
+            # adapter's rules (public address, JPEG only) apply to them too.
+            for text, extra in zip(shaped.thread[1:], shaped.thread_media[1:], strict=False):
+                if extra["images"]:
+                    adapter.validate(
+                        replace(shaped.content, text=text, image_paths=[Path(p) for p in extra["images"]]),
+                        shaped.options,
+                    )
         except PlatformError as exc:
             verdict.update(ok=False, error=exc.message)
         verdicts[name] = verdict

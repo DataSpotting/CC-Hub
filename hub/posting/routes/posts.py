@@ -33,6 +33,7 @@ from app.timeutils import format_local_input, parse_local_input, utcnow
 from app.uploads import UploadRejected, discard, save_upload
 from services import (
     automation_service,
+    content_builder,
     image_service,
     library,
     posting_service,
@@ -433,10 +434,16 @@ def _shaping_notes(
     text: str, thread: dict | None, options: dict, platforms: dict, image_paths: list[str]
 ) -> tuple[list[str], list[str]]:
     """What each platform would refuse, and what it would quietly leave off."""
-    from services.content_builder import post_links
+    from services.content_builder import (
+        extras_for,
+        post_links,
+        sendable_path,
+        thread_options,
+    )
 
     parts = thread["parts"] if thread else ([text] if options.get("auto_thread") and text else [])
     links = post_links(options)
+    sendable = [sendable_path(Path(p)) for p in image_paths]
     content = PostContent(
         text=text,
         thread=parts,
@@ -444,7 +451,8 @@ def _shaping_notes(
         link=links[0] if links else None,
         links=links,
         hashtags=[str(t) for t in options.get("hashtags") or []],
-        image_paths=[Path(p) for p in image_paths],
+        image_paths=sendable,
+        **extras_for(thread_options({"thread": thread}) if thread else None, dict(enumerate(sendable))),
     )
     problems: list[str] = []
     notes: list[str] = []
@@ -492,20 +500,84 @@ def hashtag_platforms() -> list[str]:
 MAX_THREAD_PARTS = 25
 
 
+def _kept_parts(form) -> list[int]:
+    """The positions of the thread boxes that have words in them: a blank box
+    is dropped, and everything placed on it goes to the first post."""
+    return [i for i, part in enumerate(form.getlist("thread_part")) if str(part).strip()]
+
+
 def read_thread(form) -> dict:
-    """The thread boxes of a submitted form. Raises ValueError for the form."""
-    parts = [str(p).strip() for p in form.getlist("thread_part") if str(p).strip()]
+    """The thread boxes of a submitted form. Raises ValueError for the form.
+
+    Each box can carry its own hashtags (``thread_tags``) and Threads topic
+    (``thread_topic``), parallel to ``thread_part``; they are kept as ``meta``,
+    which is left out altogether when no box uses it.
+    """
+    parts_raw = form.getlist("thread_part")
+    kept = _kept_parts(form)
+    parts = [str(parts_raw[i]).strip() for i in kept]
     if len(parts) < 2:
         raise ValueError("A thread needs at least two posts. For one, choose Custom text.")
     if len(parts) > MAX_THREAD_PARTS:
         raise ValueError(f"A thread takes at most {MAX_THREAD_PARTS} posts.")
-    return {"parts": parts, "numbered": form.get("thread_numbered") == "on"}
+    tags_raw, topics_raw = form.getlist("thread_tags"), form.getlist("thread_topic")
+    meta: list[dict] = []
+    for number, i in enumerate(kept, start=1):
+        entry: dict = {}
+        tags = settings_service.parse_hashtag_list(str(tags_raw[i]) if i < len(tags_raw) else "")
+        if tags:
+            entry["hashtags"] = tags[:MAX_POST_HASHTAGS]
+        topic = " ".join(str(topics_raw[i]).split()) if i < len(topics_raw) else ""
+        if topic:
+            if len(topic) > content_builder.MAX_PART_TOPIC:
+                raise ValueError(f"Post {number}: a Threads topic is at most {content_builder.MAX_PART_TOPIC} characters.")
+            if any(c in topic for c in content_builder.TOPIC_FORBIDDEN):
+                raise ValueError(f"Post {number}: a Threads topic cannot contain #, a period or &.")
+            entry["topic"] = topic
+        meta.append(entry)
+    thread: dict = {"parts": parts, "numbered": form.get("thread_numbered") == "on"}
+    if any(meta):
+        thread["meta"] = meta
+    return thread
+
+
+def place_photos(form, thread: dict, count: int, *, first: int = 0) -> None:
+    """Put the form's photos on the thread's posts, from ``photo_post``.
+
+    ``photo_post`` is one value per photo, in the order the photos are saved:
+    the number of the post it goes on, as the boxes were numbered when the form
+    was sent. A photo with no number, or one for a box that was blank, goes on
+    the first post. Nothing is stored unless some photo is on a later post --
+    all on the first is how a thread has always sent them. ``first`` is the
+    position of the form's first photo among the post's photos, for the edit
+    page, where photos already on the post come before the new ones.
+    """
+    kept = _kept_parts(form)
+    index_of = {raw: new for new, raw in enumerate(kept)}
+    chosen = form.getlist("photo_post")
+    meta = [dict(m) for m in (thread.get("meta") or [{} for _ in thread["parts"]])]
+    placed = False
+    for k in range(count):
+        try:
+            target = index_of.get(int(chosen[k]) - 1) if k < len(chosen) else None
+        except (TypeError, ValueError):
+            target = None
+        if target:
+            meta[target].setdefault("images", []).append(first + k)
+            placed = True
+    if placed:
+        thread["meta"] = meta
 
 
 def thread_limits() -> dict[str, dict]:
     """The platforms that post threads, with their limits, for the editor."""
     return {
-        name: {"name": cls.display_name, "limit": cls.max_text_length, "hashtags": cls.uses_hashtags}
+        name: {
+            "name": cls.display_name,
+            "limit": cls.max_text_length,
+            "hashtags": cls.uses_hashtags,
+            "topic": cls.topic_option is not None,
+        }
         for name, cls in registry.ADAPTERS.items()
         if getattr(cls, "supports_threads", False) and cls.max_text_length
     }
@@ -643,11 +715,12 @@ async def create_post(
     if card_options is not None:
         options["card"] = card_options
     image_alt = (form.get("image_alt") or "").strip()
-    if content_type == "image" and image_alt:
+    if image_alt and image_paths and content_type in ("image", "custom_text"):
         options["image_alt"] = image_alt[:1000]
 
     custom_text = (form.get("custom_text") or "").strip() or None
     if thread is not None:
+        place_photos(form, thread, len(image_paths))
         # What a platform without threads gets, and what lists and the
         # calendar show.
         custom_text = "\n\n".join(thread["parts"])

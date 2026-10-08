@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -316,40 +317,13 @@ class ThreadsAdapter(PlatformAdapter):
 
         params: dict[str, Any] = {"text": self._compose_text(content), "access_token": token}
         images = list(content.image_paths)
-        if len(images) == 1:
-            params["media_type"] = "IMAGE"
-            params["image_url"] = public_url_for(images[0])
-        elif images:
-            params["media_type"] = "CAROUSEL"
-        else:
-            params["media_type"] = "TEXT"
 
         topic_tag = ((options or {}).get("topic_tag") or "").strip()
         if topic_tag:
             params["topic_tag"] = topic_tag
 
         async with build_client() as client:
-            if len(images) > 1:
-                # One container per image first; the carousel then names them.
-                # Each is polled before the parent can refer to it.
-                children = []
-                for image in images:
-                    child = await self._call(
-                        client,
-                        "POST",
-                        f"/v1.0/{user}/threads",
-                        action="carousel item",
-                        params={
-                            "media_type": "IMAGE",
-                            "image_url": public_url_for(image),
-                            "is_carousel_item": "true",
-                            "access_token": token,
-                        },
-                    )
-                    children.append(self._container_id(child))
-                for child_id in children:
-                    await self._await_container(client, child_id)
-                params["children"] = ",".join(children)
+            params.update(await self._media_params(client, user, token, images))
 
             created = await self._call(
                 client, "POST", f"/v1.0/{user}/threads", action="post", params=params
@@ -385,6 +359,62 @@ class ThreadsAdapter(PlatformAdapter):
             response={"id": post_id, "container": container},
         )
 
+    async def _media_params(
+        self, client: httpx.AsyncClient, user: str, token: str, images: list[Path]
+    ) -> dict[str, Any]:
+        """The container fields that carry ``images``: one photo is an IMAGE
+        container, several a carousel whose children are made and polled first,
+        none a TEXT post. Shared by a post and by a reply in a thread."""
+        if not images:
+            return {"media_type": "TEXT"}
+        if len(images) == 1:
+            return {"media_type": "IMAGE", "image_url": public_url_for(images[0])}
+        # One container per image first; the carousel then names them. Each is
+        # polled before the parent can refer to it.
+        children = []
+        for image in images:
+            child = await self._call(
+                client,
+                "POST",
+                f"/v1.0/{user}/threads",
+                action="carousel item",
+                params={
+                    "media_type": "IMAGE",
+                    "image_url": public_url_for(image),
+                    "is_carousel_item": "true",
+                    "access_token": token,
+                },
+            )
+            children.append(self._container_id(child))
+        for child_id in children:
+            await self._await_container(client, child_id)
+        return {"media_type": "CAROUSEL", "children": ",".join(children)}
+
+    def _require_public_images(self, images: list[Path]) -> None:
+        """What ``validate`` asks of a post's photos, for a reply's."""
+        if not images:
+            return
+        if len(images) > MAX_CAROUSEL_ITEMS:
+            raise PlatformError(
+                f"Threads carousels hold at most {MAX_CAROUSEL_ITEMS} images; "
+                f"this post has {len(images)}.",
+                invalid_content=True,
+            )
+        if not settings.media_is_public:
+            raise PlatformError(
+                "Threads fetches images from a public HTTPS address, and "
+                f"PUBLIC_BASE_URL ({settings.public_base_url}) is not one Meta can "
+                "reach. Image posts to Threads work from the droplet.",
+                invalid_content=True,
+            )
+        for path in images:
+            if public_url_for(path) is None:
+                raise PlatformError(
+                    "Threads can only post an image post's public copy -- other "
+                    "images are not served publicly, so Meta could not fetch them.",
+                    invalid_content=True,
+                )
+
     async def add_link_comment(self, result: PostResult, link: str) -> str | None:
         """The link as the account's own first reply to its post.
 
@@ -416,29 +446,48 @@ class ThreadsAdapter(PlatformAdapter):
         return str(reply_id) if reply_id else None
 
     async def post_reply(
-        self, root: PostResult, parent: PostResult, text: str, options: dict[str, Any] | None = None
+        self,
+        root: PostResult,
+        parent: PostResult,
+        text: str,
+        options: dict[str, Any] | None = None,
+        images: list[Path] | None = None,
     ) -> PostResult:
         """A reply to ``parent``: the same create, poll, publish cycle as a post.
 
-        Needs ``threads_manage_replies`` on the token, like the link comment.
+        Carries this post's own photos and, when it has one, its own topic tag
+        -- a thread's posts can each sit under a different Threads topic. Needs
+        ``threads_manage_replies`` on the token, like the link comment.
         """
         if not parent.external_id:
             raise PlatformError("Threads: a post in this thread has no recorded id to reply to.")
         token = self._token()
         user = self._user()
+        images = list(images or [])
+        self._require_public_images(images)
+        topic_tag = ((options or {}).get("topic_tag") or "").strip()
         async with build_client() as client:
-            created = await self._call(
-                client,
-                "POST",
-                f"/v1.0/{user}/threads",
-                action="thread reply",
-                params={
-                    "media_type": "TEXT",
-                    "text": text,
-                    "reply_to_id": parent.external_id,
-                    "access_token": token,
-                },
-            )
+            params = {
+                "text": text,
+                "reply_to_id": parent.external_id,
+                "access_token": token,
+                **await self._media_params(client, user, token, images),
+            }
+            try:
+                created = await self._call(
+                    client, "POST", f"/v1.0/{user}/threads", action="thread reply",
+                    params={**params, "topic_tag": topic_tag} if topic_tag else params,
+                )
+            except PlatformError as exc:
+                # Whether Threads takes a topic on a reply is not something this
+                # could be checked against; if it refuses one, the reply goes
+                # out without rather than stopping the thread over a tag.
+                if not (topic_tag and exc.invalid_content):
+                    raise
+                logger.info("Threads refused a topic on a reply (%s); sending it without", exc.message)
+                created = await self._call(
+                    client, "POST", f"/v1.0/{user}/threads", action="thread reply", params=params
+                )
             container = self._container_id(created)
             await self._await_container(client, container)
             published = await self._publish(client, user, container, token)

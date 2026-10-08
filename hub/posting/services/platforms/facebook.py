@@ -66,6 +66,7 @@ class FacebookAdapter(PlatformAdapter):
     max_text_length = MAX_CHARACTERS
     supports_images = True
     max_images = MAX_IMAGES
+    supports_gif = True
     requires_headline = False
     supports_link_comment = True
     link_in_comment_default = True

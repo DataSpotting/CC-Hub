@@ -6,6 +6,7 @@
 {% from "_image_editor.html" import image_editor %}
 {% from "_meme_maker.html" import meme_maker %}
 {% from "_library_picker.html" import library_picker, keep_in_library_field %}
+{% from "_gif_picker.html" import gif_picker %}
 {% block title %}Compose{% endblock %}
 
 {% block jump %}
@@ -70,21 +71,26 @@
 
     {{ platform_picker(platforms) }}
 
-    <div class="field">
-      <label for="content_type">Type</label>
+    {#- There is no type to pick for an ordinary post: write it, add photos or
+        a GIF if you like, and make it a thread with the button below. A quote
+        from the library and a quote card are the two things that are made
+        differently, so they sit behind a fold. The select still carries the
+        value the server reads; "thread" is an option only the button chooses. -#}
+    <details class="field kind-fold" id="kind-fold">
+      <summary>Posting a quote from the library, or a quote card, instead?</summary>
+      <label for="content_type" class="small muted">Kind of post</label>
       <select id="content_type" name="content_type">
-        <option value="custom_text">Custom text</option>
-        <option value="thread">Thread (several posts in a row)</option>
-        <option value="quote">Quote (text)</option>
-        <option value="quote_image">Quote (image card)</option>
-        <option value="image">Image post</option>
+        <option value="custom_text">A normal post (text, photos, GIFs, thread)</option>
+        <option value="thread" hidden>A thread</option>
+        <option value="quote">Quote from the library (text)</option>
+        <option value="quote_image">Quote from the library (image card)</option>
         <option value="custom_card">Quote card (your own image)</option>
       </select>
-    </div>
+    </details>
 
-    <div data-when-type="custom_text image custom_card">
+    <div data-when-type="custom_text custom_card">
       <div class="field">
-        <label for="custom_text">Message <span class="muted" data-when-type="image custom_card" hidden>(caption sent with the image, optional)</span></label>
+        <label for="custom_text">Message <span class="muted" data-when-type="custom_card" hidden>(caption sent with the image, optional)</span></label>
         <textarea id="custom_text" name="custom_text"
                   placeholder="What do you want to say?"></textarea>
       </div>
@@ -98,10 +104,15 @@
       {{ thread_editor([], false, thread_limits) }}
     </div>
 
+    <div class="field" data-when-type="custom_text thread">
+      <button type="button" class="btn btn-sm" id="thread-toggle">Make it a thread</button>
+      <span class="hint" id="thread-toggle-hint">Several posts in a row, each with its own photos and hashtags.</span>
+    </div>
+
     <div data-when-type="custom_text thread" hidden>
       {{ links_field('') }}
     </div>
-    <div data-when-type="custom_text thread image custom_card">
+    <div data-when-type="custom_text thread custom_card">
       {{ hashtag_field('', hashtag_platforms) }}
     </div>
 
@@ -204,29 +215,32 @@
       </div>
     </div>
 
-    <div class="field" data-when-type="custom_text thread quote image custom_card">
-      <label for="images">Images <span class="muted" data-when-type="custom_text thread quote">(optional)</span><span data-when-type="image" hidden>(up to 10, in the order you pick them)</span><span data-when-type="custom_card" hidden>(the photo the quote goes on)</span></label>
+    <div class="field" data-when-type="custom_text thread quote custom_card">
+      <label for="images">Images and GIFs <span class="muted" data-when-type="custom_text thread quote">(optional, up to {{ max_post_images }})</span><span data-when-type="custom_card" hidden>(the photo the quote goes on)</span></label>
       <div class="drop-zone" id="image-drop" tabindex="0">
         Paste an image (Ctrl+V / &#8984;V), drop it here, or click to choose.
       </div>
       <input type="file" id="images" name="images" accept="image/*" multiple style="margin-top:.5rem">
       <button type="button" class="btn btn-sm" id="from-library" style="margin-top:.4rem">From the library</button>
-      <button type="button" class="btn btn-sm" id="make-meme" data-when-type="custom_text thread quote image" style="margin-top:.4rem">Make a meme</button>
+      <button type="button" class="btn btn-sm" id="find-gif" data-when-type="custom_text thread quote" style="margin-top:.4rem">Find a GIF</button>
+      <button type="button" class="btn btn-sm" id="make-meme" data-when-type="custom_text thread quote" style="margin-top:.4rem">Make a meme</button>
       <div class="thumb-strip" id="image-thumbs"></div>
       {{ keep_in_library_field() }}
       <p class="hint">JPEG, PNG, WebP or GIF, up to {{ max_upload_mb }} MB each.</p>
-      <p class="hint" data-when-type="image" hidden>
-        Sent to every platform you tick. Several photos become a carousel on
-        Instagram and Threads. Bluesky and Mastodon take the first 4, Reddit the
-        first one. Instagram is cropped to its allowed shape if needed.
-      </p>
-      <p class="hint" data-when-type="custom_text thread quote image">
+      <p class="hint" data-when-type="custom_text quote">
         Photos go to every platform you tick, Facebook, Instagram and Threads
-        included, and are deleted a minute after the post has gone out.
+        included, and are deleted a minute after the post has gone out. Several
+        photos become a carousel on Instagram and Threads; Bluesky and Mastodon
+        take the first 4, Reddit the first one. A post with no words is fine if
+        it has a photo.
+      </p>
+      <p class="hint" data-when-type="thread" hidden>
+        Choose the post each photo goes on in the menu under it. A photo you do
+        not place goes on the first post.
       </p>
     </div>
 
-    <div class="field" data-when-type="image" hidden>
+    <div class="field" data-when-type="custom_text thread">
       <label for="image_alt">Image description <span class="muted">(optional)</span></label>
       <input type="text" id="image_alt" name="image_alt" maxlength="1000"
              placeholder="A person reading a book by a window">
@@ -238,6 +252,7 @@
   {{ image_editor() }}
   {{ meme_maker() }}
   {{ library_picker() }}
+  {{ gif_picker() }}
   <button type="submit" class="btn btn-primary">Schedule post</button>
 </form>
 {% endblock %}
@@ -247,30 +262,57 @@
 <script src="{{ static_url('js/image_drop.js') }}"></script>
 <script src="{{ static_url('js/platform_form.js') }}"></script>
 <script src="{{ static_url('js/thread_editor.js') }}"></script>
+<script src="{{ static_url('js/thread_photos.js') }}"></script>
 <script src="{{ static_url('js/post_extras.js') }}"></script>
 <script src="{{ static_url('js/image_editor.js') }}"></script>
 <script src="{{ static_url('js/meme_maker.js') }}"></script>
 <script src="{{ static_url('js/library_picker.js') }}"></script>
+<script src="{{ static_url('js/gif_picker.js') }}"></script>
 <script>
 const textarea = document.getElementById('custom_text');
 // Types whose text is typed here, as opposed to a quote from the rotation.
-const TYPED_TYPES = ['custom_text', 'image', 'custom_card'];
+const TYPED_TYPES = ['custom_text', 'thread', 'custom_card'];
 
 // Show only the fields that belong to the chosen content type.
 const typeSelect = document.getElementById('content_type');
 function updateType() {
   const value = typeSelect.value;
   const images = document.getElementById('images');
-  // An image post and a card are nothing without their photo; the other types
-  // take it or not. A card whose photo is already waiting under a preview token
-  // does not need it chosen again.
-  images.required = value === 'image' || (value === 'custom_card' && !document.getElementById('preview_token').value);
+  // A card is nothing without its photo; the other kinds take it or not. A
+  // card whose photo is already waiting under a preview token does not need it
+  // chosen again.
+  images.required = value === 'custom_card' && !document.getElementById('preview_token').value;
   images.multiple = value !== 'custom_card';
   document.querySelectorAll('[data-when-type]').forEach(function (el) {
     el.hidden = !el.dataset.whenType.split(' ').includes(value);
   });
 }
-typeSelect.addEventListener('change', function () { updateType(); platformForm.updateCounters(); });
+typeSelect.addEventListener('change', function () { updateType(); platformForm.updateCounters(); syncThreadToggle(); placement.update(); });
+
+// "Make it a thread" swaps the message box for the thread boxes and back,
+// carrying the words across so nothing typed is lost.
+const threadToggle = document.getElementById('thread-toggle');
+function syncThreadToggle() {
+  const on = typeSelect.value === 'thread';
+  threadToggle.textContent = on ? 'Back to a single post' : 'Make it a thread';
+  document.getElementById('thread-toggle-hint').hidden = on;
+}
+threadToggle.addEventListener('click', function () {
+  const boxes = Array.from(document.querySelectorAll('#thread-parts textarea'));
+  if (typeSelect.value !== 'thread') {
+    if (textarea.value.trim() && boxes.length && !boxes[0].value.trim()) {
+      boxes[0].value = textarea.value;
+      textarea.value = '';
+    }
+    typeSelect.value = 'thread';
+  } else {
+    const written = boxes.map(function (box) { return box.value.trim(); }).filter(Boolean);
+    if (!textarea.value.trim()) textarea.value = written.join('\n\n');
+    typeSelect.value = 'custom_text';
+  }
+  typeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  (typeSelect.value === 'thread' ? boxes[0] : textarea).focus();
+});
 
 // "Post immediately" hides the scheduling fields.
 const nowBox = document.getElementById('post_now');
@@ -387,11 +429,19 @@ typeSelect.addEventListener('change', function () {
   scheduleCardPreview();
 });
 
+const threadRoot = document.getElementById('thread-editor');
+const placement = initPhotoPlacement({
+  editor: threadRoot,
+  isThread: function () { return typeSelect.value === 'thread'; },
+});
 const photoDrop = initImageDrop(cardImages, document.getElementById('image-drop'), document.getElementById('image-thumbs'), {
   maxFiles: function () { return typeSelect.value === 'custom_card' ? 1 : {{ max_post_images }}; },
   editable: true,
+  decorate: placement.decorate,
+  onReplace: placement.onReplace,
   onChange: function () {
     cardToken.value = '';  // a new photo: the old scratch copy no longer applies
+    placement.update();
     updateType();
     scheduleCardPreview();
   },
@@ -405,6 +455,12 @@ if (libraryButton) libraryButton.addEventListener('click', function () {
   const room = limit === 1 ? 1 : limit - photoDrop.count();
   if (room < 1) { alert('This post already has ' + limit + ' photos, the most it takes.'); return; }
   openLibraryPicker(function (files) { photoDrop.add(files); }, { max: room });
+});
+
+document.getElementById('find-gif').addEventListener('click', function () {
+  if (!photoDrop) return;
+  if (photoDrop.count() >= {{ max_post_images }}) { alert('This post already has {{ max_post_images }} photos, the most it takes.'); return; }
+  openGifPicker(function (files) { photoDrop.add(files); });
 });
 
 document.getElementById('make-meme').addEventListener('click', function () {
@@ -430,6 +486,7 @@ form.addEventListener('submit', function () {
 updateType();
 syncCardControls();
 initThreadEditor(document.getElementById('thread-editor'));
+syncThreadToggle();
 const threadOffer = initAutoThreadOffer({
   textarea: textarea,
   tagsInput: document.getElementById('hashtags'),

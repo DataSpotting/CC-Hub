@@ -93,6 +93,13 @@ class PostContent:
     #: Where a thread's link goes: False on the first post (as a card, comment
     #: or in its text, as for any post), True in the text of the last post.
     thread_link_last: bool = False
+    #: Per part of ``thread``, aligned with it: the photos that part carries,
+    #: its own hashtags and its own topic (Threads). Empty lists mean the
+    #: thread has no per-post settings -- every photo then goes on the first
+    #: post, as it always did, and the hashtags and topic are the post's.
+    thread_images: list[list[Path]] = field(default_factory=list)
+    thread_hashtags: list[list[str]] = field(default_factory=list)
+    thread_topics: list[str] = field(default_factory=list)
 
     def has_images(self) -> bool:
         return bool(self.image_paths)
@@ -215,6 +222,10 @@ class PlatformAdapter(ABC):
     #: Most images one post can carry here; None where nothing caps it. The
     #: poster trims a longer list to this rather than failing the platform.
     max_images: int | None = None
+    #: Whether an animated GIF can be sent here (Mastodon, Facebook). A GIF
+    #: goes out on its own, never alongside other photos. Elsewhere a post
+    #: with one is refused for that platform, the others still go out.
+    supports_gif: bool = False
     supports_video: bool = False
     #: True when a post must carry a title (Reddit).
     requires_headline: bool = False
@@ -248,11 +259,17 @@ class PlatformAdapter(ABC):
         raise NotImplementedError(f"{self.display_name} cannot comment with a link")
 
     async def post_reply(
-        self, root: PostResult, parent: PostResult, text: str, options: dict[str, Any] | None = None
+        self,
+        root: PostResult,
+        parent: PostResult,
+        text: str,
+        options: dict[str, Any] | None = None,
+        images: list[Path] | None = None,
     ) -> PostResult:
         """Publish ``text`` as a reply to ``parent``, in the thread ``root`` began.
 
-        Only called where ``supports_threads``, and only after the post it
+        ``images`` are the photos this one post of the thread carries; it is
+        only passed when there are some. Only called where ``supports_threads``, and only after the post it
         answers is recorded as sent -- see ``posting_service._post_thread``.
         """
         raise NotImplementedError(f"{self.display_name} cannot post a thread")

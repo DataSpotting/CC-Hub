@@ -86,6 +86,7 @@ class MastodonAdapter(PlatformAdapter):
     max_text_length = DEFAULT_MAX_CHARACTERS
     supports_images = True
     max_images = DEFAULT_MAX_IMAGES
+    supports_gif = True
     supports_threads = True
     requires_headline = False
 
@@ -342,7 +343,12 @@ class MastodonAdapter(PlatformAdapter):
     # --- Interface ---
 
     async def post_reply(
-        self, root: PostResult, parent: PostResult, text: str, options: dict[str, Any] | None = None
+        self,
+        root: PostResult,
+        parent: PostResult,
+        text: str,
+        options: dict[str, Any] | None = None,
+        images: list[Path] | None = None,
     ) -> PostResult:
         """A reply under ``parent``, with the thread's own visibility and warning."""
         if not parent.external_id:
@@ -359,6 +365,10 @@ class MastodonAdapter(PlatformAdapter):
         if spoiler:
             payload["spoiler_text"] = spoiler
         async with self._client() as client:
+            if images:
+                payload["media_ids"] = [
+                    await self._upload_image(client, Path(path), None) for path in images
+                ]
             try:
                 response = await client.post(
                     "/api/v1/statuses",
@@ -367,7 +377,8 @@ class MastodonAdapter(PlatformAdapter):
                     # words in different places are different posts.
                     headers={
                         "Idempotency-Key": self._idempotency_key(
-                            f"{parent.external_id}\x00{body}", visibility, spoiler
+                            f"{parent.external_id}\x00{body}\x00" + "\x00".join(Path(p).name for p in images or []),
+                            visibility, spoiler
                         )
                     },
                 )

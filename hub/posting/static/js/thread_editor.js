@@ -25,9 +25,24 @@ function initThreadEditor(root) {
     return typeof countGraphemes === 'function' ? countGraphemes(text) : [...text].length;
   }
 
+  // Per-post hashtags matter where the platform uses tags, the topic only on
+  // Threads; a box for neither is hidden rather than offered and ignored.
+  function ticked() {
+    return Array.from(document.querySelectorAll('input[name="platforms"]:checked'))
+      .map(function (el) { return el.value; })
+      .filter(function (key) { return key in limits; });
+  }
+
   function relabel() {
     const boxes = Array.from(list.querySelectorAll('.thread-part'));
     const limit = tightest();
+    const chosen = ticked();
+    const anyTags = !chosen.length || chosen.some(function (key) { return limits[key].hashtags; });
+    const anyTopic = !chosen.length || chosen.some(function (key) { return limits[key].topic; });
+    boxes.forEach(function (box) {
+      box.querySelector('.thread-tags').hidden = !anyTags;
+      box.querySelector('.thread-topic').hidden = !anyTopic;
+    });
     boxes.forEach(function (box, i) {
       const area = box.querySelector('textarea');
       area.setAttribute('aria-label', 'Post ' + (i + 1) + ' of the thread');
@@ -40,6 +55,7 @@ function initThreadEditor(root) {
       counter.className = 'thread-count small ' + (over ? 'thread-over' : 'muted');
       box.querySelector('[data-thread-remove]').disabled = boxes.length <= 2;
     });
+    root.dispatchEvent(new CustomEvent('thread-changed', { bubbles: true }));
   }
 
   function addPart(text, after) {
@@ -49,6 +65,27 @@ function initThreadEditor(root) {
     area.name = 'thread_part';
     area.rows = 3;
     area.value = text || '';
+    const extra = document.createElement('div');
+    extra.className = 'thread-part-extra';
+    function labelled(className, text, name, placeholder, maxLength) {
+      const label = document.createElement('label');
+      label.className = className + ' small';
+      label.append(text + ' ');
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.name = name;
+      input.placeholder = placeholder;
+      if (maxLength) input.maxLength = maxLength;
+      label.append(input);
+      return label;
+    }
+    const photos = document.createElement('span');
+    photos.className = 'thread-photos small muted';
+    extra.append(
+      labelled('thread-tags', 'Hashtags for this post', 'thread_tags', '#economy #markets'),
+      labelled('thread-topic', 'Threads topic', 'thread_topic', 'Economy', 50),
+      photos
+    );
     const foot = document.createElement('div');
     foot.className = 'thread-part-foot';
     const counter = document.createElement('span');
@@ -59,7 +96,7 @@ function initThreadEditor(root) {
     remove.textContent = 'Remove';
     remove.setAttribute('data-thread-remove', '');
     foot.append(counter, remove);
-    item.append(area, foot);
+    item.append(area, extra, foot);
     if (after) after.after(item); else list.append(item);
     relabel();
     return area;

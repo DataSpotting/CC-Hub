@@ -311,6 +311,36 @@ def make_public_jpeg(source: Path, destination: Path) -> Path:
     return destination
 
 
+def is_animated_gif(source: Path) -> bool:
+    """True for a GIF with more than one frame. A single-frame GIF is just a
+    picture and is sent like any other photo."""
+    try:
+        with Image.open(source) as opened:
+            return opened.format == "GIF" and getattr(opened, "n_frames", 1) > 1
+    except (OSError, ValueError):
+        return False
+
+
+def make_public_gif(source: Path, destination: Path) -> Path:
+    """The copy an animated GIF is sent from: the file itself, byte for byte.
+
+    Re-encoding would drop the animation (or bloat it), and EXIF rotation does
+    not apply to GIF. It is still checked to decode, so a file that is not a
+    GIF in a ``.gif`` name never reaches a platform.
+    """
+    import shutil
+
+    with Image.open(source) as opened:
+        if opened.format != "GIF":
+            raise ValueError(f"{source.name} is not a GIF")
+        opened.seek(0)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    partial = destination.with_suffix(".part")
+    shutil.copyfile(source, partial)
+    partial.replace(destination)
+    return destination
+
+
 def crop_to_ratio(
     source: Path,
     destination: Path,

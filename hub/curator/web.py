@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -31,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from curator import articles as article_service
 from curator import database, drafting, links, media, posting, threads
-from curator.collection import NEWSAPI_USAGE_KEY, TRENDS_STATUS_KEY, get_state
+from curator.collection import NEWSAPI_USAGE_KEY, TRENDS_STATUS_KEY, get_state, set_state
 from curator.config import get_settings
 from curator.droplet import DropletClient, DropletError, DropletRejected
 from curator.ingest import normalise_url
@@ -439,8 +439,38 @@ def _start_send(request: Request, post_ids: list[int]) -> None:
     task.add_done_callback(tasks.discard)
 
 
+#: How long the droplet's platform rules are trusted before the page asks again.
+RULES_MAX_AGE = timedelta(minutes=10)
+RULES_CHECKED_KEY = "droplet_platforms_checked"
+
+
 async def _rules(db: AsyncSession) -> dict[str, drafting.PlatformRule]:
-    return await drafting.platform_rules(db, get_settings())
+    """The platforms' limits and link placement, kept fresh from the droplet.
+
+    Only the drafting job used to ask the droplet, so rules cached before it
+    learnt Bluesky's link card went on counting a link inside the post: the
+    counters and the length budget then stopped a post at about 200 characters
+    on Bluesky for as long as no job had run since the droplet was updated. The
+    attempt is made at most every ``RULES_MAX_AGE`` -- failures included, so a
+    droplet that is off does not slow every page -- and a failed one just leaves
+    the cached rules in use.
+    """
+    settings = get_settings()
+    fetched = None
+    if settings.posting_configured:
+        checked = (await get_state(db, RULES_CHECKED_KEY)).get("at")
+        try:
+            due = checked is None or utcnow() - datetime.fromisoformat(checked) > RULES_MAX_AGE
+        except ValueError:
+            due = True
+        if due:
+            await set_state(db, RULES_CHECKED_KEY, {"at": utcnow().isoformat()})
+            await db.commit()
+            try:
+                fetched = await make_droplet().platforms()
+            except DropletError as exc:
+                logger.info("Could not refresh the platform rules: %s", exc)
+    return await drafting.platform_rules(db, settings, fetched)
 
 
 PLATFORM_NAMES = {

@@ -81,7 +81,7 @@ async def test_approve_wakes_the_droplet_then_posts(web, session, droplet):
     from curator.web import app
 
     await posting.wait_for(app.state.send_tasks)
-    assert droplet.calls[:3] == ["GET /health", "sleep 10", "POST /api/curator/posts"]
+    assert _sent(droplet)[:3] == ["GET /health", "sleep 10", "POST /api/curator/posts"]
     sent = droplet.submitted[0]
     assert sent["text"] == "The Fed held rates steady, according to Reuters."
     assert sent["hashtags"] == ["Economy", "FederalReserve"]
@@ -198,7 +198,7 @@ async def test_schedule_with_a_quick_pick(web, session, droplet):
     from curator.web import app
 
     await posting.wait_for(app.state.send_tasks)
-    assert droplet.calls == ["GET /health", "sleep 10", "POST /api/curator/posts"]
+    assert _sent(droplet) == ["GET /health", "sleep 10", "POST /api/curator/posts"]
     assert droplet.submitted[0]["scheduled_time"].endswith(":00+00:00")
     post = await fresh(session, post_id)
     assert post.status == "scheduled"
@@ -236,7 +236,7 @@ async def test_a_past_time_keeps_the_draft_and_its_edits(web, session, droplet):
     post = await fresh(session, post_id)
     assert post.status == "draft"
     assert post.text == "Edited, according to Reuters."
-    assert droplet.calls == []
+    assert _sent(droplet) == []
 
 
 async def test_a_missing_time_is_refused(web, session, droplet):
@@ -244,7 +244,7 @@ async def test_a_missing_time_is_refused(web, session, droplet):
     response = await web.post(f"/posts/{post.id}/schedule", data=form(when="exact"),
                               headers=LOCAL)
     assert "Pick+a+date" in response.headers["location"]
-    assert droplet.calls == []
+    assert _sent(droplet) == []
 
 
 async def _schedule(web, session, droplet):
@@ -443,3 +443,36 @@ async def test_a_bluesky_card_link_costs_nothing_on_its_chip(web, session, setti
     assert "link as preview card" in page.text
     assert 'data-counter="bluesky" data-limit="300" data-link-cost="0"' in page.text
     assert f"{len(post.text)}/300" in page.text
+
+
+def _sent(droplet):
+    """What was handed to the droplet, without the page's own refresh of the
+    platform rules (an ordinary GET it makes at most every few minutes)."""
+    return [call for call in droplet.calls if call != "GET /api/curator/platforms"]
+
+
+async def test_the_page_refreshes_stale_platform_rules_from_the_droplet(web, session, droplet, monkeypatch):
+    """Rules cached before the droplet learnt Bluesky's link card counted the
+    link inside the post, capping a post near 200 characters until a drafting
+    job happened to run."""
+    from curator import drafting
+    from curator import web as web_module
+    from curator.collection import set_state
+
+    await set_state(session, drafting.PLATFORM_RULES_KEY, {"platforms": [
+        {"name": "bluesky", "max_text_length": 300, "supports_threads": True},
+    ]})
+    await session.commit()
+    asked = []
+
+    class Fresh:
+        async def platforms(self):
+            asked.append(1)
+            return {"platforms": [{"name": "bluesky", "max_text_length": 300,
+                                   "supports_link_card": True, "supports_threads": True}]}
+
+    monkeypatch.setattr(web_module, "make_droplet", lambda: Fresh())
+    rules = await web_module._rules(session)
+    assert rules["bluesky"].link_placement == "card"
+    await web_module._rules(session)
+    assert len(asked) == 1, "asked at most once in the window"

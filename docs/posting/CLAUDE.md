@@ -471,12 +471,27 @@ checked, only for an id GIPHY itself answered for, size-capped to `MAX_UPLOAD_MB
 shows "Powered by GIPHY" as GIPHY asks. Tested only against `httpx.MockTransport`.
 
 **Compose has no post type to pick for an ordinary post.** The kind select sits in a
-fold for the two things made differently (a quote from the library, a quote card);
-"Make it a thread" swaps the message box for the thread boxes by setting the same
-select to a `thread` option only that button chooses, so every `data-when-type`
-rule and the server's `content_type` values are unchanged. A post with only photos
-needs no type either (`custom_text` takes images and an empty message), and
-`image_alt` is stored for any `custom_text` post.
+fold for the one thing made differently (a quote from the library, as text or as
+a card); "Make it a thread" swaps the message box for the thread boxes by setting
+the same select to a `thread` option only that button chooses, so every
+`data-when-type` rule and the server's `content_type` values are unchanged. A post
+with only photos needs no type either (`custom_text` takes images and an empty
+message), and `image_alt` is stored for any `custom_text` post.
+
+**A quote card on your own photo is made like a meme, not chosen as a post type**
+(`templates/_quote_card.html`, `static/js/quote_card.js`, the "Make a quote card"
+button beside "Make a meme" on Compose and the edit page). The dialog draws the card
+with `POST /api/compose/card-preview` -- the same `render_custom_card_sync` the
+`custom_card` post used, so the preview is the picture -- and "Add to the post"
+fetches that JPEG into the post's ordinary file input, where it is a photo like any
+other (place it on a thread post, edit it, trim it). The dialog sits *outside* the
+post's `<form>` with its own: its fields carry the names the server reads
+(`card_text`, `card_layout`...) and must not be submitted with the post. Its ids are
+prefixed (`card_style_fields(..., idp="qc-")`) because the library-quote block in the
+fold still uses the unprefixed ones and ids must be unique per page. `custom_card`
+remains a valid `content_type` on the server (old posts, their edit and duplicate
+pages) but Compose no longer offers it, which also dropped its "add the standard
+hashtags" tick -- the post's own Hashtags box does that.
 
 **`published_posts` is the record for analysis; `post_log` stays the authority on
 "already sent".** One row per successful platform send: the permalink and

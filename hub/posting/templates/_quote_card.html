@@ -1,0 +1,77 @@
+{#- The quote card maker dialog: a quote on a photo of your own, drawn by the
+    server (the same render a card post always used) and added to the post as an
+    ordinary photo, like a meme. Its fields are named for what
+    /api/compose/card-preview reads, so the dialog sits OUTSIDE the post's form
+    with a form of its own: nothing here is submitted with the post. -#}
+{% from "_card_style.html" import card_style_fields %}
+{% macro quote_card_maker(card_theme, card_presets, card_style) %}
+<dialog id="quote-card" class="card image-editor" aria-labelledby="quote-card-title">
+  <div class="ie-head">
+    <h2 id="quote-card-title" style="margin:0">Make a quote card</h2>
+    <span class="hint">The finished card is added to the post's photos.</span>
+  </div>
+  <form id="qc-form" onsubmit="return false">
+  <div class="ie-body">
+    <div class="ie-stage" id="qc-stage">
+      <img id="qc-img" alt="Preview of the finished card" hidden style="max-width:100%;max-height:70vh;display:block">
+      <p class="muted" id="qc-empty">Choose a photo and type a quote to see the card.</p>
+    </div>
+    <div class="ie-controls">
+      <fieldset>
+        <legend>Photo</legend>
+        <input type="file" id="qc-photo" name="images" accept="image/*" aria-label="Photo for the card">
+        <button type="button" class="btn btn-sm" id="qc-use-first" style="margin-top:.4rem" hidden>Use the post's first photo</button>
+        <input type="hidden" id="qc-token" name="preview_token" value="">
+      </fieldset>
+      <fieldset>
+        <legend>Words</legend>
+        <div class="field">
+          <label for="qc-text">Quote on the image</label>
+          <textarea id="qc-text" name="card_text" maxlength="600" data-card-field
+                    placeholder="Type or paste the quote. It is not saved to your quotes list."></textarea>
+          <p class="hint"><span id="qc-count">0</span>/600. Line breaks are kept.</p>
+        </div>
+        <div class="field">
+          <label for="qc-attribution">Attribution <span class="muted">(optional)</span></label>
+          <input type="text" id="qc-attribution" name="card_attribution" maxlength="120" data-card-field placeholder="Maya Angelou">
+        </div>
+        <div class="field">
+          <label for="qc-shape">Shape</label>
+          <select id="qc-shape" name="card_shape" data-card-field>
+            <option value="square">Square &mdash; 1080 &times; 1080</option>
+            <option value="portrait">Portrait &mdash; 1080 &times; 1350</option>
+          </select>
+        </div>
+        <div class="field">
+          <label style="display:flex;align-items:center;gap:.5rem">
+            <input type="checkbox" id="qc-duotone" name="card_duotone" data-card-field style="width:auto;margin:0">
+            Duotone (two-colour photo)
+          </label>
+        </div>
+        <div class="field" id="qc-palette-field" hidden>
+          <label for="qc-palette">Duotone colours</label>
+          <select id="qc-palette" name="card_palette" data-card-field>
+            <option value="theme">Current card appearance ({{ card_theme.shadow_hex }} / {{ card_theme.highlight_hex }})</option>
+            {% for preset in card_presets %}
+            <option value="preset:{{ preset.name }}">{{ preset.name }} ({{ preset.shadow_hex }} / {{ preset.highlight_hex }})</option>
+            {% endfor %}
+          </select>
+        </div>
+      </fieldset>
+      <fieldset id="qc-style">
+        <legend>Card design</legend>
+        {#- A card on your own photo is usually an overlay, as it was when this was a post type. -#}
+        {{ card_style_fields(dict(card_style, layout="overlay"), idp="qc-") }}
+      </fieldset>
+      <p class="hint" id="qc-status"></p>
+      <div class="alert alert-error small" id="qc-error" hidden></div>
+    </div>
+  </div>
+  </form>
+  <div class="ie-foot">
+    <span class="ie-spacer"></span>
+    <button type="button" class="btn" id="qc-cancel">Cancel</button>
+    <button type="button" class="btn btn-primary" id="qc-add" disabled>Add to the post</button>
+  </div>
+</dialog>
+{% endmacro %}

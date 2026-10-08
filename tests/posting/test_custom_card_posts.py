@@ -287,11 +287,41 @@ async def test_composing_never_touches_the_quotes_table(client, session):
     assert (await session.execute(select(func.count(Quote.id)))).scalar_one() == before
 
 
-async def test_the_compose_page_offers_the_card_designer(client):
+async def test_the_compose_page_offers_the_card_maker_without_a_post_type(client):
+    """The card is made in a dialog beside the meme maker and joins the post as
+    a photo, so there is no "card" kind to choose."""
     page = await client.get("/compose")
-    assert 'value="custom_card"' in page.text and "card-preview-btn" in page.text
-    assert 'name="preview_token"' in page.text and "Sunset" not in page.text  # no such preset yet
+    assert 'value="custom_card"' not in page.text
+    assert 'id="make-quote-card"' in page.text and 'id="quote-card"' in page.text
+    assert 'id="qc-form"' in page.text and 'name="card_text"' in page.text
+    assert "Sunset" not in page.text  # no such preset yet
     assert "Blue" in page.text and "Black &amp; White" in page.text  # the built-in presets
+    # Its fields are outside the post's own form, so none is submitted with the post.
+    post_form = page.text.split('<form method="post" action="/compose"')[1].split("</form>")[0]
+    assert 'name="card_text"' not in post_form
+
+
+async def test_a_card_made_in_the_dialog_joins_a_post_as_an_ordinary_photo(client, session, media):
+    """Preview the card, then post the picture it drew as a photo of a normal post."""
+    preview = await client.post(
+        "/api/compose/card-preview",
+        data={"card_text": "Be the change.", "card_attribution": "Gandhi", "card_shape": "square",
+              "card_layout": "overlay"},
+        files=[_file()],
+    )
+    assert preview.status_code == 200 and preview.json()["fits"]
+    drawn = await client.get(preview.json()["url"])
+    assert drawn.status_code == 200 and drawn.content[:2] == b"\xff\xd8"
+
+    response = await client.post(
+        "/compose",
+        data={"content_type": "custom_text", "platforms": "bluesky", "custom_text": "Today's quote",
+              "scheduled_time": "2099-01-01T09:00"},
+        files=[("images", ("quote-card.jpg", drawn.content, "image/jpeg"))],
+    )
+    assert response.status_code == 303 and "created" in response.headers["location"]
+    post = (await session.execute(select(ScheduledPost))).scalar_one()
+    assert post.content_type == "custom_text" and len(post.options["image_paths"]) == 1
 
 
 # --- sending ---

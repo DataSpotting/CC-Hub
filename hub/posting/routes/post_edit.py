@@ -72,6 +72,7 @@ from services import (
     image_service,
     post_check,
     posting_service,
+    settings_service,
 )
 from services.content_builder import copy_variants, post_links, thread_options
 from services.platforms import registry
@@ -292,6 +293,9 @@ async def _render_form(
             "hashtag_platforms": hashtag_platforms(),
             "tagged_types": TAGGED_TYPES,
             "now": utcnow(),
+            "card_theme": await settings_service.get_card_theme(db),
+            "card_presets": await settings_service.list_card_presets(db),
+            "card_style": image_service.DEFAULT_CARD_STYLE,
         },
         status_code=status_code,
     )

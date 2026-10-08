@@ -6,6 +6,7 @@
 {% from "_meme_maker.html" import meme_maker %}
 {% from "_library_picker.html" import library_picker, keep_in_library_field %}
 {% from "_gif_picker.html" import gif_picker %}
+{% from "_quote_card.html" import quote_card_maker %}
 {% set copying = mode == 'copy' %}
 {% set locked = not rules.editable %}
 {% set curator_edit = rules.curator %}
@@ -192,6 +193,7 @@
       <button type="button" class="btn btn-sm" id="from-library" style="margin-top:.4rem">From the library</button>
       <button type="button" class="btn btn-sm" id="find-gif" style="margin-top:.4rem">Find a GIF</button>
       <button type="button" class="btn btn-sm" id="make-meme" style="margin-top:.4rem">Make a meme</button>
+      <button type="button" class="btn btn-sm" id="make-quote-card" style="margin-top:.4rem">Make a quote card</button>
       <div class="thumb-strip" id="image-thumbs"></div>
       {{ keep_in_library_field() }}
       <p class="hint">Kept photos come first, in their order, then new ones. JPEG, PNG, WebP or GIF, up to {{ max_upload_mb }} MB each, {{ max_post_images }} at most.</p>
@@ -223,6 +225,7 @@
   <button type="submit" class="btn btn-primary">{{ 'Schedule the copy' if copying else 'Save changes' }}</button>
   <a href="/posts" class="btn">Discard</a>
 </form>
+{{ quote_card_maker(card_theme, card_presets, card_style) }}
 {% endif %}
 {% endblock %}
 
@@ -238,6 +241,7 @@
 <script src="{{ static_url('js/meme_maker.js') }}"></script>
 <script src="{{ static_url('js/library_picker.js') }}"></script>
 <script src="{{ static_url('js/gif_picker.js') }}"></script>
+<script src="{{ static_url('js/quote_card.js') }}"></script>
 <script>
 initThreadEditor(document.getElementById('thread-editor'));
 initAutoThreadOffer({ textarea: document.getElementById('custom_text'), tagsInput: document.getElementById('hashtags') });
@@ -278,6 +282,16 @@ if (gifButton) gifButton.addEventListener('click', function () {
   const kept = document.querySelectorAll('input[name="keep_images"]:checked').length;
   if (kept + drop.count() >= {{ max_post_images }}) { alert('This post already has {{ max_post_images }} photos, the most it takes.'); return; }
   openGifPicker(function (files) { drop.add(files); });
+});
+
+const quoteCardButton = document.getElementById('make-quote-card');
+if (quoteCardButton) quoteCardButton.addEventListener('click', function () {
+  if (!drop) return;
+  const kept = document.querySelectorAll('input[name="keep_images"]:checked').length;
+  if (kept + drop.count() >= {{ max_post_images }}) { alert('This post already has {{ max_post_images }} photos, the most it takes.'); return; }
+  openQuoteCard(function (files) { drop.add(files); }, {
+    firstPhoto: function () { return imageInput.files && imageInput.files[0] ? imageInput.files[0] : null; },
+  });
 });
 
 const memeButton = document.getElementById('make-meme');

@@ -5,6 +5,8 @@
 // Needs image_editor.js (loadBitmap, canvasOf, wrapLines).
 
 const MEME_WIDTH = 1080;
+const MAX_BOXES = 20;
+const MAX_LAYERS = 12;
 const MEME_FONTS = {
   meme: function (px) { return px + 'px "Meme Anton", Impact, "Arial Narrow", sans-serif'; },
   sans: function (px) { return 'bold ' + px + 'px system-ui, -apple-system, "Segoe UI", Arial, sans-serif'; },
@@ -62,6 +64,12 @@ function renderMeme(m) {
   const canvas = renderLayout(m);
   const ctx = canvas.getContext('2d');
   const font = MEME_FONTS[m.font] || MEME_FONTS.meme;
+  // Pictures placed on the meme go over the layout and under the words, so a
+  // caption always reads on top of a sticker. Drawn from the full-size bitmap.
+  (m.layers || []).forEach(function (layer) {
+    const w = layer.w * canvas.width;
+    ctx.drawImage(layer.bitmap, layer.x * canvas.width, layer.y * canvas.height, w, w * layer.ratio);
+  });
   (m.boxes || []).forEach(function (box) {
     const text = caps(box.text, m.caps);
     if (!text.trim()) return;
@@ -170,7 +178,7 @@ function initMemeMaker() {
   const canvas = $('mm-canvas');
   const mm = {
     dialog: dialog, picture: null, picture2: null, pictureFile: null, onApply: null, frame: 0, made: 0,
-    boxes: [], active: -1, page: 0, query: '', searchTimer: 0, browsed: false,
+    boxes: [], layers: [], active: -1, activeKind: 'box', page: 0, query: '', searchTimer: 0, browsed: false,
   };
   const overlay = $('mm-overlay');
   const stage = $('mm-stage');
@@ -180,7 +188,7 @@ function initMemeMaker() {
       layout: $('mm-layout').value, shape: $('mm-shape').value, font: $('mm-font').value,
       caps: $('mm-caps').checked, colour: $('mm-colour').value,
       top: $('mm-top').value, bottom: $('mm-bottom').value,
-      picture: mm.picture, picture2: mm.picture2, boxes: mm.boxes,
+      picture: mm.picture, picture2: mm.picture2, boxes: mm.boxes, layers: mm.layers,
     };
   }
 
@@ -231,15 +239,24 @@ function initMemeMaker() {
       size: 8, colour: '#ffffff', outline: true,
     }, at || {}));
     mm.active = mm.boxes.length - 1;
+    mm.activeKind = 'box';
     renderBoxRows();
     draw();
     if (typeNow) requestAnimationFrame(function () { requestAnimationFrame(function () { editInPlace(mm.active); }); });
   }
 
-  function setActive(index) {
+  function setActive(index, kind) {
     mm.active = index;
-    overlay.querySelectorAll('.mm-box').forEach(function (el, i) { el.classList.toggle('active', i === index); });
-    $('mm-boxes').querySelectorAll('.mm-box-row').forEach(function (el, i) { el.classList.toggle('active', i === index); });
+    mm.activeKind = kind || 'box';
+    overlay.querySelectorAll('.mm-box, .mm-layer').forEach(function (el) {
+      el.classList.toggle('active', Number(el.dataset.index) === index && el.dataset.kind === mm.activeKind);
+    });
+    $('mm-boxes').querySelectorAll('.mm-box-row').forEach(function (el, i) {
+      el.classList.toggle('active', mm.activeKind === 'box' && i === index);
+    });
+    $('mm-layers').querySelectorAll('.mm-box-row').forEach(function (el, i) {
+      el.classList.toggle('active', mm.activeKind === 'layer' && i === index);
+    });
   }
 
   // Each box's controls, built with elements: the words are the operator's.
@@ -256,7 +273,7 @@ function initMemeMaker() {
       area.placeholder = 'Text box ' + (index + 1);
       area.setAttribute('aria-label', 'Text box ' + (index + 1));
       area.addEventListener('input', function () { box.text = area.value; draw(); });
-      area.addEventListener('focus', function () { setActive(index); });
+      area.addEventListener('focus', function () { setActive(index, 'box'); });
       const tools = document.createElement('div');
       tools.className = 'mm-box-tools';
       const size = document.createElement('input');
@@ -288,7 +305,7 @@ function initMemeMaker() {
       row.append(area, tools);
       list.append(row);
     });
-    setActive(mm.active);
+    setActive(mm.active, mm.activeKind);
   }
 
   // The boxes as outlines over the preview, to drag. Positions are fractions
@@ -302,9 +319,31 @@ function initMemeMaker() {
     overlay.style.height = r.height + 'px';
     overlay.hidden = !mm.picture;
     overlay.replaceChildren();
+    mm.layers.forEach(function (layer, index) {
+      const el = document.createElement('div');
+      el.className = 'mm-layer' + (mm.activeKind === 'layer' && index === mm.active ? ' active' : '');
+      el.dataset.kind = 'layer';
+      el.dataset.index = String(index);
+      const h = layerHeight(layer);
+      el.style.left = (layer.x * 100) + '%';
+      el.style.top = (layer.y * 100) + '%';
+      el.style.width = (layer.w * 100) + '%';
+      el.style.height = (h * 100) + '%';
+      const label = document.createElement('span');
+      label.className = 'mm-box-label';
+      label.textContent = 'image ' + (index + 1);
+      const handle = document.createElement('span');
+      handle.className = 'ie-handle';
+      handle.dataset.resize = '1';
+      el.append(label, handle);
+      el.addEventListener('pointerdown', function (event) { startDrag(event, index, el, 'layer'); });
+      overlay.append(el);
+    });
     mm.boxes.forEach(function (box, index) {
       const el = document.createElement('div');
-      el.className = 'mm-box' + (index === mm.active ? ' active' : '');
+      el.className = 'mm-box' + (mm.activeKind === 'box' && index === mm.active ? ' active' : '');
+      el.dataset.kind = 'box';
+      el.dataset.index = String(index);
       el.style.left = (box.x * 100) + '%';
       el.style.top = (box.y * 100) + '%';
       el.style.width = (box.w * 100) + '%';
@@ -317,54 +356,83 @@ function initMemeMaker() {
       handle.dataset.resize = '1';
       el.append(label, handle);
       if (!box.text.trim()) {
-        // Says where the words go: the controls for a box are a long way
-        // down the side panel, and a dashed outline alone does not say "type".
+        // Says where the words go: a dashed outline alone does not say "type".
         const hint = document.createElement('span');
         hint.className = 'mm-box-hint';
         hint.textContent = 'Click to type';
         el.append(hint);
       }
-      el.addEventListener('pointerdown', function (event) { startDrag(event, index, el); });
+      el.addEventListener('pointerdown', function (event) { startDrag(event, index, el, 'box'); });
       overlay.append(el);
     });
   }
 
+  // A layer's height as a fraction of the canvas: its width in pixels times the
+  // picture's own proportions, so it can never be stretched.
+  function layerHeight(layer) {
+    return (layer.w * canvas.width * layer.ratio) / Math.max(1, canvas.height);
+  }
+
   let drag = null;
-  function startDrag(event, index, el) {
+  function itemOf(kind, index) { return kind === 'layer' ? mm.layers[index] : mm.boxes[index]; }
+  function startDrag(event, index, el, kind) {
     event.preventDefault();
-    setActive(index);
+    setActive(index, kind);
     el.setPointerCapture(event.pointerId);
     const r = overlay.getBoundingClientRect();
     drag = {
-      index: index, el: el, resize: !!event.target.dataset.resize,
+      index: index, kind: kind, el: el, resize: !!event.target.dataset.resize,
       x: event.clientX, y: event.clientY, w: r.width, h: r.height,
-      start: Object.assign({}, mm.boxes[index]), moved: false,
+      start: Object.assign({}, itemOf(kind, index)), moved: false,
     };
     el.addEventListener('pointermove', moveDrag);
     el.addEventListener('pointerup', endDrag, { once: true });
   }
   function moveDrag(event) {
     if (!drag) return;
-    const box = mm.boxes[drag.index], s = drag.start;
+    const item = itemOf(drag.kind, drag.index), s = drag.start;
     const dx = (event.clientX - drag.x) / drag.w, dy = (event.clientY - drag.y) / drag.h;
     if (Math.abs(event.clientX - drag.x) + Math.abs(event.clientY - drag.y) > 4) drag.moved = true;
-    if (drag.resize) {
-      box.w = Math.min(1 - s.x, Math.max(0.08, s.w + dx));
-      box.h = Math.min(1 - s.y, Math.max(0.05, s.h + dy));
-    } else {
-      box.x = Math.min(1 - s.w, Math.max(0, s.x + dx));
-      box.y = Math.min(1 - s.h, Math.max(0, s.y + dy));
+    if (drag.kind === 'layer') {
+      // Proportional: the width follows the pointer, the height comes from the
+      // picture, and it stays inside the canvas.
+      const heightPerWidth = (canvas.width * item.ratio) / Math.max(1, canvas.height);
+      if (drag.resize) {
+        item.w = Math.min(Math.min(1 - s.x, (1 - s.y) / heightPerWidth), Math.max(0.05, s.w + dx));
+      } else {
+        item.x = Math.min(1 - item.w, Math.max(0, s.x + dx));
+        item.y = Math.min(1 - item.w * heightPerWidth, Math.max(0, s.y + dy));
+      }
+      const h = layerHeight(item);
+      drag.el.style.left = (item.x * 100) + '%';
+      drag.el.style.top = (item.y * 100) + '%';
+      drag.el.style.width = (item.w * 100) + '%';
+      drag.el.style.height = (h * 100) + '%';
+      return;
     }
-    drag.el.style.left = (box.x * 100) + '%';
-    drag.el.style.top = (box.y * 100) + '%';
-    drag.el.style.width = (box.w * 100) + '%';
-    drag.el.style.height = (box.h * 100) + '%';
+    if (drag.resize) {
+      item.w = Math.min(1 - s.x, Math.max(0.08, s.w + dx));
+      item.h = Math.min(1 - s.y, Math.max(0.05, s.h + dy));
+    } else {
+      item.x = Math.min(1 - s.w, Math.max(0, s.x + dx));
+      item.y = Math.min(1 - s.h, Math.max(0, s.y + dy));
+    }
+    drag.el.style.left = (item.x * 100) + '%';
+    drag.el.style.top = (item.y * 100) + '%';
+    drag.el.style.width = (item.w * 100) + '%';
+    drag.el.style.height = (item.h * 100) + '%';
   }
   function endDrag() {
     const done = drag;
     if (drag) drag.el.removeEventListener('pointermove', moveDrag);
     drag = null;
     draw();
+    if (done && done.kind === 'layer') {
+      // The size slider follows a resize made on the picture.
+      const slider = $('mm-layers').querySelectorAll('.mm-layer-size')[done.index];
+      if (slider) slider.value = Math.round(mm.layers[done.index].w * 100);
+      return;
+    }
     // A click, not a drag: type into the box right there.
     if (done && !done.moved && !done.resize) editInPlace(done.index);
   }
@@ -409,6 +477,127 @@ function initMemeMaker() {
     draw();
   }
   $('mm-add-box').addEventListener('click', function () { addBox('', null, true); });
+  $('mm-add-text').addEventListener('click', function () {
+    if (mm.boxes.length >= MAX_BOXES) { alert('That is the most text boxes a meme takes (' + MAX_BOXES + ').'); return; }
+    addBox('', null, true);
+  });
+
+  // --- Pictures placed on the meme ------------------------------------------
+
+  function renderLayerRows() {
+    const list = $('mm-layers');
+    list.replaceChildren();
+    mm.layers.forEach(function (layer, index) {
+      const row = document.createElement('div');
+      row.className = 'mm-box-row';
+      const head = document.createElement('div');
+      head.className = 'mm-layer-head';
+      const thumb = document.createElement('canvas');
+      thumb.width = 40; thumb.height = Math.max(1, Math.round(40 * layer.ratio));
+      thumb.getContext('2d').drawImage(layer.bitmap, 0, 0, thumb.width, thumb.height);
+      thumb.className = 'mm-layer-thumb';
+      const name = document.createElement('span');
+      name.className = 'small';
+      name.textContent = 'Image ' + (index + 1) + ' \u00b7 ' + (layer.name || 'picture');
+      head.append(thumb, name);
+      row.addEventListener('click', function () { setActive(index, 'layer'); });
+      const tools = document.createElement('div');
+      tools.className = 'mm-box-tools';
+      const sizeLabel = document.createElement('span');
+      sizeLabel.textContent = 'size';
+      const size = document.createElement('input');
+      size.type = 'range'; size.min = 5; size.max = 100; size.value = Math.round(layer.w * 100);
+      size.className = 'mm-layer-size';
+      size.setAttribute('aria-label', 'Size of image ' + (index + 1));
+      size.addEventListener('input', function () {
+        // Keep it on the canvas: grow from its corner, but no further than the edge.
+        const heightPerWidth = (canvas.width * layer.ratio) / Math.max(1, canvas.height);
+        layer.w = Math.min(Number(size.value) / 100, 1 - layer.x, (1 - layer.y) / heightPerWidth);
+        draw();
+      });
+      const back = document.createElement('button');
+      back.type = 'button'; back.className = 'btn btn-sm'; back.textContent = 'Send back';
+      back.disabled = index === 0;
+      back.addEventListener('click', function () { moveLayer(index, -1); });
+      const forward = document.createElement('button');
+      forward.type = 'button'; forward.className = 'btn btn-sm'; forward.textContent = 'Bring forward';
+      forward.disabled = index === mm.layers.length - 1;
+      forward.addEventListener('click', function () { moveLayer(index, 1); });
+      const remove = document.createElement('button');
+      remove.type = 'button'; remove.className = 'btn btn-sm btn-danger'; remove.textContent = 'Remove';
+      remove.addEventListener('click', function () { removeLayer(index); });
+      tools.append(sizeLabel, size, back, forward, remove);
+      row.append(head, tools);
+      list.append(row);
+    });
+    setActive(mm.active, mm.activeKind);
+  }
+
+  function moveLayer(index, by) {
+    const to = index + by;
+    if (to < 0 || to >= mm.layers.length) return;
+    const [layer] = mm.layers.splice(index, 1);
+    mm.layers.splice(to, 0, layer);
+    mm.active = to; mm.activeKind = 'layer';
+    renderLayerRows();
+    draw();
+  }
+
+  function removeLayer(index) {
+    mm.layers.splice(index, 1);
+    mm.active = -1;
+    renderLayerRows();
+    draw();
+  }
+
+  async function addLayers(files) {
+    for (const file of Array.from(files || [])) {
+      if (mm.layers.length >= MAX_LAYERS) { alert('That is the most pictures a meme takes (' + MAX_LAYERS + ').'); break; }
+      try {
+        const bitmap = await loadBitmap(file);
+        const n = mm.layers.length;
+        const ratio = bitmap.height / bitmap.width;
+        const w = 0.4;
+        // Centred, then nudged a little for each one added so they do not hide each other.
+        const heightPerWidth = (MEME_WIDTH * ratio) / Math.max(1, canvas.height > 1 ? canvas.height : MEME_WIDTH);
+        mm.layers.push({
+          bitmap: bitmap, name: (file.name || 'picture').replace(/\.[a-z0-9]+$/i, '').slice(0, 40), ratio: ratio, w: w,
+          x: Math.min(1 - w, 0.3 + 0.04 * n),
+          y: Math.max(0, Math.min(1 - w * heightPerWidth, 0.5 - (w * heightPerWidth) / 2 + 0.04 * n)),
+        });
+        mm.active = mm.layers.length - 1; mm.activeKind = 'layer';
+      } catch (err) {
+        alert('That picture could not be opened.');
+      }
+    }
+    renderLayerRows();
+    draw();
+  }
+  function chooseLayerFile() { $('mm-layer-file').click(); }
+  $('mm-add-image').addEventListener('click', chooseLayerFile);
+  $('mm-add-layer').addEventListener('click', chooseLayerFile);
+  $('mm-layer-file').addEventListener('change', function () {
+    addLayers(this.files);
+    this.value = '';
+  });
+  $('mm-add-layer-lib').addEventListener('click', function () {
+    if (typeof openLibraryPicker !== 'function') return;
+    openLibraryPicker(function (files) { addLayers(files); }, { max: Math.max(1, MAX_LAYERS - mm.layers.length) });
+  });
+
+  // Delete removes the selected outline, but never while typing in a field.
+  dialog.addEventListener('keydown', function (event) {
+    if (event.key !== 'Delete' && event.key !== 'Backspace') return;
+    const target = event.target;
+    if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.tagName === 'SELECT')) return;
+    if (mm.active < 0) return;
+    event.preventDefault();
+    if (mm.activeKind === 'layer') { removeLayer(mm.active); return; }
+    mm.boxes.splice(mm.active, 1);
+    mm.active = -1;
+    renderBoxRows();
+    draw();
+  });
   window.addEventListener('resize', function () { if (dialog.open) placeOverlay(); });
 
   // --- Browsing Imgflip and Memegen ------------------------------------------

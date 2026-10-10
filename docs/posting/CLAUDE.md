@@ -861,6 +861,19 @@ The meme font is Anton (SIL OFL, `static/fonts/anton-*.woff2`, licence beside it
 from npm's `@fontsource/anton` because GitHub downloads are blocked where this was
 built; Impact is not free to ship. It is a browser font only -- Pillow never needs it.
 
+**A meme can carry more pictures and any number of text boxes, over its layout.**
+`renderMeme` draws the layout, then `m.layers` (pictures the operator placed), then the
+text boxes, so words always read on top. A layer is `{bitmap, x, y, w, ratio}`: `x`/`w`
+are fractions of the canvas width, `y` of its height, and the height is *derived*
+from `ratio`, so a picture is never stretched -- the corner handle and the size
+slider both change the width only, clamped inside the canvas. Layers and text boxes
+share one overlay and one drag handler (`startDrag(..., kind)`); layers come from a
+file or, through `openLibraryPicker`, the photo library, are drawn from the full-size
+bitmap (a transparent PNG stays transparent) and a GIF is its first frame. The
+"+ Text box" / "+ Image" toolbar sits above the preview because the controls used to
+be the last fieldset of a long side panel and were not found. Caps: 20 boxes, 12
+pictures. Nothing is stored.
+
 **The photo library keeps only what the operator chooses** (`services/library.py`,
 `app/routes/library.py`, `/library`). The operator asked for this so memes would not
 fill the disk: photos go in from the Library page, the "Keep these photos in the

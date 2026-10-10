@@ -856,3 +856,19 @@ select.photo-post { width: auto; max-width: 100%; margin: .2rem 0 0; font-size: 
 /* The menu under a thumbnail makes the figure taller than the picture, so the
    Edit button is pinned to the picture's own bottom edge. */
 .thumb-strip figure .thumb-edit { bottom: auto; top: 62px; }
+
+/* --- Pictures and more text boxes in the meme maker --- */
+
+.mm-stage-wrap { min-width: 0; display: flex; flex-direction: column; gap: .4rem; }
+.mm-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.mm-toolbar .hint { margin: 0; }
+.mm-layer {
+  position: absolute; border: 2px solid rgba(255, 255, 255, .95); outline: 1px solid rgba(0, 0, 0, .7);
+  pointer-events: auto; cursor: move; touch-action: none;
+}
+.mm-layer.active { border-color: var(--accent); }
+.mm-layer .mm-box-label { background: var(--accent); }
+.mm-layer .ie-handle { right: -8px; bottom: -8px; cursor: nwse-resize; }
+.mm-sub { margin: .6rem 0 .2rem; font-size: .85rem; }
+.mm-layer-head { display: flex; align-items: center; gap: .5rem; }
+.mm-layer-thumb { border: 1px solid var(--border); border-radius: 3px; background: repeating-conic-gradient(#ccc 0 25%, #fff 0 50%) 0 0 / 10px 10px; }

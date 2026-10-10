@@ -7,10 +7,17 @@
     <span class="hint">The finished meme is added to the post's photos.</span>
   </div>
   <div class="ie-body">
+    <div class="mm-stage-wrap">
+    <div class="mm-toolbar">
+      <button type="button" class="btn btn-sm" id="mm-add-text">+ Text box</button>
+      <button type="button" class="btn btn-sm" id="mm-add-image">+ Image</button>
+      <span class="hint">Click a box to type in it, drag it to move it, drag its corner to resize it.</span>
+    </div>
     <div class="ie-stage" id="mm-stage">
       <canvas id="mm-canvas" aria-label="Preview of the meme"></canvas>
       <div class="mm-overlay" id="mm-overlay"></div>
       <p class="muted" id="mm-empty">Pick a template or choose a photo to start.</p>
+    </div>
     </div>
     <div class="ie-controls">
       <fieldset>
@@ -42,6 +49,19 @@
           <label for="mm-photo2">Second panel's picture <span class="muted">(or "2nd" on a template; the first is used again otherwise)</span></label>
           <input type="file" id="mm-photo2" accept="image/*">
         </div>
+      </fieldset>
+      <fieldset id="mm-add-things">
+        <legend>Add to the picture</legend>
+        <h4 class="mm-sub">Text boxes</h4>
+        <p class="hint">Words anywhere, on top of any layout. As many as you like.</p>
+        <div id="mm-boxes" class="mm-boxes"></div>
+        <button type="button" class="btn btn-sm" id="mm-add-box">Add a text box</button>
+        <h4 class="mm-sub">Images</h4>
+        <p class="hint">Put another picture inside the meme, then drag it and resize it. A GIF is used as its first frame.</p>
+        <div id="mm-layers" class="mm-boxes"></div>
+        <button type="button" class="btn btn-sm" id="mm-add-layer">Add an image</button>
+        <button type="button" class="btn btn-sm" id="mm-add-layer-lib">From the library</button>
+        <input type="file" id="mm-layer-file" accept="image/*" multiple hidden>
       </fieldset>
       <fieldset>
         <legend>Layout</legend>
@@ -90,12 +110,6 @@
         </div>
         <label class="small"><input type="checkbox" id="mm-caps" checked style="width:auto;margin:0"> ALL CAPITALS</label>
         <p class="hint">Words shrink to fit their space.</p>
-      </fieldset>
-      <fieldset>
-        <legend>Text boxes</legend>
-        <p class="hint">Put words anywhere: click a box on the picture to type in it, drag it to move it, drag its corner to resize it. They go on top of any layout.</p>
-        <div id="mm-boxes" class="mm-boxes"></div>
-        <button type="button" class="btn btn-sm" id="mm-add-box">Add a text box</button>
       </fieldset>
     </div>
   </div>

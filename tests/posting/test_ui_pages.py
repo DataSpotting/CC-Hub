@@ -299,3 +299,17 @@ def test_the_photo_editor_builds_no_html_from_strings():
     for name in ("image_editor.js", "meme_maker.js", "image_drop.js", "thread_editor.js", "post_extras.js"):
         source = Path(PROJECT_ROOT, "static/js", name).read_text()
         assert not re.search(r"\.(innerHTML|outerHTML)\s*\+?=|insertAdjacentHTML", source), name
+
+
+async def test_the_meme_maker_offers_pictures_and_text_boxes_up_front(client):
+    """Adding a text box or another picture is a button above the preview, and
+    the lists for them come right after the picture choice, not at the foot of
+    a long side panel."""
+    page = (await client.get("/compose")).text
+    for needed in ('id="mm-add-text"', 'id="mm-add-image"', 'id="mm-layers"', 'id="mm-layer-file"',
+                   'id="mm-add-layer-lib"'):
+        assert needed in page, needed
+    assert page.index('id="mm-add-things"') < page.index('id="mm-layout"')
+    assert page.index('id="mm-add-text"') < page.index('id="mm-canvas"')
+    edit_free = (await client.get("/compose")).text.count('id="mm-add-text"')
+    assert edit_free == 1, "ids must stay unique"

@@ -48,28 +48,21 @@ def assoc(**kw) -> dict:
 # --- The score ---------------------------------------------------------------
 
 
-def test_without_a_rating_the_score_is_what_it_always_was():
-    assert combined_score(5, 5, 0) == 80
-    assert combined_score(5, 5, 0, None) == 80
-    assert combined_score(1, 1, 0) == 0
-
-
-def test_a_rating_takes_25_of_the_40_trust_points_and_the_model_15():
-    assert combined_score(5, 5, 1, 1.0) == 100
-    assert combined_score(1, 1, 0, 0.0) == 0
-    assert combined_score(1, 1, 0, 1.0) == 25
-    assert combined_score(1, 5, 0, 0.0) == 15
-    assert combined_score(3, 3, 0, 0.5) == 40
+def test_the_rating_is_all_forty_trust_points():
+    assert combined_score(1, 0, 1.0) == 40
+    assert combined_score(1, 0, 0.5) == 20
+    assert combined_score(1, 0, 0.0) == 0
+    assert combined_score(5, 1, 1.0) == 100
 
 
 def test_a_more_reliable_outlet_scores_higher_everything_else_equal():
-    scores = [combined_score(4, 4, 0.5, r) for r in (0.0, 0.25, 0.5, 0.75, 1.0)]
+    scores = [combined_score(4, 0.5, r) for r in (0.0, 0.25, 0.5, 0.75, 1.0)]
     assert scores == sorted(scores) and len(set(scores)) == 5
 
 
 def test_a_reliability_out_of_range_is_clamped():
-    assert combined_score(3, 3, 0, 7) == combined_score(3, 3, 0, 1)
-    assert combined_score(3, 3, 0, -2) == combined_score(3, 3, 0, 0)
+    assert combined_score(3, 0, 7) == combined_score(3, 0, 1)
+    assert combined_score(3, 0, -2) == combined_score(3, 0, 0)
 
 
 # --- The prompt --------------------------------------------------------------
@@ -137,7 +130,7 @@ async def test_scoring_links_a_new_outlet_on_its_own_and_skips_the_unrated(sessi
     scores = (await session.scalars(select(ArticleScore))).all()
     assert [s.article_id for s in scores] == [good.id]
     assert scores[0].source_reliability == pytest.approx(0.9)
-    assert scores[0].combined_score == combined_score(5, 4, 0.0, 0.9)
+    assert scores[0].combined_score == combined_score(5, 0.0, 0.9)
     assert skipped.id not in {s.article_id for s in scores}
 
 
@@ -317,3 +310,17 @@ async def test_a_manual_rating_does_not_touch_another_providers_rows(session):
     mbfc = await session.scalar(select(OutletRating).where(OutletRating.provider == "mbfc"))
     assert mbfc.reliability == "High"
     assert (await session.get(Source, source.id)).rating.provider == "manual"
+
+
+async def test_the_models_own_factuality_answer_does_not_change_the_score(session, settings):
+    source = await make_rated_source(session, "Steady Post", reliability=0.8)
+    await make_article(session, source, "Plain story about weather")
+    await make_article(session, source, "Plain story about traffic")
+    for factuality in (5, 1):
+        reply = {"relevance": 4, "factuality": factuality, "topic": "none", "reasoning": "x"}
+        handler, _ = ollama_replying(reply)
+        async with mock_client(handler) as client:
+            await score_pending(session, OllamaClient(client, settings), limit=1, now=NOW)
+    scores = (await session.scalars(select(ArticleScore))).all()
+    assert sorted(s.factuality for s in scores) == [1, 5]  # still recorded...
+    assert {s.combined_score for s in scores} == {combined_score(4, 0.0, 0.8)}  # ...not counted

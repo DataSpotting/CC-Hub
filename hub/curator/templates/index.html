@@ -97,7 +97,7 @@
           {% if article.summary %}<p class="summary">{{ article.summary[:400] }}{{ '…' if article.summary|length > 400 }}</p>{% endif %}
           {% if score %}
           <p class="reasoning">
-            <span class="muted">Relevance {{ score.relevance }}/5 · Factuality {{ score.factuality }}/5 · {{ score.model_version }}.</span>
+            <span class="muted">Relevance {{ score.relevance }}/5{% if score.source_reliability is not none %} · outlet reliability {{ '%.0f' % (score.source_reliability * 100) }}%{% endif %} · {{ score.model_version }}.</span>
             {{ score.reasoning or '' }}
           </p>
           {% endif %}

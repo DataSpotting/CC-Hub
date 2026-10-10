@@ -1,8 +1,11 @@
 """Scoring articles with a local Ollama model.
 
 The model answers two questions on a 1-5 scale -- how relevant is this to the
-operator's topics, and how credible is it -- and names the topic it fits.
-Everything else is computed here, in code, so it is repeatable:
+operator's topics, and how credible is it -- and names the topic it fits. Only
+the relevance counts toward the score: the credibility answer is stored (its
+column is required, and it lets the model be compared with the outlet's rating
+later) but weighs nothing. Everything else is computed here, in code, so it is
+repeatable:
 
 - ``trend_boost`` comes from matching the article against recent trends. The
   spec asked the model "does this match a trend, yes/no", which gives a
@@ -58,40 +61,31 @@ MAX_ARTICLE_CHARS = 1_500
 
 WEIGHT_RELEVANCE = 40.0
 WEIGHT_TREND = 20.0
-#: With no outside rating the model's factuality answer gets all of these.
-WEIGHT_FACTUALITY = 40.0
-#: With one, the outlet's reliability (0-1, from MBFC's number) takes the larger
-#: share: it is the outside, repeatable judgement, and the model's is a guess
-#: from a headline and a summary. 25 + 15 = the 40 the factuality term always had.
-WEIGHT_RELIABILITY = 25.0
-WEIGHT_FACTUALITY_RATED = 15.0
+#: All of the trust points are the outlet's outside reliability rating (0-1,
+#: from MBFC's number). The model's own factuality answer used to share them and
+#: is no longer counted: from a headline and a summary it is a guess, where the
+#: rating is repeatable. When a second rater's data arrives, this is the one
+#: weight to split between the raters.
+WEIGHT_RELIABILITY = 40.0
 
 
-def combined_score(
-    relevance: int,
-    factuality: int,
-    trend_boost: float,
-    source_reliability: float | None = None,
-) -> float:
-    """0-100: relevance 40, trends 20, and 40 for trustworthiness.
+def combined_score(relevance: int, trend_boost: float, source_reliability: float) -> float:
+    """0-100: relevance 40, trends 20, and 40 for the outlet's reliability rating.
 
-    Each 1-5 answer is mapped onto 0-1 first, so a 1 is worth nothing rather
-    than a fifth. The spec multiplied the raw 1-5 values by 0.4, which with
-    its x10 scaling topped out at 42 -- under its own threshold of 65, so no
-    article could ever have been suggested.
-
-    The trust points are the model's factuality answer alone, or -- when the
-    outlet has an outside reliability rating (0 worst, 1 best) -- 25 from that
-    rating and 15 from the model.
+    The relevance answer is mapped onto 0-1 first (1-5 -> 0-1), so a 1 is worth
+    nothing rather than a fifth. The spec multiplied the raw 1-5 values by 0.4,
+    which with its x10 scaling topped out at 42 -- under its own threshold of 65,
+    so no article could ever have been suggested. ``source_reliability`` is 0
+    (worst) to 1 (best); there is no unrated case, because an unrated outlet's
+    articles are not scored.
     """
     boost = min(max(trend_boost, 0.0), 1.0)
-    answer = (factuality - 1) / 4
-    if source_reliability is None:
-        trust = WEIGHT_FACTUALITY * answer
-    else:
-        reliability = min(max(source_reliability, 0.0), 1.0)
-        trust = WEIGHT_RELIABILITY * reliability + WEIGHT_FACTUALITY_RATED * answer
-    score = WEIGHT_RELEVANCE * (relevance - 1) / 4 + trust + WEIGHT_TREND * boost
+    reliability = min(max(source_reliability, 0.0), 1.0)
+    score = (
+        WEIGHT_RELEVANCE * (relevance - 1) / 4
+        + WEIGHT_RELIABILITY * reliability
+        + WEIGHT_TREND * boost
+    )
     return round(score, 1)
 
 
@@ -386,7 +380,7 @@ async def save_score(
     trends: list[Trend],
     model_version: str,
     now: datetime,
-    source_reliability: float | None = None,
+    source_reliability: float,
 ) -> ArticleScore:
     """Write (or overwrite) an article's score. One row per article, ever."""
     text = f"{article.title} {article.summary or ''}"
@@ -404,9 +398,7 @@ async def save_score(
     score.trend_boost = boost
     score.trending_match = match[:500] if match else None
     score.source_reliability = source_reliability
-    score.combined_score = combined_score(
-        reply.relevance, reply.factuality, boost, source_reliability
-    )
+    score.combined_score = combined_score(reply.relevance, boost, source_reliability)
     score.reasoning = reply.reasoning or None
     score.model_version = model_version
     score.scored_at = now
@@ -522,6 +514,8 @@ async def score_pending(
     for article in await unscored_articles(session, limit, topics):
         rating = await session.get(OutletRating, article.source.outlet_rating_id)
         reliability = rating.reliability_score if rating is not None else None
+        if reliability is None:  # unscored_articles never picks these; belt and braces
+            continue
         messages = build_messages(article, topics, examples, rating)
         try:
             raw = await ollama.chat(messages, schema)
@@ -546,7 +540,6 @@ async def score_pending(
 
         score = combined_score(
             reply.relevance,
-            reply.factuality,
             trend_boost_for(f"{article.title} {article.summary or ''}", trends)[0],
             reliability,
         )

@@ -33,19 +33,21 @@ TOPICS = ["Federal Reserve Policy", "Texas News"]
 
 
 def test_combined_score_bounds_and_weights():
-    assert combined_score(1, 1, 0) == 0
-    assert combined_score(5, 5, 1) == 100
-    assert combined_score(5, 5, 0) == 80
-    assert combined_score(3, 3, 0) == 40
-    assert combined_score(5, 1, 0) == 40
-    # The boost is clamped, whatever the caller passes.
-    assert combined_score(5, 5, 7) == 100
-    assert combined_score(1, 1, -1) == 0
+    assert combined_score(1, 0, 0) == 0
+    assert combined_score(5, 1, 1) == 100
+    assert combined_score(5, 0, 1) == 80  # relevance 40 + reliability 40
+    assert combined_score(3, 0, 0.5) == 40  # 20 + 20
+    assert combined_score(5, 0, 0) == 40  # relevance alone
+    assert combined_score(1, 0, 1) == 40  # reliability alone
+    assert combined_score(1, 1, 0) == 20  # a trend alone
+    # The boost and the reliability are clamped, whatever the caller passes.
+    assert combined_score(5, 7, 7) == 100
+    assert combined_score(1, -1, -1) == 0
 
 
 def test_the_suggestion_threshold_is_reachable():
     # The spec's formula maxed at 42 against a threshold of 65.
-    assert combined_score(4, 4, 0.5) > 65
+    assert combined_score(4, 0.5, 0.9) > 65
 
 
 @pytest.mark.parametrize(
@@ -184,7 +186,7 @@ async def test_score_pending_scores_and_files_under_topic(session, settings):
     assert (score.relevance, score.factuality, score.trend_boost) == (5, 4, 1.0)
     # The test outlet is rated 0.9 reliable, and the score counts that.
     assert score.source_reliability == 0.9
-    assert score.combined_score == combined_score(5, 4, 1.0, 0.9)
+    assert score.combined_score == combined_score(5, 1.0, 0.9)
     assert score.trending_match == "jerome powell"
     assert score.model_version == settings.ollama_model
     await session.refresh(article)

@@ -68,9 +68,13 @@ never overwriting a value.
 
 **`combined_score()` in `curator/scoring.py` is the only place a score is
 computed.** 0-100: relevance 40 (1-5 mapped onto 0-1 so a 1 is worth nothing),
-trends 20, and 40 for trustworthiness -- 25 from the outlet's outside reliability
-rating (0-1) and 15 from the model's factuality answer; with no rating (the
-function still allows it) the model's answer gets all 40. The spec's formula
+trends 20, and 40 for the outlet's outside reliability rating (0-1). The model's
+own factuality answer is **not counted** (the operator's decision: from a headline
+and summary it is a guess): it is still asked for and stored in `article_scores.
+factuality`, because that column is required and cannot be made nullable in place,
+and it lets the model be compared with the rating later. `WEIGHT_RELIABILITY` is the
+one weight to split when a second rater's data arrives. There is no unrated case in
+the formula: an unrated outlet's articles are not scored. The spec's formula
 maxed at 42 against a threshold of 65. The trend boost is computed by word matching against recent
 Google trends rather than asked of the model, so rescoring is repeatable.
 

@@ -105,8 +105,8 @@ matched to your sources by your own links, alias, domain, then exact name.
 
 **What the ratings do.** An article is scored only when its outlet has a reliability
 rating, so articles from unrated outlets stay stored but unscored (they sort last). The
-rating is part of the score: 25 of the 40 trust points, with 15 from the model's own
-guess. On the **Ratings** page, each unrated source can be **linked** to the MBFC outlet
+rating is the trust part of the score: 40 of the 100 points (the model's own
+factuality guess no longer counts). On the **Ratings** page, each unrated source can be **linked** to the MBFC outlet
 it really is (names differ: "AP News" is "Associated Press"), or **rated by hand**. Either
 is remembered by name, so future articles from that source are scored automatically. The
 Articles page shows each outlet's factual band and lean, and filters on them. After
@@ -201,13 +201,21 @@ approved posts, as you edited them, as examples of your voice.
 ## How scoring works
 
 The model answers three things per article, constrained to a JSON schema:
-**relevance** to your topics (1–5), **factuality** (1–5, informed by the
-credibility you give each source), and which **topic** it belongs under. The
+**relevance** to your topics (1–5), a **factuality** guess (1–5), and which
+**topic** it belongs under. Only the relevance counts. The factuality guess is
+stored but weighs nothing: from a headline and a summary it is a guess, so the
+trust points come from the outlet's Media Bias/Fact Check rating instead. The
 rest is computed in code so it is repeatable:
 
 ```
-combined = 40·(relevance−1)/4 + 40·(factuality−1)/4 + 20·trend_boost     (0–100)
+combined = 40·(relevance−1)/4 + 40·reliability + 20·trend_boost     (0–100)
 ```
+
+`reliability` is the outlet's MBFC factual-reporting number turned into 0–1
+(`1 − n/10`, where MBFC's 0 is best), or the middle of its label's band if the
+file has no number. An outlet with no rating has no reliability, so its articles
+are not scored; see **Outlet ratings**. The 40 is one constant
+(`WEIGHT_RELIABILITY`) to split between raters if you add another one.
 
 `trend_boost` is 1.0 when every word of a top-10 Google trend appears in the
 article, less for lower-ranked trends. The spec's version of this formula

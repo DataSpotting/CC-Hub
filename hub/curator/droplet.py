@@ -96,8 +96,11 @@ class DropletClient:
             try:
                 response = await client.request(method, path, **kwargs)
             except httpx.HTTPError as exc:
+                # Name the address: "getaddrinfo failed" alone does not say whether
+                # DROPLET_URL is stale, mistyped or only unreachable from this PC.
                 raise DropletUnavailable(
-                    f"Could not reach the droplet: {exc.__class__.__name__}: {exc}"
+                    f"Could not reach the droplet at {self.settings.droplet_url}: "
+                    f"{exc.__class__.__name__}: {exc}"
                 ) from exc
         if response.status_code == 401:
             # Not a transient fault, but nothing a redraft fixes either: the

@@ -264,6 +264,18 @@ async def test_an_unreachable_droplet_leaves_posts_waiting(db, session, posting_
     assert "Waiting for the droplet" in post.last_error
 
 
+async def test_the_unreachable_message_names_the_address_but_not_the_token(
+    db, session, posting_settings
+):
+    post = await _approved(session)
+    post_id = post.id
+    fake = FakeDroplet(down=True)
+    await posting.send_posts(db, fake.client(posting_settings), [post_id])
+    post = await fresh(session, post_id)
+    assert "https://droplet.test" in post.last_error
+    assert posting_settings.curator_api_token not in post.last_error
+
+
 async def test_a_refusal_sends_it_back_to_draft_with_reasons(db, session, posting_settings):
     post = await _approved(session)
     post_id = post.id

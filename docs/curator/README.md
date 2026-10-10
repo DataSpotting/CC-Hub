@@ -200,12 +200,11 @@ approved posts, as you edited them, as examples of your voice.
 
 ## How scoring works
 
-The model answers three things per article, constrained to a JSON schema:
-**relevance** to your topics (1–5), a **factuality** guess (1–5), and which
-**topic** it belongs under. Only the relevance counts. The factuality guess is
-stored but weighs nothing: from a headline and a summary it is a guess, so the
-trust points come from the outlet's Media Bias/Fact Check rating instead. The
-rest is computed in code so it is repeatable:
+The model answers two things per article, constrained to a JSON schema:
+**relevance** to your topics (1–5) and which **topic** it belongs under. It is
+not asked whether the article is trustworthy: from a headline and a summary that
+is a guess, so the trust points come from the outlet's Media Bias/Fact Check
+rating instead. The rest is computed in code so it is repeatable:
 
 ```
 combined = 40·(relevance−1)/4 + 40·reliability + 20·trend_boost     (0–100)

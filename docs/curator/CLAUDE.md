@@ -61,19 +61,24 @@ start: `create_all` makes missing tables, then any column or index the models
 have and the file lacks is added in place. The operator's database has been in
 use since Phase 1 and `create_all` never alters an existing table. A new column
 must be nullable or have a server default and cannot be unique or a key --
-anything else raises rather than half-applying, and needs a real migration. A
+anything else raises rather than half-applying, and needs a real migration. The
+one thing that goes the other way is `database.DROPPED_COLUMNS`: a short, named
+list of columns the app no longer has (today `article_scores.factuality`),
+dropped at startup by `drop_retired_columns` after SQLite's online backup copies
+the file to `<db>.bak-<UTC time>` beside it. Never "any column the models lack":
+a typo or an older checkout must not be able to delete data. It needs SQLite
+3.35+ (recent python.org builds bundle newer) and says so if not. A
 column added this way is NULL on old rows: `seed` fills the new fields it knows
 (attribution, a topic's hashtags and Threads topic) where they are still empty,
 never overwriting a value.
 
 **`combined_score()` in `curator/scoring.py` is the only place a score is
 computed.** 0-100: relevance 40 (1-5 mapped onto 0-1 so a 1 is worth nothing),
-trends 20, and 40 for the outlet's outside reliability rating (0-1). The model's
-own factuality answer is **not counted** (the operator's decision: from a headline
-and summary it is a guess): it is still asked for and stored in `article_scores.
-factuality`, because that column is required and cannot be made nullable in place,
-and it lets the model be compared with the rating later. `WEIGHT_RELIABILITY` is the
-one weight to split when a second rater's data arrives. There is no unrated case in
+trends 20, and 40 for the outlet's outside reliability rating (0-1). The model is
+**not asked about factuality at all** (the operator's decision: from a headline and
+summary it is a guess, and MBFC says it repeatably): it answers relevance and topic
+only, `article_scores.factuality` is gone, and old scores keep their numbers.
+`WEIGHT_RELIABILITY` is the one weight to split when a second rater's data arrives. There is no unrated case in
 the formula: an unrated outlet's articles are not scored. The spec's formula
 maxed at 42 against a threshold of 65. The trend boost is computed by word matching against recent
 Google trends rather than asked of the model, so rescoring is repeatable.
@@ -302,11 +307,11 @@ unrated outlet's articles stay stored and unscored, sort last, and cost Ollama
 nothing -- and they cannot crowd the batch, because they are excluded in SQL, not
 skipped after picking. Satire (MBFC's factual "N/A") has no reliability score and so
 counts as unrated until rated by hand. `ArticleScore.source_reliability` records the
-number the score counted. The prompt describes the rating in words ("factual reporting
-Mixed; credibility Low; political lean Left-Center", from `describe_rating`), never as
-a bare number, because MBFC's runs 0 best to 10 worst and a model can read a 6.1 as good;
-an unrated source keeps the old "reader-assigned credibility" line. Lean is context for
-the model and the badge, not part of the score. Old scores are not recomputed.
+number the score counted. The prompt carries no trust hint of any kind -- no rating, no
+hand-set `Source.credibility` (which stays on the Sources page, unused by scoring), no
+factuality in the examples of what the reader liked -- because the model no longer
+judges trust and a hint could only bleed into "relevance". Lean is shown on the badge,
+not part of the score. Old scores are not recomputed.
 
 **`Source.outlet_rating_id` is a cache of the match, `SourceBridge` is the operator's
 decision.** The column exists so the article list can filter on a rating in SQL and the

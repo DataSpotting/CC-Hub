@@ -176,7 +176,6 @@ class ArticleScore(Base):
     )
     #: 1-5, as the model answered.
     relevance: Mapped[int] = mapped_column(Integer, nullable=False)
-    factuality: Mapped[int] = mapped_column(Integer, nullable=False)
     #: 0-1, computed in code from the recent trends -- not asked of the model.
     trend_boost: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     #: 0-100. See scoring.combined_score; never computed anywhere else.

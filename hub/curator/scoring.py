@@ -1,11 +1,10 @@
 """Scoring articles with a local Ollama model.
 
-The model answers two questions on a 1-5 scale -- how relevant is this to the
-operator's topics, and how credible is it -- and names the topic it fits. Only
-the relevance counts toward the score: the credibility answer is stored (its
-column is required, and it lets the model be compared with the outlet's rating
-later) but weighs nothing. Everything else is computed here, in code, so it is
-repeatable:
+The model answers one question on a 1-5 scale -- how relevant is this to the
+operator's topics -- and names the topic it fits. It is not asked how credible
+the article is: from a headline and a summary that is a guess, and the outlet's
+outside reliability rating (``curator.ratings``) says it repeatably.
+Everything else is computed here, in code, so it is repeatable:
 
 - ``trend_boost`` comes from matching the article against recent trends. The
   spec asked the model "does this match a trend, yes/no", which gives a
@@ -14,7 +13,7 @@ repeatable:
 - An article is only scored when its outlet has an outside reliability rating
   (``curator.ratings``): an unrated outlet's articles stay unscored, so the
   operator rates the outlet (or bridges it to a rated one) rather than the
-  model guessing at its credibility. The rating is part of the score.
+  model guessing at its credibility. The rating is 40 of the 100 points.
 
 A reply that is not valid JSON, or has a value out of range, leaves the
 article unscored and is logged. It is never repaired or guessed at: a score
@@ -48,7 +47,6 @@ from curator.models import (
     Trend,
 )
 from curator.ratings.link import link_unlinked
-from curator.ratings.normalise import band_for
 from curator.timeutils import utcnow
 
 logger = logging.getLogger(__name__)
@@ -89,20 +87,7 @@ def combined_score(relevance: int, trend_boost: float, source_reliability: float
     return round(score, 1)
 
 
-def describe_rating(rating: OutletRating) -> str:
-    """An outlet's rating in words for the prompt: no bare numbers, whose direction
-    a model could misread (MBFC's runs 0 best to 10 worst)."""
-    parts = []
-    factual = (
-        band_for(rating.raw_score).title() if rating.raw_score is not None else rating.reliability
-    )
-    if factual:
-        parts.append(f"factual reporting {factual}")
-    if rating.credibility:
-        parts.append(f"credibility {rating.credibility}")
-    if rating.lean:
-        parts.append(f"political lean {rating.lean}")
-    return "; ".join(parts)
+
 
 
 # --- Trends ------------------------------------------------------------------
@@ -160,7 +145,6 @@ class Example:
     title: str
     source: str
     interest: int
-    factuality: int
     feedback: str
 
 
@@ -182,7 +166,6 @@ async def rating_examples(session: AsyncSession) -> list[Example]:
                 title=article.title,
                 source=article.source.name,
                 interest=rating.interest,
-                factuality=rating.factuality,
                 feedback=(rating.feedback_text or "").strip(),
             )
             for rating, article in rows
@@ -192,12 +175,7 @@ async def rating_examples(session: AsyncSession) -> list[Example]:
     return await pick(ArticleRating.interest >= 4) + await pick(ArticleRating.interest <= 2)
 
 
-def build_messages(
-    article: Article,
-    topics: list[Topic],
-    examples: list[Example],
-    rating: OutletRating | None = None,
-) -> list[dict]:
+def build_messages(article: Article, topics: list[Topic], examples: list[Example]) -> list[dict]:
     topic_lines = []
     for topic in topics:
         line = f"- {topic.name}"
@@ -214,9 +192,6 @@ def build_messages(
         "article only on the information given. Answer in JSON.\n\n"
         "relevance: 1-5, how well the article serves the reader's interests "
         "below (1 = unrelated, 5 = squarely on a topic and substantive).\n"
-        "factuality: 1-5, how trustworthy the article appears, from the source's "
-        "credibility and the article's own tone (1 = rumour or propaganda, "
-        "5 = verified reporting or an official release).\n"
         f"topic: the single best-matching interest by its exact name, or "
         f'"{NO_TOPIC}".\n'
         "reasoning: one or two sentences.\n\n"
@@ -225,8 +200,8 @@ def build_messages(
 
     if examples:
         shown = "\n".join(
-            f'- "{ex.title}" ({ex.source}): interest {ex.interest}/5, '
-            f"factuality {ex.factuality}/5. Reader said: {ex.feedback}"
+            f'- "{ex.title}" ({ex.source}): interest {ex.interest}/5. '
+            f"Reader said: {ex.feedback}"
             for ex in examples
         )
         system += (
@@ -235,16 +210,9 @@ def build_messages(
         )
 
     body = article.summary or article.content or ""
-    source = article.source
-    described = describe_rating(rating) if rating is not None else ""
-    standing = (
-        f"rated by Media Bias/Fact Check: {described}"
-        if described
-        else f"reader-assigned credibility {source.credibility:.2f} on 0-1"
-    )
     user = (
         f"Title: {article.title}\n"
-        f"Source: {source.name} ({standing})\n"
+        f"Source: {article.source.name}\n"
         f"Published: {article.published_at.isoformat() if article.published_at else 'unknown'}\n"
         f"Summary: {body[:MAX_ARTICLE_CHARS] or '(none)'}"
     )
@@ -257,11 +225,10 @@ def reply_schema(topic_names: list[str]) -> dict:
         "type": "object",
         "properties": {
             "relevance": {"type": "integer", "minimum": 1, "maximum": 5},
-            "factuality": {"type": "integer", "minimum": 1, "maximum": 5},
             "topic": {"type": "string", "enum": [*topic_names, NO_TOPIC]},
             "reasoning": {"type": "string"},
         },
-        "required": ["relevance", "factuality", "topic", "reasoning"],
+        "required": ["relevance", "topic", "reasoning"],
     }
 
 
@@ -271,7 +238,6 @@ def reply_schema(topic_names: list[str]) -> dict:
 @dataclass
 class ScoreReply:
     relevance: int
-    factuality: int
     topic: str | None
     reasoning: str
 
@@ -301,8 +267,7 @@ def parse_reply(text: str, topic_names: list[str]) -> ScoreReply | None:
         return None
 
     relevance = _scale_value(data.get("relevance"))
-    factuality = _scale_value(data.get("factuality"))
-    if relevance is None or factuality is None:
+    if relevance is None:
         return None
 
     topic_raw = str(data.get("topic") or "").strip()
@@ -313,7 +278,7 @@ def parse_reply(text: str, topic_names: list[str]) -> ScoreReply | None:
         logger.info("Model named an unknown topic %r; storing none.", topic_raw)
 
     reasoning = str(data.get("reasoning") or "").strip()[:2000]
-    return ScoreReply(relevance, factuality, topic, reasoning)
+    return ScoreReply(relevance, topic, reasoning)
 
 
 # --- Ollama ------------------------------------------------------------------
@@ -394,7 +359,6 @@ async def save_score(
         session.add(score)
 
     score.relevance = reply.relevance
-    score.factuality = reply.factuality
     score.trend_boost = boost
     score.trending_match = match[:500] if match else None
     score.source_reliability = source_reliability
@@ -516,7 +480,7 @@ async def score_pending(
         reliability = rating.reliability_score if rating is not None else None
         if reliability is None:  # unscored_articles never picks these; belt and braces
             continue
-        messages = build_messages(article, topics, examples, rating)
+        messages = build_messages(article, topics, examples)
         try:
             raw = await ollama.chat(messages, schema)
         except OllamaUnavailable as exc:

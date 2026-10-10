@@ -38,7 +38,7 @@ async def _scored(session, title="Fed holds rates", score=80.0, *, topic=None, a
     article = await make_article(session, source, title, url=f"https://news.test/{uuid.uuid4().hex[:8]}")
     if topic is not None:
         article.topic_id = topic.id
-    session.add(ArticleScore(article_id=article.id, relevance=5, factuality=5,
+    session.add(ArticleScore(article_id=article.id, relevance=5,
                              combined_score=score, model_version="m", scored_at=NOW))
     await session.commit()
     return article

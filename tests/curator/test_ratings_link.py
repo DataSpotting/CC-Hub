@@ -22,7 +22,6 @@ from curator.scoring import (
     OllamaClient,
     build_messages,
     combined_score,
-    describe_rating,
     score_pending,
     unscored_articles,
 )
@@ -68,26 +67,16 @@ def test_a_reliability_out_of_range_is_clamped():
 # --- The prompt --------------------------------------------------------------
 
 
-async def test_the_prompt_describes_the_rating_in_words_and_uses_the_number_over_the_label(session):
-    source = await make_source(session, "Beijing Review")
+async def test_the_prompt_asks_for_relevance_only_and_carries_no_trust_hint(session):
+    source = await make_source(session, "Beijing Review", credibility=0.7)
     article = await make_article(session, source, "A story")
     await store(session, record(Source="Beijing Review", **{
-        "Factual Reporting": "High", "Factual Score": 6.1, "Credibility": "Low",
-        "Political Bias": "Left-Center"}))
-    rating = await session.scalar(select(OutletRating))
-    text = describe_rating(rating)
-    assert text == "factual reporting Mixed; credibility Low; political lean Left-Center"
-    assert "6.1" not in text
-    user = build_messages(article, [], [], rating)[1]["content"]
-    assert "rated by Media Bias/Fact Check: factual reporting Mixed" in user
-    assert "reader-assigned" not in user
-
-
-async def test_an_unrated_source_keeps_the_old_prompt_line(session):
-    source = await make_source(session, "Hand Set", credibility=0.7)
-    article = await make_article(session, source, "A story")
-    user = build_messages(article, [], [])[1]["content"]
-    assert "reader-assigned credibility 0.70" in user
+        "Factual Reporting": "High", "Factual Score": 6.1, "Credibility": "Low"}))
+    system, user = (m["content"] for m in build_messages(article, [], []))
+    text = (system + user).lower()
+    assert "relevance:" in system
+    for word in ("factuality", "credibility", "reliab", "media bias", "mbfc", "0.70"):
+        assert word not in text
 
 
 # --- Which articles get scored -----------------------------------------------
@@ -132,18 +121,6 @@ async def test_scoring_links_a_new_outlet_on_its_own_and_skips_the_unrated(sessi
     assert scores[0].source_reliability == pytest.approx(0.9)
     assert scores[0].combined_score == combined_score(5, 0.0, 0.9)
     assert skipped.id not in {s.article_id for s in scores}
-
-
-async def test_the_prompt_the_model_sees_carries_the_outlets_rating(session, settings):
-    await store(session, record(Source="Example Gazette", **{"Source URL": "examplegazette.com"}))
-    gazette = await make_source(session, "Example Gazette", source_type="publisher", config={})
-    await make_article(session, gazette, "Fed holds rates")
-    handler, requests = ollama_replying(GOOD)
-    async with mock_client(handler) as client:
-        await score_pending(session, OllamaClient(client, settings), limit=10, now=NOW)
-    sent = requests[0]["messages"][1]["content"]
-    assert ("rated by Media Bias/Fact Check: factual reporting High; credibility High; "
-            "political lean Left-Center") in sent
 
 
 # --- Linking -----------------------------------------------------------------
@@ -312,15 +289,16 @@ async def test_a_manual_rating_does_not_touch_another_providers_rows(session):
     assert (await session.get(Source, source.id)).rating.provider == "manual"
 
 
-async def test_the_models_own_factuality_answer_does_not_change_the_score(session, settings):
+async def test_a_model_that_still_answers_factuality_changes_nothing(session, settings):
     source = await make_rated_source(session, "Steady Post", reliability=0.8)
     await make_article(session, source, "Plain story about weather")
     await make_article(session, source, "Plain story about traffic")
-    for factuality in (5, 1):
-        reply = {"relevance": 4, "factuality": factuality, "topic": "none", "reasoning": "x"}
+    for reply in ({"relevance": 4, "topic": "none", "reasoning": "x"},
+                  {"relevance": 4, "factuality": 1, "topic": "none", "reasoning": "x"}):
         handler, _ = ollama_replying(reply)
         async with mock_client(handler) as client:
             await score_pending(session, OllamaClient(client, settings), limit=1, now=NOW)
     scores = (await session.scalars(select(ArticleScore))).all()
-    assert sorted(s.factuality for s in scores) == [1, 5]  # still recorded...
-    assert {s.combined_score for s in scores} == {combined_score(4, 0.0, 0.8)}  # ...not counted
+    assert len(scores) == 2
+    assert {s.combined_score for s in scores} == {combined_score(4, 0.0, 0.8)}
+    assert not hasattr(ArticleScore, "factuality")

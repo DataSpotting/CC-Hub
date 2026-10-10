@@ -8,9 +8,14 @@ its UPDATE-based claim, none of which this package uses.
 
 from __future__ import annotations
 
+import asyncio
+import logging
+import sqlite3
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 from sqlalchemy import event, inspect
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -21,6 +26,17 @@ from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.schema import CreateColumn
 
 from curator.config import get_settings
+from curator.timeutils import utcnow
+
+logger = logging.getLogger(__name__)
+
+#: Columns the app no longer has, dropped from a database that still carries them.
+#: A named list on purpose, never "any column the models lack": a typo, a rename
+#: or an older checkout must not be able to delete data. Each entry says why.
+DROPPED_COLUMNS: tuple[tuple[str, str], ...] = (
+    # The model's own factuality guess: the outlet's outside rating replaced it.
+    ("article_scores", "factuality"),
+)
 
 
 class Base(DeclarativeBase):
@@ -73,16 +89,75 @@ def engine() -> AsyncEngine:
     return _engine
 
 
+def _sqlite_file(url: str) -> Path | None:
+    """The database file behind a SQLite URL, or None for memory or another kind."""
+    parsed = make_url(url)
+    if not parsed.drivername.startswith("sqlite") or not parsed.database:
+        return None
+    if parsed.database == ":memory:":
+        return None
+    return Path(parsed.database)
+
+
+def drop_retired_columns(path: Path) -> list[str]:
+    """Drop the ``DROPPED_COLUMNS`` a database file still has, after backing it up.
+
+    A plain ``sqlite3`` connection, before the engine is used: the app is not
+    running against the file yet. The backup is SQLite's own online copy, which
+    is consistent even with a write-ahead log, and sits beside the database
+    named ``<file>.bak-<UTC time>``. Nothing happens, and no backup is made, for
+    a file that is missing or has none of the columns.
+    """
+    if not path.is_file():
+        return []
+    conn = sqlite3.connect(path)
+    try:
+        pending = [
+            (table, column)
+            for table, column in DROPPED_COLUMNS
+            if column in {row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')}
+        ]
+        if not pending:
+            return []
+        if sqlite3.sqlite_version_info < (3, 35, 0):
+            raise RuntimeError(
+                f"This Python's SQLite is {sqlite3.sqlite_version}; dropping "
+                f"{pending[0][0]}.{pending[0][1]} needs 3.35 or newer. Install a newer "
+                "Python (python.org builds bundle a recent SQLite)."
+            )
+        backup = path.with_name(f"{path.name}.bak-{utcnow():%Y%m%d-%H%M%S}")
+        target = sqlite3.connect(backup)
+        try:
+            conn.backup(target)
+        finally:
+            target.close()
+        done = []
+        for table, column in pending:
+            conn.execute(f'ALTER TABLE "{table}" DROP COLUMN "{column}"')
+            done.append(f"dropped {table}.{column} (backup: {backup.name})")
+        conn.commit()
+        for line in done:
+            logger.warning(line)
+        return done
+    finally:
+        conn.close()
+
+
 async def init_db() -> list[str]:
     """Create missing tables, then add missing columns and indexes. Idempotent.
 
-    Returns what the upgrade added, for the log.
+    Returns what the upgrade changed, for the log.
     """
     from curator import models  # noqa: F401  (registers the tables)
 
+    changed: list[str] = []
+    path = _sqlite_file(engine().url.render_as_string(hide_password=False))
+    if path is not None:
+        changed += await asyncio.to_thread(drop_retired_columns, path)
     async with engine().begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-        return await conn.run_sync(_upgrade_schema)
+        changed += await conn.run_sync(_upgrade_schema)
+    return changed
 
 
 def _upgrade_schema(sync_conn) -> list[str]:

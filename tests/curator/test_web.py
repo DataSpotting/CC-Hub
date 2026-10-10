@@ -22,9 +22,9 @@ from curator.timeutils import format_local, utcnow
 LOCAL = {"origin": "http://127.0.0.1:8001"}
 
 
-async def _score(session, article, combined, relevance=3, factuality=3):
+async def _score(session, article, combined, relevance=3):
     session.add(ArticleScore(article_id=article.id, relevance=relevance,
-                             factuality=factuality, combined_score=combined,
+                             combined_score=combined,
                              model_version="llama3.2", scored_at=NOW))
     await session.commit()
 

@@ -53,19 +53,19 @@ def test_the_suggestion_threshold_is_reachable():
 @pytest.mark.parametrize(
     ("reply", "expected"),
     [
-        ({"relevance": 4, "factuality": 5, "topic": "Texas News", "reasoning": "ok"},
-         (4, 5, "Texas News")),
-        ({"relevance": 4.0, "factuality": 2, "topic": "texas news", "reasoning": ""},
-         (4, 2, "Texas News")),
-        ({"relevance": 3, "factuality": 3, "topic": NO_TOPIC, "reasoning": "x"},
-         (3, 3, None)),
-        ({"relevance": 3, "factuality": 3, "topic": "Sports", "reasoning": "x"},
-         (3, 3, None)),
+        ({"relevance": 4, "topic": "Texas News", "reasoning": "ok"}, (4, "Texas News")),
+        ({"relevance": 4.0, "topic": "texas news", "reasoning": ""}, (4, "Texas News")),
+        ({"relevance": 3, "topic": NO_TOPIC, "reasoning": "x"}, (3, None)),
+        ({"relevance": 3, "topic": "Sports", "reasoning": "x"}, (3, None)),
+        # A model that still volunteers a factuality answer is simply not listened to.
+        ({"relevance": 5, "factuality": 1, "topic": "Texas News", "reasoning": "x"},
+         (5, "Texas News")),
     ],
 )
 def test_parse_reply_accepts_usable_answers(reply, expected):
     parsed = parse_reply(json.dumps(reply), TOPICS)
-    assert (parsed.relevance, parsed.factuality, parsed.topic) == expected
+    assert (parsed.relevance, parsed.topic) == expected
+    assert not hasattr(parsed, "factuality")
 
 
 @pytest.mark.parametrize(
@@ -73,12 +73,12 @@ def test_parse_reply_accepts_usable_answers(reply, expected):
     [
         "not json",
         "[1, 2]",
-        json.dumps({"relevance": 6, "factuality": 3, "topic": "none", "reasoning": ""}),
-        json.dumps({"relevance": 0, "factuality": 3, "topic": "none", "reasoning": ""}),
-        json.dumps({"relevance": 3.5, "factuality": 3, "topic": "none", "reasoning": ""}),
-        json.dumps({"relevance": "4", "factuality": 3, "topic": "none", "reasoning": ""}),
-        json.dumps({"relevance": True, "factuality": 3, "topic": "none", "reasoning": ""}),
-        json.dumps({"factuality": 3, "topic": "none", "reasoning": ""}),
+        json.dumps({"relevance": 6, "topic": "none", "reasoning": ""}),
+        json.dumps({"relevance": 0, "topic": "none", "reasoning": ""}),
+        json.dumps({"relevance": 3.5, "topic": "none", "reasoning": ""}),
+        json.dumps({"relevance": "4", "topic": "none", "reasoning": ""}),
+        json.dumps({"relevance": True, "topic": "none", "reasoning": ""}),
+        json.dumps({"topic": "none", "reasoning": ""}),
     ],
 )
 def test_parse_reply_refuses_anything_not_exactly_usable(raw):
@@ -90,6 +90,9 @@ def test_schema_constrains_topic_to_known_names():
     schema = reply_schema(TOPICS)
     assert schema["properties"]["topic"]["enum"] == [*TOPICS, NO_TOPIC]
     assert schema["properties"]["relevance"]["maximum"] == 5
+    # Trust comes from the outlet's outside rating; the model is not asked.
+    assert "factuality" not in schema["properties"]
+    assert schema["required"] == ["relevance", "topic", "reasoning"]
 
 
 def _trend(name, rank):
@@ -146,7 +149,13 @@ async def test_examples_come_from_ratings_with_feedback(session):
     messages = build_messages(liked, [topic], examples)
     assert "Primary source on rates." in messages[0]["content"]
     assert "Federal Reserve Policy [Economy]" in messages[0]["content"]
-    assert "credibility 0.80" in messages[1]["content"]
+    system, user = messages[0]["content"], messages[1]["content"]
+    # The model judges relevance only: no trust question, no credibility hint,
+    # no factuality in the examples of what the reader liked.
+    assert "factuality" not in (system + user).lower()
+    assert "credibility" not in user.lower()
+    assert "interest 5/5. Reader said: Primary source on rates." in system
+    assert "Source: Test Feed" in user
 
 
 # --- A scoring run against a fake Ollama -------------------------------------
@@ -166,7 +175,7 @@ def ollama_replying(*replies, status=200):
     return handler, requests
 
 
-GOOD = {"relevance": 5, "factuality": 4, "topic": "Federal Reserve Policy",
+GOOD = {"relevance": 5, "topic": "Federal Reserve Policy",
         "reasoning": "On topic."}
 
 
@@ -183,7 +192,7 @@ async def test_score_pending_scores_and_files_under_topic(session, settings):
 
     assert report.scored == 1
     score = await session.scalar(select(ArticleScore))
-    assert (score.relevance, score.factuality, score.trend_boost) == (5, 4, 1.0)
+    assert (score.relevance, score.trend_boost) == (5, 1.0)
     # The test outlet is rated 0.9 reliable, and the score counts that.
     assert score.source_reliability == 0.9
     assert score.combined_score == combined_score(5, 1.0, 0.9)
@@ -231,7 +240,7 @@ async def test_rescoring_overwrites_rather_than_duplicates(session, settings):
     source = await make_rated_source(session)
     article = await make_article(session, source, "Story")
     for relevance in (2, 5):
-        await save_score(session, article, ScoreReply(relevance, 3, None, ""),
+        await save_score(session, article, ScoreReply(relevance, None, ""),
                          topics_by_name={}, trends=[], model_version="m", now=NOW,
                          source_reliability=0.9)
         await session.commit()

@@ -87,6 +87,7 @@ All run from the repository root.
 | `python -m curator seed` | Add the starting topics and sources (safe to re-run) |
 | `python -m curator ratings mbfc --from-file curator/data/ratings/mbfc_all.json --dry-run` | Read an outlet-ratings download and report what is in it; drop `--dry-run` to import (about once a year; `--force` to repeat) |
 | `python -m curator ratings match` | Which sources have an outside rating, and which do not (busiest unrated first) |
+| `python -m curator ratings link` | Re-tie every source to its rating (after an import or an alias change; an import does this too) |
 | `python -m curator ratings find pbs "express news"` | Search the stored ratings by outlet name or address, to find what MBFC calls an outlet |
 
 `collect`, `trends`, `score`, `all` and `prune` take `--dry-run`, which
@@ -100,10 +101,18 @@ committed), run the command above with `--dry-run` first and read the report:
 it lists every label in the file, flags any it cannot map, and lists the outlets
 whose factual label disagrees with their own number (MBFC's number runs 0 best to
 10 worst, and the number is what is used). Ratings are stored per provider and outlet and are
-matched to your sources by alias, domain, then exact name. Where Google News and
-MBFC spell an outlet differently ("AP News" / "Associated Press"), add it to
-`curator/ratings/aliases.json`: the source's name and the address MBFC lists it under
-(find that with `ratings find`). Nothing uses the ratings in the score yet.
+matched to your sources by your own links, alias, domain, then exact name.
+
+**What the ratings do.** An article is scored only when its outlet has a reliability
+rating, so articles from unrated outlets stay stored but unscored (they sort last). The
+rating is part of the score: 25 of the 40 trust points, with 15 from the model's own
+guess. On the **Ratings** page, each unrated source can be **linked** to the MBFC outlet
+it really is (names differ: "AP News" is "Associated Press"), or **rated by hand**. Either
+is remembered by name, so future articles from that source are scored automatically. The
+Articles page shows each outlet's factual band and lean, and filters on them. After
+updating, or after an import, run `python -m curator ratings link` once so existing
+sources are tied to their ratings. `curator/ratings/aliases.json` is a starter list of
+name matches; the Ratings page is where you add your own.
 
 ## Posting
 

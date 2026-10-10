@@ -67,9 +67,11 @@ column added this way is NULL on old rows: `seed` fills the new fields it knows
 never overwriting a value.
 
 **`combined_score()` in `curator/scoring.py` is the only place a score is
-computed.** 0-100: relevance and factuality 40 each (1-5 mapped onto 0-1 so a
-1 is worth nothing), trends 20. The spec's formula maxed at 42 against a
-threshold of 65. The trend boost is computed by word matching against recent
+computed.** 0-100: relevance 40 (1-5 mapped onto 0-1 so a 1 is worth nothing),
+trends 20, and 40 for trustworthiness -- 25 from the outlet's outside reliability
+rating (0-1) and 15 from the model's factuality answer; with no rating (the
+function still allows it) the model's answer gets all 40. The spec's formula
+maxed at 42 against a threshold of 65. The trend boost is computed by word matching against recent
 Google trends rather than asked of the model, so rescoring is repeatable.
 
 **A bad model reply leaves the article unscored; it is never repaired.**
@@ -249,7 +251,7 @@ uploads nothing refers to; if it answers `unknown_images`, those go up again,
 once. An older droplet without the media route leaves the post `approved`,
 waiting, with a message to deploy the update.
 
-**Outlet ratings are stored per provider, matched at lookup, and not yet in the score**
+**Outlet ratings are stored per provider, decide what gets scored, and count in the score**
 (`curator/ratings/`, `outlet_ratings`). MBFC's free API tier returns its whole database
 as a JSON list of dicts, so MBFC is an import of that file (`python -m curator ratings mbfc
 --from-file ...`), not a scraper. The file lives in `curator/data/ratings/` (git-ignored with
@@ -287,8 +289,41 @@ publisher names are one-off outlets (about 2 articles each), so the busy few mat
 `ratings find <words>` searches the stored ratings by name or address. MBFC lists some
 outlets as a section of a bigger site (`cbsnews.com/dfw`, `madison.com/wsj`), so a rated
 outlet's `domain` keeps its path (`normalise.outlet_domain`) and only an exact alias reaches
-it -- a plain `cbsnews.com` feed never picks up a Dallas station's rating. `combined_score()`
-does not read any of this yet.
+it -- a plain `cbsnews.com` feed never picks up a Dallas station's rating.
+
+**An article is scored only when its outlet has a reliability rating** (the operator's
+rule, instead of dropping unrated sources). `scoring.unscored_articles` joins
+`Source.outlet_rating_id` -> `OutletRating` and requires `reliability_score`, so an
+unrated outlet's articles stay stored and unscored, sort last, and cost Ollama
+nothing -- and they cannot crowd the batch, because they are excluded in SQL, not
+skipped after picking. Satire (MBFC's factual "N/A") has no reliability score and so
+counts as unrated until rated by hand. `ArticleScore.source_reliability` records the
+number the score counted. The prompt describes the rating in words ("factual reporting
+Mixed; credibility Low; political lean Left-Center", from `describe_rating`), never as
+a bare number, because MBFC's runs 0 best to 10 worst and a model can read a 6.1 as good;
+an unrated source keeps the old "reader-assigned credibility" line. Lean is context for
+the model and the badge, not part of the score. Old scores are not recomputed.
+
+**`Source.outlet_rating_id` is a cache of the match, `SourceBridge` is the operator's
+decision.** The column exists so the article list can filter on a rating in SQL and the
+scorer can skip an unrated outlet without a lookup per article; it is set by
+`ratings.link` (`link_source`; `link_unlinked` before each scoring batch for sources with
+articles waiting; `link_all` after an import or `ratings link`; and at once for a new
+publisher in `ingest.publisher_source`). A *bridge* ("this source is that outlet", made on
+the Ratings page by searching the stored outlets) is keyed by `name_key` and points at
+the outlet by `(provider, provider_id)`, not a row number, so it covers every spelling that
+normalises alike, survives the source row being recreated, and survives a re-import or a
+rebuilt database. It is the first thing `match.ratings_for_source` checks, above
+`aliases.json` (the repo-committed starter list), so no rule overwrites it. An outlet MBFC
+does not rate -- or that the operator judges differently -- gets a hand-entered rating
+(`link.set_manual_rating`): its own `manual` provider, `provider_id` the source's name key,
+needing a factual label or MBFC's 0-10 number (a number alone picks the label), bridged
+exactly like an MBFC outlet and never mixed into another provider's rows. The Ratings page
+(`/ratings`) lists unrated sources busiest first with the two actions, and the bridges
+with Unlink. The article list shows each outlet's factual band and lean as a chip (or
+"unrated", linking to the Ratings page) and filters on it; the filter and the chip both read
+`normalise.BAND_SCORE_RANGES` over `reliability_score`, so a row is always shown in the band
+it is found under. Run `ratings link` once after updating, and after editing `aliases.json`.
 
 **Topic descriptions are the model's brief, written "Look for: ... Skip: ..."**
 `build_messages` puts them in every prompt. `seed` replaces a description only
@@ -412,4 +447,8 @@ ids first. The same goes for relationships not already loaded: query the value
 `article.score` on an object that may have come from the identity map.
 
 Pin the clock: pass `now=` (tests use `conftest.NOW`) to anything that
-compares against the current time.
+compares against the current time. The article page filters to the last 7 days
+by the *real* clock, so a test that loads `/` with articles dated at the fixed
+`NOW` must ask for `/?days=0`; three tests failed on their own schedule until they did.
+Scoring tests need a source with a rating (`conftest.make_rated_source`), because an
+unrated outlet's articles are not picked.

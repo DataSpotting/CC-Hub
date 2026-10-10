@@ -8,6 +8,10 @@ Everything else is computed here, in code, so it is repeatable:
   spec asked the model "does this match a trend, yes/no", which gives a
   different answer on each run and costs prompt space for the whole list.
 - ``combined_score`` is ``combined_score()`` below and nowhere else.
+- An article is only scored when its outlet has an outside reliability rating
+  (``curator.ratings``): an unrated outlet's articles stay unscored, so the
+  operator rates the outlet (or bridges it to a rated one) rather than the
+  model guessing at its credibility. The rating is part of the score.
 
 A reply that is not valid JSON, or has a value out of range, leaves the
 article unscored and is logged. It is never repaired or guessed at: a score
@@ -31,7 +35,17 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from curator.config import CuratorSettings
-from curator.models import Article, ArticleRating, ArticleScore, Topic, Trend
+from curator.models import (
+    Article,
+    ArticleRating,
+    ArticleScore,
+    OutletRating,
+    Source,
+    Topic,
+    Trend,
+)
+from curator.ratings.link import link_unlinked
+from curator.ratings.normalise import band_for
 from curator.timeutils import utcnow
 
 logger = logging.getLogger(__name__)
@@ -43,25 +57,58 @@ EXAMPLES_PER_SIDE = 3
 MAX_ARTICLE_CHARS = 1_500
 
 WEIGHT_RELEVANCE = 40.0
-WEIGHT_FACTUALITY = 40.0
 WEIGHT_TREND = 20.0
+#: With no outside rating the model's factuality answer gets all of these.
+WEIGHT_FACTUALITY = 40.0
+#: With one, the outlet's reliability (0-1, from MBFC's number) takes the larger
+#: share: it is the outside, repeatable judgement, and the model's is a guess
+#: from a headline and a summary. 25 + 15 = the 40 the factuality term always had.
+WEIGHT_RELIABILITY = 25.0
+WEIGHT_FACTUALITY_RATED = 15.0
 
 
-def combined_score(relevance: int, factuality: int, trend_boost: float) -> float:
-    """0-100: relevance and factuality 40 points each, trends 20.
+def combined_score(
+    relevance: int,
+    factuality: int,
+    trend_boost: float,
+    source_reliability: float | None = None,
+) -> float:
+    """0-100: relevance 40, trends 20, and 40 for trustworthiness.
 
     Each 1-5 answer is mapped onto 0-1 first, so a 1 is worth nothing rather
     than a fifth. The spec multiplied the raw 1-5 values by 0.4, which with
     its x10 scaling topped out at 42 -- under its own threshold of 65, so no
     article could ever have been suggested.
+
+    The trust points are the model's factuality answer alone, or -- when the
+    outlet has an outside reliability rating (0 worst, 1 best) -- 25 from that
+    rating and 15 from the model.
     """
     boost = min(max(trend_boost, 0.0), 1.0)
-    score = (
-        WEIGHT_RELEVANCE * (relevance - 1) / 4
-        + WEIGHT_FACTUALITY * (factuality - 1) / 4
-        + WEIGHT_TREND * boost
-    )
+    answer = (factuality - 1) / 4
+    if source_reliability is None:
+        trust = WEIGHT_FACTUALITY * answer
+    else:
+        reliability = min(max(source_reliability, 0.0), 1.0)
+        trust = WEIGHT_RELIABILITY * reliability + WEIGHT_FACTUALITY_RATED * answer
+    score = WEIGHT_RELEVANCE * (relevance - 1) / 4 + trust + WEIGHT_TREND * boost
     return round(score, 1)
+
+
+def describe_rating(rating: OutletRating) -> str:
+    """An outlet's rating in words for the prompt: no bare numbers, whose direction
+    a model could misread (MBFC's runs 0 best to 10 worst)."""
+    parts = []
+    factual = (
+        band_for(rating.raw_score).title() if rating.raw_score is not None else rating.reliability
+    )
+    if factual:
+        parts.append(f"factual reporting {factual}")
+    if rating.credibility:
+        parts.append(f"credibility {rating.credibility}")
+    if rating.lean:
+        parts.append(f"political lean {rating.lean}")
+    return "; ".join(parts)
 
 
 # --- Trends ------------------------------------------------------------------
@@ -152,7 +199,10 @@ async def rating_examples(session: AsyncSession) -> list[Example]:
 
 
 def build_messages(
-    article: Article, topics: list[Topic], examples: list[Example]
+    article: Article,
+    topics: list[Topic],
+    examples: list[Example],
+    rating: OutletRating | None = None,
 ) -> list[dict]:
     topic_lines = []
     for topic in topics:
@@ -192,10 +242,15 @@ def build_messages(
 
     body = article.summary or article.content or ""
     source = article.source
+    described = describe_rating(rating) if rating is not None else ""
+    standing = (
+        f"rated by Media Bias/Fact Check: {described}"
+        if described
+        else f"reader-assigned credibility {source.credibility:.2f} on 0-1"
+    )
     user = (
         f"Title: {article.title}\n"
-        f"Source: {source.name} (reader-assigned credibility {source.credibility:.2f} "
-        "on 0-1)\n"
+        f"Source: {source.name} ({standing})\n"
         f"Published: {article.published_at.isoformat() if article.published_at else 'unknown'}\n"
         f"Summary: {body[:MAX_ARTICLE_CHARS] or '(none)'}"
     )
@@ -331,6 +386,7 @@ async def save_score(
     trends: list[Trend],
     model_version: str,
     now: datetime,
+    source_reliability: float | None = None,
 ) -> ArticleScore:
     """Write (or overwrite) an article's score. One row per article, ever."""
     text = f"{article.title} {article.summary or ''}"
@@ -347,7 +403,10 @@ async def save_score(
     score.factuality = reply.factuality
     score.trend_boost = boost
     score.trending_match = match[:500] if match else None
-    score.combined_score = combined_score(reply.relevance, reply.factuality, boost)
+    score.source_reliability = source_reliability
+    score.combined_score = combined_score(
+        reply.relevance, reply.factuality, boost, source_reliability
+    )
     score.reasoning = reply.reasoning or None
     score.model_version = model_version
     score.scored_at = now
@@ -382,6 +441,9 @@ async def unscored_articles(
 ) -> list[Article]:
     """Up to ``limit`` unscored articles: one per topic first, then newest first.
 
+    Only articles whose outlet has a reliability rating; link sources first
+    (``ratings.link.link_unlinked``) or newly arrived outlets are not seen.
+
     An unscored article has no topic yet -- the model assigns it -- so the
     topic pass guesses from the topic's keywords. The guess only chooses the
     batch; the model still files each article. Topics are served fewest
@@ -392,8 +454,16 @@ async def unscored_articles(
         (
             await session.scalars(
                 select(Article)
+                .join(Source, Source.id == Article.source_id)
+                .join(OutletRating, OutletRating.id == Source.outlet_rating_id)
                 .outerjoin(ArticleScore, ArticleScore.article_id == Article.id)
-                .where(ArticleScore.id.is_(None), Article.duplicate_of_id.is_(None))
+                .where(
+                    ArticleScore.id.is_(None),
+                    Article.duplicate_of_id.is_(None),
+                    # An outlet with no outside rating is not scored: see the
+                    # module docstring.
+                    OutletRating.reliability_score.is_not(None),
+                )
                 .order_by(Article.fetched_at.desc(), Article.id.desc())
             )
         )
@@ -447,9 +517,12 @@ async def score_pending(
     schema = reply_schema(topic_names)
     examples = await rating_examples(session)
     trends = await recent_trends(session, now)
+    await link_unlinked(session)
 
     for article in await unscored_articles(session, limit, topics):
-        messages = build_messages(article, topics, examples)
+        rating = await session.get(OutletRating, article.source.outlet_rating_id)
+        reliability = rating.reliability_score if rating is not None else None
+        messages = build_messages(article, topics, examples, rating)
         try:
             raw = await ollama.chat(messages, schema)
         except OllamaUnavailable as exc:
@@ -475,6 +548,7 @@ async def score_pending(
             reply.relevance,
             reply.factuality,
             trend_boost_for(f"{article.title} {article.summary or ''}", trends)[0],
+            reliability,
         )
         report.results.append((article.title, score))
         report.scored += 1
@@ -489,6 +563,7 @@ async def score_pending(
             trends=trends,
             model_version=ollama.model,
             now=now,
+            source_reliability=reliability,
         )
         await session.commit()
 

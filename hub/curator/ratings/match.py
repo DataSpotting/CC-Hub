@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator.models import Article, OutletRating, Source
+from curator.models import Article, OutletRating, Source, SourceBridge
 from curator.ratings.aliases import load_aliases
 from curator.ratings.normalise import domain_of, domain_suffixes, name_key
 
@@ -35,7 +35,7 @@ ARTICLES_TO_LOOK_AT = 20
 @dataclass(frozen=True)
 class Match:
     rating: OutletRating
-    #: "alias", "domain" or "name".
+    #: "bridge", "alias", "domain" or "name".
     how: str
 
 
@@ -92,8 +92,23 @@ async def domain_groups(session: AsyncSession, source: Source) -> list[list[str]
 async def ratings_for_source(
     session: AsyncSession, source: Source, aliases: dict[str, str] | None = None
 ) -> list[Match]:
-    """The ratings for a source: its alias, else by domain, else by exact name."""
+    """The ratings for a source: a bridge, an alias, a domain, then an exact name."""
     aliases = load_aliases() if aliases is None else aliases
+    keys = {key for key in (name_key(source.name), name_key(source.credit)) if key}
+    # A bridge the operator made is a decision and beats every rule below.
+    bridges = (
+        await session.scalars(select(SourceBridge).where(SourceBridge.name_key.in_(keys)))
+        if keys else []
+    )
+    for bridge in bridges:
+        rating = await session.scalar(
+            select(OutletRating).where(
+                OutletRating.provider == bridge.provider,
+                OutletRating.provider_id == bridge.provider_id,
+            )
+        )
+        if rating is not None:
+            return [Match(rating, "bridge")]
     for name in (source.name, source.credit):
         address = aliases.get(name_key(name))
         if address:
@@ -116,7 +131,6 @@ async def ratings_for_source(
         ).all()
         if found:
             return [Match(rating, "domain") for rating in found]
-    keys = {key for key in (name_key(source.credit), name_key(source.name)) if key}
     if not keys:
         return []
     found = (

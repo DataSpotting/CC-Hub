@@ -21,7 +21,13 @@ from curator.scoring import (
     trend_boost_for,
     unscored_articles,
 )
-from curator.tests.conftest import NOW, make_article, make_source, mock_client
+from curator.tests.conftest import (
+    NOW,
+    make_article,
+    make_rated_source,
+    make_source,
+    mock_client,
+)
 
 TOPICS = ["Federal Reserve Policy", "Texas News"]
 
@@ -163,7 +169,7 @@ GOOD = {"relevance": 5, "factuality": 4, "topic": "Federal Reserve Policy",
 
 
 async def test_score_pending_scores_and_files_under_topic(session, settings):
-    source = await make_source(session)
+    source = await make_rated_source(session)
     session.add(Topic(name="Federal Reserve Policy", category="Economy", is_active=True))
     session.add(_trend("jerome powell", 1))
     await session.commit()
@@ -176,7 +182,9 @@ async def test_score_pending_scores_and_files_under_topic(session, settings):
     assert report.scored == 1
     score = await session.scalar(select(ArticleScore))
     assert (score.relevance, score.factuality, score.trend_boost) == (5, 4, 1.0)
-    assert score.combined_score == combined_score(5, 4, 1.0)
+    # The test outlet is rated 0.9 reliable, and the score counts that.
+    assert score.source_reliability == 0.9
+    assert score.combined_score == combined_score(5, 4, 1.0, 0.9)
     assert score.trending_match == "jerome powell"
     assert score.model_version == settings.ollama_model
     await session.refresh(article)
@@ -188,7 +196,7 @@ async def test_score_pending_scores_and_files_under_topic(session, settings):
 
 
 async def test_malformed_reply_leaves_article_unscored(session, settings):
-    source = await make_source(session)
+    source = await make_rated_source(session)
     await make_article(session, source, "One")
     await make_article(session, source, "Two")
     handler, _ = ollama_replying("I think this is a 4/5", {**GOOD, "relevance": 9})
@@ -201,7 +209,7 @@ async def test_malformed_reply_leaves_article_unscored(session, settings):
 
 
 async def test_duplicates_and_scored_articles_are_not_rescored(session, settings):
-    source = await make_source(session)
+    source = await make_rated_source(session)
     original = await make_article(session, source, "Original")
     await make_article(session, source, "Copy", duplicate_of_id=original.id)
     handler, requests = ollama_replying(GOOD)
@@ -218,7 +226,7 @@ async def test_duplicates_and_scored_articles_are_not_rescored(session, settings
 async def test_rescoring_overwrites_rather_than_duplicates(session, settings):
     from curator.scoring import ScoreReply, save_score
 
-    source = await make_source(session)
+    source = await make_rated_source(session)
     article = await make_article(session, source, "Story")
     for relevance in (2, 5):
         await save_score(session, article, ScoreReply(relevance, 3, None, ""),
@@ -230,7 +238,7 @@ async def test_rescoring_overwrites_rather_than_duplicates(session, settings):
 
 
 async def test_ollama_down_stops_the_run(session, settings):
-    source = await make_source(session)
+    source = await make_rated_source(session)
     for i in range(3):
         await make_article(session, source, f"Story {i}")
     calls = []
@@ -246,7 +254,7 @@ async def test_ollama_down_stops_the_run(session, settings):
 
 
 async def test_missing_model_stops_the_run_with_the_pull_command(session, settings):
-    source = await make_source(session)
+    source = await make_rated_source(session)
     await make_article(session, source, "Story")
     async with mock_client(lambda r: httpx.Response(404, json={"error": "not found"})) as c:
         report = await score_pending(session, OllamaClient(c, settings), limit=10, now=NOW)
@@ -254,7 +262,7 @@ async def test_missing_model_stops_the_run_with_the_pull_command(session, settin
 
 
 async def test_newest_articles_are_scored_first(session, settings):
-    source = await make_source(session)
+    source = await make_rated_source(session)
     await make_article(session, source, "Old", fetched_at=NOW - timedelta(days=2))
     await make_article(session, source, "New", fetched_at=NOW)
     handler, requests = ollama_replying(GOOD)
@@ -264,7 +272,7 @@ async def test_newest_articles_are_scored_first(session, settings):
 
 
 async def test_score_dry_run_writes_nothing(session, settings):
-    source = await make_source(session)
+    source = await make_rated_source(session)
     await make_article(session, source, "Story")
     handler, _ = ollama_replying(GOOD)
     async with mock_client(handler) as client:
@@ -290,7 +298,7 @@ def _topic(name, *keywords):
 
 
 async def test_batch_includes_every_topic_with_a_candidate(session):
-    source = await make_source(session)
+    source = await make_rated_source(session)
     for i in range(5):
         await make_article(session, source, f"Fed decision {i}",
                            fetched_at=NOW - timedelta(minutes=i))
@@ -305,7 +313,7 @@ async def test_batch_includes_every_topic_with_a_candidate(session):
 
 
 async def test_rare_topic_is_not_starved_by_a_shared_match(session):
-    source = await make_source(session)
+    source = await make_rated_source(session)
     both = await make_article(session, source, "Weird fed story",
                               fetched_at=NOW - timedelta(days=1))
     fed = await make_article(session, source, "Fed holds rates")
@@ -317,7 +325,7 @@ async def test_rare_topic_is_not_starved_by_a_shared_match(session):
 
 
 async def test_topics_without_candidates_leave_slots_to_the_newest(session):
-    source = await make_source(session)
+    source = await make_rated_source(session)
     old = await make_article(session, source, "Old", fetched_at=NOW - timedelta(days=2))
     new = await make_article(session, source, "New", fetched_at=NOW)
 
@@ -327,7 +335,7 @@ async def test_topics_without_candidates_leave_slots_to_the_newest(session):
 
 
 async def test_batch_never_exceeds_the_limit(session):
-    source = await make_source(session)
+    source = await make_rated_source(session)
     await make_article(session, source, "Fed news")
     await make_article(session, source, "Austin news")
     topics = [_topic("Fed", "fed"), _topic("Texas", "austin")]

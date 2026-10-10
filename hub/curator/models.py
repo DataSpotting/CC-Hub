@@ -67,8 +67,18 @@ class Source(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.current_timestamp(), nullable=False
     )
+    #: The outside rating this source is known by, or NULL for unrated. A cache
+    #: of the match (``curator.ratings.link``) kept on the row so the article
+    #: list can filter on it in SQL and the scorer can skip unrated outlets;
+    #: the durable record of a choice the operator made is ``SourceBridge``.
+    outlet_rating_id: Mapped[int | None] = mapped_column(
+        ForeignKey("outlet_ratings.id", ondelete="SET NULL")
+    )
 
     articles: Mapped[list[Article]] = relationship(back_populates="source")
+    rating: Mapped[OutletRating | None] = relationship(lazy="joined")
+
+    __table_args__ = (Index("ix_sources_outlet_rating_id", "outlet_rating_id"),)
 
     @property
     def credit(self) -> str:
@@ -171,6 +181,9 @@ class ArticleScore(Base):
     trend_boost: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     #: 0-100. See scoring.combined_score; never computed anywhere else.
     combined_score: Mapped[float] = mapped_column(Float, nullable=False)
+    #: The outlet's outside reliability (0-1) this score counted, so a score can
+    #: be explained and rescored later. NULL on scores from before ratings.
+    source_reliability: Mapped[float | None] = mapped_column(Float)
     reasoning: Mapped[str | None] = mapped_column(Text)
     trending_match: Mapped[str | None] = mapped_column(String(500))
     model_version: Mapped[str | None] = mapped_column(String(100))
@@ -394,3 +407,26 @@ class OutletRating(Base):
         Index("ix_outlet_ratings_domain", "domain"),
         Index("ix_outlet_ratings_name_key", "name_key"),
     )
+
+
+class SourceBridge(Base):
+    """The operator's decision that a source *is* this rated outlet.
+
+    Keyed by the source's name (``ratings.normalise.name_key``), not its row,
+    so it outlives the source being recreated and covers spellings that
+    normalise alike, and it points at the outlet by provider and the provider's
+    own id, so it survives a re-import or a rebuilt database. It beats every
+    automatic rule. ``Source.outlet_rating_id`` is the resolved copy.
+    """
+
+    __tablename__ = "source_bridges"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    provider: Mapped[str] = mapped_column(String(20), nullable=False)
+    provider_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.current_timestamp(), nullable=False
+    )
+
+    __table_args__ = (UniqueConstraint("name_key", name="uq_source_bridges_name_key"),)

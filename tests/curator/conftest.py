@@ -122,3 +122,34 @@ async def make_article(session, source, title="A story", *, url=None, fetched_at
     session.add(article)
     await session.commit()
     return article
+
+
+async def rate_source(session, source, *, reliability=0.9, lean=0.0, label="High",
+                      lean_label="Least Biased", provider="mbfc", provider_id=None):
+    """Give ``source`` an outside rating, as a bridged or matched outlet would have."""
+    from curator.models import OutletRating
+    from curator.ratings.normalise import name_key
+
+    rating = OutletRating(
+        provider=provider,
+        provider_id=provider_id or f"t{source.id}",
+        outlet_name=source.name,
+        name_key=name_key(source.name),
+        lean=lean_label,
+        lean_score=lean,
+        reliability=label,
+        reliability_score=reliability,
+        retrieved_at=NOW,
+    )
+    session.add(rating)
+    await session.flush()
+    source.outlet_rating_id = rating.id
+    await session.commit()
+    return rating
+
+
+async def make_rated_source(session, name="Test Feed", *, reliability=0.9, **kwargs):
+    """A source whose articles the scorer will pick up."""
+    source = await make_source(session, name, **kwargs)
+    await rate_source(session, source, reliability=reliability)
+    return source

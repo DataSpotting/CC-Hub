@@ -23,10 +23,10 @@ from collections import Counter
 
 from curator.ratings.normalise import (
     clean,
-    domain_of,
     mbfc_lean_score,
     mbfc_reliability_score,
     name_key,
+    outlet_domain,
 )
 from curator.ratings.rows import ParseResult, RatingRow
 
@@ -102,7 +102,7 @@ def parse_mbfc(data: object) -> ParseResult:
             provider_id=provider_id,
             outlet_name=name[:255],
             name_key=name_key(name),
-            domain=domain_of(record.get("Source URL")),
+            domain=outlet_domain(record.get("Source URL")),
             category=category,
             lean=lean,
             lean_score=mbfc_lean_score(lean),

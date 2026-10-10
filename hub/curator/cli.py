@@ -47,8 +47,10 @@ def _parser() -> argparse.ArgumentParser:
     ratings = sub.add_parser(
         "ratings", help="import outlet ratings from a downloaded file, or match them to sources"
     )
-    ratings.add_argument("action", choices=[*PROVIDERS, "match"],
-                         help="a provider to import, or 'match' to see which sources have ratings")
+    ratings.add_argument("action", choices=[*PROVIDERS, "match", "find"],
+                         help="a provider to import, 'match' to see which sources have ratings, "
+                              "or 'find' to search the stored ratings")
+    ratings.add_argument("terms", nargs="*", help="for 'find': words in an outlet's name or address")
     ratings.add_argument("--from-file", type=Path, help="the provider's downloaded JSON file")
     ratings.add_argument("--dry-run", action="store_true",
                          help="read the file and report what is in it; write nothing")
@@ -192,13 +194,49 @@ def _print_match(match) -> None:
             print(f"  ... and {len(match.unmatched) - 40} more ({rest} articles)")
 
 
+async def _print_find(session, terms: list[str]) -> None:
+    from sqlalchemy import or_, select
+
+    from curator.models import OutletRating
+    from curator.ratings.normalise import name_key
+
+    keys = [(name_key(t), t.lower().strip()) for t in terms if t.strip()]
+    if not keys:
+        print("Give one or more words to look for, e.g.: ratings find pbs \"express news\"")
+        return
+    clauses = []
+    for key, raw in keys:
+        if key:
+            clauses.append(OutletRating.name_key.contains(key))
+        clauses.append(OutletRating.domain.contains(raw))
+    rows = (await session.scalars(
+        select(OutletRating).where(or_(*clauses)).order_by(OutletRating.outlet_name).limit(61)
+    )).all()
+    if not rows:
+        print("No stored rating matches.")
+    for rating in rows[:60]:
+        number = f" {rating.raw_score:g}" if rating.raw_score is not None else ""
+        print(f"  {rating.outlet_name} | {rating.domain or '-'} | {rating.lean or '-'} | "
+              f"{_reliability_shown(rating)}{number}")
+    if len(rows) > 60:
+        print("  ... more than 60; use more specific words.")
+
+
 async def _run_ratings(args) -> int:
+    from curator.ratings.aliases import AliasError
     from curator.ratings.match import match_report
     from curator.ratings.run import ImportRefused, import_file
 
     async with database.sessionmaker()() as session:
+        if args.action == "find":
+            await _print_find(session, args.terms)
+            return 0
         if args.action == "match":
-            _print_match(await match_report(session))
+            try:
+                _print_match(await match_report(session))
+            except AliasError as exc:
+                print(exc)
+                return 1
             return 0
         if args.from_file is None:
             print("--from-file is required to import.")

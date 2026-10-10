@@ -273,11 +273,22 @@ re-download. The dry run lists every label that disagrees with its number, and a
 flags every unmapped label, which stands in for a sample file. A repeat import within 300
 days needs `--force` (the operator pulls these about once a year; the API tier allows 3 a
 month); a dry run is never refused and does not start the clock. Matching
-(`ratings.match`) derives a source's ratings each time from the feed host, then its
-articles' hosts (Google News links excluded; the first group that matches decides, so a
-roundup feed is not outvoted), then an exact `name_key` of its name or attribution; there is
-no stored feed-to-outlet table to drift. Unmatched sources are listed, never given the
-nearest outlet. `combined_score()` does not read any of this yet.
+(`ratings.match`) derives a source's ratings each time, in this order: an **alias**
+(`curator/ratings/aliases.json`, the operator's own "this source is that outlet", e.g.
+"AP News" -> `apnews.com`), the feed host, its articles' hosts (Google News links excluded;
+the first group that matches decides, so a roundup feed is not outvoted), a source named
+like an address ("AFP.com"), then an exact `name_key` of its name or attribution. There is
+no stored feed-to-outlet table to drift. Names are never matched loosely: Google News and
+MBFC spell outlets differently ("WSJ"/"Wall Street Journal"), but "Dallas" alone fits
+fifteen MBFC outlets, so a near match would sooner or later lend one outlet another's
+rating; the join is written down by a person instead. Unmatched sources are listed, busiest
+first, with the share of stored articles that come from a rated source -- most unrated
+publisher names are one-off outlets (about 2 articles each), so the busy few matter.
+`ratings find <words>` searches the stored ratings by name or address. MBFC lists some
+outlets as a section of a bigger site (`cbsnews.com/dfw`, `madison.com/wsj`), so a rated
+outlet's `domain` keeps its path (`normalise.outlet_domain`) and only an exact alias reaches
+it -- a plain `cbsnews.com` feed never picks up a Dallas station's rating. `combined_score()`
+does not read any of this yet.
 
 **Topic descriptions are the model's brief, written "Look for: ... Skip: ..."**
 `build_messages` puts them in every prompt. `seed` replaces a description only

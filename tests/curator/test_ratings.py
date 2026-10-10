@@ -14,6 +14,7 @@ from sqlalchemy import func, select
 
 from curator.models import OutletRating
 from curator.ratings import PROVIDERS
+from curator.ratings.aliases import AliasError, load_aliases
 from curator.ratings.match import match_report, ratings_for_source
 from curator.ratings.mbfc import parse_mbfc
 from curator.ratings.normalise import (
@@ -23,6 +24,7 @@ from curator.ratings.normalise import (
     mbfc_lean_score,
     mbfc_reliability_score,
     name_key,
+    outlet_domain,
 )
 from curator.ratings.report import summarise
 from curator.ratings.run import ImportRefused, import_file
@@ -522,3 +524,77 @@ async def test_the_report_counts_articles_and_lists_the_busiest_unrated_first(se
     report = await match_report(session)
     assert [s.name for s in report.unmatched] == ["Busy Gazette", "Quiet Gazette"]
     assert report.total_articles == 6 and report.rated_articles == 2
+
+
+# --- Paths in MBFC addresses, and aliases -------------------------------------
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("cbsnews.com/dfw", "cbsnews.com/dfw"),
+    ("https://www.Madison.com/WSJ/", "madison.com/wsj"),
+    ("pbs.org", "pbs.org"),
+    ("https://pbs.org/", "pbs.org"),
+    ("localhost", None),
+    (None, None),
+])
+def test_an_outlet_address_keeps_its_path(value, expected):
+    assert outlet_domain(value) == expected
+
+
+async def test_a_station_on_a_big_sites_path_never_borrows_the_big_sites_rating(session):
+    await upsert_rows(session, parse_mbfc([
+        record(**{"Source ID#": 1}, Source="CBS News", **{"Source URL": "cbsnews.com"}),
+        record(**{"Source ID#": 2}, Source="KTVT Dallas", **{"Source URL": "cbsnews.com/dfw"}),
+    ]).rows, now=NOW)
+    source = await make_source(session, "Feed", config={"url": "https://www.cbsnews.com/latest/rss"})
+    matches = await ratings_for_source(session, source, {})
+    assert [m.rating.outlet_name for m in matches] == ["CBS News"]
+
+
+async def test_an_alias_joins_names_no_rule_could(session):
+    await upsert_rows(session, parse_mbfc([
+        record(**{"Source ID#": 1}, Source="Associated Press", **{"Source URL": "apnews.com"}),
+        record(**{"Source ID#": 2}, Source="AP Fan Page", **{"Source URL": "apfans.example"}),
+    ]).rows, now=NOW)
+    source = await make_source(session, "AP News", source_type="publisher", config={})
+    assert await ratings_for_source(session, source, {}) == []
+    (match,) = await ratings_for_source(session, source, {name_key("AP News"): "apnews.com"})
+    assert match.how == "alias" and match.rating.outlet_name == "Associated Press"
+
+
+async def test_an_alias_to_a_sections_exact_address_reaches_it(session):
+    await upsert_rows(session, parse_mbfc([
+        record(**{"Source ID#": 2}, Source="KTVT Dallas", **{"Source URL": "cbsnews.com/dfw"}),
+    ]).rows, now=NOW)
+    source = await make_source(session, "CBS Texas", source_type="publisher", config={})
+    (match,) = await ratings_for_source(session, source, {name_key("CBS Texas"): "cbsnews.com/dfw"})
+    assert match.rating.outlet_name == "KTVT Dallas"
+
+
+async def test_an_alias_to_an_outlet_that_is_not_stored_falls_through_to_the_other_rules(session):
+    await stored_ratings(session)
+    source = await make_source(session, "NPR", source_type="publisher", config={})
+    (match,) = await ratings_for_source(session, source, {name_key("NPR"): "nowhere.example"})
+    assert match.how == "name"
+
+
+def test_the_shipped_aliases_load_and_point_at_addresses():
+    aliases = load_aliases()
+    assert aliases[name_key("AP News")] == "apnews.com"
+    assert all("." in address for address in aliases.values())
+    assert not any(key.startswith("note") for key in aliases)
+
+
+def test_a_broken_alias_file_says_what_to_fix(tmp_path):
+    bad = tmp_path / "a.json"
+    bad.write_text("{nope")
+    with pytest.raises(AliasError, match="not valid JSON"):
+        load_aliases(bad)
+    bad.write_text('{"PBS": ""}')
+    with pytest.raises(AliasError, match="needs an address"):
+        load_aliases(bad)
+    bad.write_text("[1]")
+    with pytest.raises(AliasError, match="JSON object"):
+        load_aliases(bad)
+    bad.write_text('{"_note": "x", "PBS": "pbs.org"}')
+    assert load_aliases(bad) == {"pbs": "pbs.org"}

@@ -132,6 +132,28 @@ def domain_of(value: str | None) -> str | None:
     return host if "." in host else None
 
 
+def outlet_domain(value: str | None) -> str | None:
+    """A rated outlet's address: the host, plus the path where it has one.
+
+    MBFC lists some outlets as a section of a bigger site -- "cbsnews.com/dfw"
+    is one Dallas station, "madison.com/wsj" one paper -- and cutting that to
+    "cbsnews.com" would file the station under CBS News itself. The path is
+    kept, so only an exact address (an alias) can reach such an outlet and a
+    plain "cbsnews.com" feed never picks it up.
+    """
+    host = domain_of(value)
+    if host is None:
+        return None
+    text = clean(value) or ""
+    if "//" not in text:
+        text = "//" + text
+    try:
+        path = urlsplit(text).path.strip("/").lower()
+    except ValueError:
+        path = ""
+    return f"{host}/{path}" if path else host
+
+
 def domain_suffixes(domain: str | None) -> list[str]:
     """A host and its parents with at least two labels: feeds.npr.org -> npr.org.
 

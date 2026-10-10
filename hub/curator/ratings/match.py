@@ -19,6 +19,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from curator.models import Article, OutletRating, Source
+from curator.ratings.aliases import load_aliases
 from curator.ratings.normalise import domain_of, domain_suffixes, name_key
 
 #: Google News links name Google, not the outlet; the outlet's own address
@@ -34,7 +35,7 @@ ARTICLES_TO_LOOK_AT = 20
 @dataclass(frozen=True)
 class Match:
     rating: OutletRating
-    #: "domain" or "name".
+    #: "alias", "domain" or "name".
     how: str
 
 
@@ -88,8 +89,23 @@ async def domain_groups(session: AsyncSession, source: Source) -> list[list[str]
     return [group for group in groups if group]
 
 
-async def ratings_for_source(session: AsyncSession, source: Source) -> list[Match]:
-    """The ratings for a source: by domain where any matches, else by exact name."""
+async def ratings_for_source(
+    session: AsyncSession, source: Source, aliases: dict[str, str] | None = None
+) -> list[Match]:
+    """The ratings for a source: its alias, else by domain, else by exact name."""
+    aliases = load_aliases() if aliases is None else aliases
+    for name in (source.name, source.credit):
+        address = aliases.get(name_key(name))
+        if address:
+            found = (
+                await session.scalars(
+                    select(OutletRating)
+                    .where(OutletRating.domain == address)
+                    .order_by(OutletRating.provider, OutletRating.id)
+                )
+            ).all()
+            if found:
+                return [Match(rating, "alias") for rating in found]
     for domains in await domain_groups(session, source):
         found = (
             await session.scalars(
@@ -113,12 +129,15 @@ async def ratings_for_source(session: AsyncSession, source: Source) -> list[Matc
     return [Match(rating, "name") for rating in found]
 
 
-async def match_report(session: AsyncSession) -> MatchReport:
+async def match_report(
+    session: AsyncSession, aliases: dict[str, str] | None = None
+) -> MatchReport:
     """Every active outlet-like source, split into matched and not.
 
     Unmatched sources come back busiest first: a thousand one-off publisher
     names are noise, and the few that supply most stories are what matter.
     """
+    aliases = load_aliases() if aliases is None else aliases
     report = MatchReport()
     report.articles = dict(
         (await session.execute(
@@ -131,7 +150,7 @@ async def match_report(session: AsyncSession) -> MatchReport:
         .order_by(Source.name)
     )
     for source in sources:
-        matches = await ratings_for_source(session, source)
+        matches = await ratings_for_source(session, source, aliases)
         if matches:
             report.matched.append((source, matches))
         else:

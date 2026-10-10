@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from curator.collectors.base import CollectedArticle
 from curator.models import Article, Source
+from curator.ratings.link import link_source
 from curator.timeutils import to_naive_utc, utcnow
 
 #: How far back a same-titled article counts as the same story. Longer, and
@@ -145,6 +146,8 @@ async def publisher_source(session: AsyncSession, name: str) -> Source:
     )
     session.add(source)
     await session.flush()
+    # Rated or not is known now, so the article list can filter on it at once.
+    await link_source(session, source)
     return source
 
 

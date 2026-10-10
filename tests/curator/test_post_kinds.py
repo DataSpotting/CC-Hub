@@ -119,7 +119,7 @@ async def test_write_my_own_and_summaries_can_be_made_alongside_the_article_post
 
     page = await web.get("/posts")
     assert "Just my commentary" in page.text and "Write my own" not in page.text
-    assert (await web.get("/")).text.count("Write my own") >= 1
+    assert (await web.get("/?days=0")).text.count("Write my own") >= 1
 
 
 def test_summary_and_article_prompts_differ():

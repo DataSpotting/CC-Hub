@@ -159,7 +159,9 @@ async def test_pages_render(web, session):
                       detected_at=utcnow()))
     await session.commit()
 
-    page = await web.get("/")
+    # Any time: the article is dated at the fixed NOW, which drifts out of the
+    # default 7-day window as the real date moves on.
+    page = await web.get("/?days=0")
     assert page.status_code == 200
     assert "Fed holds rates" in page.text
     assert "jerome powell" in page.text
@@ -174,7 +176,7 @@ async def test_hostile_title_renders_escaped(web, session):
     source = await make_source(session)
     await make_article(session, source, '<script>alert("x")</script>',
                        summary="<img src=x onerror=alert(1)>")
-    page = await web.get("/")
+    page = await web.get("/?days=0")
     assert "<script>alert" not in page.text
     assert "&lt;script&gt;" in page.text
     assert "<img src=x" not in page.text

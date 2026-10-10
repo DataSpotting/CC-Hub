@@ -39,12 +39,23 @@ from curator.jobs import ALL_STAGES, CuratorScheduler
 from curator.models import (
     POST_KINDS,
     Article,
+    OutletRating,
     PublishedPost,
     Source,
     Topic,
     post_kind,
     post_link,
 )
+from curator.ratings import queries as rating_queries
+from curator.ratings.link import (
+    LEAN_LABELS,
+    RELIABILITY_LABELS,
+    RatingRejected,
+    bridge,
+    set_manual_rating,
+    unbridge,
+)
+from curator.ratings.normalise import BAND_SCORE_RANGES, band_for_score
 from curator.scoring import OllamaClient
 from curator.timeutils import (
     QUICK_PICKS,
@@ -94,6 +105,15 @@ def _score_class(score: float | None) -> str:
 
 
 templates.env.filters["score_class"] = _score_class
+
+
+def _band_of(rating: OutletRating | None) -> str | None:
+    """The factual band a rating is shown (and filtered) under."""
+    return band_for_score(rating.reliability_score) if rating is not None else None
+
+
+templates.env.filters["band"] = _band_of
+templates.env.filters["band_class"] = lambda band: (band or "none").replace(" ", "-")
 
 
 @asynccontextmanager
@@ -206,6 +226,7 @@ async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
         scored=q.get("scored") if q.get("scored") in ("yes", "no") else None,
         days=7 if days is None else max(days, 0),
         show_duplicates=q.get("dupes") == "1",
+        mbfc=q.get("mbfc") if q.get("mbfc") in (*BAND_SCORE_RANGES, "unrated") else None,
         page=max(_int_or_none(q.get("page")) or 1, 1),
     )
     rows, total = await article_service.list_articles(db, filters)
@@ -222,6 +243,7 @@ async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
             "filters": filters,
             "page_size": article_service.PAGE_SIZE,
             "topics": topics,
+            "bands": list(BAND_SCORE_RANGES),
             "trends": await article_service.trending_now(db),
             "trends_status": await get_state(db, TRENDS_STATUS_KEY),
             "stats": await article_service.counts(db),
@@ -372,6 +394,100 @@ async def delete_source(source_id: int, db: AsyncSession = Depends(database.get_
     await db.delete(source)
     await db.commit()
     return _redirect("/sources", msg=f"Deleted {source.name}.")
+
+
+# --- Ratings -----------------------------------------------------------------
+
+
+@app.get("/ratings", response_class=HTMLResponse)
+async def ratings_page(request: Request, db: AsyncSession = Depends(database.get_db)):
+    q = request.query_params
+    text = (q.get("q") or "").strip()
+    unrated, unrated_total = await rating_queries.unrated_sources(db, text=text)
+    finder_for = _int_or_none(q.get("for"))
+    finder_source = await db.get(Source, finder_for) if finder_for else None
+    find = (q.get("find") or "").strip()
+    results = (
+        await rating_queries.search_outlets(db, find) if finder_source is not None and find else []
+    )
+    here = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+    return templates.TemplateResponse(
+        request,
+        "ratings.html",
+        {
+            "unrated": unrated,
+            "unrated_total": unrated_total,
+            "rated_total": await rating_queries.rated_count(db),
+            "bridges": await rating_queries.bridged_sources(db),
+            "text": text,
+            "finder_source": finder_source,
+            "find": find,
+            "results": results,
+            "reliability_labels": RELIABILITY_LABELS,
+            "lean_labels": LEAN_LABELS,
+            "here": _safe_next(here, "/ratings"),
+            "msg": q.get("msg"),
+            "error": q.get("error"),
+        },
+    )
+
+
+@app.post("/ratings/{source_id}/link")
+async def link_rating(source_id: int, request: Request,
+                      db: AsyncSession = Depends(database.get_db)):
+    form = await request.form()
+    back = _safe_next(form.get("next"), "/ratings")
+    source = await db.get(Source, source_id)
+    rating = await db.get(OutletRating, _int_or_none(form.get("rating_id")) or 0)
+    if source is None or rating is None:
+        return _redirect(back, error="That source or rating no longer exists.")
+    try:
+        await bridge(db, source, rating)
+    except RatingRejected as exc:
+        return _redirect(back, error=str(exc))
+    await db.commit()
+    return _redirect(
+        "/ratings", msg=f"{source.name} is now {rating.outlet_name}; its articles will be scored."
+    )
+
+
+@app.post("/ratings/{source_id}/manual")
+async def rate_by_hand(source_id: int, request: Request,
+                       db: AsyncSession = Depends(database.get_db)):
+    form = await request.form()
+    back = _safe_next(form.get("next"), "/ratings")
+    source = await db.get(Source, source_id)
+    if source is None:
+        return _redirect(back, error="That source no longer exists.")
+    try:
+        rating = await set_manual_rating(
+            db,
+            source,
+            reliability=form.get("reliability"),
+            number=form.get("number"),
+            lean=form.get("lean"),
+            now=utcnow(),
+        )
+    except RatingRejected as exc:
+        await db.rollback()
+        return _redirect(back, error=str(exc))
+    await db.commit()
+    return _redirect(
+        "/ratings", msg=f"Rated {source.name}: factual reporting {rating.reliability}."
+    )
+
+
+@app.post("/ratings/{source_id}/unlink")
+async def unlink_rating(source_id: int, request: Request,
+                        db: AsyncSession = Depends(database.get_db)):
+    form = await request.form()
+    back = _safe_next(form.get("next"), "/ratings")
+    source = await db.get(Source, source_id)
+    if source is None:
+        return _redirect(back, error="That source no longer exists.")
+    await unbridge(db, source)
+    await db.commit()
+    return _redirect("/ratings", msg=f"Unlinked {source.name}; the automatic rules decide again.")
 
 
 @app.post("/topics/add")

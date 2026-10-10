@@ -47,9 +47,10 @@ def _parser() -> argparse.ArgumentParser:
     ratings = sub.add_parser(
         "ratings", help="import outlet ratings from a downloaded file, or match them to sources"
     )
-    ratings.add_argument("action", choices=[*PROVIDERS, "match", "find"],
+    ratings.add_argument("action", choices=[*PROVIDERS, "match", "find", "link"],
                          help="a provider to import, 'match' to see which sources have ratings, "
-                              "or 'find' to search the stored ratings")
+                              "'find' to search the stored ratings, or 'link' to re-tie every "
+                              "source to its rating (after an import or an alias change)")
     ratings.add_argument("terms", nargs="*", help="for 'find': words in an outlet's name or address")
     ratings.add_argument("--from-file", type=Path, help="the provider's downloaded JSON file")
     ratings.add_argument("--dry-run", action="store_true",
@@ -231,6 +232,17 @@ async def _run_ratings(args) -> int:
         if args.action == "find":
             await _print_find(session, args.terms)
             return 0
+        if args.action == "link":
+            from curator.ratings.link import link_all
+
+            try:
+                result = await link_all(session)
+            except AliasError as exc:
+                print(exc)
+                return 1
+            print(f"Linked {result.linked} sources to a rating, {result.unrated} have none "
+                  f"({result.changed} changed).")
+            return 0
         if args.action == "match":
             try:
                 _print_match(await match_report(session))
@@ -249,6 +261,12 @@ async def _run_ratings(args) -> int:
             print(exc)
             return 1
         _print_import(report)
+        if report.stored is not None:
+            from curator.ratings.link import link_all
+
+            result = await link_all(session)
+            print(f"Linked {result.linked} sources to a rating, {result.unrated} have none "
+                  f"({result.changed} changed).")
     return 0
 
 

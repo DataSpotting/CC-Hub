@@ -46,6 +46,15 @@
           <option value="no" {{ 'selected' if filters.scored == 'no' }}>Not yet</option>
         </select>
       </label>
+      <label>MBFC factual
+        <select name="mbfc">
+          <option value="">Any</option>
+          {% for band in bands %}
+          <option value="{{ band }}" {{ 'selected' if filters.mbfc == band }}>{{ band | title }}</option>
+          {% endfor %}
+          <option value="unrated" {{ 'selected' if filters.mbfc == 'unrated' }}>Unrated (not scored)</option>
+        </select>
+      </label>
       <label>Fetched within
         <select name="days">
           {% for d, label in [(1, "1 day"), (3, "3 days"), (7, "7 days"), (30, "30 days"), (0, "Any time")] %}
@@ -76,6 +85,10 @@
           <h2><a href="{{ article.url }}" target="_blank" rel="noopener noreferrer">{{ article.title }}</a></h2>
           <p class="meta">
             {{ article.source.name }}
+            {% set outlet = article.source.rating %}
+            {% set band = outlet | band %}
+            {% if band %}<span class="band band-{{ band | band_class }}" title="Media Bias/Fact Check rates this outlet's factual reporting {{ band | title }}{% if outlet.lean %}; political lean {{ outlet.lean }}{% endif %}">MBFC {{ band | title }}{% if outlet.lean %} · {{ outlet.lean }}{% endif %}</span>
+            {% else %}<a class="band band-none" href="/ratings?q={{ article.source.name | urlencode }}" title="No outside rating for this outlet, so its articles are not scored. Link it to a rated outlet or rate it yourself.">unrated</a>{% endif %}
             · {{ (article.published_at or article.fetched_at) | local }}
             {% if article.topic %}· <span class="tag">{{ article.topic.name }}</span>{% endif %}
             {% if score and score.trending_match %}· <span class="tag tag-trend" title="Matches a current trend">↑ {{ score.trending_match }}</span>{% endif %}

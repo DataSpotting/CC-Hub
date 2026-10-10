@@ -8,7 +8,15 @@ from datetime import datetime, timedelta
 from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator.models import Article, ArticleRating, ArticleScore, Trend
+from curator.models import (
+    Article,
+    ArticleRating,
+    ArticleScore,
+    OutletRating,
+    Source,
+    Trend,
+)
+from curator.ratings.normalise import BAND_SCORE_RANGES
 from curator.timeutils import utcnow
 
 PAGE_SIZE = 50
@@ -26,6 +34,8 @@ class ArticleFilters:
     #: Only articles fetched within this many days.
     days: int | None = 7
     show_duplicates: bool = False
+    #: A factual band from ``BAND_SCORE_RANGES``, "unrated", or None for any.
+    mbfc: str | None = None
     page: int = 1
 
 
@@ -53,6 +63,17 @@ async def list_articles(
         query = query.where(ArticleScore.id.is_(None))
     if filters.days:
         query = query.where(Article.fetched_at >= now - timedelta(days=filters.days))
+    if filters.mbfc:
+        query = query.join(Source, Source.id == Article.source_id).outerjoin(
+            OutletRating, OutletRating.id == Source.outlet_rating_id
+        )
+        if filters.mbfc == "unrated":
+            query = query.where(OutletRating.reliability_score.is_(None))
+        elif filters.mbfc in BAND_SCORE_RANGES:
+            low, high = BAND_SCORE_RANGES[filters.mbfc]
+            query = query.where(
+                OutletRating.reliability_score > low, OutletRating.reliability_score <= high
+            )
 
     total = await session.scalar(select(func.count()).select_from(query.subquery()))
 

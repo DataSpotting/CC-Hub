@@ -71,6 +71,31 @@ MBFC_RELIABILITY: dict[str, float] = {
 }
 
 
+#: Each factual band as a range of ``reliability_score`` (low, high], best first.
+#: The article filter and the badge both read these, so a row is always shown in
+#: the band the filter finds it under. They are MBFC's band edges (2.0, 4.5, 6.5,
+#: 8.5 on its 0-10 number) turned into scores (1 - n/10); 0.99999 only keeps
+#: "very high" (exactly 1.0, a number of 0) apart from "high".
+BAND_SCORE_RANGES: dict[str, tuple[float, float]] = {
+    "very high": (0.99999, 1.0),
+    "high": (0.8, 0.99999),
+    "mostly factual": (0.55, 0.8),
+    "mixed": (0.35, 0.55),
+    "low": (0.15, 0.35),
+    "very low": (-1.0, 0.15),
+}
+
+
+def band_for_score(score: float | None) -> str | None:
+    """The factual band a ``reliability_score`` falls in, or None for no score."""
+    if score is None:
+        return None
+    for label, (low, high) in BAND_SCORE_RANGES.items():
+        if low < score <= high:
+            return label
+    return "very high" if score > 1.0 else "very low"
+
+
 def band_for(number: float) -> str:
     """The factual label MBFC's bands give a number (clamped to 0-10)."""
     number = min(max(number, 0.0), 10.0)

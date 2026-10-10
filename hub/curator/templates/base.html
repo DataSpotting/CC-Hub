@@ -14,6 +14,7 @@
       {% set current = request.url.path %}
       <a href="/" class="{{ 'active' if current == '/' }}">Articles</a>
       <a href="/posts" class="{{ 'active' if current.startswith('/posts') }}">Posts</a>
+      <a href="/ratings" class="{{ 'active' if current.startswith('/ratings') }}">Ratings</a>
       <a href="/sources" class="{{ 'active' if current.startswith('/sources') }}">Sources &amp; topics</a>
     </nav>
   </header>

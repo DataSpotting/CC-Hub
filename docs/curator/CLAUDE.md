@@ -260,11 +260,16 @@ rating *changes*; an outlet missing from a newer file is kept). A provider is on
 `parse_*(data) -> ParseResult` in `PROVIDERS`; reading, the guard, storing and matching are
 shared. MBFC's `Bias` is a category (Questionable, Satire, ...) and `Political Bias` the
 lean, stored apart; a blank lean falls back to a `Bias` that is itself a place on the
-spectrum. `lean_score` (-2..+2) and `reliability_score` (0..1, evenly spaced over MBFC's six
-factual labels) are ordinal reads of the labels: a blank or unmapped label is NULL, never a
-nearest guess, and the raw labels stay so a mapping can be fixed without a re-download.
-`Factual Score` is kept raw and its direction is *not assumed* -- the dry run prints its range
-per label and says which way it runs, so check that before ever using it. The dry run also
+spectrum. Both scores follow MBFC's published bands. `lean_score` runs -1..+1, the
+midpoint of the bias band the label names (Extreme Left -0.9 ... Extreme Right +0.9; the
+bands are on a -10..+10 composite). `reliability_score` is 0 (worst)..1 (best) and comes
+from `Factual Score` when the file has it (`1 - n/10`; MBFC's number runs 0 best to 10
+worst, confirmed against the operator's file), and only otherwise from the middle of the
+label's band. The number wins because the label is just the band it lands in, and labels go
+stale: in the operator's 11,126-record file 8 disagree (Beijing Review is labelled High
+with 6.1, which is Mixed) and 201 have no number. A blank or unmapped label is NULL, never a
+nearest guess, and the raw label and number stay so a mapping can be fixed without a
+re-download. The dry run lists every label that disagrees with its number, and also
 flags every unmapped label, which stands in for a sample file. A repeat import within 300
 days needs `--force` (the operator pulls these about once a year; the API tier allows 3 a
 month); a dry run is never refused and does not start the clock. Matching

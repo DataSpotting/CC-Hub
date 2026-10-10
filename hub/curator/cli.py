@@ -139,6 +139,21 @@ def _print_import(report) -> None:
             count, low, high = summary.score_ranges[key]
             print(f"    {key:<15} {count:>5} outlets   {low:g} to {high:g}")
         print(f"  direction: {summary.direction}")
+    if summary.label_only:
+        print(f"  {summary.label_only} records have a factual label but no number "
+              "(scored from the label's band alone).")
+    if summary.band_pairs:
+        total = sum(summary.band_pairs.values())
+        noun = "label disagrees" if total == 1 else "labels disagree"
+        print(f"  ! {total} {noun} with its own number (the number is used):")
+        for (label, implied), count in summary.band_pairs.most_common():
+            print(f"      labelled {label:<15} number says {implied:<15} {count}")
+        for name, label, number, implied in summary.band_disagreements[:10]:
+            print(f"      {name} | {label} | {number:g} -> {implied}")
+        if total > 10:
+            print(f"      ... and {total - 10} more")
+    elif summary.score_ranges:
+        print("  every factual label agrees with its number.")
     if report.stored is not None:
         st = report.stored
         print(f"Stored: {st.added} new, {st.updated} changed, {st.unchanged} unchanged.")

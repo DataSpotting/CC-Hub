@@ -1,8 +1,11 @@
 """Turning a provider's labels into this app's scales, and names into keys.
 
-The scales are ordinal ranks, not measurements: "Mixed" being 0.4 says it sits
-between Mostly Factual and Low, nothing more. A label that is blank or not in a
-table here gives ``None``, never a nearest guess -- the same rule as
+Both MBFC scales follow its published bands (mediabiasfactcheck.com's scoring
+pages). Where the file carries MBFC's own number, the number is used and the
+label is only the fallback: the label is the band the number falls in, and in
+the operator's file a handful of labels disagree with their numbers (Beijing
+Review is labelled High with 6.1, which is Mixed). A label that is blank or not
+in a table here gives ``None``, never a nearest guess -- the same rule as
 ``scoring.parse_reply``: an invented number would be trained on later. The
 import's dry run lists every label it could not map, so a new one is a
 one-line addition here rather than a silent hole.
@@ -14,28 +17,67 @@ import re
 import unicodedata
 from urllib.parse import urlsplit
 
-#: -2 far left to +2 far right. "Least Biased" is MBFC's name for the middle.
+#: Where an outlet sits from -1 (far left) to +1 (far right): the midpoint of
+#: each of MBFC's bias bands, which run -10 to +10 (Extreme Left -10 to -8,
+#: Left -7.9 to -5, Left-Center -4.9 to -2, Least Biased -1.9 to +1.9, and the
+#: mirror). "Far" is MBFC's word for the outer part of Left/Right (+-7 and up).
 MBFC_LEAN: dict[str, float] = {
-    "left": -2.0,
-    "left-center": -1.0,
+    "extreme left": -0.9,
+    "far left": -0.75,
+    "left": -0.65,
+    "left-center": -0.35,
     "least biased": 0.0,
     "center": 0.0,
-    "right-center": 1.0,
-    "right": 2.0,
+    "right-center": 0.35,
+    "right": 0.65,
+    "far right": 0.75,
+    "extreme right": 0.9,
 }
 
-#: MBFC's six factual-reporting labels, evenly spaced from best to worst.
-MBFC_RELIABILITY: dict[str, float] = {
-    "very high": 1.0,
-    "high": 0.8,
-    "mostly factual": 0.6,
-    "mixed": 0.4,
-    "low": 0.2,
-    "very low": 0.0,
-}
+#: MBFC's factual-reporting bands on its own 0 (best) to 10 (worst) number,
+#: best first: (label, lowest, highest). The number is a weighted average of
+#: failed fact checks (40%), sourcing (25%), transparency (25%) and one-sidedness
+#: (10%), and the label is the band it lands in.
+MBFC_BANDS: tuple[tuple[str, float, float], ...] = (
+    ("very high", 0.0, 0.0),
+    ("high", 0.1, 1.9),
+    ("mostly factual", 2.0, 4.4),
+    ("mixed", 4.5, 6.4),
+    ("low", 6.5, 8.4),
+    ("very low", 8.5, 10.0),
+)
+
+#: Upper edges with no gaps between bands (a 1.95 belongs somewhere), so a
+#: number is placed by "below this edge", not by the published two-decimal ranges.
+_BAND_EDGES: tuple[tuple[str, float], ...] = (
+    ("very high", 1e-9),
+    ("high", 2.0),
+    ("mostly factual", 4.5),
+    ("mixed", 6.5),
+    ("low", 8.5),
+)
 
 #: Best to worst, for showing a table in a meaningful order.
-MBFC_RELIABILITY_ORDER: tuple[str, ...] = tuple(MBFC_RELIABILITY)
+MBFC_RELIABILITY_ORDER: tuple[str, ...] = tuple(label for label, _, _ in MBFC_BANDS)
+
+#: 0 (worst) to 1 (best) for a number on MBFC's scale, where 0 is best.
+def reliability_from_number(number: float) -> float:
+    return round(min(max(1.0 - number / 10.0, 0.0), 1.0), 4)
+
+
+#: A label alone gives the middle of its band.
+MBFC_RELIABILITY: dict[str, float] = {
+    label: reliability_from_number((low + high) / 2) for label, low, high in MBFC_BANDS
+}
+
+
+def band_for(number: float) -> str:
+    """The factual label MBFC's bands give a number (clamped to 0-10)."""
+    number = min(max(number, 0.0), 10.0)
+    for label, edge in _BAND_EDGES:
+        if number < edge:
+            return label
+    return "very low"
 
 
 def clean(value: object) -> str | None:
@@ -59,7 +101,10 @@ def mbfc_lean_score(label: str | None) -> float | None:
     return MBFC_LEAN.get(key) if key else None
 
 
-def mbfc_reliability_score(label: str | None) -> float | None:
+def mbfc_reliability_score(label: str | None, number: float | None = None) -> float | None:
+    """0 (worst) to 1 (best). The number wins over the label when there is one."""
+    if number is not None:
+        return reliability_from_number(number)
     key = label_key(label)
     return MBFC_RELIABILITY.get(key) if key else None
 

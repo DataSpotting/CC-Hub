@@ -96,8 +96,9 @@ fetches and reports but writes nothing (a dry run skips drafting and sending).
 Media Bias/Fact Check's free API tier returns its whole database as one JSON
 file. Save it as `curator/data/ratings/mbfc_all.json` (`curator/data/` is not
 committed), run the command above with `--dry-run` first and read the report:
-it lists every label in the file, flags any it cannot map, and shows which way
-MBFC's own number runs. Ratings are stored per provider and outlet and are
+it lists every label in the file, flags any it cannot map, and lists the outlets
+whose factual label disagrees with their own number (MBFC's number runs 0 best to
+10 worst, and the number is what is used). Ratings are stored per provider and outlet and are
 matched to your sources by domain, then by exact name. Nothing uses them in the
 score yet.
 

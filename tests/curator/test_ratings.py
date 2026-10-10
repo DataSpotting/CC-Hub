@@ -17,6 +17,7 @@ from curator.ratings import PROVIDERS
 from curator.ratings.match import match_report, ratings_for_source
 from curator.ratings.mbfc import parse_mbfc
 from curator.ratings.normalise import (
+    band_for,
     domain_of,
     domain_suffixes,
     mbfc_lean_score,
@@ -51,11 +52,17 @@ def record(**overrides) -> dict:
 # --- Label mappings ----------------------------------------------------------
 
 
-def test_lean_labels_map_onto_the_five_point_scale():
-    scores = {label: mbfc_lean_score(label) for label in
-              ("Left", "Left-Center", "Least Biased", "Right-Center", "Right")}
-    assert scores == {"Left": -2.0, "Left-Center": -1.0, "Least Biased": 0.0,
-                      "Right-Center": 1.0, "Right": 2.0}
+def test_lean_labels_map_onto_mbfcs_published_bands():
+    labels = ("Extreme Left", "Left", "Left-Center", "Least Biased",
+              "Right-Center", "Right", "Extreme Right")
+    scores = [mbfc_lean_score(label) for label in labels]
+    assert scores == [-0.9, -0.65, -0.35, 0.0, 0.35, 0.65, 0.9]
+    assert scores == sorted(scores)
+
+
+def test_far_left_and_far_right_sit_between_their_band_and_the_extreme():
+    assert mbfc_lean_score("Extreme Left") < mbfc_lean_score("Far Left") < mbfc_lean_score("Left")
+    assert mbfc_lean_score("Far Right") == -mbfc_lean_score("Far Left")
 
 
 EN_DASH = chr(0x2013)  # spelled out: a literal one trips the ambiguous-character lint
@@ -63,17 +70,46 @@ EN_DASH = chr(0x2013)  # spelled out: a literal one trips the ambiguous-characte
 
 @pytest.mark.parametrize("label", [f"Left{EN_DASH}Center", "  left-center ", "LEFT-CENTER"])
 def test_lean_label_spelling_does_not_matter(label):
-    assert mbfc_lean_score(label) == -1.0
+    assert mbfc_lean_score(label) == -0.35
 
 
 def test_reliability_labels_rank_from_best_to_worst():
     order = ["Very High", "High", "Mostly Factual", "Mixed", "Low", "Very Low"]
     scores = [mbfc_reliability_score(label) for label in order]
     assert scores == sorted(scores, reverse=True)
-    assert scores[0] == 1.0 and scores[-1] == 0.0
+    assert scores[0] == 1.0 and 0.0 < scores[-1] < 0.1
 
 
-@pytest.mark.parametrize("label", [None, "", "  ", "Questionable", "Far Left", "N/A"])
+@pytest.mark.parametrize("number, label", [
+    (0, "very high"), (0.1, "high"), (1.9, "high"), (1.95, "high"), (2.0, "mostly factual"),
+    (4.4, "mostly factual"), (4.45, "mostly factual"), (4.5, "mixed"), (6.4, "mixed"),
+    (6.5, "low"), (8.4, "low"), (8.5, "very low"), (10, "very low"),
+    (-3, "very high"), (14, "very low"),
+])
+def test_a_number_falls_in_mbfcs_published_band(number, label):
+    assert band_for(number) == label
+
+
+def test_a_label_alone_scores_the_middle_of_its_band():
+    assert mbfc_reliability_score("Very High") == 1.0
+    assert mbfc_reliability_score("High") == 0.9
+    assert mbfc_reliability_score("Mixed") == 0.455
+    assert mbfc_reliability_score("Very Low") == 0.075
+
+
+def test_the_number_beats_the_label_and_zero_is_best():
+    assert mbfc_reliability_score("High", 6.1) == 0.39
+    assert mbfc_reliability_score(None, 0) == 1.0
+    assert mbfc_reliability_score(None, 10) == 0.0
+    assert mbfc_reliability_score("Low", 5.5) > mbfc_reliability_score("Low", 8.0)
+
+
+def test_a_number_off_the_scale_is_clamped():
+    assert mbfc_reliability_score(None, -4) == 1.0
+    assert mbfc_reliability_score(None, 25) == 0.0
+
+
+@pytest.mark.parametrize("label", [None, "", "  ", "Questionable", "Sideways", "N/A"])
 def test_an_unknown_or_blank_label_is_none_never_a_guess(label):
     assert mbfc_lean_score(label) is None
     assert mbfc_reliability_score(label) is None
@@ -108,8 +144,8 @@ def test_a_record_becomes_a_row_and_the_junk_key_is_ignored():
     assert row.provider == "mbfc" and row.provider_id == "1001"
     assert row.outlet_name == "Example Gazette"
     assert row.domain == "examplegazette.com"
-    assert (row.category, row.lean, row.lean_score) == ("Left-Center", "Left-Center", -1.0)
-    assert (row.reliability, row.reliability_score) == ("High", 0.8)
+    assert (row.category, row.lean, row.lean_score) == ("Left-Center", "Left-Center", -0.35)
+    assert (row.reliability, row.reliability_score) == ("High", 0.86)
     assert row.raw_score == 1.4 and row.credibility == "High"
     assert row.country == "USA" and row.media_type == "Newspaper"
     assert result.seen == 1 and not result.skipped
@@ -118,7 +154,7 @@ def test_a_record_becomes_a_row_and_the_junk_key_is_ignored():
 def test_a_questionable_source_keeps_its_lean_apart_from_its_category():
     (row,) = parse_mbfc([record(Bias="Questionable", **{"Political Bias": "Right"})]).rows
     assert row.category == "Questionable"
-    assert (row.lean, row.lean_score) == ("Right", 2.0)
+    assert (row.lean, row.lean_score) == ("Right", 0.65)
 
 
 def test_a_category_that_is_not_a_lean_leaves_the_lean_empty():
@@ -128,12 +164,36 @@ def test_a_category_that_is_not_a_lean_leaves_the_lean_empty():
 
 def test_a_blank_political_bias_falls_back_to_a_bias_that_is_a_lean():
     (row,) = parse_mbfc([record(Bias="Right-Center", **{"Political Bias": None})]).rows
-    assert (row.lean, row.lean_score) == ("Right-Center", 1.0)
+    assert (row.lean, row.lean_score) == ("Right-Center", 0.35)
 
 
 def test_an_unmapped_lean_is_stored_raw_without_a_score():
+    (row,) = parse_mbfc([record(**{"Political Bias": "Sideways Left"})]).rows
+    assert row.lean == "Sideways Left" and row.lean_score is None
+
+
+def test_an_extreme_lean_is_mapped():
     (row,) = parse_mbfc([record(**{"Political Bias": "Extreme Left"})]).rows
-    assert row.lean == "Extreme Left" and row.lean_score is None
+    assert row.lean_score == -0.9
+
+
+def test_a_label_the_number_contradicts_is_scored_from_the_number():
+    # Beijing Review in the real file: labelled High, 6.1, which is Mixed.
+    (row,) = parse_mbfc([record(**{"Factual Reporting": "High", "Factual Score": 6.1})]).rows
+    assert row.reliability == "High" and row.raw_score == 6.1
+    assert row.reliability_score == 0.39
+
+
+def test_with_no_usable_number_the_label_is_used():
+    for score in (None, "", "n/a", "nan", float("inf")):
+        (row,) = parse_mbfc([record(**{"Factual Reporting": "Mixed", "Factual Score": score})]).rows
+        assert row.raw_score is None
+        assert row.reliability_score == 0.455
+
+
+def test_a_number_as_text_is_read():
+    (row,) = parse_mbfc([record(**{"Factual Score": " 2.5 "})]).rows
+    assert row.raw_score == 2.5 and row.reliability_score == 0.75
 
 
 def test_ids_may_arrive_as_int_float_or_digit_string():
@@ -189,13 +249,13 @@ def test_summary_flags_labels_nothing_maps_and_finds_the_numbers_direction():
         record(**{"Source ID#": 1}, Source="a", **{"Factual Reporting": "Very High", "Factual Score": 0.5}),
         record(**{"Source ID#": 2}, Source="b", **{"Factual Reporting": "Very High", "Factual Score": 0.9}),
         record(**{"Source ID#": 3}, Source="c", **{"Factual Reporting": "Very Low", "Factual Score": 9.1}),
-        record(**{"Source ID#": 4}, Source="d", **{"Factual Reporting": "Unheard Of"}),
-        record(**{"Source ID#": 5}, Source="e", **{"Political Bias": "Extreme Right"}),
+        record(**{"Source ID#": 4}, Source="d", **{"Factual Reporting": "Unheard Of", "Factual Score": None}),
+        record(**{"Source ID#": 5}, Source="e", **{"Political Bias": "Sideways Right"}),
     ]).rows
     summary = summarise(rows)
     assert summary.rows == 5 and summary.with_domain == 5
     assert summary.unmapped_reliabilities == {"Unheard Of": 1}
-    assert summary.unmapped_leans == {"Extreme Right": 1}
+    assert summary.unmapped_leans == {"Sideways Right": 1}
     assert summary.score_ranges["very high"] == (2, 0.5, 0.9)
     assert summary.direction.startswith("lower number = more reliable")
 
@@ -210,6 +270,31 @@ def test_summary_reports_the_opposite_direction_too():
 
 def test_summary_of_nothing_does_not_pretend():
     assert summarise([]).direction == "not enough data to tell"
+
+
+def _mismatch_rows():
+    return parse_mbfc([
+        record(**{"Source ID#": 1}, Source="Fine", **{"Factual Reporting": "High", "Factual Score": 1.2}),
+        record(**{"Source ID#": 2}, Source="Beijing Review", **{"Factual Reporting": "High", "Factual Score": 6.1}),
+        record(**{"Source ID#": 3}, Source="Edge", **{"Factual Reporting": "Mostly Factual", "Factual Score": 4.5}),
+        record(**{"Source ID#": 4}, Source="Badly off", **{"Factual Reporting": "Low", "Factual Score": 9.8}),
+        record(**{"Source ID#": 5}, Source="No number", **{"Factual Reporting": "Mixed", "Factual Score": None}),
+        record(**{"Source ID#": 6}, Source="Odd label", **{"Factual Reporting": "Wibble", "Factual Score": 3.0}),
+    ]).rows
+
+
+def test_summary_finds_labels_that_disagree_with_their_number_worst_first():
+    summary = summarise(_mismatch_rows())
+    assert summary.band_pairs == {("high", "mixed"): 1, ("mostly factual", "mixed"): 1,
+                                  ("low", "very low"): 1}
+    # Furthest off first (two bands), then the one-band ones by name.
+    assert [d[0] for d in summary.band_disagreements] == ["Beijing Review", "Badly off", "Edge"]
+    assert summary.label_only == 1  # "No number"; an unknown label is flagged elsewhere
+
+
+def test_a_file_where_every_label_fits_reports_none():
+    rows = parse_mbfc([record(), record(**{"Source ID#": 2}, Source="B")]).rows
+    assert not summarise(rows).band_pairs
 
 
 # --- Storing -----------------------------------------------------------------
@@ -233,12 +318,11 @@ async def test_storing_twice_changes_nothing_the_second_time(session):
 async def test_a_changed_rating_is_updated_and_redated(session):
     await upsert_rows(session, parse_mbfc([record()]).rows, now=NOW)
     later = NOW + timedelta(days=365)
-    result = await upsert_rows(
-        session, parse_mbfc([record(**{"Factual Reporting": "Mixed"})]).rows, now=later
-    )
+    changed = record(**{"Factual Reporting": "Mixed", "Factual Score": 5.0})
+    result = await upsert_rows(session, parse_mbfc([changed]).rows, now=later)
     assert result.updated == 1
     stored = await session.scalar(select(OutletRating))
-    assert (stored.reliability, stored.reliability_score) == ("Mixed", 0.4)
+    assert (stored.reliability, stored.reliability_score) == ("Mixed", 0.5)
     assert stored.retrieved_at == later
 
 

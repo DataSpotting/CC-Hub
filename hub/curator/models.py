@@ -373,13 +373,15 @@ class OutletRating(Base):
     domain: Mapped[str | None] = mapped_column(String(255))
     #: The provider's category (MBFC "Bias": Left-Center, Questionable, ...).
     category: Mapped[str | None] = mapped_column(String(60))
-    #: The label the lean was read from, and its place from -2 (left) to +2 (right).
+    #: The label the lean was read from, and its place from -1 (far left) to +1
+    #: (far right): the midpoint of MBFC's published bias band for that label.
     lean: Mapped[str | None] = mapped_column(String(60))
     lean_score: Mapped[float | None] = mapped_column(Float)
-    #: The factual-reporting label, and 0 (worst) to 1 (best) for its rank.
+    #: The factual-reporting label, and 0 (worst) to 1 (best). From ``raw_score``
+    #: when MBFC gave a number (1 - n/10), else from the middle of the label's band.
     reliability: Mapped[str | None] = mapped_column(String(60))
     reliability_score: Mapped[float | None] = mapped_column(Float)
-    #: The provider's own number, untouched. Its direction is not assumed.
+    #: The provider's own number, untouched. MBFC's runs 0 (best) to 10 (worst).
     raw_score: Mapped[float | None] = mapped_column(Float)
     credibility: Mapped[str | None] = mapped_column(String(60))
     country: Mapped[str | None] = mapped_column(String(120))

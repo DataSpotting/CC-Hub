@@ -18,6 +18,7 @@ typo in one row should still import the other 9,999.
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 
 from curator.ratings.normalise import (
@@ -58,13 +59,13 @@ def _provider_id(value: object) -> str | None:
 def _number(value: object) -> float | None:
     if isinstance(value, bool):
         return None
-    if isinstance(value, (int, float)):
-        return float(value)
     if isinstance(value, str):
         try:
-            return float(value.strip())
+            value = float(value.strip())
         except ValueError:
             return None
+    if isinstance(value, (int, float)) and math.isfinite(value):
+        return float(value)
     return None
 
 
@@ -91,6 +92,7 @@ def parse_mbfc(data: object) -> ParseResult:
         if lean is None and mbfc_lean_score(category) is not None:
             lean = category
         reliability = clean(record.get("Factual Reporting"))
+        raw_score = _number(record.get("Factual Score"))
 
         if provider_id in rows:
             # A record listed twice: the later one wins, as a correction would.
@@ -105,8 +107,8 @@ def parse_mbfc(data: object) -> ParseResult:
             lean=lean,
             lean_score=mbfc_lean_score(lean),
             reliability=reliability,
-            reliability_score=mbfc_reliability_score(reliability),
-            raw_score=_number(record.get("Factual Score")),
+            reliability_score=mbfc_reliability_score(reliability, raw_score),
+            raw_score=raw_score,
             credibility=clean(record.get("Credibility")),
             country=clean(record.get("Country")),
             media_type=clean(record.get("Media Type")),

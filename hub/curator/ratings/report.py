@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 
-from curator.ratings.normalise import MBFC_RELIABILITY_ORDER, label_key
+from curator.ratings.normalise import MBFC_RELIABILITY_ORDER, band_for, label_key
 from curator.ratings.rows import RatingRow
 
 
@@ -30,6 +30,12 @@ class Summary:
     score_ranges: dict[str, tuple[int, float, float]] = field(default_factory=dict)
     #: What the numbers say about their own direction, in words.
     direction: str = "not enough data to tell"
+    #: Records with a known label but no usable number: scored from the label alone.
+    label_only: int = 0
+    #: (label, band its number gives) -> how many records.
+    band_pairs: Counter = field(default_factory=Counter)
+    #: (outlet, label, number, band its number gives), the furthest off first.
+    band_disagreements: list[tuple[str, str, float, str]] = field(default_factory=list)
 
 
 def _direction(means: dict[str, float]) -> str:
@@ -41,6 +47,10 @@ def _direction(means: dict[str, float]) -> str:
     return (
         "lower number = more reliable" if low_is_good else "higher number = more reliable"
     ) + f" (mean {best:.1f} for the best label present, {worst:.1f} for the worst)"
+
+
+def _rank(label: str) -> int:
+    return MBFC_RELIABILITY_ORDER.index(label_key(label) or "")
 
 
 def summarise(rows: list[RatingRow]) -> Summary:
@@ -59,6 +69,17 @@ def summarise(rows: list[RatingRow]) -> Summary:
             out.unmapped_reliabilities[row.reliability] += 1
         if row.reliability and row.raw_score is not None:
             values.setdefault(label_key(row.reliability) or "", []).append(row.raw_score)
+            # The number is MBFC's measurement and the label the band it lands
+            # in, so a label that is not the number's band is a stale one.
+            label, implied = label_key(row.reliability), band_for(row.raw_score)
+            if label in MBFC_RELIABILITY_ORDER and label != implied:
+                out.band_pairs[(label, implied)] += 1
+                out.band_disagreements.append(
+                    (row.outlet_name, row.reliability, row.raw_score, implied)
+                )
+        elif row.reliability and label_key(row.reliability) in MBFC_RELIABILITY_ORDER:
+            out.label_only += 1
+    out.band_disagreements.sort(key=lambda d: (-abs(_rank(d[3]) - _rank(d[1])), d[0]))
     out.score_ranges = {
         label: (len(nums), min(nums), max(nums)) for label, nums in values.items()
     }

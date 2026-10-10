@@ -232,7 +232,8 @@ async def test_rescoring_overwrites_rather_than_duplicates(session, settings):
     article = await make_article(session, source, "Story")
     for relevance in (2, 5):
         await save_score(session, article, ScoreReply(relevance, 3, None, ""),
-                         topics_by_name={}, trends=[], model_version="m", now=NOW)
+                         topics_by_name={}, trends=[], model_version="m", now=NOW,
+                         source_reliability=0.9)
         await session.commit()
     scores = (await session.scalars(select(ArticleScore))).all()
     assert len(scores) == 1

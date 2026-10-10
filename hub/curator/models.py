@@ -31,6 +31,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -340,3 +341,54 @@ class AppState(Base):
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[dict | None] = mapped_column(JSON)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class OutletRating(Base):
+    """What one rating provider says about one outlet, as of one import.
+
+    One row per provider and outlet, never merged: where MBFC and AllSides
+    disagree the disagreement is the information, and ``retrieved_at`` says how
+    stale each answer is. Ratings are an outlet's, not an article's, and
+    nothing here is linked to a ``Source``: a source finds its ratings at
+    lookup time (``curator.ratings.match``), so there is no second record of
+    "which feed is which outlet" to drift.
+
+    The ``*_score`` columns are this app's own ordinal reading of the
+    provider's label (``curator.ratings.normalise``) and are NULL when the
+    provider gave no label or one we do not map; the raw labels are kept so a
+    mapping can be fixed without a re-download.
+    """
+
+    __tablename__ = "outlet_ratings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    #: "mbfc", ...
+    provider: Mapped[str] = mapped_column(String(20), nullable=False)
+    #: The provider's own id for the outlet, as text.
+    provider_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    outlet_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: ``normalise.name_key(outlet_name)``, so a name match is an indexed lookup.
+    name_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: Bare lower-case host without "www." -- how a feed or article URL is matched.
+    domain: Mapped[str | None] = mapped_column(String(255))
+    #: The provider's category (MBFC "Bias": Left-Center, Questionable, ...).
+    category: Mapped[str | None] = mapped_column(String(60))
+    #: The label the lean was read from, and its place from -2 (left) to +2 (right).
+    lean: Mapped[str | None] = mapped_column(String(60))
+    lean_score: Mapped[float | None] = mapped_column(Float)
+    #: The factual-reporting label, and 0 (worst) to 1 (best) for its rank.
+    reliability: Mapped[str | None] = mapped_column(String(60))
+    reliability_score: Mapped[float | None] = mapped_column(Float)
+    #: The provider's own number, untouched. Its direction is not assumed.
+    raw_score: Mapped[float | None] = mapped_column(Float)
+    credibility: Mapped[str | None] = mapped_column(String(60))
+    country: Mapped[str | None] = mapped_column(String(120))
+    media_type: Mapped[str | None] = mapped_column(String(60))
+    source_url: Mapped[str | None] = mapped_column(String(500))
+    retrieved_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("provider", "provider_id", name="uq_outlet_ratings_provider_id"),
+        Index("ix_outlet_ratings_domain", "domain"),
+        Index("ix_outlet_ratings_name_key", "name_key"),
+    )

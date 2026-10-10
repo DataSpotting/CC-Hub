@@ -9,9 +9,11 @@ import argparse
 import asyncio
 import logging
 import sys
+from pathlib import Path
 
 from curator import database
 from curator.config import get_settings
+from curator.ratings import PROVIDERS
 
 STAGES = {
     "collect": ("collect",),
@@ -42,6 +44,16 @@ def _parser() -> argparse.ArgumentParser:
         cmd.add_argument("--limit", type=int, help="articles to score (default SCORE_BATCH_SIZE)")
     prune = sub.add_parser("prune", help="remove old unrated articles")
     prune.add_argument("--dry-run", action="store_true")
+    ratings = sub.add_parser(
+        "ratings", help="import outlet ratings from a downloaded file, or match them to sources"
+    )
+    ratings.add_argument("action", choices=[*PROVIDERS, "match"],
+                         help="a provider to import, or 'match' to see which sources have ratings")
+    ratings.add_argument("--from-file", type=Path, help="the provider's downloaded JSON file")
+    ratings.add_argument("--dry-run", action="store_true",
+                         help="read the file and report what is in it; write nothing")
+    ratings.add_argument("--force", action="store_true",
+                         help="import again although the provider was imported recently")
     sub.add_parser("serve", help="run the web page, with the schedule inside it")
     return parser
 
@@ -93,6 +105,87 @@ def _print_cycle(report, *, dry_run: bool = False) -> None:
         print(note)
 
 
+def _top(counter, limit: int = 12) -> str:
+    items = counter.most_common()
+    shown = ", ".join(f"{label} {count}" for label, count in items[:limit])
+    return shown + (f", ... {len(items) - limit} more" if len(items) > limit else "")
+
+
+def _print_import(report) -> None:
+    from curator.ratings.normalise import MBFC_RELIABILITY_ORDER
+
+    parsed, summary = report.parsed, report.summary
+    print(f"{report.provider}: {parsed.seen} records read, {len(parsed.rows)} usable"
+          f" ({summary.with_domain} with a domain).")
+    for reason, count in parsed.skipped.items():
+        print(f"  skipped {count}: {reason}")
+    if parsed.duplicates:
+        print(f"  {parsed.duplicates} repeated ids (the later record was kept)")
+    print(f"  category:  {_top(summary.categories)}")
+    print(f"  lean:      {_top(summary.leans)}")
+    print(f"  factual:   {_top(summary.reliabilities)}")
+    print(f"  credibility: {_top(summary.credibilities)}")
+    if summary.unmapped_leans:
+        print(f"  ! lean labels with no mapping (stored without a score): "
+              f"{_top(summary.unmapped_leans)}")
+    if summary.unmapped_reliabilities:
+        print(f"  ! factual labels with no mapping (stored without a score): "
+              f"{_top(summary.unmapped_reliabilities)}")
+    if summary.score_ranges:
+        print("  the provider's own number, by factual label:")
+        order = [k for k in MBFC_RELIABILITY_ORDER if k in summary.score_ranges]
+        order += [k for k in summary.score_ranges if k not in order]
+        for key in order:
+            count, low, high = summary.score_ranges[key]
+            print(f"    {key:<15} {count:>5} outlets   {low:g} to {high:g}")
+        print(f"  direction: {summary.direction}")
+    if report.stored is not None:
+        st = report.stored
+        print(f"Stored: {st.added} new, {st.updated} changed, {st.unchanged} unchanged.")
+    elif report.dry_run:
+        print("Dry run: nothing was written.")
+
+
+def _print_match(match) -> None:
+    print(f"{len(match.matched)} sources have ratings; {len(match.unmatched)} do not.")
+    for source, found in match.matched[:60]:
+        parts = ", ".join(
+            f"{m.rating.provider}: {m.rating.lean or '-'} / {m.rating.reliability or '-'}"
+            f" ({m.how})" for m in found
+        )
+        print(f"  ✓ {source.name}: {parts}")
+    if len(match.matched) > 60:
+        print(f"  ... and {len(match.matched) - 60} more matched")
+    if match.unmatched:
+        print("Without a rating:")
+        for source in match.unmatched[:80]:
+            print(f"  - {source.name}")
+        if len(match.unmatched) > 80:
+            print(f"  ... and {len(match.unmatched) - 80} more")
+
+
+async def _run_ratings(args) -> int:
+    from curator.ratings.match import match_report
+    from curator.ratings.run import ImportRefused, import_file
+
+    async with database.sessionmaker()() as session:
+        if args.action == "match":
+            _print_match(await match_report(session))
+            return 0
+        if args.from_file is None:
+            print("--from-file is required to import.")
+            return 2
+        try:
+            report = await import_file(
+                session, args.action, args.from_file, dry_run=args.dry_run, force=args.force
+            )
+        except ImportRefused as exc:
+            print(exc)
+            return 1
+        _print_import(report)
+    return 0
+
+
 async def _run(args) -> int:
     settings = get_settings()
     await database.init_db()
@@ -118,6 +211,8 @@ async def _run(args) -> int:
                 score_limit=args.limit,
             )
             _print_cycle(report, dry_run=args.dry_run)
+        elif args.command == "ratings":
+            return await _run_ratings(args)
         elif args.command == "prune":
             from curator.jobs import run_prune
 

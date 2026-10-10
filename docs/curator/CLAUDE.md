@@ -249,6 +249,31 @@ uploads nothing refers to; if it answers `unknown_images`, those go up again,
 once. An older droplet without the media route leaves the post `approved`,
 waiting, with a message to deploy the update.
 
+**Outlet ratings are stored per provider, matched at lookup, and not yet in the score**
+(`curator/ratings/`, `outlet_ratings`). MBFC's free API tier returns its whole database
+as a JSON list of dicts, so MBFC is an import of that file (`python -m curator ratings mbfc
+--from-file ...`), not a scraper. The file lives in `curator/data/ratings/` (git-ignored with
+the rest of `curator/data/`) and is never committed -- it is MBFC's database -- so the tests
+use invented records. One row per provider and outlet, never merged: where raters disagree
+that is the information, and `retrieved_at` says how stale each is (it moves only when a
+rating *changes*; an outlet missing from a newer file is kept). A provider is one
+`parse_*(data) -> ParseResult` in `PROVIDERS`; reading, the guard, storing and matching are
+shared. MBFC's `Bias` is a category (Questionable, Satire, ...) and `Political Bias` the
+lean, stored apart; a blank lean falls back to a `Bias` that is itself a place on the
+spectrum. `lean_score` (-2..+2) and `reliability_score` (0..1, evenly spaced over MBFC's six
+factual labels) are ordinal reads of the labels: a blank or unmapped label is NULL, never a
+nearest guess, and the raw labels stay so a mapping can be fixed without a re-download.
+`Factual Score` is kept raw and its direction is *not assumed* -- the dry run prints its range
+per label and says which way it runs, so check that before ever using it. The dry run also
+flags every unmapped label, which stands in for a sample file. A repeat import within 300
+days needs `--force` (the operator pulls these about once a year; the API tier allows 3 a
+month); a dry run is never refused and does not start the clock. Matching
+(`ratings.match`) derives a source's ratings each time from the feed host, then its
+articles' hosts (Google News links excluded; the first group that matches decides, so a
+roundup feed is not outvoted), then an exact `name_key` of its name or attribution; there is
+no stored feed-to-outlet table to drift. Unmatched sources are listed, never given the
+nearest outlet. `combined_score()` does not read any of this yet.
+
 **Topic descriptions are the model's brief, written "Look for: ... Skip: ..."**
 `build_messages` puts them in every prompt. `seed` replaces a description only
 while it still matches one an earlier seed wrote (`PREVIOUS_DESCRIPTIONS`), so

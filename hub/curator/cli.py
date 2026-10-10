@@ -161,22 +161,35 @@ def _print_import(report) -> None:
         print("Dry run: nothing was written.")
 
 
+def _reliability_shown(rating) -> str:
+    """The band MBFC's number gives, not a label the number may contradict."""
+    from curator.ratings.normalise import band_for
+
+    if rating.raw_score is not None:
+        return band_for(rating.raw_score).title()
+    return rating.reliability or "-"
+
+
 def _print_match(match) -> None:
     print(f"{len(match.matched)} sources have ratings; {len(match.unmatched)} do not.")
-    for source, found in match.matched[:60]:
+    total, rated = match.total_articles, match.rated_articles
+    if total:
+        print(f"Stored articles: {total}; from a rated source: {rated} ({rated / total:.0%}).")
+    for source, found in match.matched[:30]:
         parts = ", ".join(
-            f"{m.rating.provider}: {m.rating.lean or '-'} / {m.rating.reliability or '-'}"
+            f"{m.rating.provider}: {m.rating.lean or '-'} / {_reliability_shown(m.rating)}"
             f" ({m.how})" for m in found
         )
-        print(f"  ✓ {source.name}: {parts}")
-    if len(match.matched) > 60:
-        print(f"  ... and {len(match.matched) - 60} more matched")
+        print(f"  + {source.name}: {parts}")
+    if len(match.matched) > 30:
+        print(f"  ... and {len(match.matched) - 30} more matched")
     if match.unmatched:
-        print("Without a rating:")
-        for source in match.unmatched[:80]:
-            print(f"  - {source.name}")
-        if len(match.unmatched) > 80:
-            print(f"  ... and {len(match.unmatched) - 80} more")
+        print("Without a rating, most articles first:")
+        for source in match.unmatched[:40]:
+            print(f"  - {source.name} ({match.articles.get(source.id, 0)} articles)")
+        if len(match.unmatched) > 40:
+            rest = sum(match.articles.get(s.id, 0) for s in match.unmatched[40:])
+            print(f"  ... and {len(match.unmatched) - 40} more ({rest} articles)")
 
 
 async def _run_ratings(args) -> int:

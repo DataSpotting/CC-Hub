@@ -490,3 +490,35 @@ async def test_the_report_splits_matched_from_unmatched_and_skips_search_sources
     report = await match_report(session)
     assert [s.name for s, _ in report.matched] == ["NPR"]
     assert [s.name for s in report.unmatched] == ["Nobody Heard Of"]
+
+
+async def test_a_publisher_named_like_an_address_matches_that_domain(session):
+    await upsert_rows(session, parse_mbfc([
+        record(**{"Source ID#": 9}, Source="Agence France-Presse", **{"Source URL": "afp.com"}),
+    ]).rows, now=NOW)
+    source = await make_source(session, "AFP.com", source_type="publisher", config={})
+    (match,) = await ratings_for_source(session, source)
+    assert match.how == "domain" and match.rating.outlet_name == "Agence France-Presse"
+
+
+async def test_a_name_with_spaces_is_not_read_as_an_address(session):
+    await upsert_rows(session, parse_mbfc([
+        record(**{"Source ID#": 9}, Source="Elsewhere", **{"Source URL": "wall.st"}),
+    ]).rows, now=NOW)
+    source = await make_source(session, "24/7 Wall St.", source_type="publisher", config={})
+    assert await ratings_for_source(session, source) == []
+
+
+async def test_the_report_counts_articles_and_lists_the_busiest_unrated_first(session):
+    await stored_ratings(session)
+    rated = await make_source(session, "NPR", source_type="publisher", config={})
+    quiet = await make_source(session, "Quiet Gazette", source_type="publisher", config={})
+    busy = await make_source(session, "Busy Gazette", source_type="publisher", config={})
+    for i in range(2):
+        await make_article(session, rated, f"npr {i}", url=f"https://news.google.com/rss/a{i}")
+    await make_article(session, quiet, "quiet", url="https://news.google.com/rss/q")
+    for i in range(3):
+        await make_article(session, busy, f"busy {i}", url=f"https://news.google.com/rss/b{i}")
+    report = await match_report(session)
+    assert [s.name for s in report.unmatched] == ["Busy Gazette", "Quiet Gazette"]
+    assert report.total_articles == 6 and report.rated_articles == 2

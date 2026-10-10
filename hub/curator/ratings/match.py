@@ -4,16 +4,18 @@ Nothing is stored: a source's matches are derived from its feed address, the
 addresses of its articles and its name each time they are wanted, so there is
 no table of "which feed is which outlet" to go stale. A domain match beats a
 name match -- a domain is the outlet's own, a name is only how two lists spell
-it -- and a name must agree exactly after ``normalise.name_key``. A source that
-matches nothing is listed, never given the nearest outlet's rating.
+it -- and a name must agree exactly after ``normalise.name_key``. A publisher
+whose name is itself an address ("AFP.com") is matched as that domain. A source
+that matches nothing is listed, never given the nearest outlet's rating.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from curator.models import Article, OutletRating, Source
@@ -39,7 +41,18 @@ class Match:
 @dataclass
 class MatchReport:
     matched: list[tuple[Source, list[Match]]] = field(default_factory=list)
+    #: Most articles first: the outlets whose missing rating costs the most.
     unmatched: list[Source] = field(default_factory=list)
+    #: Stored articles per source id (every article not yet pruned).
+    articles: dict[int, int] = field(default_factory=dict)
+
+    @property
+    def total_articles(self) -> int:
+        return sum(self.articles.values())
+
+    @property
+    def rated_articles(self) -> int:
+        return sum(self.articles.get(source.id, 0) for source, _ in self.matched)
 
 
 def _candidates(host: str | None) -> list[str]:
@@ -69,6 +82,9 @@ async def domain_groups(session: AsyncSession, source: Source) -> list[list[str]
             if candidate not in article_hosts:
                 article_hosts.append(candidate)
     groups.append(article_hosts)
+    # "AFP.com" or "foxnews.com" as an outlet name: no spaces, and a domain.
+    if not re.search(r"\s", source.name or ""):
+        groups.append(_candidates(domain_of(source.name)))
     return [group for group in groups if group]
 
 
@@ -98,8 +114,17 @@ async def ratings_for_source(session: AsyncSession, source: Source) -> list[Matc
 
 
 async def match_report(session: AsyncSession) -> MatchReport:
-    """Every active outlet-like source, split into matched and not."""
+    """Every active outlet-like source, split into matched and not.
+
+    Unmatched sources come back busiest first: a thousand one-off publisher
+    names are noise, and the few that supply most stories are what matter.
+    """
     report = MatchReport()
+    report.articles = dict(
+        (await session.execute(
+            select(Article.source_id, func.count()).group_by(Article.source_id)
+        )).all()
+    )
     sources = await session.scalars(
         select(Source)
         .where(Source.source_type.in_(OUTLET_SOURCE_TYPES), Source.is_active.is_(True))
@@ -111,4 +136,5 @@ async def match_report(session: AsyncSession) -> MatchReport:
             report.matched.append((source, matches))
         else:
             report.unmatched.append(source)
+    report.unmatched.sort(key=lambda s: (-report.articles.get(s.id, 0), s.name))
     return report

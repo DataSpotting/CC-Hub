@@ -476,3 +476,14 @@ async def test_the_page_refreshes_stale_platform_rules_from_the_droplet(web, ses
     assert rules["bluesky"].link_placement == "card"
     await web_module._rules(session)
     assert len(asked) == 1, "asked at most once in the window"
+
+
+async def test_draft_makers_return_their_picture_from_the_posting_apps_origin(web, session, droplet):
+    await _draft(session)
+    page = (await web.get("/posts")).text.replace("&amp;", "&")
+    assert 'id="maker-config" data-origin="https://droplet.test"' in page
+    assert "data-maker=\"https://droplet.test/compose?open=meme&return=1" in page
+    assert "data-maker=\"https://droplet.test/compose?open=card&return=1" in page
+    script = (await web.get("/static/js/posts.js")).text
+    # Only the popup this page opened, from the posting app's origin, is heard.
+    assert "event.origin !== origin" in script and "event.source !== pending.popup" in script

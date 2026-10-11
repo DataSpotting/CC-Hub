@@ -276,9 +276,11 @@ look at that page after the first run and fix or switch off any that fail.
 - **Delete a source** from the Sources page. A source with articles needs the
   tick that also deletes them (with their scores and ratings); posts made from
   them stay. `seed` will not put a deleted source back.
-- **Make a meme / quote card**: with `DROPLET_URL` set, each article and draft
-  has buttons that open the posting app's Compose page with the story's words in
-  its meme maker or quote card maker.
+- **Make a meme / quote card**: with `DROPLET_URL` set, a draft's buttons open the
+  posting app's meme maker or quote card maker in a popup with the story's words in
+  it; "Add to the post" there puts the finished picture among the draft's photos
+  (set `CURATOR_ORIGIN=http://127.0.0.1:8001` in the posting app's `.env`). Articles'
+  own buttons just open Compose.
 
 The same story from two sources is stored once and linked; the copy is never
 scored.

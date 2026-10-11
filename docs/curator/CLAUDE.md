@@ -447,11 +447,19 @@ shapes (Bluesky `getTrends`/`getTrendingTopics`, Mastodon `/api/v1/trends/*`, Re
 reachable here, so they have only run against fakes. Reddit often refuses anonymous
 requests; expect that board to show an error.
 
-**Memes and quote cards are made in the posting app, reached by a link.** The droplet
-cannot call this PC and the makers are browser code there, so `droplet.compose_url` builds
-`<DROPLET_URL>/compose?open=meme|card&words=&text=&link=&credit=` and the Articles and
-Posts pages offer it as a button (absent when no droplet is set; Google News links are
-left out of `link`).
+**Memes and quote cards are made in the posting app, in a popup that hands the picture
+back.** The makers are browser code (and the card needs Pillow) on the droplet, and the
+two apps share no code, so there is no copy here. A draft's "Make a meme / quote card"
+buttons (`data-maker`, `droplet.compose_url(send_back=True)`) open the posting app's
+Compose page as a popup with `return=1`; its maker then `postMessage`s the finished
+`File` to this page, and `posts.js` adds it to that draft's photos through
+`initImageDrop(...).add` -- uploaded at send time like any photo, so the draft keeps its
+rating, idempotency key and numbers. It listens only for the popup it opened
+(`event.source`), from the droplet's origin (`#maker-config`, `droplet.droplet_origin`).
+The droplet must have `CURATOR_ORIGIN` set to this page's origin or it will not send
+anything back. The Articles page has no draft form, so its buttons are plain links that
+open Compose (no `return`); make the draft first to get the picture attached. An iframe
+is not possible: the droplet sends `X-Frame-Options: SAMEORIGIN`.
 
 ## Not built yet
 

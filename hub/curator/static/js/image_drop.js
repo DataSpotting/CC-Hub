@@ -98,4 +98,5 @@ function initImageDrop(input, zone, strip, scope, maxFiles) {
     event.preventDefault();
     add(images.map(named));
   });
+  return { add: add };
 }

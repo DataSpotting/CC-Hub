@@ -153,7 +153,37 @@ document.querySelectorAll('form.draft-edit').forEach(function (form) {
 
   const input = form.querySelector('[data-drop-input]');
   if (input) {
-    initImageDrop(input, form.querySelector('[data-drop-zone]'),
+    form.imageDrop = initImageDrop(input, form.querySelector('[data-drop-zone]'),
                   form.querySelector('[data-drop-strip]'), form, Number(input.dataset.max) || 1);
   }
 });
+
+// "Make a meme / quote card": the posting app's maker opens in a popup and sends the
+// finished picture back, which joins this draft's photos like a pasted one. Only the
+// popup this page opened, from the posting app's own origin, is listened to.
+(function () {
+  const config = document.getElementById('maker-config');
+  const origin = config ? config.dataset.origin : '';
+  if (!origin) return;
+  let pending = null;
+
+  document.addEventListener('click', function (event) {
+    const button = event.target.closest('[data-maker]');
+    if (!button) return;
+    const form = button.closest('form');
+    if (!form || !form.imageDrop) return;
+    const popup = window.open(button.dataset.maker, 'curator-maker', 'popup,width=1100,height=800');
+    if (popup) pending = { popup: popup, form: form };
+  });
+
+  window.addEventListener('message', function (event) {
+    if (event.origin !== origin || !pending || event.source !== pending.popup) return;
+    const data = event.data || {};
+    if (data.type !== 'curator-image' || !Array.isArray(data.files)) return;
+    const images = data.files.filter(function (file) {
+      return file instanceof File && file.type.indexOf('image/') === 0;
+    });
+    if (images.length) pending.form.imageDrop.add(images);
+    pending = null;
+  });
+})();

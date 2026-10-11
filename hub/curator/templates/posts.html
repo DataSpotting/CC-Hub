@@ -176,8 +176,8 @@
           {% set shown = (post.text or post.headline or '') %}
           {% set meme_url = compose_url("meme", words=(post.headline or shown), text=shown, link=(post.link or (article.url if article else '')), credit=(article.source.credit if article else '')) if shown else '' %}
           {% if meme_url %}
-          <a class="btn btn-ghost btn-sm" href="{{ meme_url }}" target="_blank" rel="noopener" title="Opens the posting app's meme maker with this post's words in it (save the draft first)">Make a meme</a>
-          <a class="btn btn-ghost btn-sm" href="{{ compose_url('card', words=(post.headline or shown), text=shown, link=(post.link or (article.url if article else '')), credit=(article.source.credit if article else '')) }}" target="_blank" rel="noopener" title="Opens the posting app's quote card maker with this post's words in it (save the draft first)">Make a quote card</a>
+          <button type="button" class="btn btn-ghost btn-sm" data-maker="{{ compose_url('meme', words=(post.headline or shown), text=shown, link=(post.link or (article.url if article else '')), credit=(article.source.credit if article else ''), send_back=True) }}" title="Opens the posting app's meme maker with this post's words in it; the finished meme is added to this draft's photos">Make a meme</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-maker="{{ compose_url('card', words=(post.headline or shown), text=shown, link=(post.link or (article.url if article else '')), credit=(article.source.credit if article else ''), send_back=True) }}" title="Opens the posting app's quote card maker with this post's words in it; the finished card is added to this draft's photos">Make a quote card</button>
           {% endif %}
           {% if card.kind != 'commentary' %}
           <button type="submit" formaction="/posts/{{ post.id }}/redraft" class="btn btn-ghost btn-sm" formnovalidate>Redraft</button>
@@ -275,6 +275,7 @@
   </li>
   {% endfor %}
 </ol>
+<div id="maker-config" data-origin="{{ droplet_origin() }}" hidden></div>
 <script src="/static/js/image_drop.js"></script>
 <script src="/static/js/posts.js"></script>
 {% endblock %}

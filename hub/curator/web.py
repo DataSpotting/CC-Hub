@@ -42,7 +42,13 @@ from curator.collection import (
 )
 from curator.collectors.base import CollectedArticle, CollectorError
 from curator.config import get_settings
-from curator.droplet import DropletClient, DropletError, DropletRejected, compose_url
+from curator.droplet import (
+    DropletClient,
+    DropletError,
+    DropletRejected,
+    compose_url,
+    droplet_origin,
+)
 from curator.ingest import normalise_url, store_articles, url_hash
 from curator.jobs import ALL_STAGES, CuratorScheduler
 from curator.models import (
@@ -109,6 +115,7 @@ def make_web_client() -> httpx.AsyncClient:
 
 templates = Jinja2Templates(directory=str(HERE / "templates"))
 templates.env.filters["local"] = format_local
+templates.env.globals["droplet_origin"] = lambda: droplet_origin(get_settings())
 templates.env.globals["compose_url"] = lambda tool, **kw: compose_url(get_settings(), tool, **kw)
 
 

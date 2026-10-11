@@ -267,6 +267,21 @@ look at that page after the first run and fix or switch off any that fail.
   written, so check each list on your PC, and a platform that fails says so on
   its own board.
 
+## Trending widely and Reddit boards
+
+- **Reddit boards are managed in the app** (Trending page, *Reddit boards*): add a subreddit
+  (it is test-fetched at once), give it a type, switch it off or remove it. Types are news,
+  politics, local and general; local boards (r/austin comes with it) get their own **Local**
+  tab and stay out of *News & politics*. `REDDIT_SUBREDDITS` only seeds the list the first time.
+- **Across platforms** shows topics that turn up on two or more boards. Items are embedded with
+  a small local model (`ollama pull nomic-embed-text`), linked when alike enough
+  (`CROSS_MATCH_THRESHOLD`) and your chat model names each group and drops members that are
+  not really about it. Without the embedding model it matches shared words only and says so.
+- A topic trending widely gets extra focus three ways: a *Trending widely* box above the
+  per-platform boxes on the Articles page, a badge on matching article cards, and the full
+  trend boost in an article's score (three or more boards, `WIDE_TREND_BOARDS`; two get less).
+- X/Twitter is not included: its trends API is paid and scraping it is blocked.
+
 ## Finding things
 
 - **Search articles** on the Articles page: every word must appear in the

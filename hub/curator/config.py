@@ -48,6 +48,13 @@ class CuratorSettings(BaseSettings):
     mastodon_instance: str = "mastodon.social"
     #: Subreddits whose hot posts are listed as a news / politics board.
     reddit_subreddits: str = "politics,news,worldnews"
+    #: Local model that turns a trend into a vector, to find the same topic on
+    #: several boards (`ollama pull nomic-embed-text`).
+    embed_model: str = "nomic-embed-text"
+    #: Cosine similarity at which two items from different boards are one topic.
+    cross_match_threshold: float = 0.75
+    #: A topic on this many boards gets the full trend boost (fewer, a lesser one).
+    wide_trend_boards: int = 3
     #: Reddit refuses anonymous requests that do not say who is asking, in its
     #: own format: "<platform>:<app>:<version> (by /u/<name>)". Your Reddit name.
     reddit_user_agent_name: str = ""

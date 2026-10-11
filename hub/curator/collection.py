@@ -15,17 +15,19 @@ import httpx
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from curator import subreddits
 from curator.collectors import gdelt, google_news, newsapi, rss, trend_feeds
 from curator.collectors.base import CollectedArticle, CollectorError
 from curator.config import CuratorSettings
 from curator.ingest import IngestResult, store_articles
-from curator.models import AppState, Source, Trend
+from curator.models import AppState, Source, Trend, TrendCluster
 from curator.timeutils import utcnow
 
 logger = logging.getLogger(__name__)
 
 NEWSAPI_USAGE_KEY = "newsapi_usage"
 TRENDS_STATUS_KEY = "trends_status"
+CROSS_STATUS_KEY = "cross_status"
 
 #: How far back NewsAPI is asked to search when a query has never run.
 NEWSAPI_FIRST_LOOKBACK = timedelta(days=2)
@@ -273,7 +275,9 @@ async def collect_trends(
     total = 0
     failures: list[tuple[trend_feeds.Feed, str]] = []
     per_feed: dict[str, dict] = {}
-    feeds = trend_feeds.feeds_for(settings)
+    # Subreddits are the operator's list in the database (seeded from the env).
+    listed = await subreddits.active(session, settings, seed=not dry_run)
+    feeds = trend_feeds.feeds_for(settings, listed)
     for feed in feeds:
         try:
             trends = await feed.fetch(client)
@@ -294,7 +298,7 @@ async def collect_trends(
                     rank=trend.rank,
                     volume=trend.volume,
                     detected_at=now,
-                    category=trend.category or feed.category,
+                    category=feed.category if feed.category_is_set else (trend.category or feed.category),
                     url=trend.url,
                     detail=(trend.detail or "")[:255] or None,
                 )
@@ -312,5 +316,6 @@ async def collect_trends(
 
 
 async def prune_trends(session: AsyncSession, older_than: datetime) -> int:
+    await session.execute(delete(TrendCluster).where(TrendCluster.detected_at < older_than))
     result = await session.execute(delete(Trend).where(Trend.detected_at < older_than))
     return result.rowcount or 0

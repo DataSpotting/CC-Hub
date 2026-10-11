@@ -4,16 +4,48 @@
 <div class="page-head">
   <h1>What's trending</h1>
   <p class="muted">
-    Each platform on its own, in its own order. Their numbers are not comparable, so nothing is added together.
+    Each platform on its own, in its own order. Their numbers are not comparable, so the boards are never added together;
+    <em>Across platforms</em> shows only the topics that turn up on more than one.
     {% if trends_status.at %}Last fetched {{ trends_status.at[:16].replace('T', ' ') }} UTC.{% endif %}
   </p>
   <div class="tabs">
-    <a href="/trends?lens=news" class="{{ 'active' if news_only }}">News &amp; politics</a>
-    <a href="/trends?lens=all" class="{{ 'active' if not news_only }}">Everything</a>
+    <a href="/trends?lens=news" class="{{ 'active' if lens == 'news' }}">News &amp; politics</a>
+    <a href="/trends?lens=local" class="{{ 'active' if lens == 'local' }}">Local</a>
+    <a href="/trends?lens=all" class="{{ 'active' if lens == 'all' }}">Everything</a>
+    <a href="/trends?lens=across" class="{{ 'active' if lens == 'across' }}">Across platforms</a>
     <form method="post" action="/run/trends"><button type="submit" class="btn btn-ghost btn-sm">Fetch now</button></form>
   </div>
 </div>
 
+{% if lens == 'across' %}
+  {% if cross_status.method == 'words' %}<p class="flash flash-err">Matched by shared words only. {{ cross_status.note or '' }}</p>
+  {% elif cross_status.note %}<p class="flash flash-err">{{ cross_status.note }}</p>{% endif %}
+  {% for cluster in clusters %}
+  <section class="card board">
+    <h2>{{ cluster.label }}</h2>
+    <p class="muted">On {{ cluster.boards | length }} boards across {{ cluster.platforms }} platform{{ 's' if cluster.platforms != 1 }}
+      <span class="trend-actions">
+        <a href="/?q={{ cluster.label | urlencode }}" title="Articles I have already pulled">mine</a>
+        <a href="/search?q={{ cluster.label | urlencode }}" title="Search the web for it">web</a>
+      </span>
+    </p>
+    <ul class="trends">
+      {% for item in cluster.items %}
+      <li>
+        <span class="tag">{{ item.source }}</span>
+        {% if item.url %}<a href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ item.name }}</a>{% else %}{{ item.name }}{% endif %}
+        {% if item.detail %}<span class="muted">{{ item.detail }}</span>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% else %}
+  <div class="empty">
+    <p>No topic is on two or more boards right now.</p>
+    <p class="muted">Press <em>Fetch now</em>. Matching uses the <code>{{ 'nomic-embed-text' }}</code> embedding model in Ollama (<code>ollama pull nomic-embed-text</code>), and falls back to shared words without it.</p>
+  </div>
+  {% endfor %}
+{% else %}
 {% for board in boards %}
 <section class="card board">
   <h2>{{ board.label }}</h2>
@@ -22,7 +54,7 @@
     {% for trend in board.items %}
     <li>
       {% if trend.url %}<a href="{{ trend.url }}" target="_blank" rel="noopener noreferrer">{{ trend.name }}</a>{% else %}{{ trend.name }}{% endif %}
-      {% if trend.category in ('news', 'politics') and not news_only %}<span class="tag">{{ trend.category }}</span>{% endif %}
+      {% if trend.category in ('news', 'politics', 'local') and lens == 'all' %}<span class="tag">{{ trend.category }}</span>{% endif %}
       {% if trend.detail %}<span class="muted">{{ trend.detail }}</span>{% endif %}
       {% if trend.volume %}<span class="muted">· {{ '{:,}'.format(trend.volume) }}</span>{% endif %}
       <span class="trend-actions">
@@ -32,12 +64,49 @@
     </li>
     {% endfor %}
   </ol>
-  {% if board.hidden %}<p class="muted">{{ board.hidden }} more on this list are not news or politics.</p>{% endif %}
+  {% if board.hidden %}<p class="muted">{{ board.hidden }} more on this list are in another view.</p>{% endif %}
 </section>
 {% else %}
 <div class="empty">
-  <p>Nothing {% if news_only %}in news or politics {% endif %}from the last day.</p>
+  <p>Nothing {% if lens == 'local' %}local {% elif lens == 'news' %}in news or politics {% endif %}from the last day.</p>
   <p class="muted">Press <em>Fetch now</em>. Platforms are chosen with TREND_SOURCES in <code>curator/.env</code>.</p>
 </div>
 {% endfor %}
+{% endif %}
+
+<section class="card" id="reddit-boards">
+  <h2>Reddit boards</h2>
+  <p class="muted">Each subreddit is its own board. The type decides where it shows: news and politics together, local on its own tab, general only under Everything.</p>
+  <table class="table">
+    <tbody>
+      {% for sub in subreddits %}
+      <tr>
+        <td><strong>r/{{ sub.name }}</strong></td>
+        <td>
+          <form method="post" action="/trends/subreddits/{{ sub.id }}/update" class="inline-form">
+            <select name="category" aria-label="Type">
+              {% for c in categories %}<option value="{{ c }}" {{ 'selected' if sub.category == c }}>{{ c }}</option>{% endfor %}
+            </select>
+            <label class="check"><input type="checkbox" name="is_active" {{ 'checked' if sub.is_active }}> on</label>
+            <button type="submit" class="btn btn-ghost btn-sm">Save</button>
+          </form>
+        </td>
+        <td>
+          <form method="post" action="/trends/subreddits/{{ sub.id }}/delete"><button type="submit" class="btn btn-ghost btn-sm">Remove</button></form>
+        </td>
+      </tr>
+      {% else %}
+      <tr><td class="muted">No subreddits yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <form method="post" action="/trends/subreddits/add" class="add-form">
+    <input type="hidden" name="lens" value="{{ lens }}">
+    <label>Subreddit <input type="text" name="name" required maxlength="25" placeholder="austin"></label>
+    <label>Type
+      <select name="category">{% for c in categories %}<option value="{{ c }}">{{ c }}</option>{% endfor %}</select>
+    </label>
+    <button type="submit" class="btn btn-primary btn-sm">Add and test</button>
+  </form>
+</section>
 {% endblock %}

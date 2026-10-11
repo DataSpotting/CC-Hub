@@ -244,8 +244,50 @@ class Trend(Base):
     #: are listed but never feed the score's trend boost.
     url: Mapped[str | None] = mapped_column(String(2048))
     detail: Mapped[str | None] = mapped_column(String(255))
+    #: The text's embedding (``crosstrends``), kept so an item is embedded once.
+    embedding: Mapped[list | None] = mapped_column(JSON)
 
     __table_args__ = (Index("ix_trends_detected_at", "detected_at"),)
+
+
+class TrendSubreddit(Base):
+    """A subreddit listed as a trending board, managed on the Trending page."""
+
+    __tablename__ = "trend_subreddits"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    #: Lower-case, without "r/".
+    name: Mapped[str] = mapped_column(String(21), unique=True, nullable=False)
+    #: "news", "politics", "local" or "general": which view the board shows in.
+    category: Mapped[str] = mapped_column(String(20), default="news", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.current_timestamp(), nullable=False
+    )
+
+
+class TrendCluster(Base):
+    """One topic found on two or more boards in one run (``crosstrends``).
+
+    A run adds its clusters under one ``detected_at``; the newest run is "now"
+    and older ones are kept for ``TREND_WINDOW`` so scoring can still use them.
+    """
+
+    __tablename__ = "trend_clusters"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    detected_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    label: Mapped[str] = mapped_column(String(200), nullable=False)
+    #: Board keys the topic is on, and how many platforms those make.
+    boards: Mapped[list] = mapped_column(JSON, nullable=False)
+    platforms: Mapped[int] = mapped_column(Integer, nullable=False)
+    #: Ids of the ``Trend`` rows grouped, for the links.
+    members: Mapped[list] = mapped_column(JSON, nullable=False)
+    score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    #: "embedding" or "words" (the fallback when Ollama could not embed).
+    method: Mapped[str] = mapped_column(String(12), default="embedding", nullable=False)
+
+    __table_args__ = (Index("ix_trend_clusters_detected_at", "detected_at"),)
 
 
 #: Where a post is in its life. ``draft`` -> ``rejected``, or ``draft`` ->

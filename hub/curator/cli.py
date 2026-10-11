@@ -87,6 +87,10 @@ def _print_cycle(report, *, dry_run: bool = False) -> None:
     if report.trends is not None:
         count, error = report.trends
         print(f"Trends: {error}" if error else f"Trends: {count} stored.")
+    if report.cross is not None:
+        c = report.cross
+        print(f"Trending widely: {c.clusters} topics on 2+ boards ({c.method})."
+              + (f" {c.note}" if c.note else ""))
     if report.scoring is not None:
         s = report.scoring
         for title, score in s.results:

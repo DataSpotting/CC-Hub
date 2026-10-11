@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -37,6 +36,7 @@ import httpx
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from curator import trends as trend_service
 from curator.config import CuratorSettings
 from curator.models import (
     Article,
@@ -49,6 +49,7 @@ from curator.models import (
 )
 from curator.ratings.link import link_unlinked
 from curator.timeutils import utcnow
+from curator.words import tokens
 
 logger = logging.getLogger(__name__)
 
@@ -93,14 +94,7 @@ def combined_score(relevance: int, trend_boost: float, source_reliability: float
 
 # --- Trends ------------------------------------------------------------------
 
-_STOPWORDS = frozenset(
-    "a an and the of in on at to for vs with from by is are was be new how what why "
-    "who when where today live news update".split()
-)
-
-
-def _tokens(text: str) -> set[str]:
-    return {t for t in re.findall(r"[a-z0-9]+", text.lower()) if t not in _STOPWORDS}
+_tokens = tokens
 
 
 def trend_boost_for(text: str, trends: list[Trend]) -> tuple[float, str | None]:
@@ -299,6 +293,7 @@ class OllamaError(Exception):
 class OllamaClient:
     def __init__(self, client: httpx.AsyncClient, settings: CuratorSettings) -> None:
         self.client = client
+        self.settings = settings
         self.url = f"{settings.ollama_url}/api/chat"
         self.model = settings.ollama_model
         self.timeout = settings.ollama_timeout_seconds
@@ -578,7 +573,10 @@ class _Context:
     trends: list[Trend]
 
 
-async def _context(session: AsyncSession, now: datetime) -> _Context:
+async def _context(
+    session: AsyncSession, now: datetime, settings: CuratorSettings | None = None
+) -> _Context:
+    wide = settings.wide_trend_boards if settings is not None else 3
     topics = list(
         (await session.scalars(select(Topic).where(Topic.is_active.is_(True)))).all()
     )
@@ -589,7 +587,12 @@ async def _context(session: AsyncSession, now: datetime) -> _Context:
         topic_names=names,
         schema=reply_schema(names),
         examples=await rating_examples(session),
-        trends=await recent_trends(session, now),
+        # Search terms, plus topics found on several boards at once (a topic on
+        # `wide` boards or more is the full boost, on two a lesser one).
+        trends=[
+            *await recent_trends(session, now),
+            *await trend_service.cluster_trends(session, now, window=TREND_WINDOW, wide=wide),
+        ],
     )
 
 
@@ -648,7 +651,7 @@ async def score_article(
     one that keeps failing included. Needs an outlet rating like any scoring;
     ``"unrated"`` says it has none. Failures are recorded on the article."""
     now = now or utcnow()
-    ctx = await _context(session, now)
+    ctx = await _context(session, now, ollama.settings)
     try:
         outcome = await _attempt(session, ollama, article, ctx, now, dry_run=False)
     except OllamaUnavailable as exc:
@@ -685,7 +688,7 @@ async def score_pending(
     now = now or utcnow()
     started = time.monotonic()
     report = ScoringReport()
-    ctx = await _context(session, now)
+    ctx = await _context(session, now, ollama.settings)
     await link_unlinked(session)
 
     pool = await eligible_pool(session)

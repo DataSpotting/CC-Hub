@@ -36,7 +36,7 @@ from curator.config import CuratorSettings
 LIMIT = 25
 
 #: What kind of trend a feed's own lists are, when the platform does not say.
-GENERAL, NEWS, POLITICS = "general", "news", "politics"
+GENERAL, NEWS, POLITICS, LOCAL = "general", "news", "politics", "local"
 #: The two the "news & politics" view keeps.
 NEWS_CATEGORIES = (NEWS, POLITICS)
 
@@ -59,6 +59,9 @@ class Feed:
     #: Feeds from one platform that fail for one reason (Reddit refusing us)
     #: are reported once, not once each.
     group: str | None = None
+    #: The operator chose this feed's category (a subreddit's type), so it beats
+    #: whatever a parser guessed.
+    category_is_set: bool = False
 
 
 async def _get_json(client: httpx.AsyncClient, name: str, url: str, **params):
@@ -263,8 +266,14 @@ def parse_headlines(raw: bytes) -> list[CollectedTrend]:
 # --- The registry ------------------------------------------------------------
 
 
-def feeds_for(settings: CuratorSettings) -> list[Feed]:
-    """The boards to fetch, in the order the settings name their platforms."""
+def feeds_for(
+    settings: CuratorSettings, subreddits: list[tuple[str, str]] | None = None
+) -> list[Feed]:
+    """The boards to fetch, in the order the settings name their platforms.
+
+    ``subreddits`` is ``(name, category)`` as the Trending page keeps them; left
+    out, the ``REDDIT_SUBREDDITS`` list is used.
+    """
     wanted = settings.trend_feeds
     feeds: list[Feed] = []
     for name in wanted:
@@ -298,14 +307,18 @@ def feeds_for(settings: CuratorSettings) -> list[Feed]:
                 )
             )
         elif name == "reddit":
-            for sub in settings.subreddits:
+            listed = subreddits if subreddits is not None else [
+                (sub, POLITICS if sub in POLITICS_SUBREDDITS else NEWS) for sub in settings.subreddits
+            ]
+            for sub, category in listed:
                 feeds.append(
                     Feed(
                         f"reddit-{sub}",
                         f"Reddit · r/{sub}",
-                        POLITICS if sub in POLITICS_SUBREDDITS else NEWS,
+                        category,
                         lambda c, sub=sub: _reddit(c, sub, settings),
                         group="Reddit",
+                        category_is_set=True,
                     )
                 )
         elif name == "googlenews":

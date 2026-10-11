@@ -464,6 +464,30 @@ all refuse, the error says what each answered, and `collect_trends` reports a pl
 every feed failed (`Feed.group`) once, not once per subreddit. Nothing replaces it: Lemmy was
 rejected as having no scale. Whether the anonymous attempts work is unverified.
 
+**Subreddits are rows, not config** (`curator/subreddits.py`, `trend_subreddits`). The Trending
+page adds (test-fetching at once, and keeping the row even if the fetch fails), retypes, switches
+off and removes them; `REDDIT_SUBREDDITS` only seeds the table once (`app_state`
+`trend_subreddits_seeded`), so a removal sticks. The operator's type (news / politics / local /
+general) is the board's category and beats whatever a parser guessed (`Feed.category_is_set`).
+`trends.boards()` hides a `reddit-*` board whose subreddit is no longer listed, but only once the
+table has been seeded. Views: news (news + politics), **local on its own tab** (the operator's
+choice, so r/austin never mixes into national news), everything, and across platforms.
+
+**Topics on several boards are `TrendCluster`s** (`curator/crosstrends.py`, run at the end of the
+`trends` stage; never fatal). Each item is embedded once (`Trend.embedding`, Ollama `/api/embed`,
+`EMBED_MODEL`), linked to items on *other* boards at `CROSS_MATCH_THRESHOLD`, and the chat model
+names each group (<= 6 words) and lists members that are not about it; a chat failure keeps the
+group under the shortest member name. Two items of one board are never linked directly. Ranked by
+distinct platforms, then boards. **Without the embedding model it falls back to shared significant
+words** (`group_by_words`) and the page says so, with the `ollama pull` command. Clusters are kept
+`TREND_WINDOW` (48h) so scoring can use them: `cluster_trends` feeds `trend_boost_for` (full boost
+at `WIDE_TREND_BOARDS`+ boards, a lesser one at two). That does not break the rule that story and
+post trends never feed the boost: a cluster label is a short topic name, not a headline an article
+was fetched for. The page shows a badge on matching articles (`trends.match_articles`) and a
+*Trending widely* box above the per-platform ones. The Ollama embedding response shape is from its
+documentation and has only run against fakes. **X/Twitter is deliberately not built**: its trends
+API is paid-only as far as is known and scraping it is blocked; revisit only with paid access.
+
 **Memes and quote cards are made in the posting app, in a popup that hands the picture
 back.** The makers are browser code (and the card needs Pillow) on the droplet, and the
 two apps share no code, so there is no copy here. A draft's "Make a meme / quote card"

@@ -30,16 +30,27 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from curator import articles as article_service
-from curator import database, drafting, links, media, posting, scoring, threads
+from curator import (
+    database,
+    drafting,
+    links,
+    media,
+    posting,
+    scoring,
+    subreddits,
+    threads,
+)
 from curator import sources as source_admin
 from curator import trends as trend_service
 from curator.collection import (
+    CROSS_STATUS_KEY,
     NEWSAPI_USAGE_KEY,
     TRENDS_STATUS_KEY,
     get_state,
     search_web,
     set_state,
 )
+from curator.collectors import trend_feeds
 from curator.collectors.base import CollectedArticle, CollectorError
 from curator.config import get_settings
 from curator.droplet import (
@@ -58,6 +69,7 @@ from curator.models import (
     PublishedPost,
     Source,
     Topic,
+    TrendSubreddit,
     post_kind,
     post_link,
 )
@@ -274,7 +286,11 @@ async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
             "topics": topics,
             "bands": list(BAND_SCORE_RANGES),
             "agencies": await article_service.agencies(db),
-            "trend_boards": await trend_service.boards(db, news_only=True, per_board=5),
+            "trend_boards": await trend_service.boards(db, lens="news", per_board=5),
+            "wide": await trend_service.clusters(db, limit=5),
+            "wide_for": trend_service.match_articles(
+                rows, await trend_service.clusters(db)
+            ),
             "trends_status": await get_state(db, TRENDS_STATUS_KEY),
             "stats": await article_service.counts(db),
             "queue": await scoring.scoring_status(db),
@@ -346,24 +362,75 @@ def _trend_errors(status: dict) -> dict:
     return status.get("feeds") or {}
 
 
+TREND_LENSES = ("news", "local", "all", "across")
+
+
 @app.get("/trends", response_class=HTMLResponse)
 async def trends_page(request: Request, db: AsyncSession = Depends(database.get_db)):
     q = request.query_params
-    news_only = q.get("lens", "news") != "all"
+    lens = q.get("lens") if q.get("lens") in TREND_LENSES else "news"
     status = await get_state(db, TRENDS_STATUS_KEY)
+    settings = get_settings()
     return templates.TemplateResponse(
         request,
         "trends.html",
         {
-            "boards": await trend_service.boards(
-                db, news_only=news_only, per_board=25, errors=_trend_errors(status)
+            "lens": lens,
+            "boards": [] if lens == "across" else await trend_service.boards(
+                db, lens=lens, per_board=25, errors=_trend_errors(status)
             ),
-            "news_only": news_only,
+            "clusters": await trend_service.clusters(db) if lens == "across" else [],
+            "cross_status": await get_state(db, CROSS_STATUS_KEY),
+            "subreddits": await subreddits.listing(db, settings),
+            "categories": subreddits.CATEGORIES,
             "trends_status": status,
             "msg": q.get("msg"),
             "error": q.get("error"),
         },
     )
+
+
+@app.post("/trends/subreddits/add")
+async def add_subreddit(request: Request, db: AsyncSession = Depends(database.get_db)):
+    form = await request.form()
+    back = "/trends?lens=" + (form.get("lens") if form.get("lens") in TREND_LENSES else "news")
+    try:
+        row = await subreddits.add(db, form.get("name"), form.get("category") or "news")
+    except subreddits.SubredditRejected as exc:
+        return _redirect(back, error=str(exc))
+    # Try it now, so a typo or a block shows here and not after the next run.
+    settings = get_settings()
+    async with make_web_client() as client:
+        try:
+            found = await trend_feeds._reddit(client, row.name, settings)
+            note = f"Added r/{row.name}: {len(found)} posts found."
+        except CollectorError as exc:
+            return _redirect(back, error=f"Added r/{row.name}, but fetching it failed: {exc}")
+    return _redirect(back, msg=note + " Press Fetch now to fill its board.")
+
+
+@app.post("/trends/subreddits/{sub_id}/update")
+async def update_subreddit(sub_id: int, request: Request, db: AsyncSession = Depends(database.get_db)):
+    row = await db.get(TrendSubreddit, sub_id)
+    if row is None:
+        return _redirect("/trends", error="That subreddit is no longer listed.")
+    form = await request.form()
+    if form.get("category") in subreddits.CATEGORIES:
+        row.category = form.get("category")
+    row.is_active = form.get("is_active") == "on"
+    await db.commit()
+    return _redirect("/trends", msg=f"Saved r/{row.name}. Its board updates on the next fetch.")
+
+
+@app.post("/trends/subreddits/{sub_id}/delete")
+async def delete_subreddit(sub_id: int, db: AsyncSession = Depends(database.get_db)):
+    row = await db.get(TrendSubreddit, sub_id)
+    if row is not None:
+        name = row.name
+        await db.delete(row)
+        await db.commit()
+        return _redirect("/trends", msg=f"Removed r/{name}.")
+    return _redirect("/trends", error="That subreddit is no longer listed.")
 
 
 # --- Searching the web -------------------------------------------------------

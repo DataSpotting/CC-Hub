@@ -17,13 +17,21 @@ import httpx
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from curator import database
-from curator.collection import CollectionReport, collect_articles, collect_trends
+from curator.collection import (
+    CROSS_STATUS_KEY,
+    CollectionReport,
+    collect_articles,
+    collect_trends,
+    set_state,
+)
 from curator.config import CuratorSettings
+from curator.crosstrends import CrossReport, build_clusters
 from curator.drafting import DraftReport, draft_pending, platform_rules
 from curator.droplet import DropletClient, DropletError
 from curator.housekeeping import PruneResult, prune
 from curator.posting import SyncReport, sync
 from curator.scoring import OllamaClient, ScoringReport, score_pending
+from curator.timeutils import utcnow
 
 ALL_STAGES: tuple[str, ...] = ("collect", "trends", "score", "draft", "sync")
 
@@ -38,6 +46,7 @@ HTTP_LIMITS = httpx.Limits(max_connections=10)
 class CycleReport:
     collection: CollectionReport | None = None
     trends: tuple[int, str | None] | None = None
+    cross: CrossReport | None = None
     scoring: ScoringReport | None = None
     drafting: DraftReport | None = None
     sync: SyncReport | None = None
@@ -65,6 +74,19 @@ async def run_cycle(
         if "trends" in stages:
             async with maker() as session:
                 report.trends = await collect_trends(session, client, settings, dry_run=dry_run)
+            if not dry_run:
+                # Which topics are on several boards at once. Never fatal: a
+                # failure here only means the Across platforms tab is stale.
+                async with maker() as session:
+                    try:
+                        report.cross = await build_clusters(session, client, settings)
+                        await set_state(session, CROSS_STATUS_KEY, {
+                            "method": report.cross.method, "count": report.cross.clusters,
+                            "note": report.cross.note, "at": utcnow().isoformat()})
+                        await session.commit()
+                    except Exception as exc:
+                        logger.exception("Cross-platform matching failed")
+                        report.cross = CrossReport(note=f"Cross-platform matching failed: {exc}")
         if "score" in stages:
             async with maker() as session:
                 report.scoring = await score_pending(

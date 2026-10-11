@@ -105,6 +105,7 @@
             · {{ (article.published_at or article.fetched_at) | local }}
             {% if article.topic %}· <span class="tag">{{ article.topic.name }}</span>{% endif %}
             {% if score and score.trending_match %}· <span class="tag tag-trend" title="Matches a current trend">↑ {{ score.trending_match }}</span>{% endif %}
+            {% if article.id in wide_for %}{% set w = wide_for[article.id] %}· <span class="tag tag-trend" title="This topic is on {{ w.boards | length }} trending boards">↑ trending on {{ w.boards | length }} boards: {{ w.label }}</span>{% endif %}
             {% if article.duplicate_of_id %}· <span class="tag">duplicate</span>{% endif %}
           </p>
           {% if article.summary %}<p class="summary">{{ article.summary[:400] }}{{ '…' if article.summary|length > 400 }}</p>{% endif %}
@@ -178,6 +179,23 @@
   </section>
 
   <aside class="panel">
+    {% if wide %}
+    <h2>Trending widely</h2>
+    <p class="muted">The same topic on several boards.</p>
+    <ul class="trends wide">
+      {% for cluster in wide %}
+      <li>
+        <strong>{{ cluster.label }}</strong>
+        <span class="muted">{{ cluster.boards | length }} boards</span>
+        <span class="trend-actions">
+          <a href="/?q={{ cluster.label | urlencode }}" title="Articles I have already pulled">mine</a>
+          <a href="/search?q={{ cluster.label | urlencode }}" title="Search the web for it">web</a>
+        </span>
+      </li>
+      {% endfor %}
+    </ul>
+    <p><a href="/trends?lens=across">All of them →</a></p>
+    {% endif %}
     <h2>Trending in news &amp; politics</h2>
     {% if trends_status.error %}<p class="flash flash-err">{{ trends_status.error }}</p>{% endif %}
     {% for board in trend_boards %}

@@ -29,11 +29,12 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from curator.config import CuratorSettings
@@ -287,8 +288,8 @@ def parse_reply(text: str, topic_names: list[str]) -> ScoreReply | None:
 
 
 class OllamaUnavailable(Exception):
-    """Ollama is not running or not reachable. Stops the run: every article
-    after this one would fail the same way."""
+    """Ollama is not running or not reachable. The article is marked and goes
+    first next run; a few in a row stop the run, since the rest would fail too."""
 
 
 class OllamaError(Exception):
@@ -368,6 +369,8 @@ async def save_score(
     score.reasoning = reply.reasoning or None
     score.model_version = model_version
     score.scored_at = now
+    article.score_failures = 0
+    article.score_error = article.score_error_kind = article.score_failed_at = None
 
     topic = topics_by_name.get(reply.topic) if reply.topic else None
     article.topic_id = topic.id if topic else None
@@ -380,6 +383,8 @@ class ScoringReport:
     scored: int = 0
     rejected: int = 0
     errors: int = 0
+    #: Articles Ollama could not be reached for; they are first in the next run.
+    unavailable: int = 0
     stopped: str | None = None
     results: list[tuple[str, float]] = field(default_factory=list)
 
@@ -394,48 +399,63 @@ def keyword_matches(text: str, keywords: list | None) -> bool:
     return False
 
 
-async def unscored_articles(
-    session: AsyncSession, limit: int, topics: list[Topic] | None = None
-) -> list[Article]:
-    """Up to ``limit`` unscored articles: one per topic first, then newest first.
+#: Why an attempt failed (``Article.score_error_kind``).
+FAIL_OLLAMA, FAIL_REPLY, FAIL_ERROR = "ollama", "reply", "error"
+#: In a row, before a run gives up: Ollama is off and every article would fail.
+MAX_CONSECUTIVE_UNAVAILABLE = 3
 
-    Only articles whose outlet has a reliability rating; link sources first
-    (``ratings.link.link_unlinked``) or newly arrived outlets are not seen.
 
-    An unscored article has no topic yet -- the model assigns it -- so the
-    topic pass guesses from the topic's keywords. The guess only chooses the
-    batch; the model still files each article. Topics are served fewest
-    candidates first, so an article matching both a rare and a common topic
-    goes to the rare one.
-    """
-    pool = list(
-        (
-            await session.scalars(
-                select(Article)
-                .join(Source, Source.id == Article.source_id)
-                .join(OutletRating, OutletRating.id == Source.outlet_rating_id)
-                .outerjoin(ArticleScore, ArticleScore.article_id == Article.id)
-                .where(
-                    ArticleScore.id.is_(None),
-                    Article.duplicate_of_id.is_(None),
-                    # An outlet with no outside rating is not scored: see the
-                    # module docstring.
-                    OutletRating.reliability_score.is_not(None),
-                )
-                .order_by(Article.fetched_at.desc(), Article.id.desc())
-            )
+def _eligible():
+    """Unscored, not a duplicate, and its outlet has a reliability rating."""
+    return (
+        select(Article)
+        .join(Source, Source.id == Article.source_id)
+        .join(OutletRating, OutletRating.id == Source.outlet_rating_id)
+        .outerjoin(ArticleScore, ArticleScore.article_id == Article.id)
+        .where(
+            ArticleScore.id.is_(None),
+            Article.duplicate_of_id.is_(None),
+            # An outlet with no outside rating is not scored: see the
+            # module docstring.
+            OutletRating.reliability_score.is_not(None),
         )
-        .unique()
-        .all()
+        .order_by(Article.fetched_at.desc(), Article.id.desc())
     )
 
-    texts = {a.id: f"{a.title} {a.summary or ''}" for a in pool}
+
+async def eligible_pool(session: AsyncSession) -> list[Article]:
+    return list((await session.scalars(_eligible())).unique().all())
+
+
+def pick_batch(
+    pool: list[Article], limit: int, topics: list[Topic] | None = None
+) -> list[Article]:
+    """Up to ``limit`` of ``pool`` (newest first): retries after an Ollama
+    failure, then one per topic, then newest first, then unusable replies.
+
+    An article Ollama could not be reached for was not at fault, so it goes to
+    the front. One whose reply was unusable goes last, so a story the model
+    cannot read never crowds out fresh ones. In between, an unscored article
+    has no topic yet -- the model assigns it -- so the topic pass guesses from
+    the topic's keywords. The guess only chooses the batch; the model still
+    files each article. Topics are served fewest candidates first, so an
+    article matching both a rare and a common topic goes to the rare one.
+    """
+    retry = sorted(
+        (a for a in pool if a.score_error_kind == FAIL_OLLAMA),
+        key=lambda a: (a.score_failed_at or datetime.min, a.id),
+    )
+    broken = [a for a in pool if a.score_error_kind in (FAIL_REPLY, FAIL_ERROR)]
+    fresh = [a for a in pool if a.score_error_kind not in (FAIL_OLLAMA, FAIL_REPLY, FAIL_ERROR)]
+
+    picked: list[Article] = retry[:limit]
+    taken: set[int] = {a.id for a in picked}
+
+    texts = {a.id: f"{a.title} {a.summary or ''}" for a in fresh}
     candidates = {
-        topic.name: [a for a in pool if keyword_matches(texts[a.id], topic.keywords)]
+        topic.name: [a for a in fresh if keyword_matches(texts[a.id], topic.keywords)]
         for topic in topics or []
     }
-    picked: list[Article] = []
-    taken: set[int] = set()
     for name, matches in sorted(candidates.items(), key=lambda item: len(item[1])):
         if len(picked) >= limit:
             break
@@ -446,13 +466,200 @@ async def unscored_articles(
         picked.append(choice)
         taken.add(choice.id)
 
-    for article in pool:
+    for article in [*fresh, *broken]:
         if len(picked) >= limit:
             break
         if article.id not in taken:
             picked.append(article)
             taken.add(article.id)
     return picked
+
+
+async def unscored_articles(
+    session: AsyncSession, limit: int, topics: list[Topic] | None = None
+) -> list[Article]:
+    """The next batch of up to ``limit`` articles to score (see ``pick_batch``).
+
+    Only articles whose outlet has a reliability rating; link sources first
+    (``ratings.link.link_unlinked``) or newly arrived outlets are not seen.
+    """
+    return pick_batch(await eligible_pool(session), limit, topics)
+
+
+# --- Why an article is not scored --------------------------------------------
+
+
+@dataclass(frozen=True)
+class Reason:
+    #: "duplicate", "unrated", "no_number", "ollama", "reply", "error", "waiting".
+    code: str
+    text: str
+    at: datetime | None = None
+    #: Whether the operator can fix it on the Ratings page.
+    rate_outlet: bool = False
+
+
+def unscored_reason(article: Article) -> Reason:
+    """Why an unscored article has no score, for the page that shows it."""
+    if article.duplicate_of_id is not None:
+        return Reason("duplicate", f"Duplicate of article #{article.duplicate_of_id}; duplicates are not scored.")
+    rating = article.source.rating if article.source is not None else None
+    if rating is None:
+        return Reason(
+            "unrated", "Its outlet has no outside rating, so it is not scored. Link it to a rated outlet or rate it yourself.",
+            rate_outlet=True,
+        )
+    if rating.reliability_score is None:
+        return Reason(
+            "no_number",
+            f"Its outlet is matched ({rating.outlet_name}) but the rating has no usable reliability"
+            f" ({rating.reliability or 'blank'}). Rate it yourself to score its articles.",
+            rate_outlet=True,
+        )
+    detail = (article.score_error or "").strip()
+    if article.score_error_kind == FAIL_OLLAMA:
+        return Reason("ollama", f"Ollama was not available: {detail} It goes first in the next batch.", article.score_failed_at)
+    if article.score_error_kind == FAIL_REPLY:
+        return Reason(
+            "reply", f"The model's reply was unusable ({article.score_failures} tries): {detail}", article.score_failed_at
+        )
+    if article.score_error_kind:
+        return Reason("error", f"Scoring failed: {detail}", article.score_failed_at)
+    return Reason("waiting", "Waiting its turn: scoring takes the newest articles first.")
+
+
+@dataclass
+class ScoringStatus:
+    waiting: int = 0
+    oldest: datetime | None = None
+    ollama_retry: int = 0
+    reply_failed: int = 0
+    unrated: int = 0
+    no_number: int = 0
+    duplicates: int = 0
+
+
+async def scoring_status(session: AsyncSession) -> ScoringStatus:
+    """What is in the scoring queue, and what is not in it and why."""
+    status = ScoringStatus()
+    eligible = _eligible().order_by(None).subquery()
+    status.waiting = int(await session.scalar(select(func.count()).select_from(eligible)) or 0)
+    status.oldest = await session.scalar(select(func.min(eligible.c.fetched_at)))
+    for kinds, field_name in (((FAIL_OLLAMA,), "ollama_retry"), ((FAIL_REPLY, FAIL_ERROR), "reply_failed")):
+        setattr(status, field_name, int(await session.scalar(
+            select(func.count()).select_from(eligible).where(eligible.c.score_error_kind.in_(kinds))
+        ) or 0))
+
+    unscored = (
+        select(func.count(Article.id))
+        .outerjoin(ArticleScore, ArticleScore.article_id == Article.id)
+        .where(ArticleScore.id.is_(None))
+    )
+    status.duplicates = int(await session.scalar(unscored.where(Article.duplicate_of_id.is_not(None))) or 0)
+    plain = unscored.where(Article.duplicate_of_id.is_(None)).join(Source, Source.id == Article.source_id)
+    status.unrated = int(await session.scalar(plain.where(Source.outlet_rating_id.is_(None))) or 0)
+    status.no_number = int(await session.scalar(
+        plain.join(OutletRating, OutletRating.id == Source.outlet_rating_id)
+        .where(OutletRating.reliability_score.is_(None))
+    ) or 0)
+    return status
+
+
+# --- Scoring -----------------------------------------------------------------
+
+
+@dataclass
+class _Context:
+    topics: list[Topic]
+    topics_by_name: dict[str, Topic]
+    topic_names: list[str]
+    schema: dict
+    examples: list
+    trends: list[Trend]
+
+
+async def _context(session: AsyncSession, now: datetime) -> _Context:
+    topics = list(
+        (await session.scalars(select(Topic).where(Topic.is_active.is_(True)))).all()
+    )
+    names = [t.name for t in topics]
+    return _Context(
+        topics=topics,
+        topics_by_name={t.name: t for t in topics},
+        topic_names=names,
+        schema=reply_schema(names),
+        examples=await rating_examples(session),
+        trends=await recent_trends(session, now),
+    )
+
+
+async def _record_failure(
+    session: AsyncSession, article: Article, kind: str, message: str, now: datetime
+) -> None:
+    article.score_failures = (article.score_failures or 0) + 1
+    article.score_error_kind = kind
+    article.score_error = message[:500]
+    article.score_failed_at = now
+    await session.commit()
+
+
+async def _attempt(
+    session: AsyncSession,
+    ollama: OllamaClient,
+    article: Article,
+    ctx: _Context,
+    now: datetime,
+    *,
+    dry_run: bool,
+) -> tuple[str, float | str]:
+    """One article. ``("scored", score)``, ``("rejected", raw reply)``,
+    ``("error", message)`` or ``("unrated", "")``. Raises ``OllamaUnavailable``."""
+    rating_id = article.source.outlet_rating_id
+    rating = await session.get(OutletRating, rating_id) if rating_id else None
+    reliability = rating.reliability_score if rating is not None else None
+    if reliability is None:
+        return "unrated", ""
+    messages = build_messages(article, ctx.topics, ctx.examples)
+    try:
+        raw = await ollama.chat(messages, ctx.schema)
+    except OllamaError as exc:
+        return "error", str(exc)
+    reply = parse_reply(raw, ctx.topic_names)
+    if reply is None:
+        return "rejected", raw
+    score = combined_score(
+        reply.relevance,
+        trend_boost_for(f"{article.title} {article.summary or ''}", ctx.trends)[0],
+        reliability,
+    )
+    if not dry_run:
+        await save_score(
+            session, article, reply, topics_by_name=ctx.topics_by_name, trends=ctx.trends,
+            model_version=ollama.model, now=now, source_reliability=reliability,
+        )
+        await session.commit()
+    return "scored", score
+
+
+async def score_article(
+    session: AsyncSession, ollama: OllamaClient, article: Article, *, now: datetime | None = None
+) -> tuple[str, float | str]:
+    """Score one article now, by hand: whatever state it was in, a duplicate or
+    one that keeps failing included. Needs an outlet rating like any scoring;
+    ``"unrated"`` says it has none. Failures are recorded on the article."""
+    now = now or utcnow()
+    ctx = await _context(session, now)
+    try:
+        outcome = await _attempt(session, ollama, article, ctx, now, dry_run=False)
+    except OllamaUnavailable as exc:
+        await _record_failure(session, article, FAIL_OLLAMA, str(exc), now)
+        raise
+    kind, value = outcome
+    if kind == "rejected":
+        await _record_failure(session, article, FAIL_REPLY, f"{str(value)[:200]}", now)
+    elif kind == "error":
+        await _record_failure(session, article, FAIL_ERROR, str(value), now)
+    return outcome
 
 
 async def score_pending(
@@ -462,68 +669,69 @@ async def score_pending(
     limit: int,
     dry_run: bool = False,
     now: datetime | None = None,
+    drain: bool = False,
+    max_minutes: int = 0,
 ) -> ScoringReport:
-    """Score up to ``limit`` unscored articles, committing after each one."""
-    now = now or utcnow()
-    report = ScoringReport()
+    """Score unscored articles in batches of ``limit``.
 
-    topics = list(
-        (await session.scalars(select(Topic).where(Topic.is_active.is_(True)))).all()
-    )
-    topics_by_name = {topic.name: topic for topic in topics}
-    topic_names = list(topics_by_name)
-    schema = reply_schema(topic_names)
-    examples = await rating_examples(session)
-    trends = await recent_trends(session, now)
+    One batch by default; with ``drain`` it keeps taking batches until nothing
+    eligible is left (or ``max_minutes`` pass), because a fixed batch per cycle
+    fell far behind the intake. A failure never ends the run: the article is
+    marked with why, skipped for the rest of this run, and tried again in the
+    next -- an Ollama failure at the front of it. Only
+    ``MAX_CONSECUTIVE_UNAVAILABLE`` Ollama failures in a row stop the run,
+    since every article after them would fail the same way.
+    """
+    now = now or utcnow()
+    started = time.monotonic()
+    report = ScoringReport()
+    ctx = await _context(session, now)
     await link_unlinked(session)
 
-    for article in await unscored_articles(session, limit, topics):
-        rating = await session.get(OutletRating, article.source.outlet_rating_id)
-        reliability = rating.reliability_score if rating is not None else None
-        if reliability is None:  # unscored_articles never picks these; belt and braces
-            continue
-        messages = build_messages(article, topics, examples)
-        try:
-            raw = await ollama.chat(messages, schema)
-        except OllamaUnavailable as exc:
-            report.stopped = str(exc)
-            logger.error("%s", exc)
+    pool = await eligible_pool(session)
+    done: set[int] = set()
+    unavailable_in_a_row = 0
+    halted = False
+    while not halted:
+        batch = pick_batch([a for a in pool if a.id not in done], limit, ctx.topics)
+        if not batch:
             break
-        except OllamaError as exc:
-            report.errors += 1
-            logger.warning("Scoring article %s failed: %s", article.id, exc)
-            continue
-
-        reply = parse_reply(raw, topic_names)
-        if reply is None:
-            report.rejected += 1
-            logger.warning(
-                "Article %s left unscored; the model's reply was unusable: %.300s",
-                article.id,
-                raw,
-            )
-            continue
-
-        score = combined_score(
-            reply.relevance,
-            trend_boost_for(f"{article.title} {article.summary or ''}", trends)[0],
-            reliability,
-        )
-        report.results.append((article.title, score))
-        report.scored += 1
-        if dry_run:
-            continue
-
-        await save_score(
-            session,
-            article,
-            reply,
-            topics_by_name=topics_by_name,
-            trends=trends,
-            model_version=ollama.model,
-            now=now,
-            source_reliability=reliability,
-        )
-        await session.commit()
+        for article in batch:
+            done.add(article.id)
+            try:
+                kind, value = await _attempt(session, ollama, article, ctx, now, dry_run=dry_run)
+            except OllamaUnavailable as exc:
+                report.unavailable += 1
+                report.stopped = str(exc)
+                logger.error("%s", exc)
+                unavailable_in_a_row += 1
+                if not dry_run:
+                    await _record_failure(session, article, FAIL_OLLAMA, str(exc), now)
+                if unavailable_in_a_row >= MAX_CONSECUTIVE_UNAVAILABLE:
+                    halted = True
+                    break
+                continue
+            unavailable_in_a_row = 0
+            if kind == "scored":
+                report.results.append((article.title, float(value)))
+                report.scored += 1
+            elif kind == "rejected":
+                report.rejected += 1
+                logger.warning(
+                    "Article %s left unscored; the model's reply was unusable: %.300s",
+                    article.id, value,
+                )
+                if not dry_run:
+                    await _record_failure(session, article, FAIL_REPLY, str(value)[:200], now)
+            elif kind == "error":
+                report.errors += 1
+                logger.warning("Scoring article %s failed: %s", article.id, value)
+                if not dry_run:
+                    await _record_failure(session, article, FAIL_ERROR, str(value), now)
+        if not drain:
+            break
+        if max_minutes and time.monotonic() - started > max_minutes * 60:
+            report.stopped = f"Stopped after {max_minutes} minutes; the next run carries on."
+            break
 
     return report

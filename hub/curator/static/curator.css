@@ -251,3 +251,5 @@ details.delete form { display: grid; gap: .4rem; margin-top: .4rem; min-width: 1
 .trend-actions { margin-left: .4rem; font-size: .8rem; }
 .trend-actions a { margin-right: .4rem; }
 a.agency { color: inherit; text-decoration: underline dotted; }
+
+.not-scored { color: var(--muted); }

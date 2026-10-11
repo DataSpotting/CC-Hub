@@ -30,7 +30,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from curator import articles as article_service
-from curator import database, drafting, links, media, posting, threads
+from curator import database, drafting, links, media, posting, scoring, threads
 from curator import sources as source_admin
 from curator import trends as trend_service
 from curator.collection import (
@@ -115,6 +115,7 @@ def make_web_client() -> httpx.AsyncClient:
 
 templates = Jinja2Templates(directory=str(HERE / "templates"))
 templates.env.filters["local"] = format_local
+templates.env.globals["unscored_reason"] = scoring.unscored_reason
 templates.env.globals["droplet_origin"] = lambda: droplet_origin(get_settings())
 templates.env.globals["compose_url"] = lambda tool, **kw: compose_url(get_settings(), tool, **kw)
 
@@ -276,6 +277,7 @@ async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
             "trend_boards": await trend_service.boards(db, news_only=True, per_board=5),
             "trends_status": await get_state(db, TRENDS_STATUS_KEY),
             "stats": await article_service.counts(db),
+            "queue": await scoring.scoring_status(db),
             "scheduler": scheduler,
             "here": _safe_next(here),
             "query_without_page": urlencode(
@@ -298,6 +300,28 @@ async def rate(article_id: int, request: Request, db: AsyncSession = Depends(dat
     except article_service.RatingRejected as exc:
         return _redirect(back, error=str(exc), anchor=f"a{article_id}")
     return _redirect(back, msg="Rating saved.", anchor=f"a{article_id}")
+
+
+@app.post("/articles/{article_id}/score")
+async def score_now(article_id: int, request: Request,
+                    db: AsyncSession = Depends(database.get_db)):
+    """Score one article by hand, whatever state it is in."""
+    back = _safe_next((await request.form()).get("next"))
+    article = await db.get(Article, article_id)
+    if article is None:
+        return _redirect(back, error="That article no longer exists.")
+    async with make_web_client() as client:
+        try:
+            kind, value = await scoring.score_article(
+                db, OllamaClient(client, get_settings()), article
+            )
+        except scoring.OllamaUnavailable as exc:
+            return _redirect(back, error=str(exc), anchor=f"a{article_id}")
+    if kind == "scored":
+        return _redirect(back, msg=f"Scored {float(value):.0f}.", anchor=f"a{article_id}")
+    if kind == "unrated":
+        return _redirect(back, error=scoring.unscored_reason(article).text, anchor=f"a{article_id}")
+    return _redirect(back, error=f"Not scored ({kind}): {str(value)[:200]}", anchor=f"a{article_id}")
 
 
 @app.post("/run/{stage}")

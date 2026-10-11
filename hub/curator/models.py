@@ -139,6 +139,13 @@ class Article(Base):
     duplicate_of_id: Mapped[int | None] = mapped_column(
         ForeignKey("articles.id", ondelete="SET NULL")
     )
+    #: Why the last scoring attempt failed, so an unscored article can say why:
+    #: kind is "ollama" (not reachable -- tried first next run), "reply" (the
+    #: model's answer was unusable) or "error". Cleared when it is scored.
+    score_failures: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    score_error: Mapped[str | None] = mapped_column(Text)
+    score_error_kind: Mapped[str | None] = mapped_column(String(10))
+    score_failed_at: Mapped[datetime | None] = mapped_column(DateTime)
 
     source: Mapped[Source] = relationship(back_populates="articles", lazy="joined")
     topic: Mapped[Topic | None] = relationship(lazy="joined")

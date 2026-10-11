@@ -72,6 +72,10 @@ async def run_cycle(
                     OllamaClient(client, settings),
                     limit=score_limit or settings.score_batch_size,
                     dry_run=dry_run,
+                    # --limit asks for one batch of that size; otherwise take
+                    # batches until nothing is left.
+                    drain=score_limit is None,
+                    max_minutes=settings.score_max_minutes,
                 )
 
         droplet = droplet or DropletClient(settings, transport=transport)

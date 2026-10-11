@@ -249,7 +249,7 @@ async def test_rescoring_overwrites_rather_than_duplicates(session, settings):
     assert scores[0].relevance == 5
 
 
-async def test_ollama_down_stops_the_run(session, settings):
+async def test_ollama_down_stops_the_run_after_three(session, settings):
     source = await make_rated_source(session)
     for i in range(3):
         await make_article(session, source, f"Story {i}")
@@ -261,7 +261,8 @@ async def test_ollama_down_stops_the_run(session, settings):
 
     async with mock_client(handler) as client:
         report = await score_pending(session, OllamaClient(client, settings), limit=10, now=NOW)
-    assert len(calls) == 1
+    # The article is not at fault, so the run tries on -- until three in a row.
+    assert len(calls) == 3
     assert "Is it running" in report.stopped
 
 

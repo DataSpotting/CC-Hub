@@ -41,7 +41,14 @@ def _parser() -> argparse.ArgumentParser:
     ):
         cmd = sub.add_parser(name, help=text)
         cmd.add_argument("--dry-run", action="store_true", help="fetch and report; write nothing")
-        cmd.add_argument("--limit", type=int, help="articles to score (default SCORE_BATCH_SIZE)")
+        cmd.add_argument("--limit", type=int,
+                         help="score one batch of this many (default: batches of "
+                              "SCORE_BATCH_SIZE until nothing is waiting)")
+        if name == "score":
+            cmd.add_argument("--status", action="store_true",
+                             help="show what is waiting to be scored, and what is not and why")
+            cmd.add_argument("--article", type=int, metavar="ID",
+                             help="score this one article now, whatever state it is in")
     prune = sub.add_parser("prune", help="remove old unrated articles")
     prune.add_argument("--dry-run", action="store_true")
     ratings = sub.add_parser(
@@ -84,7 +91,8 @@ def _print_cycle(report, *, dry_run: bool = False) -> None:
         s = report.scoring
         for title, score in s.results:
             print(f"  {score:5.1f}  {title[:90]}")
-        print(f"Scored: {s.scored}, unusable replies: {s.rejected}, errors: {s.errors}.")
+        print(f"Scored: {s.scored}, unusable replies: {s.rejected}, errors: {s.errors}"
+              f", Ollama unavailable: {s.unavailable}.")
         if s.stopped:
             print(f"Stopped early: {s.stopped}")
     if report.drafting is not None:
@@ -270,6 +278,50 @@ async def _run_ratings(args) -> int:
     return 0
 
 
+async def _score_tools(args, settings) -> int:
+    import httpx
+
+    from curator.models import Article
+    from curator.scoring import (
+        OllamaClient,
+        OllamaUnavailable,
+        score_article,
+        scoring_status,
+        unscored_reason,
+    )
+    from curator.timeutils import format_local
+
+    async with database.sessionmaker()() as session:
+        if args.status:
+            st = await scoring_status(session)
+            print(f"Waiting to be scored: {st.waiting}"
+                  + (f" (oldest fetched {format_local(st.oldest)})" if st.oldest else ""))
+            print(f"  first next run, Ollama was unavailable: {st.ollama_retry}")
+            print(f"  last, the model's reply was unusable:   {st.reply_failed}")
+            print(f"Not in the queue: {st.unrated} from outlets with no rating, "
+                  f"{st.no_number} from outlets rated with no reliability number, "
+                  f"{st.duplicates} duplicates.")
+            return 0
+        article = await session.get(Article, args.article)
+        if article is None:
+            print(f"No article {args.article}.")
+            return 1
+        async with httpx.AsyncClient() as client:
+            try:
+                kind, value = await score_article(session, OllamaClient(client, settings), article)
+            except OllamaUnavailable as exc:
+                print(exc)
+                return 1
+        if kind == "scored":
+            print(f"Scored {value:.1f}: {article.title[:90]}")
+            return 0
+        if kind == "unrated":
+            print(unscored_reason(article).text)
+            return 1
+        print(f"Not scored ({kind}): {str(value)[:200]}")
+        return 1
+
+
 async def _run(args) -> int:
     settings = get_settings()
     await database.init_db()
@@ -285,6 +337,8 @@ async def _run(args) -> int:
                   f"updated {added['descriptions']} topic descriptions"
                   + (f"; turned off {added['retired']} old NewsAPI searches" if added.get("retired") else "")
                   + ".")
+        elif args.command == "score" and (args.status or args.article):
+            return await _score_tools(args, settings)
         elif args.command in STAGES:
             from curator.jobs import run_cycle
 

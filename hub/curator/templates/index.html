@@ -7,6 +7,8 @@
       <h1>Articles</h1>
       <p class="muted">
         {{ stats.articles }} stored · {{ stats.scored }} scored · {{ stats.rated }} rated.
+        {{ queue.waiting }} waiting to be scored{% if queue.oldest %} (oldest {{ queue.oldest | local }}){% endif %}{% if queue.ollama_retry %}, {{ queue.ollama_retry }} first next run because Ollama was down{% endif %}{% if queue.reply_failed %}, {{ queue.reply_failed }} the model could not read{% endif %};
+        {{ queue.unrated + queue.no_number }} are from outlets with no usable rating.
         {% if scheduler.busy %}<strong>A run is in progress.</strong>{% endif %}
         {% if scheduler.last_run %}Last run {{ scheduler.last_run | local }}.{% endif %}
         {% if scheduler.next_run() %}Next {{ scheduler.next_run().replace(tzinfo=None) | local }}.{% endif %}
@@ -106,6 +108,17 @@
             {% if article.duplicate_of_id %}· <span class="tag">duplicate</span>{% endif %}
           </p>
           {% if article.summary %}<p class="summary">{{ article.summary[:400] }}{{ '…' if article.summary|length > 400 }}</p>{% endif %}
+          {% if not score %}
+          {% set why = unscored_reason(article) %}
+          <p class="reasoning not-scored" data-reason="{{ why.code }}">
+            <strong>Not scored:</strong> {{ why.text }}{% if why.at %} <span class="muted">({{ why.at | local }})</span>{% endif %}
+            {% if why.rate_outlet %}<a href="/ratings?q={{ article.source.name | urlencode }}">Rate this outlet</a>{% else %}
+            <button type="submit" form="score-{{ article.id }}" class="btn btn-ghost btn-sm" title="Ask Ollama to score it right now">Score now</button>{% endif %}
+          </p>
+          <form id="score-{{ article.id }}" method="post" action="/articles/{{ article.id }}/score" hidden>
+            <input type="hidden" name="next" value="{{ here }}">
+          </form>
+          {% endif %}
           {% if score %}
           <p class="reasoning">
             <span class="muted">Relevance {{ score.relevance }}/5{% if score.source_reliability is not none %} · outlet reliability {{ '%.0f' % (score.source_reliability * 100) }}%{% endif %} · {{ score.model_version }}.</span>

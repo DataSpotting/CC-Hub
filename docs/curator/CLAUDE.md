@@ -95,13 +95,24 @@ history is the training set -- and rated or posted articles are never pruned.
 Everything else goes after `PRUNE_AFTER_DAYS` (14): an unrated backlog is not
 training data, and a two-week-old story will not be posted.
 
-**A scoring batch covers every topic** (`scoring.unscored_articles`). Topics
-belong to articles, not sources -- local outlets report world news -- and the
-model only assigns one while scoring, so an unscored article has none yet.
-The batch is chosen by keyword-matching each topic first (newest match, topics
-with the fewest candidates served first), then filled newest first. The
-match only picks the batch; the model still files each article, so a wrong
-guess costs nothing. Without it one busy feed fills all 25 slots.
+**A scoring batch covers every topic, and a run drains the queue** (`scoring.pick_batch`,
+`score_pending(drain=True)`). Topics belong to articles, not sources -- local outlets
+report world news -- and the model only assigns one while scoring, so an unscored article
+has none yet. A batch is chosen by keyword-matching each topic first (newest match, topics
+with the fewest candidates served first), then filled newest first; the match only picks the
+batch, the model still files each article. A run takes batches until nothing eligible is
+left (`SCORE_MAX_MINUTES` can cap it): one batch of 100 per 4-hour cycle was ~600 a day
+against ~2,000 arriving, so a day-old story was never reached. The operator wants every
+article that can be scored scored, **so there is no age window**. A failure never ends a run:
+the article records why (`score_error_kind` ollama / reply / error, `score_error`,
+`score_failures`) and is skipped for the rest of the run. Next run, **Ollama failures go
+first** (the article was not at fault) and unusable replies go last (so a story the model
+cannot read never crowds out fresh ones). Only three Ollama failures in a row stop a run.
+`unscored_reason` says why any unscored article has no score (the Articles page shows it
+instead of a bare "—"); `scoring_status` / `score --status` count the queue; "Score now" /
+`score --article ID` forces one article whatever state it is in. A forced score still needs
+the outlet's reliability rating: 40 of the 100 points are that rating and the formula has
+no unrated case.
 
 **Searches go to Google News, then GDELT, then NewsAPI** (`collection._search`,
 `source_type = "search"`, the operator's order). Google's search feed is free,

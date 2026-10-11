@@ -230,6 +230,13 @@ class Trend(Base):
     rank: Mapped[int | None] = mapped_column(Integer)
     volume: Mapped[int | None] = mapped_column(Integer)
     detected_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    #: "news", "politics" or "general" (NULL on rows from before platforms were
+    #: kept apart: Google's searches, so general).
+    category: Mapped[str | None] = mapped_column(String(20))
+    #: Set for a trend that is a story or post, not a search term. Such trends
+    #: are listed but never feed the score's trend boost.
+    url: Mapped[str | None] = mapped_column(String(2048))
+    detail: Mapped[str | None] = mapped_column(String(255))
 
     __table_args__ = (Index("ix_trends_detected_at", "detected_at"),)
 

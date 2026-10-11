@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from curator.config import CuratorSettings
 from curator.models import Source, Topic
+from curator.sources import deleted_names
 
 TOPICS: list[dict] = [
     {
@@ -415,9 +416,12 @@ async def seed(session: AsyncSession, settings: CuratorSettings) -> dict[str, in
             added["descriptions"] += 1
 
     sources = {s.name: s for s in (await session.scalars(select(Source))).all()}
-    existing_sources = set(sources)
+    # A source the operator deleted stays deleted.
+    existing_sources = set(sources) | await deleted_names(session)
     for spec in [*RSS_SOURCES, *TEXAS_RSS_SOURCES]:
         source = sources.get(spec["name"])
+        if source is None and spec["name"] in existing_sources:
+            continue
         if source is None:
             session.add(
                 Source(

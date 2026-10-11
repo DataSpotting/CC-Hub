@@ -33,15 +33,17 @@ ENDPOINT = "https://news.google.com/rss/search"
 WINDOW = "when:1d"
 
 
-def search_url(query: str) -> str:
-    params = {"q": f"{query} {WINDOW}", "hl": "en-US", "gl": "US", "ceid": "US:en"}
+def search_url(query: str, window: str = WINDOW) -> str:
+    params = {"q": f"{query} {window}", "hl": "en-US", "gl": "US", "ceid": "US:en"}
     return f"{ENDPOINT}?{urlencode(params)}"
 
 
-async def search(client: httpx.AsyncClient, query: str) -> list[CollectedArticle]:
+async def search(
+    client: httpx.AsyncClient, query: str, window: str = WINDOW
+) -> list[CollectedArticle]:
     try:
         response = await client.get(
-            search_url(query),
+            search_url(query, window),
             headers={"User-Agent": USER_AGENT},
             timeout=TIMEOUT_SECONDS,
             follow_redirects=True,

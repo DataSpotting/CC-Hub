@@ -219,6 +219,7 @@ async def test_newsapi_asks_only_for_articles_since_last_check(session, settings
 
 
 async def test_collect_trends_stores_ranked_rows(session, settings):
+    settings = settings.model_copy(update={"trend_sources": "google"})
     async with mock_client(
         lambda r: httpx.Response(200, content=fixture_bytes("trends.xml"))
     ) as client:
@@ -230,9 +231,12 @@ async def test_collect_trends_stores_ranked_rows(session, settings):
 
 
 async def test_collect_trends_failure_is_recorded_not_raised(session, settings):
+    settings = settings.model_copy(update={"trend_sources": "google"})
     async with mock_client(lambda r: httpx.Response(503)) as client:
         count, error = await collect_trends(session, client, settings, now=NOW)
     assert count == 0
     assert "503" in error
-    assert (await get_state(session, "trends_status"))["error"] == error
+    status = await get_state(session, "trends_status")
+    assert status["error"] == error
+    assert "503" in status["feeds"]["google"]["error"]
 

@@ -241,3 +241,13 @@ a.band-none:hover { text-decoration: underline; }
 .rating-forms summary { cursor: pointer; font-size: .88rem; color: var(--accent); }
 .finder { margin: 1rem 0; padding: .8rem; background: var(--surface);
   border: 1px solid var(--border); border-radius: var(--radius); }
+
+details.delete summary { list-style: none; cursor: pointer; display: inline-block; }
+details.delete summary::-webkit-details-marker { display: none; }
+details.delete form { display: grid; gap: .4rem; margin-top: .4rem; min-width: 14rem; }
+
+.board-title { margin: .9rem 0 .3rem; font-size: .95rem; }
+.board .trends li { margin-bottom: .25rem; }
+.trend-actions { margin-left: .4rem; font-size: .8rem; }
+.trend-actions a { margin-right: .4rem; }
+a.agency { color: inherit; text-decoration: underline dotted; }

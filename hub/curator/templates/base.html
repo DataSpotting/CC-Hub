@@ -13,6 +13,8 @@
     <nav class="nav">
       {% set current = request.url.path %}
       <a href="/" class="{{ 'active' if current == '/' }}">Articles</a>
+      <a href="/search" class="{{ 'active' if current.startswith('/search') }}">Search the web</a>
+      <a href="/trends" class="{{ 'active' if current.startswith('/trends') }}">Trending</a>
       <a href="/posts" class="{{ 'active' if current.startswith('/posts') }}">Posts</a>
       <a href="/ratings" class="{{ 'active' if current.startswith('/ratings') }}">Ratings</a>
       <a href="/sources" class="{{ 'active' if current.startswith('/sources') }}">Sources &amp; topics</a>

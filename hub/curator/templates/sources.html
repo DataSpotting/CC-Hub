@@ -40,11 +40,17 @@
       <td>{{ article_counts.get(source.id, 0) }}</td>
       <td>{{ source.last_checked | local }}</td>
       <td>
-        {% if not article_counts.get(source.id) %}
-        <form method="post" action="/sources/{{ source.id }}/delete">
-          <button type="submit" class="btn btn-ghost btn-sm">Delete</button>
-        </form>
-        {% endif %}
+        <details class="delete">
+          <summary class="btn btn-ghost btn-sm">Delete</summary>
+          <form method="post" action="/sources/{{ source.id }}/delete">
+            {% if article_counts.get(source.id) %}
+            <label class="check"><input type="checkbox" name="confirm"> Also delete its {{ article_counts.get(source.id) }} articles, with their scores and ratings</label>
+            {% else %}
+            <span class="muted">Nothing is stored from it.</span>
+            {% endif %}
+            <button type="submit" class="btn btn-ghost btn-sm">Delete {{ source.name }}</button>
+          </form>
+        </details>
       </td>
     </tr>
     {% else %}

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import exists, func, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from curator.models import (
@@ -14,7 +15,6 @@ from curator.models import (
     ArticleScore,
     OutletRating,
     Source,
-    Trend,
 )
 from curator.ratings.normalise import BAND_SCORE_RANGES
 from curator.timeutils import utcnow
@@ -36,7 +36,89 @@ class ArticleFilters:
     show_duplicates: bool = False
     #: A factual band from ``BAND_SCORE_RANGES``, "unrated", or None for any.
     mbfc: str | None = None
+    #: Words that must all appear (any order) in the title, summary or outlet;
+    #: "a phrase" must appear as written and -word must not appear.
+    q: str | None = None
+    #: A news agency: an outlet's name or the name it is credited as.
+    agency: str | None = None
     page: int = 1
+
+
+_QUERY_TERM = re.compile(r'(-?)"([^"]+)"|(-?)(\S+)')
+
+
+def parse_search(raw: str | None) -> tuple[list[str], list[str]]:
+    """``(required, excluded)`` from ``fed "rate cut" -crypto``.
+
+    Quotes keep a phrase together; a leading minus excludes. A bare "-" is a
+    word like any other, and nothing here is passed to the database as a pattern.
+    """
+    required: list[str] = []
+    excluded: list[str] = []
+    for quoted_minus, phrase, minus, word in _QUERY_TERM.findall(raw or ""):
+        text = (phrase or word).strip()
+        if not text or text == "-":
+            continue
+        (excluded if (quoted_minus or minus) else required).append(text)
+    return required[:12], excluded[:12]
+
+
+def _like(term: str) -> str:
+    escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def _mentions(term: str):
+    pattern = _like(term)
+    return or_(
+        Article.title.ilike(pattern, escape="\\"),
+        # Coalesced: NOT (NULL OR ...) is NULL, which would drop every article
+        # without a summary from an exclusion instead of keeping it.
+        func.coalesce(Article.summary, "").ilike(pattern, escape="\\"),
+        Source.name.ilike(pattern, escape="\\"),
+        func.coalesce(Source.attribution, "").ilike(pattern, escape="\\"),
+    )
+
+
+async def _agency_ids(session: AsyncSession, agency: str) -> list[int]:
+    """Sources an agency name stands for: an exact name or credit if there is
+    one ("AP" must not also pull in "Appalachian News"), else a partial match."""
+    name = agency.strip().lower()
+    exact = (
+        await session.scalars(
+            select(Source.id).where(
+                or_(func.lower(Source.name) == name, func.lower(Source.attribution) == name)
+            )
+        )
+    ).all()
+    if exact:
+        return list(exact)
+    pattern = _like(name)
+    return list(
+        (
+            await session.scalars(
+                select(Source.id).where(
+                    or_(
+                        Source.name.ilike(pattern, escape="\\"),
+                        Source.attribution.ilike(pattern, escape="\\"),
+                    )
+                )
+            )
+        ).all()
+    )
+
+
+async def agencies(session: AsyncSession, *, limit: int = 400) -> list[tuple[str, int]]:
+    """Outlets that have articles stored, busiest first, with their counts."""
+    rows = await session.execute(
+        select(Source.name, func.count(Article.id))
+        .join(Article, Article.source_id == Source.id)
+        .where(Article.duplicate_of_id.is_(None))
+        .group_by(Source.id)
+        .order_by(func.count(Article.id).desc(), Source.name)
+        .limit(limit)
+    )
+    return [(name, int(count)) for name, count in rows.all()]
 
 
 async def list_articles(
@@ -44,7 +126,11 @@ async def list_articles(
 ) -> tuple[list[Article], int]:
     """A page of articles, best score first, and the total that match."""
     now = now or utcnow()
-    query = select(Article).outerjoin(ArticleScore, ArticleScore.article_id == Article.id)
+    query = (
+        select(Article)
+        .join(Source, Source.id == Article.source_id)
+        .outerjoin(ArticleScore, ArticleScore.article_id == Article.id)
+    )
     has_rating = exists().where(ArticleRating.article_id == Article.id)
 
     if not filters.show_duplicates:
@@ -63,10 +149,15 @@ async def list_articles(
         query = query.where(ArticleScore.id.is_(None))
     if filters.days:
         query = query.where(Article.fetched_at >= now - timedelta(days=filters.days))
+    required, excluded = parse_search(filters.q)
+    for term in required:
+        query = query.where(_mentions(term))
+    for term in excluded:
+        query = query.where(~_mentions(term))
+    if (filters.agency or "").strip():
+        query = query.where(Source.id.in_(await _agency_ids(session, filters.agency) or [0]))
     if filters.mbfc:
-        query = query.join(Source, Source.id == Article.source_id).outerjoin(
-            OutletRating, OutletRating.id == Source.outlet_rating_id
-        )
+        query = query.outerjoin(OutletRating, OutletRating.id == Source.outlet_rating_id)
         if filters.mbfc == "unrated":
             query = query.where(OutletRating.reliability_score.is_(None))
         elif filters.mbfc in BAND_SCORE_RANGES:
@@ -140,26 +231,6 @@ async def rate_article(
     session.add(rating)
     await session.commit()
     return rating
-
-
-async def trending_now(
-    session: AsyncSession, *, now: datetime | None = None, limit: int = 20
-) -> list[Trend]:
-    """The most recent batch of trends, if it is less than a day old."""
-    now = now or utcnow()
-    latest = await session.scalar(select(func.max(Trend.detected_at)))
-    if latest is None or latest < now - timedelta(days=1):
-        return []
-    return list(
-        (
-            await session.scalars(
-                select(Trend)
-                .where(Trend.detected_at == latest)
-                .order_by(Trend.rank)
-                .limit(limit)
-            )
-        ).all()
-    )
 
 
 async def counts(session: AsyncSession) -> dict[str, int]:

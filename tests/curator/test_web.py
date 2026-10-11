@@ -155,8 +155,8 @@ async def test_pages_render(web, session):
     source = await make_source(session)
     await make_article(session, source, "Fed holds rates")
     session.add(Topic(name="Geopolitics", category="Foreign Affairs"))
-    session.add(Trend(source="google", name="jerome powell", rank=1, volume=200000,
-                      detected_at=utcnow()))
+    session.add(Trend(source="bluesky", name="jerome powell", rank=1, volume=200000,
+                      category="politics", detected_at=utcnow()))
     await session.commit()
 
     # Any time: the article is dated at the fixed NOW, which drifts out of the
@@ -260,7 +260,9 @@ async def test_source_with_articles_cannot_be_deleted(web, session):
     source = await make_source(session)
     await make_article(session, source)
     response = await web.post(f"/sources/{source.id}/delete", headers=LOCAL)
-    assert "turn+it+off" in response.headers["location"]
+    assert "tick+the+box" in response.headers["location"]
+    await session.rollback()
+    assert await session.get(Source, source.id) is not None
 
 
 async def test_topic_add_update_delete(web, session):

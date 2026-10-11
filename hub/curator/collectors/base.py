@@ -30,3 +30,10 @@ class CollectedTrend:
     name: str
     rank: int
     volume: int | None = None
+    #: "news", "politics", ... when the platform says what kind of thing it is;
+    #: None leaves the feed's own default.
+    category: str | None = None
+    #: Where to read it, for platforms whose trend is a story or a post.
+    url: str | None = None
+    #: Who it came from: the outlet, the subreddit.
+    detail: str | None = None

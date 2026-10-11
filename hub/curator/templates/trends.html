@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Trending{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>What's trending</h1>
+  <p class="muted">
+    Each platform on its own, in its own order. Their numbers are not comparable, so nothing is added together.
+    {% if trends_status.at %}Last fetched {{ trends_status.at[:16].replace('T', ' ') }} UTC.{% endif %}
+  </p>
+  <div class="tabs">
+    <a href="/trends?lens=news" class="{{ 'active' if news_only }}">News &amp; politics</a>
+    <a href="/trends?lens=all" class="{{ 'active' if not news_only }}">Everything</a>
+    <form method="post" action="/run/trends"><button type="submit" class="btn btn-ghost btn-sm">Fetch now</button></form>
+  </div>
+</div>
+
+{% for board in boards %}
+<section class="card board">
+  <h2>{{ board.label }}</h2>
+  {% if board.error %}<p class="flash flash-err">Last fetch failed: {{ board.error }}</p>{% endif %}
+  <ol class="trends">
+    {% for trend in board.items %}
+    <li>
+      {% if trend.url %}<a href="{{ trend.url }}" target="_blank" rel="noopener noreferrer">{{ trend.name }}</a>{% else %}{{ trend.name }}{% endif %}
+      {% if trend.category in ('news', 'politics') and not news_only %}<span class="tag">{{ trend.category }}</span>{% endif %}
+      {% if trend.detail %}<span class="muted">{{ trend.detail }}</span>{% endif %}
+      {% if trend.volume %}<span class="muted">· {{ '{:,}'.format(trend.volume) }}</span>{% endif %}
+      <span class="trend-actions">
+        <a href="/?q={{ trend.name | urlencode }}" title="Articles I have already pulled">mine</a>
+        <a href="/search?q={{ trend.name | urlencode }}" title="Search the web for it">web</a>
+      </span>
+    </li>
+    {% endfor %}
+  </ol>
+  {% if board.hidden %}<p class="muted">{{ board.hidden }} more on this list are not news or politics.</p>{% endif %}
+</section>
+{% else %}
+<div class="empty">
+  <p>Nothing {% if news_only %}in news or politics {% endif %}from the last day.</p>
+  <p class="muted">Press <em>Fetch now</em>. Platforms are chosen with TREND_SOURCES in <code>curator/.env</code>.</p>
+</div>
+{% endfor %}
+{% endblock %}

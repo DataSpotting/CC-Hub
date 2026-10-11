@@ -15,7 +15,7 @@ import httpx
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator.collectors import gdelt, google_news, google_trends, newsapi, rss
+from curator.collectors import gdelt, google_news, newsapi, rss, trend_feeds
 from curator.collectors.base import CollectedArticle, CollectorError
 from curator.config import CuratorSettings
 from curator.ingest import IngestResult, store_articles
@@ -132,18 +132,36 @@ async def _search(
     *,
     dry_run: bool,
 ) -> tuple[list[CollectedArticle], str | None]:
-    """A topic's search: Google News, then GDELT, then NewsAPI if it has a key.
+    """A topic's search, as the operator's order of backups runs it."""
+    return await search_web(
+        session, client, settings, (source.config or {})["query"],
+        since=source.last_checked or (now - NEWSAPI_FIRST_LOOKBACK), now=now, dry_run=dry_run,
+    )
+
+
+async def search_web(
+    session: AsyncSession,
+    client: httpx.AsyncClient,
+    settings: CuratorSettings,
+    query: str,
+    *,
+    since: datetime,
+    now: datetime,
+    days: int = 1,
+    dry_run: bool = False,
+) -> tuple[list[CollectedArticle], str | None]:
+    """Google News, then GDELT, then NewsAPI if it has a key.
 
     The operator's order: Google is free, current and names each outlet; the
-    others stand in when it fails. A run that needed a backup says so on the
-    source, so a Google that keeps failing is noticed.
+    others stand in when it fails. A run that needed a backup says so, so a
+    Google that keeps failing is noticed. The Sources page's searches and the
+    Search page both come through here.
     """
-    query = (source.config or {})["query"]
     failures: list[str] = []
-    attempts = [("Google News", lambda: google_news.search(client, query)),
-                ("GDELT", lambda: gdelt.search(client, query))]
+    attempts = [("Google News", lambda: google_news.search(client, query, f"when:{days}d")),
+                ("GDELT", lambda: gdelt.search(client, query, f"{days}d"))]
     if settings.newsapi_key:
-        attempts.append(("NewsAPI", lambda: _newsapi(session, client, settings, source, now, query, dry_run=dry_run)))
+        attempts.append(("NewsAPI", lambda: _newsapi(session, client, settings, since, now, query, dry_run=dry_run)))
     for name, attempt in attempts:
         try:
             articles = await attempt()
@@ -155,10 +173,9 @@ async def _search(
     raise CollectorError(" | ".join(failures))
 
 
-async def _newsapi(session, client, settings, source, now, query, *, dry_run):
+async def _newsapi(session, client, settings, since, now, query, *, dry_run):
     if await newsapi_requests_today(session, now) >= settings.newsapi_daily_budget:
         raise CollectorError(f"Today's NewsAPI budget of {settings.newsapi_daily_budget} requests is used up.")
-    since = source.last_checked or (now - NEWSAPI_FIRST_LOOKBACK)
     if not dry_run:
         await _count_newsapi_request(session, now)
         await session.commit()
@@ -232,35 +249,50 @@ async def collect_trends(
     dry_run: bool = False,
     now: datetime | None = None,
 ) -> tuple[int, str | None]:
-    """Store the current trending searches. Returns (count, error)."""
+    """Store what is trending on each configured platform, one board apiece.
+
+    Returns (count, error). A platform that fails is recorded under its own
+    name and the others still run; ``error`` is every failure, or None.
+    """
     now = now or utcnow()
-    try:
-        trends = await google_trends.fetch_trends(client, settings.google_trends_geo)
-    except CollectorError as exc:
-        logger.warning("Google Trends failed: %s", exc)
-        if not dry_run:
-            await set_state(
-                session, TRENDS_STATUS_KEY, {"error": str(exc), "at": now.isoformat()}
+    total = 0
+    failures: list[str] = []
+    per_feed: dict[str, dict] = {}
+    for feed in trend_feeds.feeds_for(settings):
+        try:
+            trends = await feed.fetch(client)
+        except CollectorError as exc:
+            logger.warning("%s failed: %s", feed.label, exc)
+            failures.append(f"{feed.label}: {exc}")
+            per_feed[feed.key] = {"count": 0, "error": str(exc)}
+            continue
+        per_feed[feed.key] = {"count": len(trends), "error": None}
+        total += len(trends)
+        if dry_run:
+            continue
+        for trend in trends:
+            session.add(
+                Trend(
+                    source=feed.key,
+                    name=trend.name[:500],
+                    rank=trend.rank,
+                    volume=trend.volume,
+                    detected_at=now,
+                    category=trend.category or feed.category,
+                    url=trend.url,
+                    detail=(trend.detail or "")[:255] or None,
+                )
             )
-            await session.commit()
-        return 0, str(exc)
 
-    if dry_run:
-        return len(trends), None
-
-    for trend in trends:
-        session.add(
-            Trend(
-                source="google",
-                name=trend.name[:500],
-                rank=trend.rank,
-                volume=trend.volume,
-                detected_at=now,
-            )
+    error = " | ".join(failures) or None
+    if not dry_run:
+        await set_state(
+            session,
+            TRENDS_STATUS_KEY,
+            {"error": error, "at": now.isoformat(), "feeds": per_feed},
         )
-    await set_state(session, TRENDS_STATUS_KEY, {"error": None, "at": now.isoformat()})
-    await session.commit()
-    return len(trends), None
+        await session.commit()
+    return total, error
 
 
 async def prune_trends(session: AsyncSession, older_than: datetime) -> int:

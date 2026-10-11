@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block title %}Search the web{% endblock %}
+{% block content %}
+<h1>Search the web</h1>
+<p class="muted">
+  Asks Google News, then GDELT (and NewsAPI if it has a key) — written as you would search Google:
+  words, "phrases", OR, and -word to leave one out. Keep the ones you want and they join your articles to be scored and drafted from.
+</p>
+<form method="get" action="/search" class="filters">
+  <label class="wide">Search for <input type="search" name="q" value="{{ query }}" required autofocus placeholder='"Federal Reserve" OR FOMC -crypto'></label>
+  <label>From
+    <select name="days">
+      {% for d, label in windows.items() %}<option value="{{ d }}" {{ 'selected' if d == days }}>{{ label }}</option>{% endfor %}
+    </select>
+  </label>
+  <button type="submit" class="btn btn-primary btn-sm">Search</button>
+</form>
+
+{% if problem %}<div class="flash flash-err">{{ problem }}</div>{% endif %}
+{% if note %}<div class="flash flash-ok">{{ note }}</div>{% endif %}
+
+{% if query and not problem %}
+  {% if results %}
+  <form method="post" action="/search/save">
+    <input type="hidden" name="q" value="{{ query }}">
+    <input type="hidden" name="days" value="{{ days }}">
+    <p>{{ results | length }} results. <button type="submit" class="btn btn-primary btn-sm">Keep the ticked articles</button></p>
+    <ol class="articles">
+      {% for item in results %}
+      <li class="article">
+        <input type="hidden" name="title" value="{{ item.title }}">
+        <input type="hidden" name="url" value="{{ item.url }}">
+        <input type="hidden" name="publisher" value="{{ item.publisher or '' }}">
+        <input type="hidden" name="published" value="{{ item.published_at.isoformat() if item.published_at else '' }}">
+        <div class="article-body">
+          <label class="check">
+            <input type="checkbox" name="pick" value="{{ loop.index0 }}" {{ 'disabled' if loop.index0 in stored else 'checked' }}>
+            <a href="{{ item.url }}" target="_blank" rel="noopener noreferrer"><strong>{{ item.title }}</strong></a>
+          </label>
+          <p class="meta">
+            {% if item.publisher %}<a class="agency" href="/?agency={{ item.publisher | urlencode }}&days=0">{{ item.publisher }}</a>{% endif %}
+            {% if item.published_at %}· {{ item.published_at.strftime('%Y-%m-%d %H:%M') }}{% endif %}
+            {% if loop.index0 in stored %}· <span class="tag">already stored</span>{% endif %}
+          </p>
+        </div>
+      </li>
+      {% endfor %}
+    </ol>
+  </form>
+  {% else %}
+  <div class="empty"><p>Nothing found for “{{ query }}” in that time.</p></div>
+  {% endif %}
+
+  <form method="post" action="/sources/add" class="card add-form">
+    <h2>Run this search every cycle</h2>
+    <input type="hidden" name="source_type" value="search">
+    <input type="hidden" name="target" value="{{ query }}">
+    <input type="hidden" name="credibility" value="0.5">
+    <label>Name it <input type="text" name="name" required maxlength="255" value="Search: {{ query[:60] }}"></label>
+    <button type="submit" class="btn btn-ghost btn-sm">Add as a source</button>
+  </form>
+{% endif %}
+{% endblock %}

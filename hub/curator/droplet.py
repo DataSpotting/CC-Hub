@@ -17,6 +17,7 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 
@@ -53,6 +54,32 @@ class DropletRejected(DropletError):
             if isinstance(verdict, dict) and not verdict.get("ok", True):
                 out.append(f"{name}: {verdict.get('error') or 'refused'}")
         return out or [str(self)]
+
+
+def compose_url(
+    settings: CuratorSettings,
+    tool: str,
+    *,
+    words: str,
+    text: str = "",
+    link: str = "",
+    credit: str = "",
+) -> str:
+    """A link into the posting app's Compose page with a story already in it.
+
+    Memes and quote cards are made in that page (in the browser, on top of its
+    photo library and card designs), and it cannot be reached from the droplet
+    back to this PC, so the hand-over is the address itself. ``tool`` is
+    "meme" or "card". Empty when no droplet is configured. A Google News link
+    is left off: it is not one to post.
+    """
+    if not settings.droplet_url:
+        return ""
+    if "news.google.com" in link:
+        link = ""
+    params = {"open": tool, "words": words[:300], "text": text[:2000], "link": link[:1500],
+              "credit": credit[:120]}
+    return f"{settings.droplet_url}/compose?{urlencode({k: v for k, v in params.items() if v})}"
 
 
 @dataclass

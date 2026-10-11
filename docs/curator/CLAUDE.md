@@ -410,6 +410,49 @@ nothing else.
 the wording says nothing about the story; the "not worth posting" tick is what
 adds a low `ArticleRating` (interest 2, the reason as feedback).
 
+## Finding, trending and removing
+
+**Deleting a source takes its articles with it, behind a tick** (`curator/sources.py`).
+A source with articles used to be undeletable. Now `delete_source` clears
+duplicate links, post links (`PublishedPost.article_id` -> NULL: a post outlives its
+story), ratings and scores explicitly -- not left to `ON DELETE`, which SQLite
+only honours with foreign keys on -- then the articles, then the source. The name
+goes into `app_state` (`deleted_sources`) and `seed` skips it, or the next `seed`
+would put back everything deleted on purpose. A deleted *search* source's
+publishers are separate rows and stay.
+
+**Article search is smarter `LIKE`** (`articles.parse_search`): every word, any order,
+over title, summary and the outlet's name or credit; `"phrases"`; `-exclusions`. `%`/`_`
+are escaped. Summary and attribution are `COALESCE`d: `NOT (NULL OR ...)` is NULL and
+silently dropped every article without a summary from an exclusion. A search with no
+explicit `days` looks at all time. **The agency filter prefers an exact name or credit**
+("AP" must not also pull in "Appalachian News") and falls back to a partial match.
+
+**Web search shares `collection.search_web` with the Sources page's searches** (Google
+News, GDELT, NewsAPI in the operator's order), taking `days` for the window. Results are
+only kept when ticked (`/search/save`, the rows round-trip as repeated hidden fields),
+through `store_articles`, credited to the result's outlet or to a "Web search" publisher
+source. Kept articles are scored only if the outlet has a rating, as always.
+
+**Trends are per platform, never merged** (`collectors/trend_feeds.py`, `curator/trends.py`).
+`Trend.source` is the board key (`bluesky`, `mastodon-links`, `reddit-politics`, ...);
+`category` (news / politics / general) is what the "news & politics" lens filters on and
+comes from the platform where it says (Bluesky) or from the feed (Mastodon links, Reddit
+news subs, Google News headlines are news by nature). `url` is set only for a trend that is
+a story or post; **those never feed `trend_boost`** (`scoring.recent_trends` requires
+`url IS NULL`) -- an article would "match" the headline it was fetched for. Each feed
+fails on its own (`trends_status.feeds`), and `TREND_SOURCES` picks them. The response
+shapes (Bluesky `getTrends`/`getTrendingTopics`, Mastodon `/api/v1/trends/*`, Reddit
+`hot.json`, Google News section RSS) are written from documentation: nothing was
+reachable here, so they have only run against fakes. Reddit often refuses anonymous
+requests; expect that board to show an error.
+
+**Memes and quote cards are made in the posting app, reached by a link.** The droplet
+cannot call this PC and the makers are browser code there, so `droplet.compose_url` builds
+`<DROPLET_URL>/compose?open=meme|card&words=&text=&link=&credit=` and the Articles and
+Posts pages offer it as a button (absent when no droplet is set; Google News links are
+left out of `link`).
+
 ## Not built yet
 
 **Learning from engagement.** Planned in `docs/handoff-training.md`, including the

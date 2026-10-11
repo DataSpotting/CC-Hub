@@ -31,10 +31,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from curator import articles as article_service
 from curator import database, drafting, links, media, posting, threads
-from curator.collection import NEWSAPI_USAGE_KEY, TRENDS_STATUS_KEY, get_state, set_state
+from curator import sources as source_admin
+from curator import trends as trend_service
+from curator.collection import (
+    NEWSAPI_USAGE_KEY,
+    TRENDS_STATUS_KEY,
+    get_state,
+    search_web,
+    set_state,
+)
+from curator.collectors.base import CollectedArticle, CollectorError
 from curator.config import get_settings
-from curator.droplet import DropletClient, DropletError, DropletRejected
-from curator.ingest import normalise_url
+from curator.droplet import DropletClient, DropletError, DropletRejected, compose_url
+from curator.ingest import normalise_url, store_articles, url_hash
 from curator.jobs import ALL_STAGES, CuratorScheduler
 from curator.models import (
     POST_KINDS,
@@ -68,6 +77,9 @@ from curator.timeutils import (
 
 logger = logging.getLogger(__name__)
 
+#: Where an article kept from a search is credited when its outlet is unknown.
+WEB_SEARCH_SOURCE = "Web search"
+
 HERE = Path(__file__).resolve().parent
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
 RUN_STAGES = {
@@ -90,8 +102,14 @@ def make_droplet() -> DropletClient:
     """The droplet client the pages use. A function so tests can swap it."""
     return DropletClient(get_settings())
 
+def make_web_client() -> httpx.AsyncClient:
+    """The client for searching the web. A function so tests can swap it."""
+    return httpx.AsyncClient(follow_redirects=True)
+
+
 templates = Jinja2Templates(directory=str(HERE / "templates"))
 templates.env.filters["local"] = format_local
+templates.env.globals["compose_url"] = lambda tool, **kw: compose_url(get_settings(), tool, **kw)
 
 
 def _score_class(score: float | None) -> str:
@@ -224,9 +242,12 @@ async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
         min_score=_float_or_none(q.get("min_score")),
         rated=q.get("rated") if q.get("rated") in ("yes", "no") else None,
         scored=q.get("scored") if q.get("scored") in ("yes", "no") else None,
-        days=7 if days is None else max(days, 0),
+        # Looking for something is not limited to the last week unless asked.
+        days=(0 if (q.get("q") or "").strip() else 7) if days is None else max(days, 0),
         show_duplicates=q.get("dupes") == "1",
         mbfc=q.get("mbfc") if q.get("mbfc") in (*BAND_SCORE_RANGES, "unrated") else None,
+        q=(q.get("q") or "").strip()[:200] or None,
+        agency=(q.get("agency") or "").strip()[:255] or None,
         page=max(_int_or_none(q.get("page")) or 1, 1),
     )
     rows, total = await article_service.list_articles(db, filters)
@@ -244,7 +265,8 @@ async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
             "page_size": article_service.PAGE_SIZE,
             "topics": topics,
             "bands": list(BAND_SCORE_RANGES),
-            "trends": await article_service.trending_now(db),
+            "agencies": await article_service.agencies(db),
+            "trend_boards": await trend_service.boards(db, news_only=True, per_board=5),
             "trends_status": await get_state(db, TRENDS_STATUS_KEY),
             "stats": await article_service.counts(db),
             "scheduler": scheduler,
@@ -284,6 +306,122 @@ async def run_now(stage: str, request: Request):
     task = asyncio.create_task(scheduler.cycle(stages))
     request.app.state.run_task = task
     return _redirect("/", msg=f"Started: {' → '.join(stages)}. Refresh in a minute.")
+
+
+# --- Trends ------------------------------------------------------------------
+
+
+def _trend_errors(status: dict) -> dict:
+    return status.get("feeds") or {}
+
+
+@app.get("/trends", response_class=HTMLResponse)
+async def trends_page(request: Request, db: AsyncSession = Depends(database.get_db)):
+    q = request.query_params
+    news_only = q.get("lens", "news") != "all"
+    status = await get_state(db, TRENDS_STATUS_KEY)
+    return templates.TemplateResponse(
+        request,
+        "trends.html",
+        {
+            "boards": await trend_service.boards(
+                db, news_only=news_only, per_board=25, errors=_trend_errors(status)
+            ),
+            "news_only": news_only,
+            "trends_status": status,
+            "msg": q.get("msg"),
+            "error": q.get("error"),
+        },
+    )
+
+
+# --- Searching the web -------------------------------------------------------
+
+SEARCH_DAYS = {1: "Past day", 7: "Past week", 30: "Past month"}
+MAX_SAVE = 100
+
+
+@app.get("/search", response_class=HTMLResponse)
+async def search_page(request: Request, db: AsyncSession = Depends(database.get_db)):
+    q = request.query_params
+    query = (q.get("q") or "").strip()[:300]
+    days = _int_or_none(q.get("days"))
+    days = days if days in SEARCH_DAYS else 1
+    results: list[CollectedArticle] = []
+    stored: set[int] = set()
+    note = problem = None
+    if query:
+        settings = get_settings()
+        now = utcnow()
+        async with make_web_client() as client:
+            try:
+                results, note = await search_web(
+                    db, client, settings, query, since=now - timedelta(days=days),
+                    now=now, days=days,
+                )
+            except CollectorError as exc:
+                problem = str(exc)
+        for index, item in enumerate(results):
+            url = normalise_url(item.url)
+            if url and await db.scalar(select(Article.id).where(Article.url_hash == url_hash(url))):
+                stored.add(index)
+    return templates.TemplateResponse(
+        request,
+        "search.html",
+        {
+            "query": query,
+            "days": days,
+            "windows": SEARCH_DAYS,
+            "results": results,
+            "stored": stored,
+            "note": note,
+            "problem": problem,
+            "msg": q.get("msg"),
+            "error": q.get("error"),
+        },
+    )
+
+
+@app.post("/search/save")
+async def save_search_results(request: Request, db: AsyncSession = Depends(database.get_db)):
+    """Keep the ticked results as articles, so they are scored and draftable."""
+    form = await request.form()
+    query, days = (form.get("q") or "")[:300], form.get("days") or "1"
+    back = "/search?" + urlencode({"q": query, "days": days})
+    titles, urls = form.getlist("title"), form.getlist("url")
+    publishers, published = form.getlist("publisher"), form.getlist("published")
+    if not (len(titles) == len(urls) == len(publishers) == len(published)) or len(urls) > MAX_SAVE:
+        return _redirect(back, error="Those results could not be read; search again.")
+    picked = {i for i in (_int_or_none(v) for v in form.getlist("pick")) if i is not None}
+    items = []
+    for index in sorted(picked):
+        if not 0 <= index < len(urls):
+            continue
+        try:
+            when = datetime.fromisoformat(published[index]) if published[index] else None
+        except ValueError:
+            when = None
+        items.append(CollectedArticle(
+            title=titles[index], url=urls[index], published_at=when,
+            publisher=publishers[index] or None,
+        ))
+    if not items:
+        return _redirect(back, error="Tick the articles to keep.")
+    source = await db.scalar(select(Source).where(Source.name == WEB_SEARCH_SOURCE))
+    if source is None:
+        source = Source(name=WEB_SEARCH_SOURCE, source_type="publisher", config={},
+                        credibility=0.5, is_active=True)
+        db.add(source)
+        await db.flush()
+    result = await store_articles(db, source, items)
+    await db.commit()
+    return _redirect(
+        back,
+        msg=f"Kept {result.stored} new articles"
+        + (f" ({result.duplicates} duplicates of stories already stored)" if result.duplicates else "")
+        + (f", skipped {result.skipped} already stored" if result.skipped else "")
+        + ". Articles from an outlet with no rating are stored but not scored.",
+    )
 
 
 # --- Sources and topics ------------------------------------------------------
@@ -379,21 +517,25 @@ async def update_source(source_id: int, request: Request,
 
 
 @app.post("/sources/{source_id}/delete")
-async def delete_source(source_id: int, db: AsyncSession = Depends(database.get_db)):
+async def delete_source(source_id: int, request: Request,
+                        db: AsyncSession = Depends(database.get_db)):
     source = await db.get(Source, source_id)
     if source is None:
         return _redirect("/sources", error="That source no longer exists.")
-    in_use = await db.scalar(select(func.count()).where(Article.source_id == source_id))
-    if in_use:
-        # Its articles, and any ratings of them, would go too. Turning it off
-        # keeps the history.
+    form = await request.form()
+    taken = await source_admin.usage(db, source_id)
+    if taken.articles and form.get("confirm") != "on":
+        # Its articles, scores and ratings go with it, so it has to be asked
+        # for: turning the source off keeps the history.
         return _redirect(
             "/sources",
-            error=f"{source.name} has {in_use} articles; turn it off instead of deleting it.",
+            error=f"{source.name} has {taken.articles} articles; tick the box to delete them too, "
+            "or turn the source off instead.",
         )
-    await db.delete(source)
-    await db.commit()
-    return _redirect("/sources", msg=f"Deleted {source.name}.")
+    name = source.name
+    await source_admin.delete_source(db, source)
+    detail = f" and its {taken.articles} articles" if taken.articles else ""
+    return _redirect("/sources", msg=f"Deleted {name}{detail}.")
 
 
 # --- Ratings -----------------------------------------------------------------

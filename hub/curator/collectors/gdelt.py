@@ -57,13 +57,15 @@ def gdelt_query(query: str) -> str:
     return " ".join(out)
 
 
-async def search(client: httpx.AsyncClient, query: str) -> list[CollectedArticle]:
+async def search(
+    client: httpx.AsyncClient, query: str, timespan: str = TIMESPAN
+) -> list[CollectedArticle]:
     params = {
         "query": f"{gdelt_query(query)} sourcelang:english",
         "mode": "ArtList",
         "format": "json",
         "maxrecords": MAX_RECORDS,
-        "timespan": TIMESPAN,
+        "timespan": timespan,
         "sort": "DateDesc",
     }
     try:

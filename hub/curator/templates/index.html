@@ -21,6 +21,15 @@
     </div>
 
     <form class="filters" method="get" action="/">
+      <label class="wide">Search articles
+        <input type="search" name="q" value="{{ filters.q or '' }}" placeholder='fed "rate cut" -crypto' title="Every word must appear in the title, summary or outlet. &quot;Quotes&quot; keep a phrase together; -word leaves one out.">
+      </label>
+      <label>News agency
+        <input type="text" name="agency" list="agencies" value="{{ filters.agency or '' }}" placeholder="Any" autocomplete="off">
+        <datalist id="agencies">
+          {% for name, count in agencies %}<option value="{{ name }}">{{ name }} ({{ count }})</option>{% endfor %}
+        </datalist>
+      </label>
       <label>Topic
         <select name="topic">
           <option value="">All</option>
@@ -57,8 +66,9 @@
       </label>
       <label>Fetched within
         <select name="days">
+          <option value="" {{ 'selected' if request.query_params.get('days') in (none, '') }}>Default</option>
           {% for d, label in [(1, "1 day"), (3, "3 days"), (7, "7 days"), (30, "30 days"), (0, "Any time")] %}
-          <option value="{{ d }}" {{ 'selected' if (filters.days or 0) == d }}>{{ label }}</option>
+          <option value="{{ d }}" {{ 'selected' if request.query_params.get('days') not in (none, '') and (filters.days or 0) == d }}>{{ label }}</option>
           {% endfor %}
         </select>
       </label>
@@ -69,6 +79,7 @@
     {% if not articles %}
     <div class="empty">
       <p>No articles match.</p>
+      {% if filters.q %}<p><a class="btn btn-sm" href="/search?q={{ filters.q | urlencode }}">Search the web for “{{ filters.q }}”</a></p>{% endif %}
       <p class="muted">New here? Run <code>python -m curator seed</code>, then press <em>Run everything now</em>.</p>
     </div>
     {% endif %}
@@ -84,7 +95,7 @@
         <div class="article-body">
           <h2><a href="{{ article.url }}" target="_blank" rel="noopener noreferrer">{{ article.title }}</a></h2>
           <p class="meta">
-            {{ article.source.name }}
+            <a class="agency" href="/?agency={{ article.source.name | urlencode }}&days=0" title="Only articles from {{ article.source.name }}">{{ article.source.name }}</a>
             {% set outlet = article.source.rating %}
             {% set band = outlet | band %}
             {% if band %}<span class="band band-{{ band | band_class }}" title="Media Bias/Fact Check rates this outlet's factual reporting {{ band | title }}{% if outlet.lean %}; political lean {{ outlet.lean }}{% endif %}">MBFC {{ band | title }}{% if outlet.lean %} · {{ outlet.lean }}{% endif %}</span>
@@ -106,6 +117,11 @@
             <button type="submit" name="kind" value="article" class="btn btn-ghost btn-sm" title="The model writes a post that shares the article and its link">Draft a post</button>
             <button type="submit" name="kind" value="summary" class="btn btn-ghost btn-sm" title="The model summarises it; you add what you make of it. No link is sent.">Draft a summary</button>
             <button type="submit" name="kind" value="commentary" class="btn btn-ghost btn-sm" title="A blank post for your own thoughts. No link is sent; the post stays tied to this story.">Write my own</button>
+            {% set meme_url = compose_url("meme", words=article.title, text=article.title, link=article.url, credit=article.source.credit) %}
+            {% if meme_url %}
+            <a class="btn btn-ghost btn-sm" href="{{ meme_url }}" target="_blank" rel="noopener" title="Opens the posting app's meme maker with this headline in it">Make a meme</a>
+            <a class="btn btn-ghost btn-sm" href="{{ compose_url('card', words=article.title, text=article.title, link=article.url, credit=article.source.credit) }}" target="_blank" rel="noopener" title="Opens the posting app's quote card maker with this headline in it">Make a quote card</a>
+            {% endif %}
           </form>
 
           <details class="rate" {{ 'open' if not rating and score and score.combined_score >= 65 }}>
@@ -149,17 +165,19 @@
   </section>
 
   <aside class="panel">
-    <h2>Trending now</h2>
+    <h2>Trending in news &amp; politics</h2>
     {% if trends_status.error %}<p class="flash flash-err">{{ trends_status.error }}</p>{% endif %}
-    {% if trends %}
+    {% for board in trend_boards %}
+    <h3 class="board-title">{{ board.label }}</h3>
     <ol class="trends">
-      {% for trend in trends %}
-      <li>{{ trend.name }}{% if trend.volume %} <span class="muted">{{ '{:,}'.format(trend.volume) }}+</span>{% endif %}</li>
+      {% for trend in board.items %}
+      <li>{% if trend.url %}<a href="{{ trend.url }}" target="_blank" rel="noopener noreferrer">{{ trend.name }}</a>{% else %}<a href="/search?q={{ trend.name | urlencode }}">{{ trend.name }}</a>{% endif %}{% if trend.detail %} <span class="muted">{{ trend.detail }}</span>{% endif %}</li>
       {% endfor %}
     </ol>
     {% else %}
-    <p class="muted">No trends from the last day yet.</p>
-    {% endif %}
+    <p class="muted">Nothing from the last day yet. Press <em>Trends</em> above.</p>
+    {% endfor %}
+    <p><a href="/trends">Every platform, side by side →</a></p>
   </aside>
 </div>
 {% endblock %}

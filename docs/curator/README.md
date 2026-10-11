@@ -79,7 +79,7 @@ All run from the repository root.
 | `python -m curator serve` | The web page, with the hourly schedule inside it |
 | `python -m curator all` | One collect → trends → score → draft → sync run, then exit |
 | `python -m curator collect` | Fetch every active source |
-| `python -m curator trends` | Fetch Google Trends |
+| `python -m curator trends` | Fetch every platform's trending list |
 | `python -m curator score --limit 50` | Score unscored articles |
 | `python -m curator draft` | Write draft posts for articles scoring `SUGGEST_THRESHOLD`+ |
 | `python -m curator sync` | Send approved posts waiting for the droplet; read back results, scheduled posts included |
@@ -253,8 +253,32 @@ look at that page after the first run and fix or switch off any that fail.
   Google, so when a post is drafted the curator works out the article's own
   address; when it cannot, the draft says so and the post's **Link** box
   takes it (or a gift link from a subscription).
-- **Google Trends** comes from its public RSS feed of daily trending
-  searches. It feeds the trend boost only.
+- **Trending** is kept per platform, never merged (`/trends`, and a news &
+  politics panel beside the articles): Bluesky's trending topics (it tags each
+  with a category), Mastodon's shared news links and hashtags, the hot posts of
+  r/politics, r/news and r/worldnews, Google News's top U.S. and World stories,
+  and Google Trends' searches. The page opens on *News & politics* and has an
+  *Everything* view. Choose platforms with `TREND_SOURCES`. Only search-term
+  lists (Google, Bluesky, hashtags) feed the score's trend boost; stories and
+  posts are listed but not counted. None of these was reachable where this was
+  written, so check each list on your PC, and a platform that fails says so on
+  its own board.
+
+## Finding things
+
+- **Search articles** on the Articles page: every word must appear in the
+  title, summary or outlet; `"a phrase"` keeps words together and `-word` leaves
+  one out. **News agency** filters to one outlet (type or pick one; clicking an
+  outlet's name in a result does the same).
+- **Search the web** (`/search`) asks Google News, then GDELT (then NewsAPI)
+  for any words, over the past day, week or month. Tick the results to keep and
+  they join your articles; or add the search as a standing source.
+- **Delete a source** from the Sources page. A source with articles needs the
+  tick that also deletes them (with their scores and ratings); posts made from
+  them stay. `seed` will not put a deleted source back.
+- **Make a meme / quote card**: with `DROPLET_URL` set, each article and draft
+  has buttons that open the posting app's Compose page with the story's words in
+  its meme maker or quote card maker.
 
 The same story from two sources is stored once and linked; the copy is never
 scored.

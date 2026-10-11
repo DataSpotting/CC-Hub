@@ -41,6 +41,13 @@ class CuratorSettings(BaseSettings):
     #: NewsAPI's free Developer plan allows 100 requests a day.
     newsapi_daily_budget: int = 100
     google_trends_geo: str = "US"
+    #: Which platforms' trending lists to keep, each shown apart from the rest:
+    #: google, bluesky, mastodon, reddit, googlenews.
+    trend_sources: str = "google,bluesky,mastodon,reddit,googlenews"
+    #: Mastodon's trends are per server; this is the one asked.
+    mastodon_instance: str = "mastodon.social"
+    #: Subreddits whose hot posts are listed as a news / politics board.
+    reddit_subreddits: str = "politics,news,worldnews"
 
     # --- Ollama ---
     ollama_url: str = "http://localhost:11434"
@@ -104,6 +111,14 @@ class CuratorSettings(BaseSettings):
     @property
     def tz(self) -> ZoneInfo:
         return ZoneInfo(self.app_timezone)
+
+    @property
+    def trend_feeds(self) -> list[str]:
+        return _names(self.trend_sources)
+
+    @property
+    def subreddits(self) -> list[str]:
+        return [n for n in _names(self.reddit_subreddits) if n.replace("_", "").isalnum()]
 
     @property
     def default_platforms(self) -> list[str]:

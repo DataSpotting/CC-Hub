@@ -130,7 +130,9 @@ async def recent_trends(session: AsyncSession, now: datetime) -> list[Trend]:
         (
             await session.scalars(
                 select(Trend)
-                .where(Trend.detected_at >= now - TREND_WINDOW)
+                # Search terms only: a headline or a post title is a story, and
+                # an article would "match" the very story it was fetched for.
+                .where(Trend.detected_at >= now - TREND_WINDOW, Trend.url.is_(None))
                 .order_by(Trend.detected_at.desc(), Trend.rank)
             )
         ).all()

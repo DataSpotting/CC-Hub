@@ -738,3 +738,92 @@ async def score_pending(
             break
 
     return report
+
+
+# --- Comparing models ----------------------------------------------------------
+
+
+@dataclass
+class ModelTrial:
+    model: str
+    #: One per sampled article, in order: (relevance 1-5, combined 0-100) or None.
+    answers: list[tuple[int, float] | None] = field(default_factory=list)
+    seconds: list[float] = field(default_factory=list)
+    rejected: int = 0
+    errors: int = 0
+    #: Why the model was not tried, e.g. not pulled.
+    skipped: str | None = None
+
+
+@dataclass
+class Comparison:
+    articles: list[Article] = field(default_factory=list)
+    trials: list[ModelTrial] = field(default_factory=list)
+
+
+async def comparison_sample(session: AsyncSession, limit: int) -> list[Article]:
+    """Already-scored articles to try models on: the ones you rated first (your
+    own judgement is the yardstick), then a spread across topics, newest first."""
+    scored = (
+        await session.scalars(
+            select(Article)
+            .join(ArticleScore, ArticleScore.article_id == Article.id)
+            .where(Article.duplicate_of_id.is_(None))
+            .order_by(Article.fetched_at.desc(), Article.id.desc())
+        )
+    ).unique().all()
+    rated = [a for a in scored if a.ratings][:limit]
+    taken = {a.id for a in rated}
+    topics = list((await session.scalars(select(Topic).where(Topic.is_active.is_(True)))).all())
+    rest = pick_batch([a for a in scored if a.id not in taken], limit - len(rated), topics) if limit > len(rated) else []
+    return [*rated, *rest]
+
+
+async def compare_models(
+    session: AsyncSession,
+    client: httpx.AsyncClient,
+    settings: CuratorSettings,
+    models: list[str],
+    *,
+    limit: int = 20,
+    now: datetime | None = None,
+) -> Comparison:
+    """Run each model over the same sample and report; writes nothing.
+
+    Not ``_attempt``: that stores a score and marks failures, and a comparison
+    must change nothing. Each model's first answer is slow (Ollama loads it), so
+    ``seconds`` keeps every timing and the caller leaves the first out.
+    """
+    now = now or utcnow()
+    result = Comparison(articles=await comparison_sample(session, limit))
+    ctx = await _context(session, now, settings)
+    for model in models:
+        trial = ModelTrial(model=model)
+        result.trials.append(trial)
+        ollama = OllamaClient(client, settings.model_copy(update={"ollama_model": model}))
+        for article in result.articles:
+            rating = article.source.rating if article.source is not None else None
+            reliability = rating.reliability_score if rating is not None else None
+            if reliability is None:
+                trial.answers.append(None)
+                continue
+            started = time.monotonic()
+            try:
+                raw = await ollama.chat(build_messages(article, ctx.topics, ctx.examples), ctx.schema)
+            except OllamaUnavailable as exc:
+                trial.skipped = str(exc)
+                trial.answers = []
+                break
+            except OllamaError:
+                trial.errors += 1
+                trial.answers.append(None)
+                continue
+            trial.seconds.append(time.monotonic() - started)
+            reply = parse_reply(raw, ctx.topic_names)
+            if reply is None:
+                trial.rejected += 1
+                trial.answers.append(None)
+                continue
+            boost = trend_boost_for(f"{article.title} {article.summary or ''}", ctx.trends)[0]
+            trial.answers.append((reply.relevance, combined_score(reply.relevance, boost, reliability)))
+    return result

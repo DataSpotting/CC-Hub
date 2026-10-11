@@ -83,6 +83,7 @@ All run from the repository root.
 | `python -m curator score` | Score every waiting article, in batches of `SCORE_BATCH_SIZE` |
 | `python -m curator score --limit 50` | Score one batch of 50 |
 | `python -m curator score --status` | What is waiting, and what is not queued and why |
+| `python -m curator score --compare --models a,b --limit 20` | Try models on articles already scored, side by side; writes nothing |
 | `python -m curator score --article 123` | Score that one article now, whatever state it is in |
 | `python -m curator draft` | Write draft posts for articles scoring `SUGGEST_THRESHOLD`+ |
 | `python -m curator sync` | Send approved posts waiting for the droplet; read back results, scheduled posts included |

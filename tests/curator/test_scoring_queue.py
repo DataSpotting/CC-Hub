@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 
 import httpx
@@ -195,3 +196,97 @@ async def test_the_articles_page_says_why_and_offers_score_now(web, session):
     assert 'data-reason="waiting"' in page and 'data-reason="unrated"' in page
     assert "Score now" in page and "Rate this outlet" in page
     assert "waiting to be scored" in page
+
+
+# --- Comparing models --------------------------------------------------------
+
+
+def _by_model(answers: dict, missing=()):
+    """A fake Ollama whose relevance depends on the model asked."""
+    seen = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        seen.append(body["model"])
+        if body["model"] in missing:
+            return httpx.Response(404, json={"error": "not found"})
+        reply = dict(GOOD, relevance=answers[body["model"]])
+        return httpx.Response(200, json={"message": {"content": json.dumps(reply)}})
+
+    return handler, seen
+
+
+async def _scored(session, n, *, rate=()):
+    from curator.articles import rate_article
+
+    source = await make_rated_source(session)
+    made = []
+    for i in range(n):
+        article = await make_article(session, source, f"Compared {i}", fetched_at=NOW - timedelta(minutes=i))
+        session.add(ArticleScore(article_id=article.id, relevance=3, combined_score=50.0,
+                                 model_version="old", scored_at=NOW))
+        made.append(article.id)
+    await session.commit()
+    for index, interest in rate:
+        await rate_article(session, made[index], interest, 3, None, now=NOW)
+    return made
+
+
+async def test_each_model_is_tried_on_the_same_articles_and_nothing_is_written(session, settings):
+    from curator.scoring import compare_models
+
+    await _scored(session, 5)
+    handler, seen = _by_model({"big": 5, "small": 2})
+    async with mock_client(handler) as client:
+        result = await compare_models(session, client, settings, ["big", "small"], limit=4, now=NOW)
+    assert len(result.articles) == 4
+    big, small = result.trials
+    assert [a[0] for a in big.answers] == [5] * 4 and [a[0] for a in small.answers] == [2] * 4
+    assert seen == ["big"] * 4 + ["small"] * 4
+    # Nothing changed: still the old scores, no failure marks.
+    session.expire_all()
+    scores = (await session.scalars(select(ArticleScore))).all()
+    assert {s.model_version for s in scores} == {"old"} and {s.combined_score for s in scores} == {50.0}
+    assert await session.scalar(select(func.count(Article.id)).where(Article.score_error_kind.is_not(None))) == 0
+
+
+async def test_a_model_that_is_not_pulled_is_skipped_with_its_pull_command(session, settings):
+    from curator.scoring import compare_models
+
+    await _scored(session, 3)
+    handler, _ = _by_model({"ok": 4, "gone": 4}, missing={"gone"})
+    async with mock_client(handler) as client:
+        result = await compare_models(session, client, settings, ["gone", "ok"], limit=3, now=NOW)
+    gone, ok = result.trials
+    assert "ollama pull gone" in gone.skipped and gone.answers == []
+    assert len(ok.answers) == 3 and ok.skipped is None
+
+
+async def test_articles_you_rated_are_sampled_first(session, settings):
+    from curator.scoring import comparison_sample
+
+    made = await _scored(session, 6, rate=[(5, 5), (4, 1)])  # the two oldest, rated
+    sample = await comparison_sample(session, 3)
+    assert {made[5], made[4]} <= {a.id for a in sample} and len(sample) == 3
+
+
+async def test_the_compare_command_prints_a_table_and_how_each_model_tracks_your_ratings(
+    session, settings, monkeypatch, capsys
+):
+    import argparse
+
+    from curator import cli
+
+    await _scored(session, 6, rate=[(0, 5), (1, 1), (2, 3), (3, 4)])
+    handler, _ = _by_model({"tracks": 5, "flat": 3})
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **k: real(transport=httpx.MockTransport(handler)))
+    code = await cli._compare(session, argparse.Namespace(models="tracks,flat", limit=6), settings)
+    out = capsys.readouterr().out
+    assert code == 0 and "Nothing is written" in out and "Compared 0" in out
+    assert "tracks: 6 scored" in out and "flat: 6 scored" in out
+    assert "average gap from the existing score" in out
+    # A model that always answers the same cannot track ratings that vary.
+    assert "do not vary" in out or "correlation" in out
+    no_models = await cli._compare(session, argparse.Namespace(models="", limit=6), settings)
+    assert no_models == 1

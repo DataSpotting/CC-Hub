@@ -49,6 +49,10 @@ def _parser() -> argparse.ArgumentParser:
                              help="show what is waiting to be scored, and what is not and why")
             cmd.add_argument("--article", type=int, metavar="ID",
                              help="score this one article now, whatever state it is in")
+            cmd.add_argument("--compare", action="store_true",
+                             help="try the models in --models on articles already scored; writes nothing")
+            cmd.add_argument("--models", metavar="A,B",
+                             help="comma-separated Ollama models for --compare")
     prune = sub.add_parser("prune", help="remove old unrated articles")
     prune.add_argument("--dry-run", action="store_true")
     ratings = sub.add_parser(
@@ -282,6 +286,59 @@ async def _run_ratings(args) -> int:
     return 0
 
 
+async def _compare(session, args, settings) -> int:
+    import statistics
+
+    import httpx
+
+    from curator.scoring import compare_models
+
+    models = [m.strip() for m in (args.models or "").split(",") if m.strip()]
+    if not models:
+        print("Give the models to try: --models qwen2.5:14b,llama3.1:8b")
+        return 1
+    limit = args.limit or 20
+    async with httpx.AsyncClient() as client:
+        result = await compare_models(session, client, settings, models, limit=limit)
+    if not result.articles:
+        print("No scored articles to try the models on.")
+        return 1
+    print(f"{len(result.articles)} articles, the same for every model. Nothing is written.\n")
+    live = [t for t in result.trials if not t.skipped]
+    header = f"{'now':>9}  " + "  ".join(f"{t.model[:16]:>16}" for t in live) + "  title"
+    print(header)
+    for n, article in enumerate(result.articles):
+        was = f"{article.score.combined_score:5.1f}" if article.score else "    -"
+        cells = []
+        for trial in live:
+            answer = trial.answers[n] if n < len(trial.answers) else None
+            cells.append(f"{answer[1]:7.1f} (rel {answer[0]})" if answer else f"{'-':>16}")
+        print(f"{was:>9}  " + "  ".join(f"{c:>16}" for c in cells) + f"  {article.title[:60]}")
+    print()
+    for trial in result.trials:
+        if trial.skipped:
+            print(f"{trial.model}: skipped. {trial.skipped}")
+            continue
+        scored = [(a, ans) for a, ans in zip(result.articles, trial.answers, strict=False) if ans]
+        gaps = [abs(ans[1] - a.score.combined_score) for a, ans in scored if a.score]
+        steady = trial.seconds[1:] or trial.seconds
+        line = (f"{trial.model}: {len(scored)} scored, {trial.rejected} unusable replies, "
+                f"{trial.errors} errors")
+        if steady:
+            line += f", {sum(steady) / len(steady):.1f}s per article (first answer {trial.seconds[0]:.1f}s, includes loading)"
+        if gaps:
+            line += f", average gap from the existing score {sum(gaps) / len(gaps):.1f} points"
+        print(line)
+        rated = [(ans[0], a.latest_rating.interest) for a, ans in scored if a.latest_rating]
+        if len(rated) >= 3:
+            try:
+                r = statistics.correlation([x for x, _ in rated], [y for _, y in rated])
+                print(f"    agrees with your own ratings (interest) on {len(rated)} articles: correlation {r:+.2f} (1.00 = same order)")
+            except statistics.StatisticsError:
+                print(f"    your ratings and this model's relevance on {len(rated)} articles do not vary, so no correlation")
+    return 0
+
+
 async def _score_tools(args, settings) -> int:
     import httpx
 
@@ -296,6 +353,8 @@ async def _score_tools(args, settings) -> int:
     from curator.timeutils import format_local
 
     async with database.sessionmaker()() as session:
+        if args.compare:
+            return await _compare(session, args, settings)
         if args.status:
             st = await scoring_status(session)
             print(f"Waiting to be scored: {st.waiting}"
@@ -341,7 +400,7 @@ async def _run(args) -> int:
                   f"updated {added['descriptions']} topic descriptions"
                   + (f"; turned off {added['retired']} old NewsAPI searches" if added.get("retired") else "")
                   + ".")
-        elif args.command == "score" and (args.status or args.article):
+        elif args.command == "score" and (args.status or args.article or args.compare):
             return await _score_tools(args, settings)
         elif args.command in STAGES:
             from curator.jobs import run_cycle

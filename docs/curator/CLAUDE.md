@@ -112,7 +112,13 @@ cannot read never crowds out fresh ones). Only three Ollama failures in a row st
 instead of a bare "—"); `scoring_status` / `score --status` count the queue; "Score now" /
 `score --article ID` forces one article whatever state it is in. A forced score still needs
 the outlet's reliability rating: 40 of the 100 points are that rating and the formula has
-no unrated case.
+no unrated case. `score --compare --models a,b` (`scoring.compare_models`) is how to choose a
+model: it runs each over the same already-scored articles (the ones you rated first, then a
+spread by topic) and prints each model's score beside the existing one, its seconds per
+article (the first answer is loading, so it is left out of the average) and how closely its
+relevance tracks your own ratings. It deliberately does not use `_attempt`: that stores scores
+and failure marks, and a comparison must write nothing. A model that is not pulled is skipped
+with its `ollama pull` line.
 
 **Searches go to Google News, then GDELT, then NewsAPI** (`collection._search`,
 `source_type = "search"`, the operator's order). Google's search feed is free,

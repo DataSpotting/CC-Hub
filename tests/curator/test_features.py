@@ -310,3 +310,81 @@ async def test_articles_offer_the_meme_and_card_makers_when_a_droplet_is_set(web
     page = (await web.get("/?days=0")).text
     assert "https://posts.example.com/compose?open=meme" in page.replace("&amp;", "&")
     assert "open=card" in page
+
+
+# --- Reddit without a token --------------------------------------------------
+
+REDDIT_JSON = {"data": {"children": [{"data": {"title": "Vote passes", "permalink": "/r/politics/c/1", "score": 9}}]}}
+REDDIT_RSS = b"""<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>hot</title>
+<entry><title>From the feed</title><link href="https://www.reddit.com/r/politics/comments/1/x/"/></entry></feed>"""
+
+
+def test_reddit_user_agent_uses_reddits_format(settings):
+    from curator.collectors.trend_feeds import reddit_user_agent
+
+    named = settings.model_copy(update={"reddit_user_agent_name": "/u/sam_s"})
+    assert reddit_user_agent(named) == "python:news-curator:0.1 (by /u/sam_s)"
+    assert "by /u/" not in reddit_user_agent(settings)
+    assert "usern" in reddit_user_agent(settings.model_copy(update={"reddit_user_agent_name": "usern"}))
+
+
+async def test_reddit_falls_back_from_json_to_rss(settings):
+    from curator.collectors.trend_feeds import _reddit
+
+    seen = []
+
+    def handler(request):
+        seen.append((request.url.host, request.headers["user-agent"]))
+        if request.url.host == "old.reddit.com":
+            return httpx.Response(403)
+        return httpx.Response(200, content=REDDIT_RSS)
+
+    async with mock_client(handler) as client:
+        (post,) = await _reddit(client, "politics", settings)
+    assert (post.name, post.category, post.detail) == ("From the feed", "politics", "r/politics")
+    assert [h for h, _ in seen] == ["old.reddit.com", "www.reddit.com"]
+    assert all(agent.startswith("python:news-curator") for _, agent in seen)
+
+
+async def test_reddit_json_is_used_when_it_works(settings):
+    from curator.collectors.trend_feeds import _reddit
+
+    async with mock_client(lambda r: httpx.Response(200, json=REDDIT_JSON)) as client:
+        (post,) = await _reddit(client, "politics", settings)
+    assert post.volume == 9
+
+
+async def test_reddit_blocking_is_reported_once_for_all_subreddits(session, settings):
+    settings = settings.model_copy(update={"trend_sources": "reddit,bluesky"})
+
+    def handler(request):
+        if request.url.host == "public.api.bsky.app":
+            return httpx.Response(200, json={"trends": [{"displayName": "Senate vote", "category": "politics"}]})
+        return httpx.Response(403)
+
+    async with mock_client(handler) as client:
+        count, error = await collect_trends(session, client, settings, now=NOW)
+    assert count == 1
+    assert error.count("refusing anonymous requests") == 1 and "json HTTP 403, rss HTTP 403" in error
+    assert "r/news" not in error
+    # Each subreddit is still recorded on its own.
+    status = await get_state(session, "trends_status")
+    assert status["feeds"]["reddit-news"]["error"] and status["feeds"]["bluesky"]["error"] is None
+
+
+async def test_reddit_uses_an_app_token_only_when_configured(settings):
+    from curator.collectors.trend_feeds import _reddit
+
+    configured = settings.model_copy(update={"reddit_client_id": "id", "reddit_client_secret": "secret"})
+    hosts = []
+
+    def handler(request):
+        hosts.append(request.url.host)
+        if request.url.path == "/api/v1/access_token":
+            return httpx.Response(200, json={"access_token": "tok"})
+        assert request.headers["authorization"] == "bearer tok"
+        return httpx.Response(200, json=REDDIT_JSON)
+
+    async with mock_client(handler) as client:
+        await _reddit(client, "politics", configured)
+    assert hosts == ["www.reddit.com", "oauth.reddit.com"]

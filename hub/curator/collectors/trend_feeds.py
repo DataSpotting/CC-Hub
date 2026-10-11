@@ -56,6 +56,9 @@ class Feed:
     label: str
     category: str
     fetch: Callable[[httpx.AsyncClient], Awaitable[list[CollectedTrend]]]
+    #: Feeds from one platform that fail for one reason (Reddit refusing us)
+    #: are reported once, not once each.
+    group: str | None = None
 
 
 async def _get_json(client: httpx.AsyncClient, name: str, url: str, **params):
@@ -301,7 +304,8 @@ def feeds_for(settings: CuratorSettings) -> list[Feed]:
                         f"reddit-{sub}",
                         f"Reddit · r/{sub}",
                         POLITICS if sub in POLITICS_SUBREDDITS else NEWS,
-                        lambda c, sub=sub: _reddit(c, sub),
+                        lambda c, sub=sub: _reddit(c, sub, settings),
+                        group="Reddit",
                     )
                 )
         elif name == "googlenews":
@@ -324,11 +328,99 @@ async def _mastodon(client, host: str, kind: str, parse) -> list[CollectedTrend]
     return parse(body)
 
 
-async def _reddit(client, sub: str) -> list[CollectedTrend]:
-    body = await _get_json(
-        client, f"Reddit r/{sub}", f"https://www.reddit.com/r/{sub}/hot.json", limit=40, raw_json=1
+def reddit_user_agent(settings: CuratorSettings) -> str:
+    """Reddit's own format; a generic or script-like agent is refused outright."""
+    who = re.sub(r"[^A-Za-z0-9_-]", "", re.sub(r"^/?u/", "", settings.reddit_user_agent_name.strip()))
+    return f"python:news-curator:0.1 (by /u/{who})" if who else "python:news-curator:0.1 (personal news reader)"
+
+
+def parse_reddit_rss(raw: bytes, subreddit: str) -> list[CollectedTrend]:
+    """Reddit's RSS for a subreddit: titles and links, no scores."""
+    category = POLITICS if subreddit.lower() in POLITICS_SUBREDDITS else NEWS
+    trends: list[CollectedTrend] = []
+    for entry in feedparser.parse(raw).entries:
+        title = re.sub(r"\s+", " ", entry.get("title") or "").strip()
+        if title:
+            trends.append(
+                CollectedTrend(
+                    name=title[:500], rank=len(trends) + 1, category=category,
+                    url=_safe_url(entry.get("link")), detail=f"r/{subreddit}",
+                )
+            )
+    return trends[:LIMIT]
+
+
+async def _reddit_get(client, url, user_agent, *, params=None, headers=None):
+    response = await client.get(
+        url, params=params, timeout=TIMEOUT_SECONDS, follow_redirects=True,
+        headers={"User-Agent": user_agent, **(headers or {})},
     )
-    return parse_reddit(body, sub)
+    if response.status_code >= 400:
+        raise CollectorError(f"HTTP {response.status_code}")
+    return response
+
+
+async def _reddit_token(client, settings, user_agent) -> str:
+    response = await client.post(
+        "https://www.reddit.com/api/v1/access_token",
+        data={"grant_type": "client_credentials"},
+        auth=(settings.reddit_client_id, settings.reddit_client_secret),
+        headers={"User-Agent": user_agent}, timeout=TIMEOUT_SECONDS,
+    )
+    if response.status_code >= 400:
+        raise CollectorError(f"HTTP {response.status_code}")
+    token = response.json().get("access_token")
+    if not token:
+        raise CollectorError("no token in the answer")
+    return token
+
+
+async def _reddit(client, sub: str, settings: CuratorSettings) -> list[CollectedTrend]:
+    """A subreddit's hot posts, anonymously unless an app is configured.
+
+    Tried in order: the app's token (only if one is set), the old site's JSON,
+    then the RSS feed. What each answered is in the error, so a block is
+    plain. The message names no subreddit: it is the same for all of them and is
+    reported once.
+    """
+    agent = reddit_user_agent(settings)
+    failures: list[str] = []
+    attempts = []
+    if settings.reddit_client_id and settings.reddit_client_secret:
+        async def oauth():
+            token = await _reddit_token(client, settings, agent)
+            response = await _reddit_get(
+                client, f"https://oauth.reddit.com/r/{sub}/hot", agent,
+                params={"limit": 40, "raw_json": 1}, headers={"Authorization": f"bearer {token}"},
+            )
+            return parse_reddit(response.json(), sub)
+        attempts.append(("app token", oauth))
+
+    async def old_json():
+        response = await _reddit_get(
+            client, f"https://old.reddit.com/r/{sub}/hot.json", agent,
+            params={"limit": 40, "raw_json": 1}, headers={"Accept": "application/json"},
+        )
+        return parse_reddit(response.json(), sub)
+
+    async def rss():
+        response = await _reddit_get(client, f"https://www.reddit.com/r/{sub}/hot/.rss", agent)
+        return parse_reddit_rss(response.content, sub)
+
+    attempts += [("json", old_json), ("rss", rss)]
+    for name, attempt in attempts:
+        try:
+            trends = await attempt()
+        except (CollectorError, httpx.HTTPError, ValueError) as exc:
+            failures.append(f"{name} {exc if isinstance(exc, CollectorError) else exc.__class__.__name__}")
+            continue
+        if trends:
+            return trends
+        failures.append(f"{name} empty")
+    raise CollectorError(
+        f"Reddit is refusing anonymous requests ({', '.join(failures)}). "
+        "Remove reddit from TREND_SOURCES to hide this."
+    )
 
 
 #: Labels for boards already stored, when the feed is no longer configured.

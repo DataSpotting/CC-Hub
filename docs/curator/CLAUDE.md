@@ -455,8 +455,14 @@ a story or post; **those never feed `trend_boost`** (`scoring.recent_trends` req
 fails on its own (`trends_status.feeds`), and `TREND_SOURCES` picks them. The response
 shapes (Bluesky `getTrends`/`getTrendingTopics`, Mastodon `/api/v1/trends/*`, Reddit
 `hot.json`, Google News section RSS) are written from documentation: nothing was
-reachable here, so they have only run against fakes. Reddit often refuses anonymous
-requests; expect that board to show an error.
+reachable here, so they have only run against fakes. **Reddit answered 403** to the first
+version (generic User-Agent, `www.reddit.com/.json`), and apps now need Reddit's approval,
+so a token is not something the operator can get. `trend_feeds._reddit` tries, in order: an
+app token (only if `REDDIT_CLIENT_ID`/`SECRET` are set), `old.reddit.com/r/<sub>/hot.json`,
+then the `.rss`, always with Reddit's own User-Agent format (`REDDIT_USER_AGENT_NAME`). If
+all refuse, the error says what each answered, and `collect_trends` reports a platform whose
+every feed failed (`Feed.group`) once, not once per subreddit. Nothing replaces it: Lemmy was
+rejected as having no scale. Whether the anonymous attempts work is unverified.
 
 **Memes and quote cards are made in the posting app, in a popup that hands the picture
 back.** The makers are browser code (and the card needs Pillow) on the droplet, and the

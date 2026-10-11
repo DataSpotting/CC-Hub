@@ -48,6 +48,12 @@ class CuratorSettings(BaseSettings):
     mastodon_instance: str = "mastodon.social"
     #: Subreddits whose hot posts are listed as a news / politics board.
     reddit_subreddits: str = "politics,news,worldnews"
+    #: Reddit refuses anonymous requests that do not say who is asking, in its
+    #: own format: "<platform>:<app>:<version> (by /u/<name>)". Your Reddit name.
+    reddit_user_agent_name: str = ""
+    #: Only if Reddit ever grants an app: the app-only token flow is then used.
+    reddit_client_id: str = ""
+    reddit_client_secret: str = ""
 
     # --- Ollama ---
     ollama_url: str = "http://localhost:11434"

@@ -241,6 +241,21 @@ async def collect_articles(
 # --- Trends ------------------------------------------------------------------
 
 
+def _failure_lines(feeds, failures) -> list[str]:
+    """One line per failure; a platform whose every feed failed (Reddit refusing
+    us) gets one line, not one per subreddit."""
+    lines: list[str] = []
+    said: set[str] = set()
+    for feed, message in failures:
+        if feed.group and all(any(f is g for f, _ in failures) for g in feeds if g.group == feed.group):
+            if feed.group not in said:
+                said.add(feed.group)
+                lines.append(f"{feed.group}: {message}")
+            continue
+        lines.append(f"{feed.label}: {message}")
+    return lines
+
+
 async def collect_trends(
     session: AsyncSession,
     client: httpx.AsyncClient,
@@ -256,14 +271,15 @@ async def collect_trends(
     """
     now = now or utcnow()
     total = 0
-    failures: list[str] = []
+    failures: list[tuple[trend_feeds.Feed, str]] = []
     per_feed: dict[str, dict] = {}
-    for feed in trend_feeds.feeds_for(settings):
+    feeds = trend_feeds.feeds_for(settings)
+    for feed in feeds:
         try:
             trends = await feed.fetch(client)
         except CollectorError as exc:
             logger.warning("%s failed: %s", feed.label, exc)
-            failures.append(f"{feed.label}: {exc}")
+            failures.append((feed, str(exc)))
             per_feed[feed.key] = {"count": 0, "error": str(exc)}
             continue
         per_feed[feed.key] = {"count": len(trends), "error": None}
@@ -284,7 +300,7 @@ async def collect_trends(
                 )
             )
 
-    error = " | ".join(failures) or None
+    error = " | ".join(_failure_lines(feeds, failures)) or None
     if not dry_run:
         await set_state(
             session,

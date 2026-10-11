@@ -100,6 +100,13 @@ function initQuoteCard() {
     qc.onAdd = onAdd;
     qc.firstPhoto = (options && options.firstPhoto) || null;
     $('qc-use-first').hidden = !(qc.firstPhoto && qc.firstPhoto());
+    // Words handed over by the curator: filled in only where nothing is typed yet.
+    if (options && options.text && !$('qc-text').value.trim()) {
+      $('qc-text').value = options.text;
+      if (options.attribution && $('qc-attribution') && !$('qc-attribution').value.trim()) {
+        $('qc-attribution').value = options.attribution;
+      }
+    }
     say('');
     fail('');
     sync();

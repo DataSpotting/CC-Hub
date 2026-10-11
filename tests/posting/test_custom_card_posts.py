@@ -514,3 +514,25 @@ async def test_preview_scratch_is_pruned_after_a_day_whatever_days_says(session,
     assert names == sorted([old_photo.name, old_render.name])
     removed, _ = housekeeping.apply_cleanup(plan)
     assert removed >= 2 and not old_photo.exists() and fresh_photo.exists() and fresh_render.exists()
+
+
+async def test_compose_takes_a_story_from_the_curator(client):
+    """The curator's "make a meme / quote card" button is a link into Compose."""
+    page = (await client.get("/compose", params={
+        "text": "Fed holds rates <b>steady</b>", "link": "https://example.com/story",
+        "words": "Fed holds rates steady", "credit": "Reuters", "open": "card"})).text
+    assert "Fed holds rates &lt;b&gt;steady&lt;/b&gt;</textarea>" in page
+    assert "https://example.com/story</textarea>" in page
+    assert '"words": "Fed holds rates steady"' in page and "openQuoteCard(function" in page
+
+    meme = (await client.get("/compose", params={"words": "Rates", "open": "meme"})).text
+    assert "{ top: handed.words }" in meme
+
+    # Anything that is not a web address is dropped, and the words are bounded.
+    bad = (await client.get("/compose", params={
+        "text": "x", "link": "javascript:alert(1)", "words": "</script><script>alert(1)</script>",
+        "open": "card"})).text
+    assert "javascript:alert" not in bad
+    assert "</script><script>alert(1)" not in bad
+    plain = (await client.get("/compose")).text
+    assert "openQuoteCard(function (files) { if (photoDrop) photoDrop.add(files); }, {\n      text:" not in plain

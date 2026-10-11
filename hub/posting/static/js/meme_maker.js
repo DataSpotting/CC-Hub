@@ -795,8 +795,10 @@ function initMemeMaker() {
     }
   });
 
-  mm.open = function (onApply) {
+  mm.open = function (onApply, options) {
     mm.onApply = onApply;
+    // A caption handed over by the curator, where nothing is typed yet.
+    if (options && options.top && !$('mm-top').value.trim()) $('mm-top').value = options.top;
     relabel();
     loadTemplates();
     showTab($('mm-browse').hidden ? 'mine' : 'browse');
@@ -807,9 +809,9 @@ function initMemeMaker() {
   return mm;
 }
 
-function openMemeMaker(onApply) {
+function openMemeMaker(onApply, options) {
   const mm = initMemeMaker();
   if (!mm) return false;
-  mm.open(onApply);
+  mm.open(onApply, options);
   return true;
 }

@@ -1130,6 +1130,14 @@ shows a failure so the operator can add the link by hand. The comment needs
 Test connection warns when the token lacks it. Unverified against real accounts,
 like the rest of Meta.
 
+**Compose opens ready-made from the curator** (`?text=&link=&words=&credit=&open=meme|card`,
+`posts.curator_prefill`). The curator runs on another machine this app cannot call, and
+the meme and quote card makers are browser code, so its "Make a meme / quote card" button
+is a link into Compose: the message and Links box are filled, and `open` opens the dialog
+at once with `words` (and `credit` as the card's attribution) in it, only where nothing is
+typed. It is a GET that only fills a form; the link is kept only if it is an http(s)
+address, everything is length-bounded, and the script values go through `tojson`.
+
 ## Adding a platform
 
 One module in `services/platforms/` subclassing `PlatformAdapter`, then one

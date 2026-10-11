@@ -16,7 +16,7 @@ import weakref
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, Form, Request, UploadFile
+from fastapi import APIRouter, Depends, Form, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -312,6 +312,28 @@ def _optional_int(raw: str | None) -> int | None:
         return None
 
 
+def curator_prefill(
+    text: str | None, link: str | None, words: str | None, credit: str | None, open_tool: str | None
+) -> dict:
+    """What the news curator's "make a meme / quote card" button hands over.
+
+    The curator lives on another machine and cannot reach this one, so its
+    button just opens Compose with the story in the address. Everything is
+    bounded and only a web address is kept as the link: it all ends up in
+    form fields and a script, and an address can be written by anyone.
+    """
+    address = (link or "").strip()[:2048]
+    if urlsplit(address).scheme not in ("http", "https") or not urlsplit(address).hostname:
+        address = ""
+    return {
+        "text": (text or "").strip()[:3000],
+        "link": address,
+        "words": (words or "").strip()[:600],
+        "credit": (credit or "").strip()[:120],
+        "open": open_tool if open_tool in ("meme", "card") else "",
+    }
+
+
 @router.get("/compose", response_class=HTMLResponse)
 async def compose_page(
     request: Request,
@@ -319,8 +341,14 @@ async def compose_page(
     error: str | None = None,
     created: int | None = None,
     at: str | None = None,
+    text: str | None = None,
+    link: str | None = None,
+    words: str | None = None,
+    credit: str | None = None,
+    tool: str | None = Query(None, alias="open"),
     _user: str = Depends(require_login),
 ):
+    prefill = curator_prefill(text, link, words, credit, tool)
     # "?at=" from the calendar's empty days. Shown only if it reads as a time.
     try:
         prefill_time = format_local_input(parse_local_input(at)) if at else ""
@@ -361,6 +389,7 @@ async def compose_page(
             "max_upload_mb": settings.max_upload_mb,
             "max_post_images": MAX_POST_IMAGES,
             "prefill_time": prefill_time,
+            "prefill": prefill,
             "thread_limits": thread_limits(),
             "hashtag_platforms": hashtag_platforms(),
         },

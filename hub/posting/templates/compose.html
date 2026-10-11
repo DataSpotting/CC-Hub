@@ -92,7 +92,7 @@
       <div class="field">
         <label for="custom_text">Message</label>
         <textarea id="custom_text" name="custom_text"
-                  placeholder="What do you want to say?"></textarea>
+                  placeholder="What do you want to say?">{{ prefill.text }}</textarea>
       </div>
     </div>
 
@@ -109,8 +109,8 @@
       <span class="hint" id="thread-toggle-hint">Several posts in a row, each with its own photos and hashtags.</span>
     </div>
 
-    <div data-when-type="custom_text thread" hidden>
-      {{ links_field('') }}
+    <div data-when-type="custom_text thread" {{ '' if prefill.link else 'hidden' }}>
+      {{ links_field(prefill.link) }}
     </div>
     <div data-when-type="custom_text thread">
       {{ hashtag_field('', hashtag_platforms) }}
@@ -389,6 +389,23 @@ document.getElementById('card-another-btn').addEventListener('click', function (
 });
 
 updateType();
+{% if prefill.open %}
+// From the news curator's "make a meme / quote card" button: the dialog opens
+// at once with the story's words in it.
+(function () {
+  const handed = {{ {'words': prefill.words or prefill.text, 'credit': prefill.credit}|tojson }};
+  const button = document.getElementById({{ ('make-meme' if prefill.open == 'meme' else 'make-quote-card')|tojson }});
+  if (!button || !handed.words) return;
+  if ({{ prefill.open|tojson }} === 'card') {
+    openQuoteCard(function (files) { if (photoDrop) photoDrop.add(files); }, {
+      text: handed.words, attribution: handed.credit,
+      firstPhoto: function () { return cardImages.files && cardImages.files[0] ? cardImages.files[0] : null; },
+    });
+  } else {
+    openMemeMaker(function (meme) { if (photoDrop) photoDrop.add([meme]); }, { top: handed.words });
+  }
+})();
+{% endif %}
 initThreadEditor(document.getElementById('thread-editor'));
 syncThreadToggle();
 const threadOffer = initAutoThreadOffer({

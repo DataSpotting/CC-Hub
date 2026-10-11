@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     # Bearer token the news curator (a separate program on the operator's PC)
     # sends to hand over approved posts. Empty turns that API off entirely.
     curator_api_token: str = ""
+    #: The news curator page's origin (e.g. http://127.0.0.1:8001). Only when set does
+    #: Compose, opened from the curator, send a finished meme or card back to it.
+    curator_origin: str = ""
 
     # Key for the GIF search on Compose (GIPHY, free from developers.giphy.com).
     # Empty turns the search off; uploading a GIF still works.

@@ -346,6 +346,7 @@ async def compose_page(
     words: str | None = None,
     credit: str | None = None,
     tool: str | None = Query(None, alias="open"),
+    back: str | None = Query(None, alias="return"),
     _user: str = Depends(require_login),
 ):
     prefill = curator_prefill(text, link, words, credit, tool)
@@ -390,6 +391,9 @@ async def compose_page(
             "max_post_images": MAX_POST_IMAGES,
             "prefill_time": prefill_time,
             "prefill": prefill,
+            # From settings, never the address: a link must not be able to name
+            # where a finished picture is sent.
+            "curator_origin": settings.curator_origin.rstrip("/") if back == "1" else "",
             "thread_limits": thread_limits(),
             "hashtag_platforms": hashtag_platforms(),
         },

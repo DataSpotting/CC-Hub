@@ -536,3 +536,21 @@ async def test_compose_takes_a_story_from_the_curator(client):
     assert "</script><script>alert(1)" not in bad
     plain = (await client.get("/compose")).text
     assert "openQuoteCard(function (files) { if (photoDrop) photoDrop.add(files); }, {\n      text:" not in plain
+
+
+async def test_a_maker_opened_by_the_curator_sends_its_picture_back_to_the_configured_origin(
+    client, monkeypatch
+):
+    from app.config import settings
+
+    asked = {"words": "Rates", "open": "meme", "return": "1"}
+    off = (await client.get("/compose", params=asked)).text
+    assert "const curatorOrigin = \"\";" in off
+
+    monkeypatch.setattr(settings, "curator_origin", "http://127.0.0.1:8001/")
+    on = (await client.get("/compose", params=asked)).text
+    assert 'const curatorOrigin = "http://127.0.0.1:8001";' in on
+    # Only when the curator asked, and never from the address.
+    assert 'const curatorOrigin = "";' in (await client.get("/compose")).text
+    evil = (await client.get("/compose", params={**asked, "origin": "https://evil.example"})).text
+    assert "evil.example" not in evil

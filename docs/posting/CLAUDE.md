@@ -1137,6 +1137,11 @@ is a link into Compose: the message and Links box are filled, and `open` opens t
 at once with `words` (and `credit` as the card's attribution) in it, only where nothing is
 typed. It is a GET that only fills a form; the link is kept only if it is an http(s)
 address, everything is length-bounded, and the script values go through `tojson`.
+With `return=1` **and** `CURATOR_ORIGIN` set, a finished meme or card is `postMessage`d
+to the opener (the curator's draft) and the window closes, instead of joining a post here
+(`deliver()` in `compose.html`). The target origin comes from settings, never from the
+address, so a link cannot name where a picture is sent; with no opener it falls back to
+adding the picture to the post.
 
 ## Adding a platform
 

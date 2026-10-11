@@ -365,15 +365,27 @@ document.getElementById('find-gif').addEventListener('click', function () {
   openGifPicker(function (files) { photoDrop.add(files); });
 });
 
+// Opened from the news curator: the finished picture goes back to the draft that
+// asked for it instead of into a post here. The origin comes from the server.
+const curatorOrigin = {{ curator_origin|tojson }};
+function deliver(files, fallback) {
+  if (curatorOrigin && window.opener && !window.opener.closed) {
+    window.opener.postMessage({ type: 'curator-image', files: Array.from(files) }, curatorOrigin);
+    window.close();
+    return;
+  }
+  fallback(files);
+}
+
 document.getElementById('make-meme').addEventListener('click', function () {
-  openMemeMaker(function (meme) { if (photoDrop) photoDrop.add([meme]); });
+  openMemeMaker(function (meme) { deliver([meme], function (f) { if (photoDrop) photoDrop.add(f); }); });
 });
 
 document.getElementById('make-quote-card').addEventListener('click', function () {
   if (!photoDrop) return;
   if (photoDrop.count() >= {{ max_post_images }}) { alert('This post already has {{ max_post_images }} photos, the most it takes.'); return; }
   // The card can be drawn on a photo already on the post: the first, as it stands.
-  openQuoteCard(function (files) { photoDrop.add(files); }, {
+  openQuoteCard(function (files) { deliver(files, function (f) { photoDrop.add(f); }); }, {
     firstPhoto: function () { return cardImages.files && cardImages.files[0] ? cardImages.files[0] : null; },
   });
 });
@@ -397,12 +409,12 @@ updateType();
   const button = document.getElementById({{ ('make-meme' if prefill.open == 'meme' else 'make-quote-card')|tojson }});
   if (!button || !handed.words) return;
   if ({{ prefill.open|tojson }} === 'card') {
-    openQuoteCard(function (files) { if (photoDrop) photoDrop.add(files); }, {
+    openQuoteCard(function (files) { deliver(files, function (f) { if (photoDrop) photoDrop.add(f); }); }, {
       text: handed.words, attribution: handed.credit,
       firstPhoto: function () { return cardImages.files && cardImages.files[0] ? cardImages.files[0] : null; },
     });
   } else {
-    openMemeMaker(function (meme) { if (photoDrop) photoDrop.add([meme]); }, { top: handed.words });
+    openMemeMaker(function (meme) { deliver([meme], function (f) { if (photoDrop) photoDrop.add(f); }); }, { top: handed.words });
   }
 })();
 {% endif %}

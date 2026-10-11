@@ -138,7 +138,7 @@ async def test_cross_site_approve_is_refused(web, session, droplet):
 
 
 async def test_draft_a_post_from_the_articles_page(web, session, monkeypatch, droplet):
-    from curator import web as web_module
+    from curator import drafting
 
     class FakeOllama:
         model = "fake"
@@ -149,7 +149,7 @@ async def test_draft_a_post_from_the_articles_page(web, session, monkeypatch, dr
         async def chat(self, messages, schema):
             return '{"headline": "h", "text": "Rates held, according to Reuters."}'
 
-    monkeypatch.setattr(web_module, "OllamaClient", FakeOllama)
+    monkeypatch.setattr(drafting, "OllamaClient", FakeOllama)
     source = await make_source(session, "Wire")
     source.attribution = "Reuters"
     article = await make_article(session, source, "Rates held")

@@ -74,6 +74,16 @@ MIN_SUMMARY = 120
 # --- tags and topic ------------------------------------------------------------
 
 
+def draft_client(client, settings: CuratorSettings) -> OllamaClient:
+    """The Ollama client that writes drafts: ``DRAFT_MODEL``, else ``OLLAMA_MODEL``.
+
+    Scoring and the topic naming stay on ``OLLAMA_MODEL`` (the operator's choice:
+    one model per score, no second opinion), so only the words come from here.
+    """
+    model = (settings.draft_model or "").strip()
+    return OllamaClient(client, settings.model_copy(update={"ollama_model": model}) if model else settings)
+
+
 def _tag(raw: str) -> str:
     """"Foreign Affairs" -> "ForeignAffairs": a hashtag cannot hold a space."""
     words = re.split(r"[^0-9A-Za-z]+", raw or "")

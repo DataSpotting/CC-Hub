@@ -1189,7 +1189,7 @@ async def redraft_post(post_id: int, request: Request, db: AsyncSession = Depend
     async with httpx.AsyncClient() as client:
         try:
             await drafting.draft_for_article(
-                db, OllamaClient(client, settings), settings, post.article,
+                db, drafting.draft_client(client, settings), settings, post.article,
                 await _rules(db), post=post,
             )
         except Exception as exc:  # Ollama down, model missing, a bad answer
@@ -1280,7 +1280,7 @@ async def draft_article(article_id: int, request: Request,
     async with httpx.AsyncClient() as client:
         try:
             post = await drafting.draft_for_article(
-                db, OllamaClient(client, settings), settings, article, await _rules(db), kind=kind
+                db, drafting.draft_client(client, settings), settings, article, await _rules(db), kind=kind
             )
         except Exception as exc:
             return _redirect("/", error=f"Could not draft: {exc}", anchor=f"a{article_id}")

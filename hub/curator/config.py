@@ -70,6 +70,9 @@ class CuratorSettings(BaseSettings):
     #: Articles scored per cycle. With some 70 feeds a 4-hour cycle brings in
     #: well over a hundred; fewer than that and most age out unscored.
     score_batch_size: int = 100
+    #: The model that writes drafts. Blank uses OLLAMA_MODEL. Drafting runs a
+    #: handful of times a day, so it can be a bigger, slower model than scoring.
+    draft_model: str = ""
     #: A scoring run keeps taking batches until nothing eligible is left. This
     #: stops it after so many minutes (0 = no limit); the next run carries on.
     score_max_minutes: int = 0

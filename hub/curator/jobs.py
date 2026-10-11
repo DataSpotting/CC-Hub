@@ -26,7 +26,7 @@ from curator.collection import (
 )
 from curator.config import CuratorSettings
 from curator.crosstrends import CrossReport, build_clusters
-from curator.drafting import DraftReport, draft_pending, platform_rules
+from curator.drafting import DraftReport, draft_client, draft_pending, platform_rules
 from curator.droplet import DropletClient, DropletError
 from curator.housekeeping import PruneResult, prune
 from curator.posting import SyncReport, sync
@@ -113,7 +113,7 @@ async def run_cycle(
             async with maker() as session:
                 rules = await platform_rules(session, settings, fetched)
                 report.drafting = await draft_pending(
-                    session, OllamaClient(client, settings), settings, rules
+                    session, draft_client(client, settings), settings, rules
                 )
         if "sync" in stages and not dry_run and settings.posting_configured:
             report.sync = await sync(maker, droplet)

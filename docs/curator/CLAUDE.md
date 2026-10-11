@@ -203,6 +203,14 @@ and never truncated: the operator's approved text is what later drafts learn
 from (`approved_examples` puts it in the prompt), so a silently fixed draft
 would teach the fix, not the voice.
 
+**Drafts can use their own model** (`DRAFT_MODEL`, `drafting.draft_client`; blank = `OLLAMA_MODEL`).
+Drafting runs a few times a day, so it can be a bigger, slower model than scoring. The scheduled
+draft stage, the Draft / Redraft buttons use it; scoring, "Score now", `score --compare` and the
+topic naming stay on `OLLAMA_MODEL`. **Scoring deliberately has one model per score**: the operator
+declined a second-opinion rescore by the drafting model (it would overwrite the first-pass score
+or put two models on one scale, and muddies later training data). `PublishedPost.model_version`
+records which model wrote each draft.
+
 **Sending wakes the droplet, waits, then submits** (`DropletClient.wake_and_wait`,
 `DROPLET_WAKE_SECONDS`, default 10). The operator asked for the buffer: the
 droplet never sleeps, but its first request after a long idle spell is the slow

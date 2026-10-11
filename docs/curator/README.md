@@ -268,6 +268,12 @@ look at that page after the first run and fix or switch off any that fail.
   written, so check each list on your PC, and a platform that fails says so on
   its own board.
 
+## Models
+
+`OLLAMA_MODEL` scores articles (and names trending topics); `DRAFT_MODEL`, if set, writes drafts.
+Scoring runs thousands of times so wants a fast model; drafting runs a few times a day so can
+use a bigger one. Try models on your own articles with `score --compare`.
+
 ## Trending widely and Reddit boards
 
 - **Reddit boards are managed in the app** (Trending page, *Reddit boards*): add a subreddit

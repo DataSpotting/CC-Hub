@@ -290,3 +290,56 @@ async def test_the_compare_command_prints_a_table_and_how_each_model_tracks_your
     assert "do not vary" in out or "correlation" in out
     no_models = await cli._compare(session, argparse.Namespace(models="", limit=6), settings)
     assert no_models == 1
+
+
+# --- A separate drafting model -------------------------------------------------
+
+
+def test_drafts_use_draft_model_and_everything_else_keeps_the_scoring_model(settings):
+    from curator.drafting import draft_client
+
+    plain = draft_client(None, settings)
+    assert plain.model == settings.ollama_model  # blank DRAFT_MODEL: unchanged
+
+    split = settings.model_copy(update={"ollama_model": "fast", "draft_model": "  big  "})
+    assert draft_client(None, split).model == "big"
+    assert split.ollama_model == "fast"  # the settings are copied, never changed
+
+
+async def test_the_draft_stage_and_buttons_ask_the_draft_model(session, settings, web, monkeypatch):
+    import json as _json
+
+    from curator import web as web_module
+    from curator.tests.conftest import make_rated_source
+
+    split = settings.model_copy(update={"ollama_model": "fast", "draft_model": "big",
+                                        "suggest_threshold": 0.0})
+    asked = []
+
+    def handler(request):
+        body = _json.loads(request.content)
+        asked.append(body["model"])
+        if "headline" in _json.dumps(body.get("format", {})):
+            return httpx.Response(200, json={"message": {"content": _json.dumps(
+                {"headline": "h", "text": "Rates held, according to Reuters."})}})
+        return httpx.Response(200, json={"message": {"content": _json.dumps(GOOD)}})
+
+    source = await make_rated_source(session, "Wire")
+    source.attribution = "Reuters"
+    article = await make_article(session, source, "Rates held")
+    article_id = article.id
+    monkeypatch.setattr(web_module, "get_settings", lambda: split)
+    monkeypatch.setattr(web_module, "make_droplet", lambda: None)
+
+    async def no_rules(db):
+        return {}
+    monkeypatch.setattr(web_module, "_rules", no_rules)
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **k: real(transport=httpx.MockTransport(handler)))
+    await web.post(f"/articles/{article_id}/draft", headers=LOCAL, data={"kind": "article"})
+    assert "big" in asked and "fast" not in asked
+
+    asked.clear()
+    async with mock_client(handler) as client:
+        await score_pending(session, OllamaClient(client, split), limit=5, now=NOW)
+    assert asked and set(asked) == {"fast"}

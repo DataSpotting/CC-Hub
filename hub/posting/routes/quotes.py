@@ -12,6 +12,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
+from app import form_values
 from app.config import settings
 from app.database import get_db
 from app.models import (
@@ -64,20 +65,19 @@ _HISTORY_SORTS = frozenset({"most_posted", "least_posted", "recently_posted"})
 
 def _local_day(value: str) -> datetime | None:
     """A date box's ``YYYY-MM-DD`` as the start of that local day, in UTC.
-    Blank or unreadable means no limit, never an error."""
-    try:
-        return to_utc(datetime.strptime((value or "").strip(), "%Y-%m-%d"))
-    except ValueError:
-        return None
+    Blank, unreadable or absurd (year 9999, whose next day does not exist)
+    means no limit, never an error."""
+    parsed = form_values.day(value)
+    return to_utc(datetime.combine(parsed, datetime.min.time())) if parsed else None
+
+
+#: Longer than anything was ever posted, and inside what date arithmetic takes.
+MAX_LAST_DAYS = 36_500
 
 
 def _optional_int(value: str) -> int | None:
     """A form's number box: blank or junk means no limit, never an error."""
-    try:
-        number = int(value.strip())
-    except (ValueError, AttributeError):
-        return None
-    return max(0, number)
+    return form_values.digits(value)
 
 
 @router.get("/quotes", response_class=HTMLResponse)
@@ -138,7 +138,7 @@ async def quotes_page(
     # "posted to Instagram in the last 7 days" counts only that.
     posted = posted if posted in ("yes", "never") else ""
     platform = platform if platform in registry.ADAPTERS else ""
-    days = _optional_int(last_days) or None
+    days = min(_optional_int(last_days) or 0, MAX_LAST_DAYS) or None
     since = utcnow() - timedelta(days=days) if days else None
     from_day = _local_day(posted_from)
     to_day = _local_day(posted_to)
@@ -706,7 +706,10 @@ async def set_author_image_focus(
         image.focus_x = image.focus_y = None
     else:
         try:
-            values = [min(max(round(float(form.get(k))), 0), 100) for k in ("focus_x", "focus_y")]
+            values = [
+                min(max(round(form_values.finite(form.get(k))), 0), 100)
+                for k in ("focus_x", "focus_y")
+            ]
         except (TypeError, ValueError):
             return JSONResponse(
                 {"error": "The crop position is a number from 0 to 100."}, status_code=400

@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Form, Request, status
+from fastapi import APIRouter, Depends, Form, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from app.security import (
@@ -13,6 +13,7 @@ from app.security import (
     current_user,
     issue_session_token,
     login_throttle,
+    require_login,
     set_session_cookie,
     verify_password,
 )
@@ -97,7 +98,10 @@ async def login_submit(
 
 
 @router.post("/logout")
-async def logout():
+async def logout(_user: str = Depends(require_login)):
+    """Only for a session that is logged in. The cookie is SameSite=Lax, so a
+    form on another site posts here without it -- and, with no login needed,
+    logged the operator out from a page they merely visited."""
     response = RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
     clear_session_cookie(response)
     return response

@@ -197,9 +197,19 @@ async def test_a_size_that_only_shows_up_while_reading_is_still_caught(tmp_path)
 # author quietly loses its photo.
 
 
+def _damaged_png() -> bytes:
+    """A real PNG with one byte flipped inside its image data: Pillow opens it,
+    and verify() raises SyntaxError (a bad chunk CRC), not OSError."""
+    data = bytearray(real_png(64, 64))
+    at = data.find(b"IDAT")
+    data[at + 6] ^= 0xFF
+    return bytes(data)
+
+
 @pytest.mark.parametrize(
     ("label", "payload"),
     [
+        ("PNG with a damaged chunk", _damaged_png()),
         ("empty file", b""),
         ("PNG header only", PNG),
         ("text claiming to be a PNG", b"this is not an image at all"),

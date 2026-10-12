@@ -659,3 +659,33 @@ async def test_the_edit_pages_jump_links_land_and_ids_are_unique(client, session
             assert f'id="{anchor}"' in html, f"{path} jumps to missing #{anchor}"
         repeated = [i for i, n in Counter(re.findall(r'\sid="([^"]+)"', html)).items() if n > 1]
         assert not repeated, f"{path} repeats ids {repeated}"
+
+
+async def test_an_edit_whose_photos_changed_meanwhile_is_refused(client, session, media, monkeypatch):
+    """The kept photos are positions in the list read before the lock. If
+    another save reordered it in between, those positions name other photos --
+    so the save is refused rather than keeping the wrong ones."""
+    from app.database import SessionLocal
+    from app.routes import post_edit
+
+    first = _photo(media / "uploads" / "one.jpg")
+    second = _photo(media / "uploads" / "two.jpg")
+    post = await _post(session, options={"image_paths": [first, second]})
+    post_id = post.id
+
+    real_check = post_edit._check_quote
+
+    async def another_save_lands(db, quote_id):
+        async with SessionLocal() as other:
+            row = await other.get(ScheduledPost, post_id)
+            row.options = {"image_paths": [second, first]}
+            await other.commit()
+        await real_check(db, quote_id)
+
+    monkeypatch.setattr(post_edit, "_check_quote", another_save_lands)
+    response = await client.post(
+        f"/posts/{post_id}/edit",
+        data={"scheduled_time": _later(), "platforms": "bluesky", "custom_text": "x", "keep_images": "0"},
+    )
+    assert "changed+while+you+were+editing" in response.headers["location"].replace("%20", "+")
+    assert (await _reload(session, post_id)).options["image_paths"] == [second, first]

@@ -13,7 +13,11 @@ platform's own way of counting characters.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
+import shutil
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
@@ -22,10 +26,11 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import form_values
 from app.config import settings
 from app.database import get_db
 from app.models import EngagementSnapshot, PostLog, PublishedPost, ScheduledPost
@@ -180,7 +185,11 @@ def resolve_time(raw: datetime | None, now: datetime) -> tuple[datetime | None, 
     current = now.replace(microsecond=0)
     if raw is None:
         return current, None
-    when = raw.astimezone(UTC).replace(tzinfo=None) if raw.tzinfo else raw
+    try:
+        when = raw.astimezone(UTC).replace(tzinfo=None) if raw.tzinfo else raw
+    except OverflowError:
+        # The last moments of year 9999 in a zone behind UTC have no UTC.
+        return None, "That time is more than a year away."
     if when < now - PAST_TOLERANCE:
         return None, "That time has already passed."
     if when > now + MAX_AHEAD:
@@ -218,6 +227,31 @@ def resolve_images(media_ids: list[str]) -> tuple[list[Path], list[str]]:
         else:
             unknown.append(name)
     return found, unknown
+
+
+async def _own_copies(db: AsyncSession, images: list[Path]) -> list[Path]:
+    """The photos for a new post, each a file no other post refers to.
+
+    A media id can be named by two hand-offs -- the curator re-sending a story
+    under a new key after the first was cancelled, say -- and a post deletes
+    its photos once it has gone out (or is cancelled). Shared, the first post
+    to go took the second's photo with it, and the second went out without it.
+    So a photo another post already holds is copied, as Duplicate does.
+    """
+    owned: list[Path] = []
+    for path in images:
+        taken = await db.scalar(
+            select(ScheduledPost.id)
+            .where(func.json_contains(ScheduledPost.options, json.dumps(str(path)), "$.image_paths"))
+            .limit(1)
+        )
+        if taken is None:
+            owned.append(path)
+            continue
+        copy = settings.uploads_dir / f"{uuid.uuid4().hex}{path.suffix.lower()}"
+        await asyncio.to_thread(shutil.copyfile, path, copy)
+        owned.append(copy)
+    return owned
 
 
 async def _check(
@@ -336,6 +370,7 @@ async def create_post(body: CuratorPost, db: AsyncSession = Depends(get_db)):
             status_code=422,
         )
 
+    images = await _own_copies(db, images)
     link = body.link_or_none()
     options: dict[str, Any] = {"link": link} if link else {}
     if body.extra_links():
@@ -424,9 +459,8 @@ async def post_statuses(
     """How each post went, per platform. Curator posts only."""
     wanted = []
     for raw in ids.split(","):
-        raw = raw.strip()
-        if raw.isdigit():
-            wanted.append(int(raw))
+        if (post_id := form_values.digits(raw)) is not None:
+            wanted.append(post_id)
     wanted = wanted[:200]
     if not wanted:
         return {"posts": []}

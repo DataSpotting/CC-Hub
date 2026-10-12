@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
+from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -28,7 +29,7 @@ from app.routes import (
     quotes,
     results,
 )
-from app.security import LoginRedirect, login_redirect_response
+from app.security import LoginRedirect, login_redirect_response, require_login
 from services import automation_service
 from services import library as library_service
 from services.scheduler_service import scheduler_service
@@ -87,9 +88,12 @@ app = FastAPI(
     title="Social Media Automation Dashboard",
     version="0.1.0",
     lifespan=lifespan,
-    # The UI is the product here; the generated API docs are a dev convenience.
-    docs_url="/api/docs",
+    # The UI is the product here; the generated API docs are a dev convenience,
+    # served by the two routes below behind the login rather than by FastAPI,
+    # which would publish the whole route list -- curator API included.
+    docs_url=None,
     redoc_url=None,
+    openapi_url=None,
 )
 
 app.mount("/static", StaticFiles(directory=str(PROJECT_ROOT / "static")), name="static")
@@ -99,6 +103,16 @@ app.mount("/static", StaticFiles(directory=str(PROJECT_ROOT / "static")), name="
 async def _handle_login_redirect(request: Request, exc: LoginRedirect):
     """Browser hit a protected page while logged out -- send them to /login."""
     return login_redirect_response(exc.next_url)
+
+
+@app.get("/openapi.json", include_in_schema=False)
+async def openapi_schema(_user: str = Depends(require_login)):
+    return JSONResponse(app.openapi())
+
+
+@app.get("/api/docs", include_in_schema=False)
+async def api_docs(_user: str = Depends(require_login)):
+    return get_swagger_ui_html(openapi_url="/openapi.json", title=f"{app.title} - API")
 
 
 @app.get("/health", include_in_schema=False)

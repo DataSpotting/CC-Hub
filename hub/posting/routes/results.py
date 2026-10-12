@@ -15,6 +15,7 @@ from fastapi.responses import HTMLResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import form_values
 from app.database import get_db
 from app.models import EngagementSnapshot, PublishedPost, QuoteSchedule, ScheduledPost
 from app.redirects import see_other
@@ -106,8 +107,8 @@ def _filtered(columns, latest_ids, *, platform, origin, status, kind, schedule, 
         query = query.where(PublishedPost.status == status)
     if kind in TYPE_NAMES:
         query = query.where(PublishedPost.content_type == kind)
-    if schedule.isdigit():
-        query = query.where(ScheduledPost.schedule_id == int(schedule))
+    if (schedule_id := form_values.digits(schedule)) is not None:
+        query = query.where(ScheduledPost.schedule_id == schedule_id)
     if days is not None:
         query = query.where(PublishedPost.posted_at >= now - timedelta(days=days))
     return query

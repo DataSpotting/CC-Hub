@@ -22,7 +22,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
-from app import card_form
+from app import card_form, form_values
 from app.config import settings
 from app.database import get_db
 from app.models import Author, AuthorImage, Quote, QuoteSchedule, ScheduledPost
@@ -47,6 +47,11 @@ from services.scheduler_service import SERIES_HANDED_ON, scheduler_service
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["posts"])
+
+#: ``scheduled_posts.custom_headline`` is String(280); Reddit's own cap is 300.
+MAX_HEADLINE = 280
+#: Ten years: the Automation page's own ceiling for a cooldown.
+MAX_COOLDOWN_DAYS = 3650
 
 ALLOWED_IMAGE_TYPES = {
     "image/jpeg": ".jpg",
@@ -233,7 +238,9 @@ async def _preview_quote(db: AsyncSession, form) -> Quote | None:
         getlist = getattr(form, "getlist", lambda _key: [])
         pool = quote_service.QuotePool(
             author_id=_optional_int(form.get("author_id")),
-            author_ids=tuple(int(a) for a in getlist("author_ids") if str(a).isdigit()),
+            author_ids=tuple(
+                n for a in getlist("author_ids") if (n := form_values.digits(a)) is not None
+            ),
             author_fields=tuple(str(f) for f in getlist("author_fields") if f),
         )
         query = query.where(*pool.conditions()).order_by(func.rand()).limit(1)
@@ -303,13 +310,7 @@ async def quote_card_preview(
 
 def _optional_int(raw: str | None) -> int | None:
     """A form field that is either blank or a number. None means neither."""
-    text = (raw or "").strip()
-    if not text:
-        return None
-    try:
-        return int(text)
-    except ValueError:
-        return None
+    return form_values.digits(raw)
 
 
 def curator_prefill(
@@ -794,6 +795,14 @@ async def create_post(
     elif not custom_text and not image_paths:
         return fail("Write something, or attach an image.")
 
+    # Checked here, before the insert: each used to reach MySQL and come back
+    # as a 500 after the photos were saved, leaving them with nothing pointing
+    # at them. Same rules as the edit page.
+    if quote_id is not None and await db.get(Quote, quote_id) is None:
+        return fail(f"Quote #{quote_id} no longer exists. Pick another.")
+    if headline and len(headline) > MAX_HEADLINE:
+        return fail(f"The title is longer than {MAX_HEADLINE} characters.")
+
     send_notes: list[str] = []
     if content_type == "custom_text":
         # Shaped now as it will be sent, so a link Threads will not take is
@@ -805,10 +814,8 @@ async def create_post(
 
     fallback_cooldown = await settings_service.default_cooldown_days(db)
     cooldown_raw = (form.get("cooldown_days") or "").strip()
-    try:
-        cooldown_days = max(0, int(cooldown_raw))
-    except ValueError:
-        cooldown_days = fallback_cooldown
+    typed = form_values.digits(cooldown_raw)
+    cooldown_days = fallback_cooldown if typed is None else min(typed, MAX_COOLDOWN_DAYS)
 
     post = ScheduledPost(
         source=source,
@@ -824,7 +831,12 @@ async def create_post(
         status="pending",
     )
     db.add(post)
-    await db.commit()
+    try:
+        await db.commit()
+    except Exception:
+        # Whatever the database refused, the photos saved for it are orphans.
+        discard(image_paths)
+        raise
     await db.refresh(post)
 
     # After the post is saved, and never able to fail it.

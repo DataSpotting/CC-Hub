@@ -31,6 +31,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -649,7 +650,11 @@ def _parse_cell(value: object) -> tuple[int, int] | None:
 def _parse_percent(value: object) -> int | None:
     if value is None or str(value).strip() in ("", "auto"):
         return None
-    return min(max(round(float(value)), 0), 100)
+    number = float(value)
+    if not math.isfinite(number):
+        # round(inf) raises OverflowError, which callers' ValueError misses.
+        raise ValueError(f"{value!r} is not a finite number")
+    return min(max(round(number), 0), 100)
 
 
 def normalise_card_style(

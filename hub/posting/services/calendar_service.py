@@ -185,13 +185,19 @@ def entries_between(
     return entries
 
 
+#: Months the calendar will show. Outside them the month either side of the
+#: shown one, or the grid's days around it, fall off the end of datetime.
+MIN_YEAR, MAX_YEAR = 1970, 2999
+
+
 def parse_month(raw: str | None, today: date) -> date:
     """``YYYY-MM`` to the first of that month; anything else is this month."""
     try:
         year, month = (int(part) for part in (raw or "").split("-"))
-        return date(year, month, 1)
+        first = date(year, month, 1)
     except ValueError:
         return today.replace(day=1)
+    return first if MIN_YEAR <= first.year <= MAX_YEAR else today.replace(day=1)
 
 
 def build_month(

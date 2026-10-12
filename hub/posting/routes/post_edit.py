@@ -86,6 +86,8 @@ router = APIRouter(tags=["post-edit"])
 #: A time this far in the past still counts as "now" -- the minute it took to
 #: fill in the form. Anything earlier was a mistake, not an intent to post.
 PAST_TOLERANCE = timedelta(minutes=1)
+#: The furthest a bulk move goes: five years, in each unit it can be typed in.
+MAX_SHIFT = {"minutes": 5 * 525_600, "hours": 5 * 8_760, "days": 5 * 365}
 
 #: Types whose words are typed by the operator, as opposed to a quote picked
 #: from the rotation when the post fires.
@@ -559,6 +561,8 @@ async def save_edit(
     rules = edit_rules(post)
     if not rules.editable:
         return see_other(f"/posts/{post_id}/edit", error=rules.reason)
+    # The kept photos are positions in this list, read before the lock.
+    photos_read = list((post.options or {}).get("image_paths") or [])
 
     new_paths: list[str] = []
     try:
@@ -590,10 +594,17 @@ async def save_edit(
             .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
-    if locked is None or edit_rules(locked) != rules:
+    # The photo list too: another save in between could have removed or
+    # reordered photos, and the kept positions would then name other ones.
+    if (
+        locked is None
+        or edit_rules(locked) != rules
+        or list((locked.options or {}).get("image_paths") or []) != photos_read
+    ):
+        # Read before the rollback, which expires the row.
+        status = locked.status if locked is not None else "gone"
         await db.rollback()
         discard(new_paths)
-        status = locked.status if locked is not None else "gone"
         return see_other(
             "/posts",
             error=f"Post #{post_id} changed while you were editing it (it is now "
@@ -947,6 +958,11 @@ async def bulk_action(
         unit = str(form.get("unit") or "minutes")
         if unit not in ("minutes", "hours", "days"):
             return JSONResponse({"error": "Unknown unit."}, status_code=400)
+        if abs(amount) > MAX_SHIFT[unit]:
+            # A move this size was a typo; unbounded, it overflowed datetime.
+            return JSONResponse(
+                {"error": f"Move them by at most {MAX_SHIFT[unit]:,} {unit}."}, status_code=400
+            )
         # Days are calendar days, so 9am stays 9am across a clock change;
         # minutes and hours are elapsed time.
         days = amount if unit == "days" else 0

@@ -733,6 +733,14 @@ language, and a German bullet under an English author is worse than a lost quote
   that template. Those strings are built in the browser from JSON, so Jinja's
   autoescaping never sees them -- and quote text is pasted in from anywhere.
   There is a test that reads the templates and checks it.
+- A number or date from a form or query string goes through `app/form_values.py`
+  (`digits`, `finite`, `day`), never a bare `int()` / `float()` / `.isdigit()`.
+  Each was a 500: `"²".isdigit()` is True and `int("²")` raises; `float("inf")`
+  parses and `round()` of it raises OverflowError past the `except ValueError`;
+  `9999-12-31` parses and the day after it does not exist. Anything that becomes
+  a `timedelta` is capped too (`MAX_SHIFT` for bulk moves, `MAX_LAST_DAYS`).
+  Compose checks a quote still exists and the title fits its column *before* the
+  insert, and discards the uploads if the insert fails anyway.
 - Redirects that carry a message go through `app.redirects.see_other`, which
   encodes it. These messages are built from user input, and interpolated raw a
   `#` truncates the message and an `&` splits it into a second parameter.
@@ -846,7 +854,9 @@ platform boxes, then the card design), using the same macros. `p.selected` /
 can change** (`app/routes/post_edit.py`). The save takes `SELECT ... FOR UPDATE`
 and re-checks `pending` -- the scheduler's claim is a conditional UPDATE, so it
 waits and then claims the edited row or finds it taken; an edit never lands
-mid-send. Uploads are saved before the lock, never while holding it. The
+mid-send. Uploads are saved before the lock, never while holding it. The kept photos are
+positions in the list read *before* the lock, so the save is also refused when the
+locked row's `image_paths` differ from it -- another save could have reordered them. The
 Automation page's own series cannot be edited or bulk-changed here (that page
 owns it). A curator post's text, title, platforms and time can change, never its
 link or photos (they belong to the story) and it cannot be made to repeat; the save
@@ -1088,6 +1098,12 @@ thing that holds platform keys and posts. Its local database also has a
 `published_posts` table; it is unrelated to the one here (it tracks a story from
 draft to sent). Same name, separate databases.
 
+**`/api/docs`, `/openapi.json` and `POST /logout` need the login.** The docs are
+served by two routes in `app/main.py` behind `require_login` (FastAPI's own would
+publish the whole route list, curator API included). Logout requires the session
+because the cookie is `SameSite=Lax`: another site's form posts without it, and with
+no login needed it logged the operator out from a page they merely visited.
+
 **The curator API is token-only.** `require_curator_token` checks a bearer
 `CURATOR_API_TOKEN` with `hmac.compare_digest`; 503 when the token is unset, 401
 when wrong. Never the session login, and the login never grants it: the curator
@@ -1130,7 +1146,10 @@ retried hand-off names the same files rather than sending them twice. Unknown id
 are a 422 with `unknown_images`, so the curator re-uploads: housekeeping clears
 uploads nothing refers to, and a hand-off can come long after the upload. The files
 go in `options.image_paths`, where `news_link` already reads Compose photos from,
-and are deleted with the post's other media once it has gone out. The check judges
+and are deleted with the post's other media once it has gone out. **A file is never
+shared between posts** (`_own_copies`): a media id another post already holds is
+copied under a new name, as Duplicate does -- shared, the first post to go out (or
+be cancelled) deleted the second's photo. The check judges
 photos as a send would, from throwaway public JPEGs under `generated/`
 (`curator-check-*`, removed straight after): Threads and Instagram refuse a private
 upload path, and the real copies are named after a post that does not exist yet.

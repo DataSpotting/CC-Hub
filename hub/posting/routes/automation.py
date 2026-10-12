@@ -17,7 +17,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import card_form
+from app import card_form, form_values
 from app.database import get_db
 from app.models import AUTHOR_FIELDS, Author, Quote, QuoteSchedule, ScheduledPost
 from app.redirects import see_other
@@ -107,10 +107,11 @@ def _config_from_form(form) -> QuoteAutomation:
     """
 
     def number(name: str, fallback: int) -> int:
-        try:
-            return int((form.get(name) or "").strip())
-        except ValueError:
-            return fallback
+        # Bounded: validate() refuses the out-of-range ones, but a schedule
+        # that is off may be saved as typed, and its page still works out a
+        # cooldown date from it.
+        value = form_values.digits(form.get(name))
+        return fallback if value is None else min(value, 100_000)
 
     def text(name: str) -> str | None:
         return (form.get(name) or "").strip() or None
@@ -123,7 +124,9 @@ def _config_from_form(form) -> QuoteAutomation:
         image_preset=form.get("image_preset") or "square",
         card_style=card_form.raw_style_from_form(form),
         platforms=_collect_platforms(form),
-        author_ids=sorted({int(a) for a in form.getlist("author_ids") if str(a).isdigit()}),
+        author_ids=sorted(
+            {n for a in form.getlist("author_ids") if (n := form_values.digits(a)) is not None}
+        ),
         author_fields=sorted({str(f) for f in form.getlist("author_fields") if f}),
         rotation=form.get("rotation") or "authors",
         max_retries=3,
@@ -671,8 +674,8 @@ async def preview_automation(
             status_code=400,
         )
 
-    schedule_id = str(form.get("schedule_id") or "")
-    existing = await _load(db, int(schedule_id)) if schedule_id.isdigit() else None
+    schedule_id = form_values.digits(form.get("schedule_id"))
+    existing = await _load(db, schedule_id) if schedule_id is not None else None
     config.enabled = True  # preview what it would do once on
     trial = _trial(existing, config)
 

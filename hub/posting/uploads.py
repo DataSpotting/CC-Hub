@@ -100,11 +100,14 @@ def _verify_image(path: Path, filename: str | None) -> None:
     card for that author quietly loses its photo.
 
     Synchronous, called through to_thread -- verify() walks the whole file.
+    SyntaxError is in the list because that is what Pillow's PNG reader raises
+    for a damaged chunk (a bad CRC, an unknown chunk id); without it a photo
+    with one flipped byte was a 500 rather than this message.
     """
     try:
         with Image.open(path) as probe:
             probe.verify()
-    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
         raise UploadRejected(
             f"{filename}: not a readable image ({exc})."
         ) from exc

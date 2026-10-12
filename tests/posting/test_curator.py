@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import UTC
+from pathlib import Path
 from urllib.parse import parse_qs
 
 import httpx
@@ -892,3 +893,20 @@ async def test_bad_thread_meta_is_refused_not_healed(client, registered, media_r
         headers=AUTH,
     )
     assert response.status_code == 422 and words in response.json()["error"]
+
+
+async def test_two_posts_naming_one_photo_each_get_their_own_file(
+    client, session, registered, media_root
+):
+    """Regression: both posts pointed at one file, and the first to go out (or
+    be cancelled) deleted the second's photo with its own."""
+    media_id = (await _upload(client)).json()["media_id"]
+    first = await client.post("/api/curator/posts", json=body(images=[media_id]), headers=AUTH)
+    second = await client.post("/api/curator/posts", json=body(images=[media_id]), headers=AUTH)
+    assert first.status_code == second.status_code == 201, second.text
+
+    await session.rollback()
+    a = (await session.get(ScheduledPost, first.json()["id"])).options["image_paths"]
+    b = (await session.get(ScheduledPost, second.json()["id"])).options["image_paths"]
+    assert a == [str(settings.uploads_dir / media_id)], "the first use keeps the upload"
+    assert b != a and all(Path(p).is_file() for p in a + b)

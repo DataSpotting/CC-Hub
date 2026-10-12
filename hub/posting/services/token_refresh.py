@@ -71,7 +71,10 @@ async def refresh_due_tokens(*, now: datetime | None = None) -> dict[str, str]:
 
     Outcomes: ``refreshed``, ``fresh`` (not due yet), ``baseline`` (first
     sighting, clock started), ``failed``. Never raises for one platform's
-    sake: a failure is recorded against that platform and the rest carry on.
+    sake: a failure is recorded against that platform and the rest carry on --
+    whatever it is. Only PlatformError used to be caught, so one adapter
+    raising anything else stopped the renewals of every platform after it,
+    and the token check that follows, until the next day.
     """
     now = now or utcnow()
     outcomes: dict[str, str] = {}
@@ -80,82 +83,91 @@ async def refresh_due_tokens(*, now: datetime | None = None) -> dict[str, str]:
         for platform in registry.ADAPTERS:
             if not refreshable(platform):
                 continue
-
-            row = (
-                await session.execute(
-                    select(ApiCredential).where(ApiCredential.platform == platform)
-                )
-            ).scalar_one_or_none()
-            if row is None or not row.is_active:
-                continue
-
-            config = dict(row.other_config or {})
-            last = _when(config.get(REFRESHED_AT))
-            credentials = await registry.load_credentials(session, platform)
-            adapter = registry.adapter_class(platform)(credentials)
-            if not adapter.renews_token():
-                # Instagram through Facebook: nothing to renew, and check_tokens
-                # asks Meta for its expiry instead.
-                continue
-
-            if last is None:
-                # First sighting of this token. Its age is unknown, and Meta
-                # refuses to refresh one under a day old -- so start the clock
-                # here and renew on the normal schedule, rather than fail on a
-                # token pasted this afternoon.
-                config[REFRESHED_AT] = now.isoformat()
-                row.other_config = config
-                await session.commit()
-                outcomes[platform] = "baseline"
-                continue
-
-            if now - last < REFRESH_EVERY:
-                outcomes[platform] = "fresh"
-                continue
-
             try:
-                renewed = await adapter.refresh_credentials()
-            except PlatformError as exc:
-                # The old token stays exactly where it is: a failed renewal of a
-                # token with weeks left must not become an outage today.
-                config[REFRESH_ERROR] = exc.message[:300]
-                row.other_config = config
-                await session.commit()
-                logger.error("Token refresh failed for %s: %s", platform, exc.message)
-                outcomes[platform] = "failed"
-                continue
-
-            if not renewed:
-                continue
-
-            expires_in = renewed.pop("expires_in", None)
-            fields = {f.key: f for f in registry.credential_fields(platform)}
-            for key, value in renewed.items():
-                field = fields.get(key)
-                if field is None or not value:
-                    continue
-                if field.secret:
-                    setattr(row, registry._column_for(platform, key), encrypt_secret(str(value)))
-                else:
-                    config[key] = value
-
-            config[REFRESHED_AT] = now.isoformat()
-            if expires_in:
-                config[EXPIRES_AT] = (now + timedelta(seconds=int(expires_in))).isoformat()
-            config.pop(REFRESH_ERROR, None)
-            row.other_config = config
-            await session.commit()
-
-            logger.info("Refreshed the %s token", platform)
-            outcomes[platform] = "refreshed"
+                outcome = await _refresh_one(session, platform, now)
+            except Exception:
+                logger.exception("Token refresh for %s raised", platform)
+                await session.rollback()
+                outcome = "failed"
+            if outcome is not None:
+                outcomes[platform] = outcome
 
     return outcomes
+
+
+async def _refresh_one(session, platform: str, now: datetime) -> str | None:
+    row = (
+        await session.execute(
+            select(ApiCredential).where(ApiCredential.platform == platform)
+        )
+    ).scalar_one_or_none()
+    if row is None or not row.is_active:
+        return None
+
+    config = dict(row.other_config or {})
+    last = _when(config.get(REFRESHED_AT))
+    credentials = await registry.load_credentials(session, platform)
+    adapter = registry.adapter_class(platform)(credentials)
+    if not adapter.renews_token():
+        # Instagram through Facebook: nothing to renew, and check_tokens
+        # asks Meta for its expiry instead.
+        return None
+
+    if last is None:
+        # First sighting of this token. Its age is unknown, and Meta
+        # refuses to refresh one under a day old -- so start the clock
+        # here and renew on the normal schedule, rather than fail on a
+        # token pasted this afternoon.
+        config[REFRESHED_AT] = now.isoformat()
+        row.other_config = config
+        await session.commit()
+        return "baseline"
+
+    if now - last < REFRESH_EVERY:
+        return "fresh"
+
+    try:
+        renewed = await adapter.refresh_credentials()
+    except Exception as exc:
+        # The old token stays exactly where it is: a failed renewal of a
+        # token with weeks left must not become an outage today.
+        message = exc.message if isinstance(exc, PlatformError) else f"{type(exc).__name__}: {exc}"
+        config[REFRESH_ERROR] = message[:300]
+        row.other_config = config
+        await session.commit()
+        logger.error("Token refresh failed for %s: %s", platform, message)
+        return "failed"
+
+    if not renewed:
+        return None
+
+    expires_in = renewed.pop("expires_in", None)
+    fields = {f.key: f for f in registry.credential_fields(platform)}
+    for key, value in renewed.items():
+        field = fields.get(key)
+        if field is None or not value:
+            continue
+        if field.secret:
+            setattr(row, registry._column_for(platform, key), encrypt_secret(str(value)))
+        else:
+            config[key] = value
+
+    config[REFRESHED_AT] = now.isoformat()
+    if expires_in:
+        config[EXPIRES_AT] = (now + timedelta(seconds=int(expires_in))).isoformat()
+    config.pop(REFRESH_ERROR, None)
+    row.other_config = config
+    await session.commit()
+
+    logger.info("Refreshed the %s token", platform)
+    return "refreshed"
 
 
 async def check_tokens(*, now: datetime | None = None) -> dict[str, str]:
     """Ask each platform that can say when its token expires. Daily, and from
     Settings' "Check tokens now". Outcome per platform: ``ok``, ``invalid`` or
-    ``failed`` (could not ask -- not a verdict on the token).
+    ``failed`` (could not ask -- not a verdict on the token). As with the
+    renewals, one platform's error never stops the others.
     """
     now = now or utcnow()
     outcomes: dict[str, str] = {}
@@ -163,48 +175,60 @@ async def check_tokens(*, now: datetime | None = None) -> dict[str, str]:
         for platform in registry.ADAPTERS:
             if not checkable(platform):
                 continue
-            row = (
-                await session.execute(select(ApiCredential).where(ApiCredential.platform == platform))
-            ).scalar_one_or_none()
-            if row is None or not row.is_active:
-                continue
-            adapter = registry.adapter_class(platform)(await registry.load_credentials(session, platform))
-            if not adapter.has_credentials():
-                continue
-            config = dict(row.other_config or {})
             try:
-                check = await adapter.check_token()
-            except PlatformError as exc:
-                # Meta being unreachable says nothing about the token; the last
-                # good answer stands.
-                config[CHECK_FAILED] = exc.message[:300]
-                row.other_config = config
-                await session.commit()
-                logger.warning("Could not check the %s token: %s", platform, exc.message)
-                outcomes[platform] = "failed"
-                continue
-            if check is None:
-                continue
-            config.pop(CHECK_FAILED, None)
-            config[CHECKED_AT] = now.isoformat()
-            if check.valid:
-                config.pop(INVALID, None)
-                config[NEVER_EXPIRES] = check.expires_at is None
-                if check.expires_at:
-                    config[EXPIRES_AT] = check.expires_at.isoformat()
-                else:
-                    config.pop(EXPIRES_AT, None)
-                if check.data_access_expires_at:
-                    config[DATA_ACCESS_EXPIRES_AT] = check.data_access_expires_at.isoformat()
-                else:
-                    config.pop(DATA_ACCESS_EXPIRES_AT, None)
-                outcomes[platform] = "ok"
-            else:
-                config[INVALID] = (check.reason or "Meta says the token is no longer valid.")[:300]
-                outcomes[platform] = "invalid"
-            row.other_config = config
-            await session.commit()
+                outcome = await _check_one(session, platform, now)
+            except Exception:
+                logger.exception("Token check for %s raised", platform)
+                await session.rollback()
+                outcome = "failed"
+            if outcome is not None:
+                outcomes[platform] = outcome
     return outcomes
+
+
+async def _check_one(session, platform: str, now: datetime) -> str | None:
+    row = (
+        await session.execute(select(ApiCredential).where(ApiCredential.platform == platform))
+    ).scalar_one_or_none()
+    if row is None or not row.is_active:
+        return None
+    adapter = registry.adapter_class(platform)(await registry.load_credentials(session, platform))
+    if not adapter.has_credentials():
+        return None
+    config = dict(row.other_config or {})
+    try:
+        check = await adapter.check_token()
+    except Exception as exc:
+        # Meta being unreachable -- or the check itself breaking -- says
+        # nothing about the token; the last good answer stands.
+        message = exc.message if isinstance(exc, PlatformError) else f"{type(exc).__name__}: {exc}"
+        config[CHECK_FAILED] = message[:300]
+        row.other_config = config
+        await session.commit()
+        logger.warning("Could not check the %s token: %s", platform, message)
+        return "failed"
+    if check is None:
+        return None
+    config.pop(CHECK_FAILED, None)
+    config[CHECKED_AT] = now.isoformat()
+    if check.valid:
+        config.pop(INVALID, None)
+        config[NEVER_EXPIRES] = check.expires_at is None
+        if check.expires_at:
+            config[EXPIRES_AT] = check.expires_at.isoformat()
+        else:
+            config.pop(EXPIRES_AT, None)
+        if check.data_access_expires_at:
+            config[DATA_ACCESS_EXPIRES_AT] = check.data_access_expires_at.isoformat()
+        else:
+            config.pop(DATA_ACCESS_EXPIRES_AT, None)
+        outcome = "ok"
+    else:
+        config[INVALID] = (check.reason or "Meta says the token is no longer valid.")[:300]
+        outcome = "invalid"
+    row.other_config = config
+    await session.commit()
+    return outcome
 
 
 def token_status(

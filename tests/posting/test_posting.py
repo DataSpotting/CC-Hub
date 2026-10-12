@@ -550,3 +550,35 @@ def test_a_headline_still_trims_on_a_word_boundary():
     body = headline.split("…")[0]
     assert text.startswith(body)
     assert not body.endswith(" ")
+
+
+async def test_a_note_that_cannot_be_saved_does_not_fail_the_rest_of_the_send(session, monkeypatch):
+    """Regression: a failed commit while noting the link comment rolled back,
+    expired the post and its rows, and the next read of any of them raised --
+    failing a post that had already gone out, and the platforms after it."""
+    real_commit = session.commit
+    state = {"fail_next": False}
+
+    async def commit():
+        if state["fail_next"]:
+            state["fail_next"] = False
+            raise RuntimeError("the database went away for a moment")
+        await real_commit()
+
+    async def comment(adapter, result, link):
+        state["fail_next"] = True  # the commit that records this note
+        return "ok: c1"
+
+    monkeypatch.setattr(posting_service, "_post_link_comment", comment)
+    post = await make_post(
+        session,
+        platforms={"bluesky": {"link_placement": "comment"}, "mastodon": {}},
+        options={"links": ["https://example.com/story"]},
+    )
+    post_id = post.id
+    monkeypatch.setattr(session, "commit", commit)
+
+    outcome = await posting_service.execute_post(session, post)
+    assert outcome.status == "posted" and set(outcome.succeeded) == {"bluesky", "mastodon"}
+    await session.rollback()
+    assert (await session.get(ScheduledPost, post_id, populate_existing=True)).status == "posted"

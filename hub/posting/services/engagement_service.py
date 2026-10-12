@@ -303,10 +303,27 @@ async def match_account(
         ).scalars()
     )
     known = {row.external_id for row in ours}
+    # Ours, old enough to be listed, and not in the listing: asked about
+    # directly below. Read now, as plain values: a rollback in the loop that
+    # follows expires every loaded row, and reading one after that is a lazy
+    # load with no greenlet to run it in -- which ended the whole daily pass.
+    to_confirm = [
+        (row.id, row.external_id)
+        for row in ours
+        if row.status == "live"
+        and row.origin == "system"
+        and row.external_id
+        and not row.external_id.startswith(DRY_RUN_PREFIX)
+        and row.external_id not in remote_ids
+        and since <= row.posted_at <= now - LISTING_LAG
+    ]
 
     for post in remote:
         if not post.external_id or post.external_id in known:
             continue
+        # A listing that pages can name a post twice; the second insert was
+        # the IntegrityError (and rollback) this guards.
+        known.add(post.external_id)
         session.add(
             PublishedPost(
                 platform=platform,
@@ -324,24 +341,16 @@ async def match_account(
         except IntegrityError:
             await session.rollback()  # another pass got there first
 
-    # Ours, old enough to be listed, and not in the listing: ask directly.
-    for row in ours:
-        if (
-            row.status == "live"
-            and row.origin == "system"
-            and row.external_id
-            and not row.external_id.startswith(DRY_RUN_PREFIX)
-            and row.external_id not in remote_ids
-            and since <= row.posted_at <= now - LISTING_LAG
-        ):
-            try:
-                await adapter.fetch_metrics(row.external_id)
-            except PostGone:
-                report.gone += 1
-                if await seen_gone(session, row, now=now):
-                    report.removed += 1
-            except Exception as exc:
-                logger.info("Could not confirm %s post %s: %s", platform, row.id, exc)
+    for row_id, external_id in to_confirm:
+        try:
+            await adapter.fetch_metrics(external_id)
+        except PostGone:
+            report.gone += 1
+            row = await session.get(PublishedPost, row_id)
+            if row is not None and await seen_gone(session, row, now=now):
+                report.removed += 1
+        except Exception as exc:
+            logger.info("Could not confirm %s post %s: %s", platform, row_id, exc)
 
 
 # --- The passes -----------------------------------------------------------------------
@@ -358,13 +367,32 @@ async def daily(now: datetime | None = None) -> tuple[RunReport, list[tuple[int,
         adapters = _Adapters(session)
         due, _later = await plan(session, now)
         taken = await _taken(session, [r.id for r in due])
-        for row in due[:MAX_PER_RUN]:
-            checkpoint = due_checkpoint(row.posted_at, taken[row.id], now)
-            if checkpoint is not None:
-                await take_reading(session, row, checkpoint, adapters, report, now=now)
+        # Ids and times read up front, rows fetched one at a time: a failed
+        # commit while noting one reading rolls back and expires every loaded
+        # row, and the next one read from this list would raise.
+        work = [(row.id, row.posted_at) for row in due[:MAX_PER_RUN]]
+        for row_id, posted_at in work:
+            checkpoint = due_checkpoint(posted_at, taken[row_id], now)
+            if checkpoint is None:
+                continue
+            try:
+                row = await session.get(PublishedPost, row_id)
+                if row is not None:
+                    await take_reading(session, row, checkpoint, adapters, report, now=now)
+            except Exception:
+                logger.exception("Reading published post %s failed", row_id)
+                await session.rollback()
         for platform, cls in registry.ADAPTERS.items():
-            if getattr(cls, "supports_metrics", False):
+            if not getattr(cls, "supports_metrics", False):
+                continue
+            # One account's trouble must not cost the others their matching,
+            # nor the pass its status and the next readings' jobs.
+            try:
                 await match_account(session, platform, adapters, report, now=now)
+            except Exception as exc:
+                logger.exception("Matching the %s account failed", platform)
+                await session.rollback()
+                report.errors.setdefault(platform, f"Unexpected error: {exc}")
         await _record(session, report, now, matched=True)
         _due, later = await plan(session, now)
     logger.info("Engagement pass: %s", report.summary())

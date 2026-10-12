@@ -783,7 +783,12 @@ Three traps, all already worked around in `conftest.py`:
 
 Reading an attribute of an object that was expired by `await session.rollback()`
 triggers a lazy reload, which cannot run from a sync context — capture ids
-before the rollback.
+before the rollback. The same holds in app code, and it has bitten three times:
+a loop that rolls back must not read the rows it loaded before. The engagement
+pass reads ids and times up front and `session.get`s each row as it goes (a listing
+naming a post twice hit the unique key, rolled back, and the next row read ended
+the daily pass); `posting_service._rollback_and_reload` reloads the send's rows
+after a note fails to save, so a failed link-comment note cannot fail the send.
 
 **A test that previews from *now* must not assert an order.**
 `preview_occurrences()` starts at the current time, so which slot comes first
@@ -1075,7 +1080,10 @@ implementing `refresh_credentials()`. Bookkeeping lives in
 `token_refresh_error`); saving a new secret in Settings clears it. The first
 sighting of a token only records a timestamp, because Meta refuses to refresh
 a token less than a day old. A failed renewal must leave the old token in
-place. Instagram renews too, but only an Instagram-login token (`IG...`,
+place -- and one platform's failure, *whatever it raises*, never stops the others
+(`_refresh_one` / `_check_one`; only PlatformError used to be caught, so one adapter
+bug ended the renewals and the token check for every platform after it).
+Instagram renews too, but only an Instagram-login token (`IG...`,
 `refresh_access_token` with `ig_refresh_token`); `renews_token()` says so per
 token, and one made through Facebook is skipped.
 

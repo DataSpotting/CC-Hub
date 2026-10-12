@@ -1115,6 +1115,7 @@ async def _post_thread(
 async def _save_thread(
     session: AsyncSession, log: PostLog, published: PublishedPost | None, progress: dict[str, Any]
 ) -> None:
+    post_id = log.post_id
     try:
         try:
             response = json.loads(log.response_json) if log.response_json else {}
@@ -1135,8 +1136,8 @@ async def _save_thread(
             }
         await session.commit()
     except Exception:
-        logger.exception("Could not record thread progress for post %s", log.post_id)
-        await session.rollback()
+        logger.exception("Could not record thread progress for post %s", post_id)
+        await _rollback_and_reload(session)
 
 
 def log_thread(log: PostLog) -> dict[str, Any] | None:
@@ -1205,6 +1206,7 @@ async def _annotate_success(
     session: AsyncSession, log: PostLog, published: PublishedPost | None, note: str
 ) -> None:
     """Add the link-comment outcome to the rows already committed. Best effort."""
+    post_id = log.post_id
     try:
         try:
             response = json.loads(log.response_json) if log.response_json else None
@@ -1215,8 +1217,28 @@ async def _annotate_success(
             published.extra = {**(published.extra or {}), "link_comment": note}
         await session.commit()
     except Exception:
-        logger.exception("Could not record the link-comment outcome for post %s", log.post_id)
-        await session.rollback()
+        logger.exception("Could not record the link-comment outcome for post %s", post_id)
+        await _rollback_and_reload(session)
+
+
+async def _rollback_and_reload(session: AsyncSession) -> None:
+    """Roll back a failed note, then reload what the send still holds.
+
+    A rollback expires every loaded row -- the post, its log row, its history
+    row -- and the send carries on reading them (the next platform, the next
+    reply, the final status). Read expired, each is a lazy load with no
+    greenlet to run it in, so one failed note used to fail the whole send.
+    Best effort: if the database is gone, the next read raises anyway and the
+    scheduler's own handler marks the post.
+    """
+    rows = [obj for obj in session.identity_map.values() if sa_inspect(obj).persistent]
+    await session.rollback()
+    for obj in rows:
+        try:
+            await session.refresh(obj)
+        except Exception:
+            logger.warning("Could not reload %r after a rollback", obj)
+            return
 
 
 def _fit_tags(

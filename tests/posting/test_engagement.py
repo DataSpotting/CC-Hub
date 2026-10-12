@@ -393,6 +393,44 @@ async def test_removed_only_after_the_platform_says_gone_on_two_days(session, fa
     assert kept.status == "live", "missing from a listing alone is never a deletion"
 
 
+async def test_a_listing_that_names_a_post_twice_does_not_end_the_pass(session, fake):
+    """Regression: the second insert of the same id hit the unique key, the
+    rollback expired every loaded row, and reading one after it raised --
+    ending the daily pass before its status and its next readings' jobs."""
+    now = utcnow()
+    # Old enough to be listed, too young for a reading: only matching asks.
+    gone = await _published(session, "at://ours-deleted", now - timedelta(hours=3))
+    gone_id = gone.id
+    fake.gone.add("at://ours-deleted")
+    twice = RemotePost("at://by-hand", now - 2 * DAY, "typed twice in a paged listing")
+    fake.listing = [twice, twice]
+
+    report, _ = await eng.daily(now=now)
+    assert report.imported == 1 and report.gone == 1
+    await session.rollback()
+    row = await session.get(PublishedPost, gone_id, populate_existing=True)
+    assert row.extra["gone_seen_at"], "the post missing from the listing was still asked about"
+
+
+async def test_a_reading_whose_note_cannot_be_saved_does_not_end_the_pass(session, fake, monkeypatch):
+    now = utcnow()
+    first = await _published(session, "at://a", now - 2 * DAY)
+    second = await _published(session, "at://b", now - 2 * DAY)
+    first_id, second_id = first.id, second.id
+    fake.refuse["at://a"] = "Meta refused this one"
+    real = eng._note_failure
+
+    async def note_then_fail(session, row, report, message, now):
+        await real(session, row, report, message, now)
+        raise RuntimeError("the database went away for a moment")
+
+    monkeypatch.setattr(eng, "_note_failure", note_then_fail)
+    report, _ = await eng.daily(now=now)
+    assert report.taken == 1
+    assert len(await _readings(session, second_id)) == 1, "the next post was still read"
+    assert await _readings(session, first_id) == []
+
+
 async def test_a_missing_permission_is_recorded_for_the_page(session, fake):
     now = utcnow()
     await _published(session, "at://p", now - 2 * DAY)

@@ -1210,3 +1210,58 @@ async def test_settings_offers_a_check_now(monkeypatch):
         assert "Check tokens now" in (await c.get("/settings")).text
         page = (await c.post("/settings/tokens/check")).text
     assert "Tokens checked: facebook fine, instagram could not reach Meta" in page
+
+
+async def test_one_platform_raising_does_not_stop_the_others_renewing(session, monkeypatch):
+    """Only PlatformError was caught per platform: anything else from one
+    adapter -- here Instagram, which comes first -- ended the whole pass, so
+    Threads went unrenewed and the token check never ran."""
+    from services.platforms import instagram
+
+    week_ago = (utcnow() - timedelta(days=8)).isoformat()
+    session.add(ApiCredential(
+        platform="instagram", other_config={token_refresh.REFRESHED_AT: week_ago}, is_active=True,
+    ))
+    await save_threads(session, **{token_refresh.REFRESHED_AT: week_ago})
+
+    async def broken(self):
+        raise RuntimeError("an adapter bug")
+
+    monkeypatch.setattr(instagram.InstagramAdapter, "renews_token", lambda self: True)
+    monkeypatch.setattr(instagram.InstagramAdapter, "refresh_credentials", broken)
+    threads_client(
+        monkeypatch,
+        lambda request: httpx.Response(200, json={"access_token": "new-token", "expires_in": 5184000}),
+    )
+
+    outcomes = await token_refresh.refresh_due_tokens()
+    assert outcomes == {"instagram": "failed", "threads": "refreshed"}
+    await session.rollback()
+    ig = (await session.execute(
+        select(ApiCredential).where(ApiCredential.platform == "instagram"))).scalar_one()
+    assert "RuntimeError" in ig.other_config[token_refresh.REFRESH_ERROR], "the page must say so"
+
+
+async def test_one_platform_raising_does_not_stop_the_token_checks(session, monkeypatch):
+    from services.platforms import facebook, instagram
+    from services.platforms.base import TokenCheck
+
+    session.add(ApiCredential(platform="facebook", other_config={"page_id": "1"}, is_active=True))
+    session.add(ApiCredential(platform="instagram", other_config={}, is_active=True))
+    await session.commit()
+
+    async def creds(_session, platform):
+        return {"page_id": "1", "page_access_token": "t", "access_token": "t", "ig_user_id": "1"}
+
+    async def broken(self):
+        raise KeyError("expires_at")
+
+    async def fine(self):
+        return TokenCheck(valid=True, expires_at=None)
+
+    monkeypatch.setattr(token_refresh.registry, "load_credentials", creds)
+    monkeypatch.setattr(facebook.FacebookAdapter, "check_token", broken)
+    monkeypatch.setattr(instagram.InstagramAdapter, "check_token", fine)
+    monkeypatch.setattr(instagram.InstagramAdapter, "has_credentials", lambda self: True)
+
+    assert await token_refresh.check_tokens() == {"facebook": "failed", "instagram": "ok"}

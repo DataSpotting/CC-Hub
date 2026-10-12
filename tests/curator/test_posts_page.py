@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import timedelta
 
+import httpx
 import pytest
 from sqlalchemy import select
 
@@ -487,3 +488,94 @@ async def test_draft_makers_return_their_picture_from_the_posting_apps_origin(we
     script = (await web.get("/static/js/posts.js")).text
     # Only the popup this page opened, from the posting app's origin, is heard.
     assert "event.origin !== origin" in script and "event.source !== pending.popup" in script
+
+
+# --- Trying other models on a draft ------------------------------------------
+
+
+def _ollama_with(models, replies=None, missing=()):
+    """A fake Ollama: a model list, and a draft whose text names the model that wrote it."""
+    import json as _json
+
+    tags = {"models": [{"name": n, "size": int(s * 1e9), "details": {"family": f}} for n, s, f in models]}
+    asked = []
+
+    def handler(request):
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json=tags)
+        body = _json.loads(request.content)
+        asked.append(body["model"])
+        if body["model"] in missing:
+            return httpx.Response(404, json={"error": "nope"})
+        text = f"Rates held by {body['model']}, according to Reuters."
+        return httpx.Response(200, json={"message": {"content": _json.dumps({"headline": "h", "text": text})}})
+
+    return handler, asked
+
+
+async def test_installed_models_leave_out_embedding_models(settings):
+    from curator import scoring
+
+    handler, _ = _ollama_with([("qwen2.5:14b", 9.0, "qwen2"), ("nomic-embed-text:latest", 0.27, "nomic-bert"),
+                               ("llama3.1:8b", 4.9, "llama")])
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        found = await scoring.installed_models(client, settings)
+    assert [(m.name, m.size_gb) for m in found] == [("llama3.1:8b", 4.9), ("qwen2.5:14b", 9.0)]
+
+
+async def test_a_model_can_be_tried_on_a_draft_without_saving_anything(web, session, droplet, monkeypatch):
+    from curator import web as web_module
+
+    post = await _draft(session)
+    post_id, before = post.id, post.text
+    handler, asked = _ollama_with([("big", 9.0, "qwen2"), ("small", 2.0, "llama")])
+    real = httpx.AsyncClient
+    monkeypatch.setattr(web_module, "make_web_client", lambda: real(transport=httpx.MockTransport(handler)))
+
+    listing = (await web.get("/api/ollama-models")).json()
+    assert [m["name"] for m in listing["models"]] == ["big", "small"]
+
+    answer = await web.post(f"/posts/{post_id}/try-model", headers=LOCAL, data={"model": "big"})
+    data = answer.json()
+    assert data["model"] == "big" and "big" in data["text"] and data["problems"] == []
+    assert data["budget"] > 0 and data["seconds"] >= 0
+    assert asked == ["big"]
+    # Nothing changed: not the text, not the model that wrote the draft.
+    session.expire_all()
+    after = await fresh(session, post_id)
+    assert (after.text, after.model_version, after.status) == (before, None, "draft")
+
+
+async def test_trying_a_model_is_refused_when_it_should_be(web, session, droplet, monkeypatch):
+    from curator import web as web_module
+
+    handler, asked = _ollama_with([("big", 9.0, "qwen2")], missing={"big"})
+    real = httpx.AsyncClient
+    monkeypatch.setattr(web_module, "make_web_client", lambda: real(transport=httpx.MockTransport(handler)))
+    post = await _draft(session)
+    uninstalled = await web.post(f"/posts/{post.id}/try-model", headers=LOCAL, data={"model": "evil; rm"})
+    assert uninstalled.status_code == 422 and "not installed" in uninstalled.json()["error"] and asked == []
+
+    # A model Ollama then says it does not have comes back as a message, not a crash.
+    gone = await web.post(f"/posts/{post.id}/try-model", headers=LOCAL, data={"model": "big"})
+    assert gone.status_code == 200 and "ollama pull big" in gone.json()["error"]
+
+    commentary = await _draft(session, title="Commentary story", kind="commentary")
+    assert (await web.post(f"/posts/{commentary.id}/try-model", headers=LOCAL,
+                           data={"model": "big"})).status_code == 422
+    posted = await _draft(session, title="Posted story")
+    posted.status = "posted"
+    await session.commit()
+    assert (await web.post(f"/posts/{posted.id}/try-model", headers=LOCAL,
+                           data={"model": "big"})).status_code == 404
+
+
+async def test_the_draft_card_offers_the_fold_and_the_script_fills_without_saving(web, session, droplet):
+    post = await _draft(session)
+    page = (await web.get("/posts")).text
+    assert f'data-trial-url="/posts/{post.id}/try-model"' in page and "Try other models" in page
+    script = (await web.get("/static/js/posts.js")).text
+    assert "Use this one" in script and "not saved yet" in script
+    # Model output is untrusted: it only ever goes in through textContent.
+    trial = script[script.index("details.model-trial"):]
+    assert "innerHTML" not in trial

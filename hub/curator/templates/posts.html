@@ -184,6 +184,18 @@
           {% endif %}
           <button type="submit" formaction="/posts/{{ post.id }}/approve" class="btn btn-primary btn-sm">Approve &amp; post now</button>
         </div>
+        {% if card.kind != 'commentary' and post.article %}
+        <details class="wide model-trial" data-trial-url="/posts/{{ post.id }}/try-model">
+          <summary>Try other models</summary>
+          <p class="muted small">Pick installed models; each writes this draft in turn and its version appears here as it finishes. Nothing is saved until you use one and press Save. A model's first answer includes loading time.</p>
+          <div data-trial-models class="trial-models"><span class="muted">Loading the installed models…</span></div>
+          <div class="run-buttons">
+            <button type="button" class="btn btn-sm" data-trial-run>Write with the ticked models</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-trial-stop hidden>Stop</button>
+          </div>
+          <div data-trial-results class="trial-results" aria-live="polite"></div>
+        </details>
+        {% endif %}
         <fieldset class="schedule wide">
           <legend>Or schedule it <span class="muted">— approves it for later</span></legend>
           <input type="datetime-local" name="scheduled_for" min="{{ schedule_min }}" aria-label="Date and time">

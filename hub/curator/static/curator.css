@@ -253,3 +253,10 @@ details.delete form { display: grid; gap: .4rem; margin-top: .4rem; min-width: 1
 a.agency { color: inherit; text-decoration: underline dotted; }
 
 .not-scored { color: var(--muted); }
+
+.model-trial { margin: .4rem 0; }
+.model-trial summary { cursor: pointer; color: var(--accent); }
+.trial-models { display: flex; flex-wrap: wrap; gap: .3rem 1rem; margin: .4rem 0; }
+.trial-results { display: grid; gap: .6rem; margin-top: .6rem; }
+.trial-card { border: 1px solid var(--border); border-radius: var(--radius); padding: .6rem .8rem; background: var(--surface); }
+.trial-text { white-space: pre-wrap; margin: .4rem 0; }

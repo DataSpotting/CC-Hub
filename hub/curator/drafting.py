@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -376,6 +377,87 @@ async def articles_to_draft(
     )
 
 
+@dataclass
+class DraftPrep:
+    kind: str
+    platforms: list[str]
+    credit: str
+    link: str
+    link_note: str | None
+    budget: int
+
+
+async def prepare_draft(
+    http_client,
+    settings: CuratorSettings,
+    article: Article,
+    rules: dict[str, PlatformRule],
+    *,
+    post: PublishedPost | None = None,
+    kind: str | None = None,
+    resolve_link: bool = True,
+) -> DraftPrep:
+    """Everything a draft is written *to*: its kind, platforms, link and length
+    budget. Shared by writing a draft and by trying other models on one, so the
+    two cannot drift apart. ``resolve_link=False`` (a trial) never goes to the
+    network for the article's own address."""
+    kind = kind or (post_kind(post) if post is not None else "article")
+    if kind not in ("article", "summary"):
+        raise ValueError(f"The model does not draft {kind!r} posts.")
+    platforms = list(post.platforms or {}) if post and post.platforms else settings.default_platforms
+    credit = article.source.credit
+    link = (post.link if post is not None else None) or article.url
+    link_note = None
+    if resolve_link and kind == "article" and links.is_google_news(link):
+        # A post must link to the article, not to Google's page for it.
+        resolved = await links.resolve(http_client, link)
+        if resolved:
+            link = resolved
+        else:
+            link_note = links.NEEDS_LINK_NOTE
+    if kind == "summary":
+        # No link to make room for, but the operator's commentary follows.
+        budget = max(text_budget("", platforms, rules) - COMMENTARY_ROOM, MIN_SUMMARY)
+    else:
+        budget = text_budget(link, platforms, rules)
+    return DraftPrep(kind, platforms, credit, link, link_note, budget)
+
+
+@dataclass
+class Trial:
+    model: str
+    headline: str | None
+    text: str
+    problems: list[str]
+    budget: int
+    seconds: float
+
+
+async def trial_draft(
+    session: AsyncSession,
+    ollama: OllamaClient,
+    settings: CuratorSettings,
+    article: Article,
+    post: PublishedPost,
+    rules: dict[str, PlatformRule],
+) -> Trial:
+    """How ``ollama``'s model would write this draft. Writes nothing: not the
+    post, not its ``model_version``. Same prompt, examples and checks as the real
+    draft."""
+    started = time.monotonic()
+    prep = await prepare_draft(ollama.client, settings, article, rules, post=post, resolve_link=False)
+    examples = await approved_examples(session, prep.kind)
+    reply, problems = await write_draft(ollama, article, prep.credit, prep.budget, examples, prep.kind)
+    return Trial(
+        model=ollama.model,
+        headline=reply.headline if reply else None,
+        text=reply.text if reply else "",
+        problems=problems,
+        budget=prep.budget,
+        seconds=time.monotonic() - started,
+    )
+
+
 async def draft_for_article(
     session: AsyncSession,
     ollama: OllamaClient,
@@ -393,25 +475,10 @@ async def draft_for_article(
     OllamaUnavailable/OllamaError; the caller decides whether that stops a
     batch.
     """
-    kind = kind or (post_kind(post) if post is not None else "article")
-    if kind not in ("article", "summary"):
-        raise ValueError(f"The model does not draft {kind!r} posts.")
-    platforms = list(post.platforms or {}) if post and post.platforms else settings.default_platforms
-    credit = article.source.credit
-    link = (post.link if post is not None else None) or article.url
-    link_note = None
-    if kind == "article" and links.is_google_news(link):
-        # A post must link to the article, not to Google's page for it.
-        resolved = await links.resolve(ollama.client, link)
-        if resolved:
-            link = resolved
-        else:
-            link_note = links.NEEDS_LINK_NOTE
-    if kind == "summary":
-        # No link to make room for, but the operator's commentary follows.
-        budget = max(text_budget("", platforms, rules) - COMMENTARY_ROOM, MIN_SUMMARY)
-    else:
-        budget = text_budget(link, platforms, rules)
+    prep = await prepare_draft(getattr(ollama, "client", None), settings, article, rules, post=post, kind=kind)
+    kind, platforms, credit, link, link_note, budget = (
+        prep.kind, prep.platforms, prep.credit, prep.link, prep.link_note, prep.budget,
+    )
     examples = await approved_examples(session, kind)
     reply, problems = await write_draft(ollama, article, credit, budget, examples, kind)
     if link_note:

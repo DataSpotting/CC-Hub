@@ -21,6 +21,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
+    JSONResponse,
     PlainTextResponse,
     RedirectResponse,
 )
@@ -1050,6 +1051,49 @@ async def delete_post_image(post_id: int, name: str, request: Request,
         return _redirect("/posts", error="That photo is not on this post.", anchor=f"p{post_id}")
     await db.commit()
     return _redirect("/posts", msg="Photo removed.", anchor=f"p{post_id}")
+
+
+@app.get("/api/ollama-models")
+async def ollama_models():
+    """The models Ollama has installed, for the "Try other models" fold."""
+    settings = get_settings()
+    async with make_web_client() as client:
+        try:
+            found = await scoring.installed_models(client, settings)
+        except scoring.OllamaUnavailable as exc:
+            return JSONResponse({"error": str(exc), "models": []})
+    return JSONResponse({
+        "models": [{"name": m.name, "size_gb": m.size_gb} for m in found],
+        "default": (settings.draft_model or settings.ollama_model).strip(),
+    })
+
+
+@app.post("/posts/{post_id}/try-model")
+async def try_model(post_id: int, request: Request, db: AsyncSession = Depends(database.get_db)):
+    """How one installed model would write this draft. Writes nothing."""
+    post = await _post_or_none(db, post_id)
+    if post is None or post.status != "draft" or post.article is None:
+        return JSONResponse({"error": "Only a draft of a story can be tried."}, status_code=404)
+    if post_kind(post) == "commentary":
+        return JSONResponse({"error": "Commentary is yours to write; there is no model to try."}, status_code=422)
+    model = ((await request.form()).get("model") or "").strip()
+    settings = get_settings()
+    async with make_web_client() as client:
+        try:
+            installed = {m.name for m in await scoring.installed_models(client, settings)}
+            if model not in installed:
+                return JSONResponse({"error": f"{model or 'That model'} is not installed in Ollama."}, status_code=422)
+            trial = await drafting.trial_draft(
+                db,
+                OllamaClient(client, settings.model_copy(update={"ollama_model": model})),
+                settings, post.article, post, await _rules(db),
+            )
+        except (scoring.OllamaUnavailable, scoring.OllamaError) as exc:
+            return JSONResponse({"model": model, "error": str(exc)})
+    return JSONResponse({
+        "model": trial.model, "seconds": round(trial.seconds, 1), "headline": trial.headline,
+        "text": trial.text, "length": len(trial.text), "budget": trial.budget, "problems": trial.problems,
+    })
 
 
 @app.post("/posts/{post_id}/check")

@@ -211,6 +211,17 @@ declined a second-opinion rescore by the drafting model (it would overwrite the 
 or put two models on one scale, and muddies later training data). `PublishedPost.model_version`
 records which model wrote each draft.
 
+**Models can be tried on a draft, live** (`details.model-trial` on each draft card, `posts.js`;
+`GET /api/ollama-models`, `POST /posts/{id}/try-model`, `drafting.trial_draft`). The operator ticks
+installed models (Ollama's `/api/tags`, embedding models left out) and each writes the draft in
+turn -- one GPU, so one at a time -- appearing as it finishes. Nothing is saved: "Use this one" only
+fills the post box and the operator still presses Save, so the draft's text and `model_version` are
+untouched by trying. A trial shares `drafting.prepare_draft` (kind, platforms, link, length budget)
+and `write_draft` with the real draft so the two cannot drift; it never resolves a Google News link
+over the network. The route refuses a model not in Ollama's list, commentary, and non-drafts. **This
+is the one Posts feature that needs JavaScript**: results arriving as they finish cannot be a plain
+form post. Model output is untrusted text and goes in only through `textContent`.
+
 **Sending wakes the droplet, waits, then submits** (`DropletClient.wake_and_wait`,
 `DROPLET_WAKE_SECONDS`, default 10). The operator asked for the buffer: the
 droplet never sleeps, but its first request after a long idle spell is the slow

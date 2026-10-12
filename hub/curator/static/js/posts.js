@@ -187,3 +187,102 @@ document.querySelectorAll('form.draft-edit').forEach(function (form) {
     pending = null;
   });
 })();
+
+
+// "Try other models": each ticked model writes the draft in turn (one GPU, so one at
+// a time) and its version appears as it finishes. Nothing is saved: "Use this one"
+// only fills the post box, and the operator still presses Save. Model output is
+// untrusted text, so every piece goes in with textContent.
+document.querySelectorAll('details.model-trial').forEach(function (box) {
+  const form = box.closest('form');
+  const list = box.querySelector('[data-trial-models]');
+  const results = box.querySelector('[data-trial-results]');
+  const run = box.querySelector('[data-trial-run]');
+  const stop = box.querySelector('[data-trial-stop]');
+  let loaded = false;
+  let controller = null;
+
+  function loadModels() {
+    if (loaded) return;
+    loaded = true;
+    fetch('/api/ollama-models').then(function (r) { return r.json(); }).then(function (data) {
+      list.textContent = '';
+      if (data.error) { list.appendChild(el('span', 'error-text', data.error)); loaded = false; return; }
+      if (!data.models.length) { list.appendChild(el('span', 'muted', 'Ollama has no models installed.')); return; }
+      data.models.forEach(function (m) {
+        const label = el('label', 'check');
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.value = m.name;
+        input.checked = m.name === data.default;
+        label.appendChild(input);
+        label.appendChild(document.createTextNode(' ' + m.name + ' '));
+        label.appendChild(el('span', 'muted', '(' + m.size_gb + ' GB)'));
+        list.appendChild(label);
+      });
+    }).catch(function () { loaded = false; list.textContent = 'Could not load the model list.'; });
+  }
+  box.addEventListener('toggle', function () { if (box.open) loadModels(); });
+
+  function resultCard(model) {
+    const card = el('div', 'trial-card');
+    card.appendChild(el('strong', '', model));
+    const status = el('span', 'muted', ' writing…');
+    card.appendChild(status);
+    const body = el('div', 'trial-body');
+    card.appendChild(body);
+    results.appendChild(card);
+    return { card: card, status: status, body: body };
+  }
+
+  async function runOne(model, signal) {
+    const ui = resultCard(model);
+    const started = performance.now();
+    const ticker = setInterval(function () {
+      ui.status.textContent = ' writing… ' + Math.round((performance.now() - started) / 1000) + 's';
+    }, 1000);
+    try {
+      const response = await fetch(box.dataset.trialUrl, {
+        method: 'POST', body: new URLSearchParams({ model: model }), signal: signal,
+        headers: { 'Accept': 'application/json' },
+      });
+      const data = await response.json().catch(function () { return { error: 'Unexpected answer.' }; });
+      if (data.error) { ui.status.textContent = ''; ui.body.appendChild(el('p', 'error-text', data.error)); return; }
+      ui.status.textContent = ' ' + data.seconds + 's · ' + data.length + ' of ' + data.budget + ' characters';
+      if (data.headline) ui.body.appendChild(el('p', 'muted small', 'Headline: ' + data.headline));
+      ui.body.appendChild(el('p', 'trial-text', data.text));
+      (data.problems || []).forEach(function (p) { ui.body.appendChild(el('p', 'error-text small', p)); });
+      const use = el('button', 'btn btn-ghost btn-sm', 'Use this one');
+      use.type = 'button';
+      use.addEventListener('click', function () {
+        const area = form.querySelector('[data-post-text]');
+        area.value = data.text;
+        area.dispatchEvent(new Event('input', { bubbles: true }));
+        ui.status.textContent += ' · in the box above, not saved yet: press Save';
+      });
+      ui.body.appendChild(use);
+    } catch (err) {
+      ui.status.textContent = '';
+      if (err.name !== 'AbortError') ui.body.appendChild(el('p', 'error-text', 'Request failed: ' + err.message));
+      else ui.body.appendChild(el('p', 'muted', 'Stopped.'));
+    } finally {
+      clearInterval(ticker);
+    }
+  }
+
+  run.addEventListener('click', async function () {
+    const models = Array.from(list.querySelectorAll('input:checked')).map(function (i) { return i.value; });
+    if (!models.length) return;
+    results.textContent = '';
+    controller = new AbortController();
+    run.disabled = true;
+    stop.hidden = false;
+    for (const model of models) {
+      if (controller.signal.aborted) break;
+      await runOne(model, controller.signal);
+    }
+    run.disabled = false;
+    stop.hidden = true;
+  });
+  stop.addEventListener('click', function () { if (controller) controller.abort(); });
+});

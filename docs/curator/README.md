@@ -272,7 +272,9 @@ look at that page after the first run and fix or switch off any that fail.
 
 `OLLAMA_MODEL` scores articles (and names trending topics); `DRAFT_MODEL`, if set, writes drafts.
 Scoring runs thousands of times so wants a fast model; drafting runs a few times a day so can
-use a bigger one. Try models on your own articles with `score --compare`.
+use a bigger one. Try models on your own articles with `score --compare`, and on a draft with **Try other models** on
+any draft card on the Posts page: tick installed models and watch each one's version appear as it
+finishes; **Use this one** fills the draft's box (press Save to keep it).
 
 ## Trending widely and Reddit boards
 

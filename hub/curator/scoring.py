@@ -827,3 +827,36 @@ async def compare_models(
             boost = trend_boost_for(f"{article.title} {article.summary or ''}", ctx.trends)[0]
             trial.answers.append((reply.relevance, combined_score(reply.relevance, boost, reliability)))
     return result
+
+
+# --- Which models are installed ------------------------------------------------
+
+
+@dataclass(frozen=True)
+class InstalledModel:
+    name: str
+    size_gb: float
+
+
+async def installed_models(client: httpx.AsyncClient, settings: CuratorSettings) -> list[InstalledModel]:
+    """The models Ollama has, for choosing which to try. Embedding models are
+    left out: they cannot write a draft. Raises ``OllamaUnavailable``."""
+    url = f"{settings.ollama_url}/api/tags"
+    try:
+        response = await client.get(url, timeout=10.0)
+    except httpx.HTTPError as exc:
+        raise OllamaUnavailable(f"Could not reach Ollama at {url}. Is it running?") from exc
+    if response.status_code >= 400:
+        raise OllamaUnavailable(f"Ollama answered HTTP {response.status_code}.")
+    try:
+        listed = response.json().get("models") or []
+    except ValueError as exc:
+        raise OllamaUnavailable("Ollama's model list was not JSON.") from exc
+    found = []
+    for item in listed:
+        name = str(item.get("name") or item.get("model") or "")
+        family = str((item.get("details") or {}).get("family") or "").lower()
+        if not name or "embed" in name.lower() or family in ("bert", "nomic-bert"):
+            continue
+        found.append(InstalledModel(name, round(float(item.get("size") or 0) / 1e9, 1)))
+    return sorted(found, key=lambda m: m.name)

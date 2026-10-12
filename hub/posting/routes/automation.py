@@ -24,7 +24,7 @@ from app.redirects import see_other
 from app.security import require_login
 from app.templating import templates
 from app.timeutils import format_local, to_local, utcnow
-from services import automation_service, posting_service, quote_service, schedule_clash
+from services import automation_service, quote_service, schedule_clash
 from services.platforms import registry
 from services.posting_service import normalise_platforms
 from services.quote_service import QuotePool
@@ -626,7 +626,12 @@ async def post_one_now(
     claimed = await scheduler_service.claim(db, post_id)
     if claimed is None:
         return see_other(f"/automation/{schedule_id}", error="The post could not be started.")
-    outcome = await posting_service.execute_post(db, claimed)
+    outcome = await scheduler_service.run_claimed(db, claimed)
+    if outcome is None:
+        return see_other(
+            f"/automation/{schedule_id}",
+            error=f"Post #{post_id} raised an unexpected error and is marked failed. See the logs.",
+        )
     if outcome.status in ("posted", "partial"):
         sent = ", ".join(outcome.succeeded)
         note = f" ({', '.join(outcome.failed)} failed)" if outcome.failed else ""

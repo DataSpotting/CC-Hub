@@ -484,8 +484,11 @@ async def _execute_post(
     failures = [r for r in results if not r.ok]
 
     # Only record content side effects once something actually went out --
-    # otherwise a total failure would still burn the quote's cooldown.
-    if any_success:
+    # otherwise a total failure would still burn the quote's cooldown -- and
+    # only on the attempt where the first platform took it. A retry after a
+    # partial failure is the same post going to the platforms that missed it:
+    # counting it again made the quote and its photo look used twice.
+    if any(r.ok for r in results) and not done:
         await _apply_side_effects(session, post, side_effects)
 
     if not failures:

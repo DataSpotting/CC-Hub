@@ -156,6 +156,16 @@ async def test_rehydrate_ignores_posts_beyond_the_horizon(session, scheduler):
     assert scheduler.registered_post_ids() == {soon.id}
 
 
+async def test_the_horizon_reaches_past_a_25_hour_day(session, scheduler, monkeypatch):
+    """The refill is daily in local time: 25 hours apart when the clocks go
+    back. A 24-hour horizon left that last hour unregistered until it was late."""
+    monkeypatch.setattr(settings, "scheduler_horizon_hours", 24)
+    late_in_the_long_day = await make_post(session, when=utcnow() + timedelta(hours=24, minutes=40))
+
+    await scheduler.rehydrate()
+    assert late_in_the_long_day.id in scheduler.registered_post_ids()
+
+
 async def test_rehydrate_ignores_posts_that_are_not_pending(session, scheduler):
     await make_post(session, status="posted")
     await make_post(session, status="cancelled")
@@ -538,6 +548,38 @@ def test_nine_am_stays_nine_am_across_dst(start):
     nxt = next_occurrence("0 9 * * *", after=base)
     local = to_local(nxt)
     assert (local.hour, local.minute) == (9, 0)
+
+
+#: 01:12 local the second time round on the US fall-back night (06:12 UTC):
+#: every wall-clock time later in that hour already happened, an hour ago.
+REPEATED_HOUR = datetime(2026, 11, 1, 6, 12)
+
+
+@pytest.mark.parametrize(
+    "expression",
+    ["@slots 01:30,09:00", "@every sun at 01:30,09:00", "*/15 * * * *", "30 1,9 * * *"],
+)
+def test_the_next_run_is_never_in_the_past_in_the_repeated_hour(expression):
+    """Regression: the wall clock said 01:30 was still ahead, but its UTC was
+    the first 01:30 -- an hour gone. register() fires a past time at once, and
+    that fire computed the same past time again: a repost loop until 02:00."""
+    nxt = next_occurrence(expression, after=REPEATED_HOUR)
+    assert nxt is not None
+    assert nxt > REPEATED_HOUR
+
+
+def test_a_slot_in_the_repeated_hour_is_not_fired_twice():
+    # 01:30 already fired at 05:30 UTC; the next run is 09:00, not 01:30 again.
+    nxt = next_occurrence("@slots 01:30,09:00", after=REPEATED_HOUR)
+    assert to_local(nxt).hour == 9
+
+
+def test_preview_steps_forward_across_the_repeated_hour(monkeypatch):
+    from services import recurrence
+
+    monkeypatch.setattr(recurrence, "utcnow", lambda: datetime(2026, 11, 1, 4, 0))
+    runs = preview_occurrences("*/30 * * * *", 6)
+    assert runs == sorted(set(runs)), "repeated or out-of-order runs"
 
 
 # --- only one process may reclaim ---

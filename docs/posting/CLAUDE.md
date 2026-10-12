@@ -84,7 +84,40 @@ statement rather than holding it across the network calls to the platforms.
 **Cron is evaluated in `APP_TIMEZONE`, on naive wall-clock time.** croniter
 handed an *aware* datetime does absolute-duration arithmetic, so a daily 9am
 schedule drifts to 10am over the November fall-back. `_local_wall_clock()`
-exists to prevent exactly that; there is a regression test.
+exists to prevent exactly that; there is a regression test. The other half:
+`next_occurrence` never answers a time at or before `after`. In the hour the
+clocks go back, 01:30 is still ahead on the wall clock at 01:12 the second time
+round, but its UTC is the *first* 01:30 -- an hour gone. `register()` fires a
+past time at once, the fire computed the same past time again, and the series
+reposted in a loop until 02:00. A slot in the repeated hour fires once.
+
+**The refill looks at least 26 hours ahead** (`MIN_HORIZON_HOURS`), whatever
+`SCHEDULER_HORIZON_HOURS` says. Refills are a day apart in local time, which is 25
+hours on the night the clocks go back; a 24-hour horizon left that last hour
+unregistered (the stale-job sweep even removed jobs Compose had made) to fire late.
+
+**Every send goes through `SchedulerService.run_claimed`** -- the scheduler's
+`_fire`, Compose's "post now", Retry and "Post one now". It registers a retry's
+job, moves a series on only once its head is *finished* (never while a retry is
+still to come), and on an unexpected exception rolls back, marks the post failed
+and still moves the series on. Post-now and Retry used to call `execute_post`
+themselves: a retry was left `pending` with no job, so the next refill found it
+hours overdue and skipped it, and post-now on a repeating post made its successor
+before its own retry -- which then made a second one.
+
+**A series row is marked once it has handed on** (`options.series_handed_on`,
+`SERIES_HANDED_ON`). `materialise_next` makes nothing for a marked row, and the
+mark is set after the successor copied the options, so it stays on that row.
+Retry marks a series row before re-sending it: a row sent again is a one-off,
+and its retry or skip would otherwise fork the series. For a schedule's row,
+`materialise_next` also makes nothing when the schedule already has a pending
+head: saving on the Automation page while the head was mid-send could not see
+the `processing` row and made a new head, and the send then made a second.
+
+**Only a pending post can be cancelled**, under `SELECT ... FOR UPDATE` like an
+edit. Cancelling one mid-send deleted the photos Meta was about to fetch, and
+the send's own result then overwrote `cancelled` anyway. A schedule's head is
+the exception: cancelling it turns the schedule off, which is safe mid-send.
 
 **Quote and photo counters advance in `posting_service`, not in the renderer.**
 Rendering a card must not consume an author photo's turn, or the Preview button
@@ -105,7 +138,12 @@ transaction, but `rollback()` expires every loaded instance and the next read
 of `post.retry_count` would be a lazy load with no greenlet to run it in.
 
 Two sends of the same quote is what this prevents; a lost `times_posted`
-increment is the other half, which is why the counters are `UPDATE ... SET
+increment is the other half. **The counters advance once per post, not per
+attempt:** only the attempt on which the first platform took it applies the side
+effects, and a `quote_image` retry redraws the card with the author photo the
+history row says already went out (`_photo_already_sent`) -- the rotation has
+moved on by then, and the platforms that missed it would get a different card.
+A lost increment is why the counters are `UPDATE ... SET
 times_posted = times_posted + 1` rather than read-modify-write in Python.
 
 **The send lock is one lock per event loop**, not one module-level lock.

@@ -43,7 +43,7 @@ from services import (
 from services.platforms import registry
 from services.platforms.base import PlatformError, PostContent
 from services.recurrence import is_valid_recurrence, next_occurrence
-from services.scheduler_service import scheduler_service
+from services.scheduler_service import SERIES_HANDED_ON, scheduler_service
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["posts"])
@@ -834,14 +834,12 @@ async def create_post(
 
     if post_now:
         # Run it inline so the operator sees the result immediately rather
-        # than watching a row sit at "pending".
+        # than watching a row sit at "pending" -- through the scheduler's own
+        # path, so a retry gets its job and a repeating post moves on to its
+        # next run only once this one is finished.
         claimed = await scheduler_service.claim(db, post.id)
         if claimed is not None:
-            await posting_service.execute_post(
-                db, claimed, force_dry_run=force_dry_run
-            )
-            if post.recurrence:
-                await scheduler_service.materialise_next(db, claimed)
+            await scheduler_service.run_claimed(db, claimed, force_dry_run=force_dry_run)
     else:
         scheduler_service.register(post.id, post.scheduled_time)
 
@@ -858,22 +856,41 @@ async def cancel_post(
     if post is None:
         return JSONResponse({"error": "No such post"}, status_code=404)
 
-    if post.status not in ("pending", "processing"):
-        return JSONResponse(
-            {"error": f"Post is {post.status}; only pending posts can be cancelled."},
-            status_code=400,
-        )
-
     # A schedule's own series. Cancelling just this row would leave the
     # schedule saying "on" with nothing scheduled, and startup reconciliation
-    # would then start it again -- so turn the schedule off properly.
+    # would then start it again -- so turn the schedule off properly. Safe
+    # mid-send too: turning off touches no file, and the send that is under
+    # way finds the schedule off and makes no next run.
     schedule = await db.get(QuoteSchedule, post.schedule_id) if post.schedule_id else None
-    if post.recurrence and schedule is not None:
+    if post.recurrence and schedule is not None and post.status in ("pending", "processing"):
         await automation_service.turn_off(db, schedule)
         logger.info("Schedule %s turned off by cancelling post %s", schedule.id, post_id)
         return JSONResponse(
             {"ok": True, "status": "cancelled", "automation_disabled": True}
         )
+
+    # Under the row lock, like an edit: the scheduler's claim is a conditional
+    # UPDATE, so it either waits for this and finds the post cancelled, or got
+    # there first and this sees 'processing'. A post mid-send is not cancelled
+    # -- its photos were being deleted while Meta fetched them, and the send's
+    # own result then overwrote 'cancelled' anyway.
+    await db.rollback()
+    post = await db.scalar(
+        select(ScheduledPost)
+        .where(ScheduledPost.id == post_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if post is None:
+        return JSONResponse({"error": "No such post"}, status_code=404)
+    if post.status != "pending":
+        message = (
+            "Post is being sent right now and can no longer be cancelled."
+            if post.status == "processing"
+            else f"Post is {post.status}; only pending posts can be cancelled."
+        )
+        await db.rollback()  # releases the lock; post is not read after this
+        return JSONResponse({"error": message}, status_code=400)
 
     leftovers = posting_service.image_post_files(post)
     post.status = "cancelled"
@@ -909,13 +926,23 @@ async def retry_post(
     post.status = "pending"
     post.scheduled_time = utcnow()
     post.error_message = None
+    if post.recurrence:
+        # A row of a series sent again is a one-off: the series moved on when
+        # this row first finished (or was stopped on purpose), and letting it
+        # move on again would fork it.
+        post.options = {**(post.options or {}), SERIES_HANDED_ON: True}
     await db.commit()
 
     claimed = await scheduler_service.claim(db, post_id)
     if claimed is None:
         return JSONResponse({"error": "Could not claim the post."}, status_code=409)
 
-    outcome = await posting_service.execute_post(db, claimed)
+    outcome = await scheduler_service.run_claimed(db, claimed)
+    if outcome is None:
+        return JSONResponse(
+            {"error": "The send raised an unexpected error; the post is marked failed. See the logs."},
+            status_code=500,
+        )
     return JSONResponse(
         {
             "ok": outcome.status in ("posted", "partial"),

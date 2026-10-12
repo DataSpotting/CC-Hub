@@ -10,9 +10,10 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import ScheduledPost
+from app.models import AuthorImage, PublishedPost, ScheduledPost
 from services.platforms.base import PostContent
 
 logger = logging.getLogger(__name__)
@@ -457,6 +458,25 @@ async def _build_image_content(
     )
 
 
+async def _photo_already_sent(session: AsyncSession, post: ScheduledPost):
+    """The author photo this post's card already went out with, if any.
+
+    A retry after a partial failure sends the same post to the platforms that
+    missed it. The rotation has moved on by then -- the photo's turn was used
+    when the first platform took it -- so picking again would send them a
+    different card. The history row is where the photo that was sent is kept.
+    """
+    if post.id is None:
+        return None
+    return await session.scalar(
+        select(AuthorImage)
+        .join(PublishedPost, PublishedPost.author_image_id == AuthorImage.id)
+        .where(PublishedPost.post_id == post.id)
+        .order_by(PublishedPost.id)
+        .limit(1)
+    )
+
+
 async def _build_quote_content(
     session: AsyncSession, post: ScheduledPost, side_effects: dict
 ) -> tuple[PostContent, dict]:
@@ -507,6 +527,7 @@ async def _build_quote_content(
             quote=quote,
             preset=options.get("image_preset", "square"),
             style=options.get("card_style"),
+            author_image=await _photo_already_sent(session, post),
         )
         image_paths = [card.path]
         side_effects["generated_image_path"] = str(card.path)

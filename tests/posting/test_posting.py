@@ -358,6 +358,58 @@ async def test_failed_quote_post_does_not_burn_the_cooldown(session, quotes, pat
     assert untouched == [], "a failed post consumed a quote's cooldown"
 
 
+async def test_a_retry_after_a_partial_failure_counts_once_and_resends_the_same_card(
+    session, quotes, patch_adapters
+):
+    """Regression: every retry re-applied the side effects, so a quote and its
+    photo were counted once per attempt, and a quote_image retry drew the next
+    photo in the rotation -- a different card from the one already out."""
+    from PIL import Image
+
+    from app.config import settings
+    from app.models import AuthorImage, PublishedPost
+
+    images = []
+    for name in ("one.jpg", "two.jpg"):
+        path = settings.media_root / name
+        Image.new("RGB", (600, 600), (90, 120, 160)).save(path, "JPEG")
+        images.append(AuthorImage(author_id=quotes[0].author_id, image_path=str(path)))
+    session.add_all(images)
+    await session.commit()
+
+    class FailsOnce(FailingAdapter):
+        calls = 0
+
+        async def post(self, content, options=None):
+            FailsOnce.calls += 1
+            if FailsOnce.calls == 1:
+                return await super().post(content, options)
+            return await DryRunAdapter.post(self, content, options)
+
+    patch_adapters({"reddit": FailsOnce("reddit", retryable=True)})
+    post = await make_post(
+        session, content_type="quote_image", custom_text=None, quote_id=quotes[0].id
+    )
+    first = await posting_service.execute_post(session, post)
+    assert first.status == "pending" and first.succeeded == ["bluesky"]
+
+    post.status = "processing"
+    await session.commit()
+    second = await posting_service.execute_post(session, post)
+    assert second.status == "posted"
+
+    await session.rollback()
+    quote = await session.get(Quote, quotes[0].id)
+    assert quote.times_posted == 1
+    photos = [await session.get(AuthorImage, image.id) for image in images]
+    assert sorted(p.times_used for p in photos) == [0, 1]
+
+    sent = (
+        await session.execute(select(PublishedPost.author_image_id).where(PublishedPost.post_id == post.id))
+    ).scalars().all()
+    assert len(sent) == 2 and len(set(sent)) == 1, "the retry sent a different card"
+
+
 async def test_exhausted_quote_pool_skips_rather_than_fails(session, quotes):
     for quote in quotes:
         quote.last_posted = utcnow()

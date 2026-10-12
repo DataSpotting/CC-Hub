@@ -51,6 +51,12 @@ ENGAGEMENT_JOB_ID = "engagement-pass"
 ENGAGEMENT_STARTUP_DELAY_MINUTES = 5
 REFILL_JOB_ID = "horizon-refill"
 
+#: Set in a series row's options once its successor exists. A series moves on
+#: only from its head; a row that already handed on -- sent again with Retry,
+#: and then retried or skipped -- must never make a second successor, which
+#: would fork the series and post every slot twice.
+SERIES_HANDED_ON = "series_handed_on"
+
 #: How long shutdown waits for posts that are mid-send. Comfortably inside the
 #: systemd unit's TimeoutStopSec=30, after which systemd sends SIGKILL.
 SHUTDOWN_DRAIN_SECONDS = 20.0
@@ -61,6 +67,13 @@ SHUTDOWN_DRAIN_SECONDS = 20.0
 #: took it carried on believing it held it. A week is longer than any uptime
 #: between restarts; _verify_lock() covers the rest.
 LOCK_SESSION_TIMEOUT_SECONDS = 604800
+
+#: The least the refill may look ahead, whatever SCHEDULER_HORIZON_HOURS says.
+#: The refill is daily in local time, so on the night the clocks go back the
+#: next one is 25 hours away -- and a 24-hour horizon left that last hour's
+#: posts unregistered (the stale-job sweep even removed them), to fire up to
+#: an hour late. Two hours of slack also covers a refill that runs late.
+MIN_HORIZON_HOURS = 26
 
 
 def scheduler_lock_name() -> str:
@@ -473,7 +486,9 @@ class SchedulerService:
         MISFIRE_GRACE_HOURS are skipped rather than fired, so a droplet that
         was down for a week does not dump a week of posts at once.
         """
-        horizon = utcnow() + timedelta(hours=settings.scheduler_horizon_hours)
+        horizon = utcnow() + timedelta(
+            hours=max(settings.scheduler_horizon_hours, MIN_HORIZON_HOURS)
+        )
         counts = {"scheduled": 0, "fired_late": 0, "skipped": 0, "resumed": 0}
 
         async with SessionLocal() as session:
@@ -633,29 +648,7 @@ class SchedulerService:
                         post_id,
                     )
                     return
-
-                recurrence = post.recurrence
-                try:
-                    outcome = await posting_service.execute_post(session, post)
-                except Exception:
-                    logger.exception("Post %s: posting raised; marking failed", post_id)
-                    post.status = "failed"
-                    post.error_message = (
-                        "The posting run raised an unexpected error. See the logs."
-                    )
-                    await session.commit()
-                    return
-
-                # A retry puts the post back to pending at a later time; give
-                # it its job back.
-                if outcome.status == "pending" and outcome.retry_scheduled_for:
-                    self.register(post_id, outcome.retry_scheduled_for)
-                    return
-
-                if recurrence:
-                    await self.materialise_next(
-                        session, post, sent=outcome.status in ("posted", "partial")
-                    )
+                await self.run_claimed(session, post)
 
         except Exception:
             logger.exception("Unhandled error while firing post %s", post_id)
@@ -663,6 +656,62 @@ class SchedulerService:
             if task is not None:
                 self._in_flight.discard(task)
             self._refresh_heartbeat()
+
+    async def run_claimed(
+        self, session, post: ScheduledPost, *, force_dry_run: bool = False
+    ) -> posting_service.PostOutcome | None:
+        """Send a post already claimed, then do what follows. Never raises.
+
+        The one path for the scheduler, Compose's "post now" and the Retry
+        button alike. Those two used to call execute_post themselves and
+        dropped what came after it: a retry put the post back to 'pending'
+        with no job (so the next refill found it hours overdue and skipped
+        it), and "post now" on a repeating post made its successor while the
+        retry was still to come -- which then made a second one.
+
+        Returns None when the run raised; the post is then marked failed and
+        its series still moves on, since a series only advances when its head
+        finishes and a crash here used to end it for good.
+        """
+        post_id = post.id
+        recurrence = post.recurrence
+        try:
+            outcome = await posting_service.execute_post(
+                session, post, force_dry_run=force_dry_run
+            )
+        except Exception:
+            logger.exception("Post %s: posting raised; marking failed", post_id)
+            outcome = None
+            try:
+                # The session may be mid-transaction after a database error;
+                # without this the write below raises too and the row stays
+                # 'processing' until a restart.
+                await session.rollback()
+                post = await session.get(ScheduledPost, post_id, populate_existing=True)
+                if post is None:
+                    return None
+                post.status = "failed"
+                post.error_message = (
+                    "The posting run raised an unexpected error. See the logs."
+                )
+                await session.commit()
+            except Exception:
+                logger.exception("Post %s: could not record the failure", post_id)
+                return None
+
+        # A retry puts the post back to pending at a later time; give it its
+        # job back. The series waits: it moves on when this post is finished.
+        if outcome is not None and outcome.status == "pending" and outcome.retry_scheduled_for:
+            self.register(post_id, outcome.retry_scheduled_for)
+            return outcome
+
+        if recurrence:
+            await self.materialise_next(
+                session,
+                post,
+                sent=outcome is not None and outcome.status in ("posted", "partial"),
+            )
+        return outcome
 
     async def materialise_next(
         self, session, post: ScheduledPost, *, sent: bool = False
@@ -674,7 +723,14 @@ class SchedulerService:
         occurrence instead of trying to catch up on a backlog. A schedule's
         series asks its schedule instead (``sent`` says whether this one went
         out), which also knows when the schedule has reached its end.
+
+        Nothing is made for a row that already handed its series on, nor for a
+        schedule whose page made a new head while this one was mid-send (it
+        could not see a 'processing' row): either would leave two heads.
         """
+        if (post.options or {}).get(SERIES_HANDED_ON):
+            logger.info("Post %s already handed its series on; nothing to add.", post.id)
+            return None
         if post.schedule_id is not None:
             # Imported here: automation_service imports this module.
             from services import automation_service
@@ -682,6 +738,14 @@ class SchedulerService:
             next_time = await automation_service.continue_series(session, post, sent=sent)
             if next_time is None:
                 logger.info("Schedule %s has nothing further after post %s.", post.schedule_id, post.id)
+                return None
+            head = await automation_service.find_managed_series(session, post.schedule_id)
+            if head is not None and head.id != post.id:
+                logger.info(
+                    "Schedule %s already has post %s as its next run; post %s adds none.",
+                    post.schedule_id, head.id, post.id,
+                )
+                await self._mark_handed_on(session, post)
                 return None
         else:
             next_time = next_occurrence(post.recurrence)
@@ -713,7 +777,7 @@ class SchedulerService:
             schedule_id=post.schedule_id,
         )
         session.add(successor)
-        await session.commit()
+        await self._mark_handed_on(session, post)
 
         self.register(successor.id, successor.scheduled_time)
         logger.info(
@@ -723,6 +787,16 @@ class SchedulerService:
             next_time,
         )
         return successor
+
+    @staticmethod
+    async def _mark_handed_on(session, post: ScheduledPost) -> None:
+        """Commit, with ``post`` marked as no longer its series' head.
+
+        Marked after the successor copied the options, so the mark stays on
+        this row alone.
+        """
+        post.options = {**(post.options or {}), SERIES_HANDED_ON: True}
+        await session.commit()
 
 
 def _format_delta(delta: timedelta) -> str:

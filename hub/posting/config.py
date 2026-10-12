@@ -69,7 +69,7 @@ class Settings(BaseSettings):
 
     # --- Scheduler ---
     misfire_grace_hours: int = 2
-    scheduler_horizon_hours: int = 24
+    scheduler_horizon_hours: int = 26
     scheduler_refill_hour: int = 3
 
     @field_validator("app_timezone")

@@ -63,6 +63,10 @@ MAX_RECURRENCE_LENGTH = 512
 #: cycles of a weekly pattern, so an uneven run of gaps averages out.
 CRON_SAMPLES = 12
 
+#: Steps a cron may take to get past the hour the clocks go back, whose
+#: wall-clock times all lie in the past the second time round.
+CRON_FOLD_STEPS = 200
+
 WEEKDAY_CODES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 WEEKDAY_NAMES = (
     "Monday",
@@ -395,20 +399,28 @@ def next_occurrence(
     if not expression:
         return None
 
+    floor = after or utcnow()
     parsed = parse_recurrence(expression)
     if parsed is not None:
-        return _next_pattern_occurrence(parsed, _local_wall_clock(after))
+        return _next_pattern_occurrence(parsed, _local_wall_clock(floor), floor)
 
     try:
-        iterator = croniter(expression, _local_wall_clock(after))
-        return to_utc(iterator.get_next(datetime))
+        iterator = croniter(expression, _local_wall_clock(floor))
+        # Bounded: a once-a-minute cron needs at most 60 steps to leave the
+        # repeated hour, and nothing else needs more than one.
+        for _ in range(CRON_FOLD_STEPS):
+            candidate = to_utc(iterator.get_next(datetime))
+            if candidate > floor:
+                return candidate
     except (CroniterBadCronError, ValueError, KeyError) as exc:
         logger.error("Bad cron expression %r: %s", expression, exc)
         return None
+    logger.error("No occurrence of %r after %s", expression, floor)
+    return None
 
 
 def _next_pattern_occurrence(
-    recurrence: Recurrence, base_local: datetime
+    recurrence: Recurrence, base_local: datetime, floor: datetime | None = None
 ) -> datetime | None:
     """Walk forward a day at a time until the rule matches and a time is left.
 
@@ -419,6 +431,14 @@ def _next_pattern_occurrence(
     Works in naive local wall-clock time for the same reason the cron path
     does -- the UTC offset is applied only once the date and time are settled,
     so 9am stays 9am across a DST change instead of drifting an hour.
+
+    ``floor`` is the same moment in UTC, and the answer is always after it.
+    The wall-clock test alone is not enough in the hour the clocks go back:
+    at 01:12 the second time round, 01:30 is later on the clock but its UTC
+    (the first 01:30) is an hour in the past -- and a "next" time in the past
+    fires at once, computes the same past time again, and posts in a loop
+    until the clock reaches 02:00. That slot has already fired once that
+    night, so it is skipped rather than fired a second time.
     """
     for offset in range(SEARCH_DAYS):
         day = (base_local + timedelta(days=offset)).date()
@@ -427,7 +447,9 @@ def _next_pattern_occurrence(
         for hour, minute in recurrence.times:
             candidate = datetime.combine(day, time(hour=hour, minute=minute))
             if candidate > base_local:
-                return to_utc(candidate)
+                when = to_utc(candidate)
+                if floor is None or when > floor:
+                    return when
 
     logger.error(
         "No occurrence of %r within %d days", recurrence.encode(), SEARCH_DAYS
@@ -440,24 +462,24 @@ def preview_occurrences(expression: str | None, count: int = 5) -> list[datetime
     if not expression:
         return []
 
-    parsed = parse_recurrence(expression)
-    if parsed is not None:
-        results: list[datetime] = []
-        cursor = _local_wall_clock()
-        for _ in range(count):
-            nxt = _next_pattern_occurrence(parsed, cursor)
-            if nxt is None:
-                break
-            results.append(nxt)
-            cursor = to_local(nxt).replace(tzinfo=None)
-        return results
+    if parse_recurrence(expression) is None:
+        try:
+            croniter(expression)
+        except (CroniterBadCronError, ValueError, KeyError) as exc:
+            logger.error("Bad cron expression %r: %s", expression, exc)
+            return []
 
-    try:
-        iterator = croniter(expression, _local_wall_clock())
-        return [to_utc(iterator.get_next(datetime)) for _ in range(count)]
-    except (CroniterBadCronError, ValueError, KeyError) as exc:
-        logger.error("Bad cron expression %r: %s", expression, exc)
-        return []
+    # Each from the one before, through next_occurrence, so the preview steps
+    # over the repeated hour exactly as the scheduler will.
+    results: list[datetime] = []
+    cursor = utcnow()
+    for _ in range(count):
+        nxt = next_occurrence(expression, after=cursor)
+        if nxt is None:
+            break
+        results.append(nxt)
+        cursor = nxt
+    return results
 
 
 def occurrences_per_month(expression: str | None) -> float:

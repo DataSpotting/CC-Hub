@@ -1299,8 +1299,9 @@ async def render_quote_card(
     ``style`` is the post's layout and backdrop. Whatever it leaves unset comes
     from the Settings theme (the gradient) and from the photo itself (its
     saved crop position), so one schedule's style suits every author's photo.
-    ``author_image`` draws that photo instead of the rotation's pick -- for a
-    preview only; a post always takes its turn from the rotation.
+    ``author_image`` draws that photo instead of the rotation's pick: for a
+    preview, and for a retry, which must send the card that already went out.
+    Otherwise a post takes its turn from the rotation.
     """
     from services import quote_service, settings_service
 

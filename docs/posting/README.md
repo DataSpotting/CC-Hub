@@ -254,7 +254,7 @@ behaviour most:
 | — | — | *The quote schedule's frequency, slots, cooldown, platforms and card shape are set on the Automation page, not here* |
 | `APP_TIMEZONE` | `America/New_York` | Display times and cron |
 | `MISFIRE_GRACE_HOURS` | `2` | How late a missed post may still go out |
-| `SCHEDULER_HORIZON_HOURS` | `24` | How far ahead jobs are registered |
+| `SCHEDULER_HORIZON_HOURS` | `26` | How far ahead jobs are registered (never less than 26: refills are a day apart in local time, which is 25 hours when the clocks go back) |
 | `SCHEDULER_REFILL_HOUR` | `3` | Local hour of the daily refill |
 | `CREDENTIAL_ENCRYPTION_KEY` | — | Fernet key; back it up |
 

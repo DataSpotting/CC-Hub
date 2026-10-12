@@ -13,6 +13,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 
 class PlatformError(Exception):
     """A platform rejected the post.
@@ -47,6 +49,28 @@ class PlatformError(Exception):
         if self.invalid_content:
             return "invalid_content"
         return "failed"
+
+
+def maybe_published(platform: str, action: str, detail: object) -> PlatformError:
+    """The request got to the platform but its answer did not get back.
+
+    A timeout while waiting for the answer, a dropped connection, or a reply
+    that cannot be read: the platform may well have published. Retrying would
+    then post it twice -- the retry is a fresh request, and only Mastodon takes
+    an idempotency key -- so this is never retried by itself. The operator
+    checks the account and presses Retry if it really did not go out.
+    """
+    return PlatformError(
+        f"{platform} did not answer the {action} ({detail}). It may have been "
+        "published -- check the account, then use Retry if it is not there.",
+        retryable=False,
+        response=str(detail)[:300],
+    )
+
+
+#: Network errors that can come after the request reached the far end, so it
+#: may have acted on it. A connection that never opened is not one of these.
+SENT_THEN_LOST = (httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError)
 
 
 class CredentialsMissing(PlatformError):
@@ -219,6 +243,13 @@ class PlatformAdapter(ABC):
     #: the post, costing no characters (Bluesky's external embed). Where it
     #: can, that is its default placement.
     supports_link_card: bool = False
+    #: False where a post with a photo carries no text of its own (Reddit's
+    #: image posts are a title and the picture), so the operator is told.
+    text_with_images: bool = True
+    #: True where ``max_text_length`` is in UTF-8 bytes rather than characters
+    #: (Threads). The quote rotation filters on bytes for these, so it never
+    #: picks a quote that fits in characters but not in bytes.
+    counts_bytes: bool = False
     #: Most images one post can carry here; None where nothing caps it. The
     #: poster trims a longer list to this rather than failing the platform.
     max_images: int | None = None
@@ -242,6 +273,14 @@ class PlatformAdapter(ABC):
     @abstractmethod
     async def verify(self) -> VerifyResult:
         """Check the stored credentials without publishing anything."""
+
+    async def close(self) -> None:
+        """Let go of anything held between calls (a logged-in session).
+
+        The poster calls it once a post, its thread and its link comment are
+        done with this adapter. Nothing to do for most.
+        """
+        return None
 
     @abstractmethod
     async def post(

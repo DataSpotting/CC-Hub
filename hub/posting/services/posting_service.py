@@ -351,134 +351,142 @@ async def _execute_post(
 
     results: list[PlatformOutcome] = []
 
-    for platform, options in pending_targets.items():
-        try:
-            adapter = await registry.get_adapter(
-                session, platform, force_dry_run=force_dry_run
-            )
-        except ValueError:
-            results.append(
-                PlatformOutcome(
-                    platform=platform,
-                    ok=False,
-                    error=f"Unknown platform {platform!r}.",
-                    log_status="failed",
+    # Each adapter keeps what it opened (Bluesky's logged-in session) for its
+    # post, thread and link comment, and lets go of it here.
+    used: list[Any] = []
+    try:
+        for platform, options in pending_targets.items():
+            try:
+                adapter = await registry.get_adapter(
+                    session, platform, force_dry_run=force_dry_run
                 )
-            )
-            continue
+                used.append(adapter)
+            except ValueError:
+                results.append(
+                    PlatformOutcome(
+                        platform=platform,
+                        ok=False,
+                        error=f"Unknown platform {platform!r}.",
+                        log_status="failed",
+                    )
+                )
+                continue
 
-        try:
-            # Inside the try: shaping refuses a link the platform will not
-            # take (Threads' first post), which is that platform's failure.
-            shaped = shape_for_platform(content, adapter, options)
-            sent, options = shaped.content, shaped.options
-            result = await adapter.post(sent, options)
-        except PlatformError as exc:
-            logger.warning("Post %s -> %s failed: %s", post.id, platform, exc.message)
-            await _record(
-                session,
-                PostLog(
-                    post_id=post.id,
-                    platform=platform,
-                    status=exc.log_status,
-                    http_status_code=exc.http_status,
-                    error_message=exc.message,
-                    response_json=_as_json(exc.response),
-                    attempt_number=attempt,
+            try:
+                # Inside the try: shaping refuses a link the platform will not
+                # take (Threads' first post), which is that platform's failure.
+                shaped = shape_for_platform(content, adapter, options)
+                sent, options = shaped.content, shaped.options
+                result = await adapter.post(sent, options)
+            except PlatformError as exc:
+                logger.warning("Post %s -> %s failed: %s", post.id, platform, exc.message)
+                await _record(
+                    session,
+                    PostLog(
+                        post_id=post.id,
+                        platform=platform,
+                        status=exc.log_status,
+                        http_status_code=exc.http_status,
+                        error_message=exc.message,
+                        response_json=_as_json(exc.response),
+                        attempt_number=attempt,
+                    )
                 )
-            )
-            results.append(
-                PlatformOutcome(
-                    platform=platform,
-                    ok=False,
-                    error=exc.message,
-                    retryable=exc.retryable,
-                    log_status=exc.log_status,
+                results.append(
+                    PlatformOutcome(
+                        platform=platform,
+                        ok=False,
+                        error=exc.message,
+                        retryable=exc.retryable,
+                        log_status=exc.log_status,
+                    )
                 )
-            )
-            continue
-        except Exception as exc:
-            # An adapter raising something other than PlatformError is a bug in
-            # that adapter; it must not take down the others or the scheduler.
-            logger.exception("Post %s -> %s raised", post.id, platform)
-            message = f"{type(exc).__name__}: {exc}"
-            await _record(
-                session,
-                PostLog(
-                    post_id=post.id,
-                    platform=platform,
-                    status="failed",
-                    error_message=message,
-                    attempt_number=attempt,
+                continue
+            except Exception as exc:
+                # An adapter raising something other than PlatformError is a bug in
+                # that adapter; it must not take down the others or the scheduler.
+                logger.exception("Post %s -> %s raised", post.id, platform)
+                message = f"{type(exc).__name__}: {exc}"
+                await _record(
+                    session,
+                    PostLog(
+                        post_id=post.id,
+                        platform=platform,
+                        status="failed",
+                        error_message=message,
+                        attempt_number=attempt,
+                    )
                 )
-            )
-            results.append(
-                PlatformOutcome(
-                    platform=platform,
-                    ok=False,
-                    error=message,
-                    retryable=True,
-                    log_status="failed",
+                results.append(
+                    PlatformOutcome(
+                        platform=platform,
+                        ok=False,
+                        error=message,
+                        retryable=True,
+                        log_status="failed",
+                    )
                 )
-            )
-            continue
+                continue
 
-        logger.info(
-            "Post %s -> %s ok (%s)", post.id, platform, result.external_id or "no id"
-        )
-        response = _with_note(
-            _with_note(result.response, shaped.trim_note), shaped.tag_note, key="hashtags"
-        )
-        thread = (
-            _thread_progress(
-                result, shaped.thread, shaped.thread_media, dry_run=isinstance(adapter, DryRunAdapter)
+            logger.info(
+                "Post %s -> %s ok (%s)", post.id, platform, result.external_id or "no id"
             )
-            if len(shaped.thread) > 1
-            else None
-        )
-        if thread is not None:
-            # Saved with the first post, so a crash before any reply still
-            # leaves enough to finish the thread from where it stopped.
-            response = {**(response if isinstance(response, dict) else {"response": response}), "thread": thread}
-        success_log = PostLog(
-            post_id=post.id,
-            platform=platform,
-            post_external_id=result.external_id,
-            status="success",
-            http_status_code=result.http_status,
-            response_json=_as_json(response),
-            attempt_number=attempt,
-        )
-        published = _safe_published_row(
-            post=post,
-            platform=platform,
-            result=result,
-            sent=sent,
-            options=options,
-            adapter=adapter,
-            attempt=attempt,
-            side_effects=side_effects,
-            tags_added=shaped.tags_added,
-            notes={"images_sent": shaped.trim_note, "hashtags": shaped.tag_note},
-        )
-        await _record_success(session, success_log, published)
-
-        # Only after the success is committed: the post is live, and the log
-        # row is what stops a re-attempt posting it twice. A crash or failure
-        # from here on can cost the comment, never duplicate the post.
-        if shaped.comment_link:
-            note = await _post_link_comment(adapter, result, shaped.comment_link)
-            await _annotate_success(session, success_log, published, note)
-        if thread is not None:
-            await _post_thread(session, adapter, options, success_log, published, thread)
-        results.append(
-            PlatformOutcome(
+            response = _with_note(
+                _with_note(result.response, shaped.trim_note), shaped.tag_note, key="hashtags"
+            )
+            thread = (
+                _thread_progress(
+                    result, shaped.thread, shaped.thread_media, dry_run=isinstance(adapter, DryRunAdapter)
+                )
+                if len(shaped.thread) > 1
+                else None
+            )
+            if thread is not None:
+                # Saved with the first post, so a crash before any reply still
+                # leaves enough to finish the thread from where it stopped.
+                response = {**(response if isinstance(response, dict) else {"response": response}), "thread": thread}
+            success_log = PostLog(
+                post_id=post.id,
                 platform=platform,
-                ok=True,
-                external_id=result.external_id,
-                url=result.url,
+                post_external_id=result.external_id,
+                status="success",
+                http_status_code=result.http_status,
+                response_json=_as_json(response),
+                attempt_number=attempt,
             )
-        )
+            published = _safe_published_row(
+                post=post,
+                platform=platform,
+                result=result,
+                sent=sent,
+                options=options,
+                adapter=adapter,
+                attempt=attempt,
+                side_effects=side_effects,
+                tags_added=shaped.tags_added,
+                notes={"images_sent": shaped.trim_note, "hashtags": shaped.tag_note},
+            )
+            await _record_success(session, success_log, published)
+
+            # Only after the success is committed: the post is live, and the log
+            # row is what stops a re-attempt posting it twice. A crash or failure
+            # from here on can cost the comment, never duplicate the post.
+            if shaped.comment_link:
+                note = await _post_link_comment(adapter, result, shaped.comment_link)
+                await _annotate_success(session, success_log, published, note)
+            if thread is not None:
+                await _post_thread(session, adapter, options, success_log, published, thread)
+            results.append(
+                PlatformOutcome(
+                    platform=platform,
+                    ok=True,
+                    external_id=result.external_id,
+                    url=result.url,
+                )
+            )
+    finally:
+        for adapter in used:
+            await _close_quietly(adapter)
 
     any_success = any(r.ok for r in results) or bool(done)
     failures = [r for r in results if not r.ok]
@@ -883,8 +891,20 @@ def shape_for_platform(content: PostContent, adapter: Any, options: dict | None)
         link_placement=placement,
         thread=[],
         comment_link=comment,
-        warnings=_dropped_warning(adapter, dropped),
+        warnings=_dropped_warning(adapter, dropped) + _text_left_off(sent, adapter),
     )
+
+
+def _text_left_off(sent: PostContent, adapter: Any) -> list[str]:
+    """Say so where a photo post goes out without its words (Reddit)."""
+    if getattr(adapter, "text_with_images", True) or not sent.image_paths:
+        return []
+    if not (sent.text or "").strip():
+        return []
+    return [
+        f"{_platform_name(adapter)}: a post with a photo goes out as the photo and "
+        "its title only -- the text and any link are not sent there."
+    ]
 
 
 def _thread_media(
@@ -1151,7 +1171,17 @@ async def finish_thread(session: AsyncSession, post_id: int, platform: str) -> d
         options = normalise_platforms(post.platforms).get(platform) if post is not None else None
         adapter = await registry.get_adapter(session, platform, force_dry_run=bool(progress.get("dry_run")))
         published = await session.scalar(select(PublishedPost).where(PublishedPost.post_log_id == log.id))
-        return await _post_thread(session, adapter, options, log, published, progress)
+        try:
+            return await _post_thread(session, adapter, options, log, published, progress)
+        finally:
+            await _close_quietly(adapter)
+
+
+async def _close_quietly(adapter: Any) -> None:
+    try:
+        await adapter.close()
+    except Exception:  # letting go must never fail a post that went out
+        logger.warning("Could not close the %s adapter", getattr(adapter, "name", "?"), exc_info=True)
 
 
 async def _post_link_comment(adapter: Any, result: Any, link: str) -> str:

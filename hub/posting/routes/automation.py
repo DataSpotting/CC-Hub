@@ -235,7 +235,7 @@ async def schedule_card(db: AsyncSession, schedule: QuoteSchedule, names: dict[i
         db,
         cooldown_days=config.cooldown_days,
         pool=_pool(config),
-        max_chars=registry.tightest_text_limit(config.platforms),
+        **registry.text_caps(config.platforms),
     )
     per_month = occurrences_per_month(config.recurrence) if config.recurrence else 0
     runway = round(pool.available_now * 30 / per_month) if per_month else None
@@ -677,7 +677,7 @@ async def preview_automation(
     trial = _trial(existing, config)
 
     pool = _pool(config)
-    max_chars = registry.tightest_text_limit(config.platforms)
+    caps = registry.text_caps(config.platforms)
     times: list[datetime] = []
     when = automation_service.next_run(trial, config)
     requested = max(1, min(count, 20))
@@ -697,7 +697,7 @@ async def preview_automation(
             rotation=config.rotation,
             recent_authors=recent,
             exclude_ids=set(chosen),
-            max_chars=max_chars,
+            **caps,
         )
         if quote is None:
             rows.append(
@@ -719,7 +719,7 @@ async def preview_automation(
         )
 
     status = await quote_service.pool_status(
-        db, cooldown_days=config.cooldown_days, pool=pool, max_chars=max_chars
+        db, cooldown_days=config.cooldown_days, pool=pool, **caps
     )
     per_month = occurrences_per_month(config.recurrence)
     clash = None

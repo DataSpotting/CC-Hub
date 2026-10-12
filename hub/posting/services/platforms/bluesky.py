@@ -24,6 +24,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from services.platforms.base import (
+    SENT_THEN_LOST,
     CredentialsMissing,
     Metrics,
     PlatformAdapter,
@@ -34,6 +35,7 @@ from services.platforms.base import (
     PostResult,
     RemotePost,
     VerifyResult,
+    maybe_published,
 )
 from services.platforms.metrics_http import (
     MAX_PAGES,
@@ -47,6 +49,9 @@ logger = logging.getLogger(__name__)
 
 # Bluesky caps blobs at 1,000,000 bytes. Leave headroom for the encoder.
 MAX_BLOB_BYTES = 950_000
+#: Bluesky's second limit on a post's text, beside 300 graphemes: the record
+#: holds at most 3000 bytes of UTF-8.
+MAX_TEXT_BYTES = 3000
 MAX_IMAGES = 4
 
 _URL_RE = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
@@ -168,14 +173,16 @@ async def fetch_link_card(
                     description=str(data.get("description") or ""),
                     image_url=data.get("image") if _web(data.get("image")) else None,
                 )
-        except (httpx.HTTPError, ValueError) as exc:
+        except Exception as exc:
+            # Not only HTTPError: httpx.InvalidURL is a plain Exception, and a
+            # card never fails a post whatever the preview service sends.
             logger.info("Bluesky preview service failed for %s: %s", link, exc)
 
         try:
             async with client.stream("GET", link) as response:
                 ok = response.status_code == 200
                 page = await _limited(response, MAX_PAGE_BYTES) if ok else None
-        except httpx.HTTPError as exc:
+        except Exception as exc:  # see above: InvalidURL is not an HTTPError
             logger.info("Could not fetch %s for its card: %s", link, exc)
             page = None
     if not page:
@@ -208,7 +215,9 @@ async def fetch_thumbnail(
             if response.status_code != 200 or not kind.startswith("image/"):
                 return None
             return await _limited(response, MAX_BLOB_BYTES)
-    except httpx.HTTPError as exc:
+    except Exception as exc:
+        # An og:image is whatever someone else's page says: a newline in it, a
+        # port that is not a number. httpx.InvalidURL is not an HTTPError.
         logger.info("Could not fetch the card image %s: %s", url, exc)
         return None
 
@@ -254,6 +263,16 @@ def count_graphemes(text: str) -> int:
         count += 1
 
     return count
+
+
+async def _close_client(client) -> None:
+    """atproto's AsyncClient holds an httpx client of its own."""
+    request = getattr(client, "request", None)
+    try:
+        if request is not None and hasattr(request, "close"):
+            await request.close()
+    except Exception:  # closing must never fail a post
+        logger.debug("Could not close a Bluesky client", exc_info=True)
 
 
 class BlueskyAdapter(PlatformAdapter):
@@ -317,6 +336,14 @@ class BlueskyAdapter(PlatformAdapter):
             raise PlatformError(
                 f"Bluesky accepts at most {MAX_IMAGES} images; "
                 f"this post has {len(content.image_paths)}.",
+                invalid_content=True,
+            )
+        shown = _URL_RE.sub(lambda m: short_label(m.group(0)), content.text or "")
+        if len(shown.encode("utf-8")) > MAX_TEXT_BYTES:
+            # Emoji-heavy text can be inside 300 graphemes and still over this.
+            raise PlatformError(
+                f"Bluesky caps a post at {MAX_TEXT_BYTES} bytes as well as 300 "
+                "characters, and this one is over it -- shorten it or use fewer emoji.",
                 invalid_content=True,
             )
 
@@ -390,7 +417,16 @@ class BlueskyAdapter(PlatformAdapter):
         return (self.credentials.get("service_url") or "https://bsky.social").rstrip("/")
 
     async def _client(self):
-        """Log in and return an authenticated client."""
+        """Log in once and return the authenticated client.
+
+        Kept on the adapter, so a post, every reply of its thread and its link
+        comment share one session: logging in for each of them could run into
+        Bluesky's limit on new sessions part-way through a long thread.
+        """
+        session = getattr(self, "_session", None)
+        if session is not None:
+            return session
+
         from atproto import AsyncClient
         from atproto_client.exceptions import AtProtocolError
 
@@ -403,8 +439,32 @@ class BlueskyAdapter(PlatformAdapter):
         try:
             profile = await client.login(handle, app_password)
         except AtProtocolError as exc:
+            await _close_client(client)
             raise self._classify(exc, "Bluesky login failed") from exc
-        return client, profile
+        self._session = (client, profile)
+        return self._session
+
+    async def close(self) -> None:
+        session = getattr(self, "_session", None)
+        self._session = None
+        if session is not None:
+            await _close_client(session[0])
+
+    def _send_failed(self, exc: Exception, action: str, rejected: str) -> PlatformError:
+        """A failed send_post: was the record sent before the answer was lost?
+
+        atproto keeps the httpx error as the cause of a transport failure, so
+        a connection that never opened (retryable) can be told from a request
+        that reached the server and then timed out (it may have posted; see
+        ``maybe_published``). RemoteProtocolError is not mapped by atproto at
+        all and arrives as itself.
+        """
+        cause = exc if isinstance(exc, httpx.HTTPError) else exc.__cause__
+        if getattr(exc, "response", None) is None and isinstance(cause, SENT_THEN_LOST):
+            return maybe_published(self.display_name, action, type(cause).__name__)
+        if isinstance(exc, httpx.HTTPError):
+            return PlatformError(f"{rejected}: {exc}", retryable=True, response=str(exc))
+        return self._classify(exc, rejected)
 
     def _build_text(self, content: PostContent):
         """Return text for the API, with link and hashtag facets.
@@ -545,7 +605,7 @@ class BlueskyAdapter(PlatformAdapter):
             if data:
                 try:
                     thumb = (await client.upload_blob(data)).blob
-                except AtProtocolError as exc:
+                except (AtProtocolError, httpx.HTTPError) as exc:
                     logger.info("Bluesky refused the card image: %s", exc)
         return models.AppBskyEmbedExternal.Main(
             external=models.AppBskyEmbedExternal.External(
@@ -575,8 +635,8 @@ class BlueskyAdapter(PlatformAdapter):
                 reply_to=models.AppBskyFeedPost.ReplyRef(parent=parent, root=parent),
                 langs=["en"],
             )
-        except AtProtocolError as exc:
-            raise self._classify(exc, "Bluesky rejected the link reply") from exc
+        except (AtProtocolError, httpx.HTTPError) as exc:
+            raise self._send_failed(exc, "link reply", "Bluesky rejected the link reply") from exc
         return getattr(reply, "uri", None)
 
     async def post_reply(
@@ -606,8 +666,8 @@ class BlueskyAdapter(PlatformAdapter):
                 reply_to=models.AppBskyFeedPost.ReplyRef(root=refs[0], parent=refs[1]),
                 langs=["en"],
             )
-        except AtProtocolError as exc:
-            raise self._classify(exc, "Bluesky rejected a reply in the thread") from exc
+        except (AtProtocolError, httpx.HTTPError) as exc:
+            raise self._send_failed(exc, "thread reply", "Bluesky rejected a reply in the thread") from exc
         uri = getattr(reply, "uri", None)
         handle = getattr(profile, "handle", None) or self.credentials.get("handle")
         url = f"https://bsky.app/profile/{handle}/post/{uri.rsplit('/', 1)[-1]}" if uri and handle else None
@@ -619,6 +679,7 @@ class BlueskyAdapter(PlatformAdapter):
     async def verify(self) -> VerifyResult:
         try:
             _client_unused, profile = await self._client()
+            await self.close()
         except CredentialsMissing as exc:
             return VerifyResult(ok=False, detail=str(exc))
         except PlatformError as exc:
@@ -649,8 +710,8 @@ class BlueskyAdapter(PlatformAdapter):
             response = await client.send_post(
                 text=self._build_text(content), embed=embed, langs=["en"]
             )
-        except AtProtocolError as exc:
-            raise self._classify(exc, "Bluesky rejected the post") from exc
+        except (AtProtocolError, httpx.HTTPError) as exc:
+            raise self._send_failed(exc, "post", "Bluesky rejected the post") from exc
 
         uri = getattr(response, "uri", None)
         url = None

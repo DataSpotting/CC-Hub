@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from PIL import Image
 
 from app.config import settings
 from services.image_service import crop_to_ratio
@@ -46,6 +47,7 @@ from services.platforms.base import (
     PostResult,
     RemotePost,
     VerifyResult,
+    maybe_published,
 )
 from services.platforms.meta_graph import (
     GRAPH_VERSION,
@@ -239,17 +241,23 @@ class InstagramAdapter(PlatformAdapter):
         path: str,
         *,
         action: str,
+        publishes: bool = False,
         params: dict[str, Any],
     ) -> dict[str, Any]:
         try:
             response = await client.request(method, path, params=params)
         except httpx.RequestError as exc:
-            raise network_error(exc, platform=self.display_name, action=action) from exc
+            raise network_error(
+                exc, platform=self.display_name, action=action, publishes=publishes
+            ) from exc
         if response.status_code != 200:
             raise graph_error(response, platform=self.display_name, action=action)
         try:
             return response.json()
         except ValueError as exc:
+            if publishes:
+                # A 200 is Meta saying yes; only its body is unreadable.
+                raise maybe_published(self.display_name, action, "an unreadable answer") from exc
             raise PlatformError(
                 f"{self.display_name} returned something that is not JSON.",
                 retryable=True,
@@ -351,6 +359,7 @@ class InstagramAdapter(PlatformAdapter):
                     "POST",
                     f"/{user}/media_publish",
                     action="publish",
+                    publishes=True,
                     params={"creation_id": container, **self._auth()},
                 )
             except PlatformError as exc:
@@ -407,11 +416,19 @@ class InstagramAdapter(PlatformAdapter):
         images = []
         for original in content.image_paths:
             source = Path(original)
-            images.append(
-                await asyncio.to_thread(
-                    crop_to_ratio, source, source.with_name(f"{source.stem}-ig.jpg")
+            try:
+                images.append(
+                    await asyncio.to_thread(
+                        crop_to_ratio, source, source.with_name(f"{source.stem}-ig.jpg")
+                    )
                 )
-            )
+            except (OSError, ValueError, Image.DecompressionBombError) as exc:
+                # The photo itself cannot be read or is too large to decode:
+                # the same file fails the same way on every retry.
+                raise PlatformError(
+                    f"Instagram: the photo {source.name} could not be prepared ({exc}).",
+                    invalid_content=True,
+                ) from exc
 
         description = ((options or {}).get("description") or "").strip() or content.image_alt
         if description:

@@ -85,6 +85,28 @@ def tightest_text_limit(platforms) -> int | None:
     return min(limits) if limits else None
 
 
+def text_caps(platforms) -> dict[str, int | None]:
+    """``max_chars`` and ``max_bytes`` for the quote rotation, as keywords.
+
+    Most platforms count characters; Threads counts UTF-8 bytes, where the
+    curly quotes and em-dash around a quote cost three each. A quote that fits
+    500 characters but not 500 bytes was picked, refused at send time, and --
+    never marked used -- picked again at every fire.
+    """
+    byte_limits = []
+    for name in platforms:
+        try:
+            cls = adapter_class(name)
+        except ValueError:
+            continue
+        if cls.counts_bytes and cls.max_text_length is not None:
+            byte_limits.append(cls.max_text_length)
+    return {
+        "max_chars": tightest_text_limit(platforms),
+        "max_bytes": min(byte_limits) if byte_limits else None,
+    }
+
+
 async def load_credentials(session: AsyncSession, platform: str) -> dict[str, Any]:
     """Decrypt the stored credentials for one platform.
 

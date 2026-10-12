@@ -33,6 +33,7 @@ from services.platforms.base import (
     PostResult,
     RemotePost,
     VerifyResult,
+    maybe_published,
 )
 from services.platforms.meta_graph import (
     GRAPH_VERSION,
@@ -153,6 +154,7 @@ class FacebookAdapter(PlatformAdapter):
         path: str,
         *,
         action: str,
+        publishes: bool = False,
         data: dict[str, Any] | None = None,
         files: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
@@ -162,13 +164,18 @@ class FacebookAdapter(PlatformAdapter):
                 method, path, data=data, files=files, params=params
             )
         except httpx.RequestError as exc:
-            raise network_error(exc, platform=self.display_name, action=action) from exc
+            raise network_error(
+                exc, platform=self.display_name, action=action, publishes=publishes
+            ) from exc
 
         if response.status_code != 200:
             raise graph_error(response, platform=self.display_name, action=action)
         try:
             return response.json()
         except ValueError as exc:
+            if publishes:
+                # A 200 is Meta saying yes; only its body is unreadable.
+                raise maybe_published(self.display_name, action, "an unreadable answer") from exc
             raise PlatformError(
                 f"{self.display_name} returned something that is not JSON.",
                 retryable=True,
@@ -192,6 +199,8 @@ class FacebookAdapter(PlatformAdapter):
             "POST",
             f"/{self._page()}/photos",
             action="image upload",
+            # Published, the upload *is* the post.
+            publishes=published,
             data=data,
             files={"source": (path.name, path.read_bytes(), mime)},
         )
@@ -279,7 +288,8 @@ class FacebookAdapter(PlatformAdapter):
                 for index, media_id in enumerate(ids):
                     data[f"attached_media[{index}]"] = json.dumps({"media_fbid": media_id})
                 result = await self._call(
-                    client, "POST", f"/{self._page()}/feed", action="post", data=data
+                    client, "POST", f"/{self._page()}/feed", action="post", data=data,
+                    publishes=True,
                 )
                 post_id = result.get("id")
 
@@ -288,7 +298,8 @@ class FacebookAdapter(PlatformAdapter):
                 if content.link:
                     data["link"] = content.link
                 result = await self._call(
-                    client, "POST", f"/{self._page()}/feed", action="post", data=data
+                    client, "POST", f"/{self._page()}/feed", action="post", data=data,
+                    publishes=True,
                 )
                 post_id = result.get("id")
 

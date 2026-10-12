@@ -10,8 +10,10 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-#: What a tag may be made of. Also what Bluesky's facet regex reads as one tag.
-_NON_WORD = re.compile(r"[^0-9A-Za-z_]+")
+#: What a tag may be made of: Unicode letters and digits, and underscores --
+#: what ``\w`` matches, which is also what Bluesky's facet regex reads as one
+#: tag. ASCII-only turned ``#Café`` into ``#Caf``.
+_NON_WORD = re.compile(r"\W+")
 _HASHTAG_IN_TEXT = re.compile(r"(?<!\w)#(\w+)")
 
 

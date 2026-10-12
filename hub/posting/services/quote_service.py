@@ -25,6 +25,9 @@ logger = logging.getLogger(__name__)
 #: newlines, an em-dash and a space. The length cap applies to the posted
 #: text, so the filter has to account for the wrapper and the author's name.
 QUOTE_WRAPPER_CHARS = 6
+#: The same wrapper in UTF-8 bytes: the curly quotes and the em-dash are three
+#: bytes each, so 3 + 3 + 2 + 3 + 1.
+QUOTE_WRAPPER_BYTES = 12
 
 
 @dataclass(frozen=True)
@@ -72,6 +75,7 @@ async def select_quote(
     recent_authors: list[int] | None = None,
     exclude_ids: set[int] | None = None,
     max_chars: int | None = None,
+    max_bytes: int | None = None,
 ) -> Quote | None:
     """Pick the next quote to post, or None if the pool is exhausted.
 
@@ -97,6 +101,7 @@ async def select_quote(
     if rotation == "authors":
         turn = await _next_author(
             session, pool, cutoff, exclude_ids=exclude_ids, max_chars=max_chars,
+            max_bytes=max_bytes,
             recent_authors=recent_authors or [],
         )
         if turn is None:
@@ -121,8 +126,7 @@ async def select_quote(
     )
     if exclude_ids:
         query = query.where(Quote.id.notin_(exclude_ids))
-    if max_chars is not None:
-        query = query.where(_within_length(max_chars))
+    query = query.where(*_within_length(max_chars, max_bytes))
 
     return (await session.execute(query)).unique().scalar_one_or_none()
 
@@ -135,6 +139,7 @@ async def _next_author(
     exclude_ids: set[int] | None,
     max_chars: int | None,
     recent_authors: list[int],
+    max_bytes: int | None = None,
 ) -> int | None:
     """Whose turn it is: the author in the pool posted longest ago, among
     those with a quote that could go out now."""
@@ -146,8 +151,7 @@ async def _next_author(
         .group_by(Quote.author_id)
         .having(func.sum(case((usable, 1), else_=0)) > 0)
     )
-    if max_chars is not None:
-        query = query.where(_within_length(max_chars))
+    query = query.where(*_within_length(max_chars, max_bytes))
     rows = [(author_id, last) for author_id, last in (await session.execute(query)).all()]
     if not rows:
         return None
@@ -165,13 +169,21 @@ async def _next_author(
     return min(rows, key=key)[0]
 
 
-def _within_length(max_chars: int):
-    """Quotes whose *posted* form fits, wrapper and attribution included."""
-    return (
-        func.char_length(Quote.text)
-        + func.char_length(Author.name)
-        + QUOTE_WRAPPER_CHARS
-    ) <= max_chars
+def _within_length(max_chars: int | None, max_bytes: int | None = None) -> list:
+    """Conditions for quotes whose *posted* form fits, wrapper and attribution
+    included: in characters, and in bytes where a platform counts those."""
+    conditions = []
+    if max_chars is not None:
+        conditions.append(
+            func.char_length(Quote.text) + func.char_length(Author.name) + QUOTE_WRAPPER_CHARS
+            <= max_chars
+        )
+    if max_bytes is not None:
+        conditions.append(
+            func.octet_length(Quote.text) + func.octet_length(Author.name) + QUOTE_WRAPPER_BYTES
+            <= max_bytes
+        )
+    return conditions
 
 
 @dataclass
@@ -197,6 +209,7 @@ async def pool_status(
     author_id: int | None = None,
     pool: QuotePool | None = None,
     max_chars: int | None = None,
+    max_bytes: int | None = None,
 ) -> PoolStatus:
     """Used by the dashboard to warn before the pool actually runs dry.
 
@@ -206,8 +219,7 @@ async def pool_status(
     pool = pool or QuotePool(author_id=author_id)
     cutoff = utcnow() - timedelta(days=cooldown_days)
     where = [Quote.status == "active", *pool.conditions()]
-    if max_chars is not None:
-        where.append(_within_length(max_chars))
+    where.extend(_within_length(max_chars, max_bytes))
 
     def counted(*extra):
         return (

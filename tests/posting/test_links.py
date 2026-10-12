@@ -193,3 +193,27 @@ async def test_the_edit_page_saves_links_and_its_check_warns(client, session):
     await session.rollback()
     post = await session.get(ScheduledPost, post_id, populate_existing=True)
     assert post.options["links"] == [B]
+
+
+def test_an_auto_thread_that_fits_once_its_links_are_in_stays_within_the_limit():
+    """Regression: the closing link was fitted against the whole 500, ignoring
+    the room the first link needs on the same (only) post -- 470 + 25 + 25 on
+    Mastodon, refused at send time instead of split."""
+    adapter = MastodonAdapter({})
+    text = "Word " * 94  # 470 characters
+    shaped = shape(adapter, text=text, thread=[text], links=[A, B])
+    posts = shaped.thread or [shaped.content.text]
+    assert all(adapter.text_length(p) <= adapter.max_text_length for p in posts), [
+        adapter.text_length(p) for p in posts
+    ]
+    joined = "\n".join(posts)
+    assert A in joined and B in joined
+
+
+def test_a_first_posts_own_tags_leave_room_for_its_link():
+    adapter = MastodonAdapter({})
+    first, second = "y" * 460, "Second part."
+    shaped = shape(adapter, text=f"{first}\n\n{second}", thread=[first, second], links=[A],
+                   thread_hashtags=[["books", "reading"], []])
+    assert adapter.text_length(shaped.thread[0]) <= adapter.max_text_length
+    assert A in shaped.thread[0]

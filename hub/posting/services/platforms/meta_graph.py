@@ -16,7 +16,7 @@ from pathlib import Path
 import httpx
 
 from app.config import settings
-from services.platforms.base import PlatformError
+from services.platforms.base import SENT_THEN_LOST, PlatformError, maybe_published
 
 #: Pinned rather than left to float: Meta changes behaviour between versions,
 #: and an unpinned call silently moves to whatever the app's default is. v25.0
@@ -82,10 +82,7 @@ def appsecret_proof(app_secret: str, access_token: str) -> str:
 def graph_error(response: httpx.Response, *, platform: str, action: str) -> PlatformError:
     """Turn a failed Graph response into a PlatformError with the right flags."""
     status = response.status_code
-    try:
-        body = response.json().get("error") or {}
-    except (ValueError, AttributeError):
-        body = {}
+    body = _error_body(response)
 
     code = body.get("code")
     subcode = body.get("error_subcode")
@@ -147,7 +144,14 @@ def graph_error(response: httpx.Response, *, platform: str, action: str) -> Plat
     )
 
 
-def network_error(exc: httpx.RequestError, *, platform: str, action: str) -> PlatformError:
+def network_error(
+    exc: httpx.RequestError, *, platform: str, action: str, publishes: bool = False
+) -> PlatformError:
+    """``publishes`` marks the call that makes the post live (Facebook's feed
+    and photo posts, Threads' and Instagram's media_publish): a timeout there
+    may have published, so it is not retried -- see ``maybe_published``."""
+    if publishes and isinstance(exc, SENT_THEN_LOST):
+        return maybe_published(platform, action, exc)
     return PlatformError(
         f"Could not reach {platform} to {action}: {exc}",
         retryable=True,
@@ -165,10 +169,14 @@ GONE = (100, 33)
 
 
 def _error_body(response: httpx.Response) -> dict:
+    """Graph's ``error`` object, or {} for a body that is not shaped like one
+    (a proxy's HTML page, a JSON list, ``{"error": "text"}``)."""
     try:
-        return response.json().get("error") or {}
-    except (ValueError, AttributeError):
+        body = response.json()
+    except ValueError:
         return {}
+    error = body.get("error") if isinstance(body, dict) else None
+    return error if isinstance(error, dict) else {}
 
 
 def is_gone(response: httpx.Response) -> bool:
@@ -209,7 +217,7 @@ async def debug_token(client: httpx.AsyncClient, auth: dict, *, platform: str):
         if body.get("code") == 190:
             return TokenCheck(valid=False, reason=str(body.get("message") or "Meta says the token is invalid."))
         raise graph_error(response, platform=platform, action="token check")
-    data = (response.json() or {}).get("data") or {}
+    data = (_read_json(response, platform=platform, action="token check")).get("data") or {}
     if not data.get("is_valid"):
         reason = (data.get("error") or {}).get("message") or "Meta says the token is no longer valid."
         return TokenCheck(valid=False, reason=str(reason))
@@ -259,7 +267,22 @@ async def graph_get(
             if account is not None and account.status_code == 200 and bare.status_code != 200:
                 raise PostGone(path)
         raise graph_error(response, platform=platform, action=action)
-    return response.json()
+    return _read_json(response, platform=platform, action=action)
+
+
+def _read_json(response: httpx.Response, *, platform: str, action: str) -> dict:
+    """A successful read's body; one that is not a JSON object is worth another try."""
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        raise PlatformError(
+            f"{platform} answered the {action} with something that is not JSON.",
+            retryable=True,
+            response=response.text[:300],
+        )
+    return body
 
 
 async def graph_insights(

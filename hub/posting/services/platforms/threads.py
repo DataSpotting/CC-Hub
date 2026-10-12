@@ -35,6 +35,7 @@ from services.platforms.base import (
     PostResult,
     RemotePost,
     VerifyResult,
+    maybe_published,
 )
 from services.platforms.meta_graph import (
     TIMEOUT,
@@ -132,6 +133,8 @@ class ThreadsAdapter(PlatformAdapter):
 
     # --- Counting ---
 
+    counts_bytes = True
+
     def text_length(self, text: str) -> int:
         """Length as Threads counts it: emoji by their UTF-8 byte length.
 
@@ -196,17 +199,23 @@ class ThreadsAdapter(PlatformAdapter):
         path: str,
         *,
         action: str,
+        publishes: bool = False,
         params: dict[str, Any],
     ) -> dict[str, Any]:
         try:
             response = await client.request(method, path, params=params)
         except httpx.RequestError as exc:
-            raise network_error(exc, platform=self.display_name, action=action) from exc
+            raise network_error(
+                exc, platform=self.display_name, action=action, publishes=publishes
+            ) from exc
         if response.status_code != 200:
             raise graph_error(response, platform=self.display_name, action=action)
         try:
             return response.json()
         except ValueError as exc:
+            if publishes:
+                # A 200 is Meta saying yes; only its body is unreadable.
+                raise maybe_published(self.display_name, action, "an unreadable answer") from exc
             raise PlatformError(
                 "Threads returned something that is not JSON.",
                 retryable=True,
@@ -264,6 +273,7 @@ class ThreadsAdapter(PlatformAdapter):
                     "POST",
                     f"/v1.0/{user}/threads_publish",
                     action="publish",
+                    publishes=True,
                     params={"creation_id": container, "access_token": token},
                 )
             except PlatformError as exc:

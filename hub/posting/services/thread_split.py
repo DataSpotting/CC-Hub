@@ -171,13 +171,25 @@ def split_thread(
             ]
     posts = [text for _, text in items]
     origins = [index for index, _ in items]
+
+    def room_at(at: int) -> int | None:
+        # The first post also carries the first link (``lead_cost``), added
+        # after this split -- so what goes on it must leave that room. It is
+        # easy to miss when the last post *is* the first: closing links and
+        # tags were fitted against the whole limit, the post stayed one, and
+        # the link then took it over (470 + 25 + 25 on Mastodon's 500).
+        if room is None:
+            return None
+        return room - lead_cost if at == 0 else room
+
     if end and posts:
         joined = f"{posts[-1]}\n\n{end}"
-        if room is None or length(joined) <= room:
+        last_room = room_at(len(posts) - 1)
+        if last_room is None or length(joined) <= last_room:
             posts[-1] = joined
         else:
             cost = length(f"x\n\n{end}") - length("x")
-            pieces = split_text(posts[-1], max(1, room - cost), length)
+            pieces = split_text(posts[-1], max(1, last_room - cost), length)
             origins = [*origins[:-1], *([origins[-1]] * len(pieces))]
             posts = [*posts[:-1], *pieces[:-1], f"{pieces[-1]}\n\n{end}"]
     elif end:
@@ -195,7 +207,8 @@ def split_thread(
             stopped = False
             for tag in line_of_tags.split():
                 candidate = f"{line} {tag}".strip()
-                if not stopped and (room is None or length(f"{posts[at]}\n\n{candidate}") <= room):
+                fits = room is None or length(f"{posts[at]}\n\n{candidate}") <= room_at(at)
+                if not stopped and fits:
                     line = candidate
                 else:
                     stopped = True
@@ -211,7 +224,8 @@ def split_thread(
         joiner = " " if part_tags and part_tags_on_last else "\n\n"
         for tag in tail.split():
             candidate = f"{line} {tag}".strip()
-            if not dropped and (room is None or length(f"{posts[-1]}{joiner}{candidate}") <= room):
+            last_room = room_at(len(posts) - 1)
+            if not dropped and (last_room is None or length(f"{posts[-1]}{joiner}{candidate}") <= last_room):
                 line = candidate
                 added.append(tag)
             else:

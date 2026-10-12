@@ -34,6 +34,7 @@ from services.platforms.base import (
     PostResult,
     RemotePost,
     VerifyResult,
+    maybe_published,
 )
 from services.platforms.metrics_http import (
     MAX_PAGES,
@@ -78,6 +79,15 @@ def build_client(base_url: str, token: str) -> httpx.AsyncClient:
         timeout=TIMEOUT,
         follow_redirects=True,
     )
+
+
+def _json_dict(response: httpx.Response) -> dict | None:
+    """The response body as a JSON object, or None when it is not one."""
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
 
 
 class MastodonAdapter(PlatformAdapter):
@@ -218,11 +228,9 @@ class MastodonAdapter(PlatformAdapter):
     def _classify(response: httpx.Response, action: str) -> PlatformError:
         """Turn a failed response into a PlatformError with the right flags."""
         status = response.status_code
-        try:
-            detail = response.json().get("error") or response.text
-        except ValueError:
-            detail = response.text
-        detail = (detail or "").strip()[:300]
+        body = _json_dict(response)
+        detail = ((body or {}).get("error") or response.text or "")
+        detail = str(detail).strip()[:300]
 
         if status == 429:
             return PlatformError(
@@ -285,7 +293,7 @@ class MastodonAdapter(PlatformAdapter):
         if response.status_code not in (200, 202):
             raise self._classify(response, "image upload")
 
-        media_id = str(response.json().get("id") or "")
+        media_id = str((_json_dict(response) or {}).get("id") or "")
         if not media_id:
             raise PlatformError(
                 "Mastodon accepted the image but returned no media id.",
@@ -386,7 +394,9 @@ class MastodonAdapter(PlatformAdapter):
                 raise self._network_error(exc, "reply") from exc
             if response.status_code != 200:
                 raise self._classify(response, "reply")
-            status = response.json()
+            status = _json_dict(response)
+            if status is None:
+                raise maybe_published(self.display_name, "reply", "an unreadable answer")
         return PostResult(
             external_id=str(status.get("id")) if status.get("id") else None,
             url=status.get("url"),
@@ -480,9 +490,15 @@ class MastodonAdapter(PlatformAdapter):
                 response = await client.post(
                     "/api/v1/statuses",
                     json=payload,
+                    # The photos are part of the key: their copies are named after
+                    # the post (post-<id>.jpg), so two photo posts with the same
+                    # caption -- or none -- are two posts, while a retry of this
+                    # one still sends the same key.
                     headers={
                         "Idempotency-Key": self._idempotency_key(
-                            text, visibility, spoiler
+                            "\x00".join([text, *(Path(p).name for p in content.image_paths)]),
+                            visibility,
+                            spoiler,
                         )
                     },
                 )
@@ -492,7 +508,9 @@ class MastodonAdapter(PlatformAdapter):
             if response.status_code != 200:
                 raise self._classify(response, "post")
 
-            status = response.json()
+            status = _json_dict(response)
+            if status is None:
+                raise maybe_published(self.display_name, "post", "an unreadable answer")
 
         return PostResult(
             external_id=str(status.get("id")) if status.get("id") else None,

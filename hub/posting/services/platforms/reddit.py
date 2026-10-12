@@ -27,6 +27,7 @@ from services.platforms.base import (
     PostResult,
     RemotePost,
     VerifyResult,
+    maybe_published,
 )
 from services.platforms.metrics_http import as_int, parse_time
 
@@ -45,6 +46,7 @@ class RedditAdapter(PlatformAdapter):
     supports_images = True
     #: One image per submission; a gallery only works in subreddits that allow it.
     max_images = 1
+    text_with_images = False
     #: Reddit has no hashtags; the title and subreddit do that job.
     uses_hashtags = False
     requires_headline = True
@@ -170,27 +172,65 @@ class RedditAdapter(PlatformAdapter):
         )
 
     @staticmethod
-    def _classify(exc: Exception) -> PlatformError:
-        """Turn an asyncpraw exception into a PlatformError with the right flags."""
+    def _classify(exc: Exception, *, publishes: bool = False) -> PlatformError:
+        """Turn an asyncpraw exception into a PlatformError with the right flags.
+
+        Decided by exception type, HTTP status and Reddit's own error codes
+        (``RedditAPIException.items[].error_type``), never by the message: the
+        old substring test missed ``SUBREDDIT_NOEXIST`` ("nonexistent" is not in
+        it), ``SUBMIT_VALIDATION_FLAIR_REQUIRED`` and plain 400/404s, and each
+        of those was retried three times. ``publishes`` marks the submit itself,
+        where an answer lost after sending may mean the post went up.
+        """
+        import aiohttp
+        from asyncpraw.exceptions import (
+            ClientException,
+            MediaPostFailed,
+            RedditAPIException,
+            WebSocketException,
+        )
         from asyncprawcore.exceptions import (
-            Forbidden,
             OAuthException,
+            RequestException,
             ResponseException,
-            TooManyRequests,
         )
 
-        message = str(exc)
+        message = str(exc) or type(exc).__name__
 
-        if isinstance(exc, TooManyRequests):
+        if isinstance(exc, RedditAPIException):
+            codes = [item.error_type for item in exc.items]
+            if "RATELIMIT" in codes:
+                # "you are doing that too much": Reddit's own rate limit.
+                return PlatformError(
+                    f"Reddit rate limited this post: {message}",
+                    retryable=True,
+                    rate_limited=True,
+                    response=codes,
+                )
+            # Every other API error is Reddit judging this submission: no such
+            # subreddit, flair required, text posts not allowed, too long...
             return PlatformError(
-                f"Reddit rate limited this post: {message}",
-                http_status=429,
-                retryable=True,
-                rate_limited=True,
+                f"Reddit rejected the content: {message}",
+                retryable=False,
+                invalid_content=True,
+                response=codes,
+            )
+
+        if isinstance(exc, MediaPostFailed):
+            return PlatformError(
+                "Reddit could not process the image.",
+                retryable=False,
+                invalid_content=True,
                 response=message,
             )
 
-        if isinstance(exc, (OAuthException,)):
+        if isinstance(exc, WebSocketException):
+            # submit_image creates the post first and then waits on a
+            # websocket for its address; asyncpraw itself says the post "may
+            # still have been created".
+            return maybe_published("Reddit", "image post", message)
+
+        if isinstance(exc, OAuthException):
             return PlatformError(
                 f"Reddit rejected the credentials: {message}. Check the client "
                 "ID, secret, username and password, and that the app is of "
@@ -200,52 +240,56 @@ class RedditAdapter(PlatformAdapter):
                 response=message,
             )
 
-        if isinstance(exc, Forbidden):
+        if isinstance(exc, ResponseException):
+            status = getattr(exc.response, "status", None)
+            if status == 429:
+                return PlatformError(
+                    f"Reddit rate limited this post: {message}",
+                    http_status=429,
+                    retryable=True,
+                    rate_limited=True,
+                    response=message,
+                )
+            if status == 403:
+                return PlatformError(
+                    f"Reddit refused this submission: {message}. The account may be "
+                    "banned from the subreddit, or the subreddit may require flair "
+                    "or a minimum karma.",
+                    http_status=403,
+                    retryable=False,
+                    response=message,
+                )
+            if status is not None and status >= 500:
+                return PlatformError(
+                    f"Reddit error: {message}", http_status=status, retryable=True, response=message
+                )
             return PlatformError(
-                f"Reddit refused this submission: {message}. The account may be "
-                "banned from the subreddit, or the subreddit may require flair "
-                "or a minimum karma.",
-                http_status=403,
+                f"Reddit refused this request: {message}",
+                http_status=status,
                 retryable=False,
                 response=message,
             )
 
-        # RATELIMIT comes back as a normal APIException, not TooManyRequests.
-        lowered = message.lower()
-        if "ratelimit" in lowered or "try again in" in lowered:
+        if isinstance(exc, RequestException):
+            original = getattr(exc, "original_exception", None)
+            if publishes and not isinstance(original, aiohttp.ClientConnectorError):
+                # A connection that opened and then failed or timed out: the
+                # submit may have been received.
+                return maybe_published("Reddit", "post", type(original).__name__)
             return PlatformError(
-                f"Reddit rate limited this post: {message}",
-                retryable=True,
-                rate_limited=True,
+                f"Could not reach Reddit: {message}", retryable=True, response=message
+            )
+
+        if isinstance(exc, ClientException):
+            # asyncpraw refusing the request before sending it.
+            return PlatformError(
+                f"Reddit cannot take this post: {message}",
+                retryable=False,
+                invalid_content=True,
                 response=message,
             )
 
-        for marker in (
-            "subreddit_required",
-            "no_text",
-            "too_long",
-            "invalid",
-            "banned",
-            "nonexistent",
-        ):
-            if marker in lowered:
-                return PlatformError(
-                    f"Reddit rejected the content: {message}",
-                    retryable=False,
-                    invalid_content=True,
-                    response=message,
-                )
-
-        status_code = None
-        if isinstance(exc, ResponseException):
-            status_code = getattr(exc.response, "status", None)
-
-        return PlatformError(
-            f"Reddit error: {message}",
-            http_status=status_code,
-            retryable=True,
-            response=message,
-        )
+        return PlatformError(f"Reddit error: {message}", retryable=True, response=message)
 
     # --- Interface ---
 
@@ -321,7 +365,7 @@ class RedditAdapter(PlatformAdapter):
                 },
             )
         except Exception as exc:
-            raise self._classify(exc) from exc
+            raise self._classify(exc, publishes=True) from exc
         finally:
             await reddit.close()
 

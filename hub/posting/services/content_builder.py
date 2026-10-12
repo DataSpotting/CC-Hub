@@ -494,14 +494,15 @@ async def _build_quote_content(
         options = post.options or {}
         # Never pick something a target is certain to reject: a 700-character
         # quote sent to Bluesky is a failed post, not a long one.
-        max_chars = registry.tightest_text_limit(normalise_platforms(post.platforms))
+        caps = registry.text_caps(normalise_platforms(post.platforms))
+        max_chars = caps["max_chars"]
 
         quote = await quote_service.select_quote(
             session,
             cooldown_days=post.cooldown_days,
             pool=quote_service.QuotePool.from_options(options),
             rotation=options.get("rotation") or "pool",
-            max_chars=max_chars,
+            **caps,
         )
         if quote is None:
             limit_note = (

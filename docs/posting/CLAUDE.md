@@ -363,9 +363,13 @@ submitted through the form: the loader forgives old data, not bad input.
 
 **Quote selection is length-aware.** `select_quote(max_chars=...)` filters on
 the length of the *posted* form -- text plus the wrapper and the author's name
--- because that is what the platform measures. `registry.tightest_text_limit`
-gives the cap from the platforms a post targets. Without it the rotation hands
-a 700-character quote to Bluesky and the adapter rejects it at send time.
+-- because that is what the platform measures. `registry.text_caps`
+gives the caps from the platforms a post targets: `max_chars`, and `max_bytes` for a
+platform with `counts_bytes` (Threads, which counts UTF-8 bytes -- the curly quotes
+and em-dash of the wrapper are three each, `QUOTE_WRAPPER_BYTES`). Without it the
+rotation hands a 700-character quote to Bluesky and the adapter rejects it at send
+time; without the bytes, a quote that fit 500 characters but not 500 bytes was refused
+by Threads and, never marked used, picked again at every fire.
 
 **A photo on any post type is sent from a public copy.** `custom_text`,
 `news_link` and plain `quote` posts used to send the raw upload path, which
@@ -427,7 +431,8 @@ failed/partial posts only past the age cutoff because `/retry` can revive them.
 with `services.hashtags.fit_hashtags` and that adapter's own `text_length`. Tags go
 in priority order and the first that does not fit ends the line -- never "#qotd but
 not #quote" -- and not even the blank line is added when none fit. The last tag is
-the quote's label (`label_hashtag(author.field)`). `uses_hashtags = False` on
+the quote's label (`label_hashtag(author.field)`). A tag is `\w+` -- Unicode letters, so `#Café`
+stays whole (ASCII-only made it `#Caf`). `uses_hashtags = False` on
 Reddit (no hashtags) and Threads, which honours one tag per post: it gets
 `PostContent.topic` in its `topic_tag` option instead, only when Compose left that
 blank. The list, the label switch and the Threads topic are `QuoteTags` in
@@ -697,7 +702,9 @@ language, and a German bullet under an English author is worse than a lost quote
   not. Set them from the HTTP status and the platform's own error code, never
   by matching on the exception's text -- `str()` on an atproto
   `RequestErrorBase` is the repr of the whole `Response`, so a substring test
-  matches whatever happens to be in a header. Each adapter has a `_classify`
+  matches whatever happens to be in a header. Reddit's comes from
+  `RedditAPIException.items[].error_type` (`RATELIMIT`, else the content's fault)
+  and the HTTP status. Each adapter has a `_classify`
   for this; the two must agree on what a rate limit means, and there is a test
   that says so.
 - Anything that can fail per-platform gets a `post_log` row, committed as it
@@ -973,6 +980,28 @@ is never overwritten by that form.
 
 ## Meta platforms
 
+**A publish whose answer was lost is never retried by itself** (the operator's
+choice). `base.maybe_published`: a `ReadTimeout`, `ReadError` or
+`RemoteProtocolError` (`SENT_THEN_LOST`) on the call that makes a post live -- or a
+200 whose body cannot be read -- may mean it went up, and a retry is a fresh request
+that would post it twice. The error says to check the account, then use Retry. Only
+the publishing calls carry `publishes=True` (Facebook's feed and published photo,
+Threads' and Instagram's `media_publish`; Bluesky's `send_post` through
+`_send_failed`, which reads atproto's `__cause__`; Reddit's submit): creating a
+container or uploading publishes nothing and still retries, and so does a connection
+that never opened. Thread replies follow the same rule, so a lost reply stops the
+thread for "Finish thread". Mastodon is the exception: its `Idempotency-Key` makes a
+retry safe, and the key includes the photos' file names -- copies are named after the
+post, so two photo posts with the same (or no) caption are two posts, while a retry of
+one keeps its key; a key from the text alone made Mastodon drop the second as a repeat
+and the app log it as sent.
+
+**Bluesky logs in once per post, not per call.** `_client()` keeps the session on the
+adapter, so a post, its thread replies and its link comment share it (a login per
+reply could hit Bluesky's limit on new sessions mid-thread), and
+`PlatformAdapter.close()` -- called by `posting_service` once a platform is done --
+lets go of it. Its validation also checks the 3000-byte cap beside 300 graphemes.
+
 **Meta adapters share `services/platforms/meta_graph.py`.** Graph reports
 failures by numeric `code`, and that code -- not the HTTP status -- is what
 decides the retry flags: 190 and the 200s are dead tokens, 4/17/32/613 rate
@@ -1147,6 +1176,12 @@ Check and Compose report and a send logs as that platform's failure; one Threads
 sends its links in the first comment as before, markers taken out of its text.
 **Bluesky shows every address as a short label** (`bluesky.short_label`, 30 characters,
 as Bluesky's own app does) and counts it at that length; the facet keeps the address.
+
+**The first post keeps room for its link.** `split_thread(lead_cost=)` is the room the
+first link takes on the first post; closing links, the tag line and a part's own tags
+are fitted against `room - lead_cost` on that post (`room_at`). When the whole thread
+was one post they used the full limit, the post stayed one, and the link then took it
+over -- 470 + 25 + 25 on Mastodon's 500, refused at send time.
 
 **No post is ever only hashtags.** `split_thread` puts a thread's tags on its last post
 as far as they fit and leaves the rest off, like `_fit_tags` on one post; Bluesky once

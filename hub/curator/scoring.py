@@ -860,3 +860,27 @@ async def installed_models(client: httpx.AsyncClient, settings: CuratorSettings)
             continue
         found.append(InstalledModel(name, round(float(item.get("size") or 0) / 1e9, 1)))
     return sorted(found, key=lambda m: m.name)
+
+
+async def free_gpu(client: httpx.AsyncClient, settings: CuratorSettings) -> list[str]:
+    """Ask Ollama to unload every model it has loaded, and return their names.
+
+    Used around a model trial so each model starts on an empty GPU: Ollama keeps a
+    model for minutes after its last use and, when two do not both fit, can load the
+    next one partly onto the CPU -- slow, and not a fair test. Never raises: a
+    failure only means the GPU is not cleared.
+    """
+    freed: list[str] = []
+    try:
+        response = await client.get(f"{settings.ollama_url}/api/ps", timeout=10.0)
+        loaded = [str(m.get("name") or m.get("model") or "") for m in (response.json().get("models") or [])]
+        for name in filter(None, loaded):
+            # An empty request with keep_alive 0 is Ollama's documented unload.
+            await client.post(
+                f"{settings.ollama_url}/api/generate",
+                json={"model": name, "keep_alive": 0}, timeout=30.0,
+            )
+            freed.append(name)
+    except (httpx.HTTPError, ValueError, AttributeError) as exc:
+        logger.info("Could not free the GPU: %s", exc)
+    return freed

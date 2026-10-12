@@ -499,17 +499,28 @@ def _ollama_with(models, replies=None, missing=()):
 
     tags = {"models": [{"name": n, "size": int(s * 1e9), "details": {"family": f}} for n, s, f in models]}
     asked = []
+    loaded = ["stale:7b"]  # what Ollama still has in memory, as it would from earlier work
+    events = []
 
     def handler(request):
         if request.url.path == "/api/tags":
             return httpx.Response(200, json=tags)
+        if request.url.path == "/api/ps":
+            return httpx.Response(200, json={"models": [{"name": n} for n in loaded]})
         body = _json.loads(request.content)
+        if request.url.path == "/api/generate":
+            events.append(("unload", body["model"], body.get("keep_alive")))
+            loaded[:] = [n for n in loaded if n != body["model"]]
+            return httpx.Response(200, json={"done": True})
+        events.append(("chat", body["model"], None))
+        loaded.append(body["model"])
         asked.append(body["model"])
         if body["model"] in missing:
             return httpx.Response(404, json={"error": "nope"})
         text = f"Rates held by {body['model']}, according to Reuters."
         return httpx.Response(200, json={"message": {"content": _json.dumps({"headline": "h", "text": text})}})
 
+    handler.events = events
     return handler, asked
 
 
@@ -579,3 +590,20 @@ async def test_the_draft_card_offers_the_fold_and_the_script_fills_without_savin
     # Model output is untrusted: it only ever goes in through textContent.
     trial = script[script.index("details.model-trial"):]
     assert "innerHTML" not in trial
+
+
+async def test_the_gpu_is_cleared_before_and_after_each_model_is_tried(web, session, droplet, monkeypatch):
+    from curator import web as web_module
+
+    post = await _draft(session)
+    handler, _ = _ollama_with([("big", 9.0, "qwen2"), ("small", 2.0, "llama")])
+    real = httpx.AsyncClient
+    monkeypatch.setattr(web_module, "make_web_client", lambda: real(transport=httpx.MockTransport(handler)))
+    for model in ("big", "small"):
+        assert (await web.post(f"/posts/{post.id}/try-model", headers=LOCAL, data={"model": model})).status_code == 200
+    # Whatever was loaded is unloaded first; the model tried is unloaded as soon as it answers.
+    models_in_order = [(kind, name) for kind, name, _ in handler.events]
+    assert models_in_order[0] == ("unload", "stale:7b")  # what was loaded before is cleared first
+    assert models_in_order.index(("chat", "big")) < models_in_order.index(("unload", "big")) \
+        < models_in_order.index(("chat", "small"))
+    assert all(keep == 0 for kind, _, keep in handler.events if kind == "unload")

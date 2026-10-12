@@ -1083,11 +1083,17 @@ async def try_model(post_id: int, request: Request, db: AsyncSession = Depends(d
             installed = {m.name for m in await scoring.installed_models(client, settings)}
             if model not in installed:
                 return JSONResponse({"error": f"{model or 'That model'} is not installed in Ollama."}, status_code=422)
-            trial = await drafting.trial_draft(
-                db,
-                OllamaClient(client, settings.model_copy(update={"ollama_model": model})),
-                settings, post.article, post, await _rules(db),
-            )
+            # An empty GPU before and after, so each model is tried on its own (see
+            # scoring.free_gpu). The time reported is the draft's, not the unloading.
+            await scoring.free_gpu(client, settings)
+            try:
+                trial = await drafting.trial_draft(
+                    db,
+                    OllamaClient(client, settings.model_copy(update={"ollama_model": model})),
+                    settings, post.article, post, await _rules(db),
+                )
+            finally:
+                await scoring.free_gpu(client, settings)
         except (scoring.OllamaUnavailable, scoring.OllamaError) as exc:
             return JSONResponse({"model": model, "error": str(exc)})
     return JSONResponse({

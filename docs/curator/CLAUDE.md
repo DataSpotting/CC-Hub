@@ -216,7 +216,10 @@ records which model wrote each draft.
 installed models (Ollama's `/api/tags`, embedding models left out) and each writes the draft in
 turn -- one GPU, so one at a time -- appearing as it finishes. Nothing is saved: "Use this one" only
 fills the post box and the operator still presses Save, so the draft's text and `model_version` are
-untouched by trying. A trial shares `drafting.prepare_draft` (kind, platforms, link, length budget)
+untouched by trying. **The GPU is cleared before and after each model** (`scoring.free_gpu`: Ollama's `/api/ps`, then an
+empty `/api/generate` with `keep_alive: 0` per loaded model), because Ollama keeps a model for minutes and, when two
+do not both fit, loads the next partly onto the CPU -- slow and an unfair test (the likely cause of gemma's 37s per
+article in the first comparison). It also unloads a model scoring or drafting was using, which reloads on its next use. A trial shares `drafting.prepare_draft` (kind, platforms, link, length budget)
 and `write_draft` with the real draft so the two cannot drift; it never resolves a Google News link
 over the network. The route refuses a model not in Ollama's list, commentary, and non-drafts. **This
 is the one Posts feature that needs JavaScript**: results arriving as they finish cannot be a plain

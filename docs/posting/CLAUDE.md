@@ -1227,7 +1227,14 @@ whichever is listed first. The strongest emotion must reach `MIN_STRENGTH` or th
 `neutral` ("no clear emotion", never forced into a label); a neutral post is never offered as
 a *reason*. It is a feature like tone: `post_insights.Features.emotion`, the "What works"
 `emotion` group, the `emotion` cross-filter (the Emotions card leaves out its own), the
-drawer chip, and the digest's "Best feeling". It cannot hear sarcasm and is weaker on short
+drawer chip, and the digest's "Best feeling". **The label is explainable:** `emotions.analyse()`
+returns the words that earned each emotion (biggest contributor first, a negated word never
+listed), `Features.triggers` carries them, the drawer says "Reads as sad because of: grieving,
+lonely; also fearful", and the Emotions card has a collapsible "What each label covers" with
+`EXAMPLES_PER_EMOTION` posts per emotion (the clearest cases for a feeling, the most recent
+for `neutral`, ranked by the feeling's strength and never by engagement) plus "See all" and
+bar clicks that open that emotion's posts. The examples, like the chart, are not narrowed by
+the emotion you clicked. It cannot hear sarcasm and is weaker on short
 posts, and the pages say so: a lens across many posts, not a verdict on one.
 **Licence:** the lexicon is free for research and non-commercial use only (NRC Canada;
 `NRC-LICENSE.txt` sits beside the data with the attribution and the citation it requires:

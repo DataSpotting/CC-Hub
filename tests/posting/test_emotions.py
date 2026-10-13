@@ -35,7 +35,7 @@ def test_a_negated_word_counts_for_nothing():
     assert em.read("happy")["joy"] > 0
     assert em.read("not happy") == {}
     assert em.read("I am never really happy") == {}
-    assert em.read("don’t be happy") == {}                                 # a curly apostrophe is still a negation
+    assert em.read("don\u2019t be happy") == {}                                 # a curly apostrophe is still a negation
 
 
 def test_intensifiers_diminishers_capitals_and_exclamation_marks_change_the_strength():
@@ -102,3 +102,18 @@ def test_emotion_is_a_feature_the_insights_can_rank_and_never_a_reason_when_neut
     (reason,) = pi.reasons(feats("joy"), table)
     assert reason.startswith("Posts that read as joyful do well for you") and "3 posts" in reason
     assert pi.reasons(feats(em.NEUTRAL), table) == []                              # "no clear emotion" is not a reason
+
+
+def test_the_words_behind_a_label_are_listed_biggest_first_and_a_negated_word_is_not():
+    scores, triggers = em.analyse("so happy and joyful, a delightful celebration! not sad")
+    assert em.dominant(scores) == "joy"
+    assert {"happy", "joyful", "delightful"} <= set(triggers["joy"])
+    assert "sad" not in triggers.get("sadness", [])                    # "not sad" counts for nothing
+    assert em.analyse("not happy") == ({}, {})
+    assert em.analyse("Buy now at the link") == ({}, {})
+    assert em.read("so happy and joyful") == em.analyse("so happy and joyful")[0]
+    # Every listed word really is one of the emotion's own: no word explains a feeling it did not earn.
+    lexicon, _ = em._load()
+    for emotion, words in triggers.items():
+        assert all(emotion in em._entry(w, lexicon) for w in words), emotion
+    assert em.analyse("so happy and joyful") == em.analyse("so happy and joyful")      # deterministic

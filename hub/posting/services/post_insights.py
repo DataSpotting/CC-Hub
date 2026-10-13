@@ -141,6 +141,8 @@ class Features:
     #: read is off) and every emotion's strength, strongest first.
     emotion: str = emotions.NEUTRAL
     feelings: dict[str, float] = field(default_factory=dict)
+    #: The words that earned each emotion, biggest first: why a post got its label.
+    triggers: dict[str, list[str]] = field(default_factory=dict)
 
     @property
     def sentiment_label(self) -> str:
@@ -169,11 +171,11 @@ def features_of(
         values["format"] = format_label
     if author_field:
         values["author_field"] = author_field
-    feelings = emotions.read(clean(text))
+    feelings, triggers = emotions.analyse(clean(text))
     emotion = emotions.dominant(feelings)
     if emotions.available():
         values["emotion"] = emotion
-    return Features(values=values, sentiment=score, emotion=emotion, feelings=feelings)
+    return Features(values=values, sentiment=score, emotion=emotion, feelings=feelings, triggers=triggers)
 
 
 # --- Groups, lift and reasons --------------------------------------------------------

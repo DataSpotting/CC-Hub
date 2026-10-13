@@ -519,6 +519,39 @@ def emotion_bars(rows: list[PostRow]) -> list[dict]:
     return out
 
 
+EXAMPLES_PER_EMOTION = 3
+EXAMPLE_CHARS = 220
+#: Words shown as the reason for a label; more than this is noise.
+TRIGGERS_SHOWN = 6
+
+
+def emotion_examples(rows: list[PostRow], per: int = EXAMPLES_PER_EMOTION) -> dict[str, list[dict]]:
+    """A few posts for each emotion, with the words that earned the label.
+
+    For a feeling: the posts that carry it most strongly, so the label's best
+    cases. For ``neutral``: the most recent, which is how you check what "no
+    clear emotion" is covering. Nothing here ranks by engagement; it is for
+    reading what the labels mean.
+    """
+    by: dict[str, list[PostRow]] = defaultdict(list)
+    for row in rows:
+        if row.features:
+            by[row.features.emotion].append(row)
+    out: dict[str, list[dict]] = {}
+    for key, group in by.items():
+        if key == emotions.NEUTRAL:
+            group.sort(key=lambda r: -r.id)
+        else:
+            group.sort(key=lambda r: (-r.features.feelings.get(key, 0.0), -r.id))
+        out[key] = [{
+            "id": r.id, "platform": r.platform, "posted": r.local.strftime("%b %-d"),
+            "text": r.text if len(r.text) <= EXAMPLE_CHARS else r.text[: EXAMPLE_CHARS - 3].rstrip() + "...",
+            "words": r.features.triggers.get(key, [])[:TRIGGERS_SHOWN],
+            "strength": r.features.feelings.get(key),
+        } for r in group[:per]]
+    return out
+
+
 def _entry(row: PostRow, labels: list[str]) -> post_insights.Entry:
     return post_insights.Entry(labels, row.id, row.platform, row.score, row.interactions, row.posted_at.isoformat())
 
@@ -618,6 +651,7 @@ async def dashboard(session: AsyncSession, filters: Filters, *, granularity: str
         "feature_titles": post_insights.FEATURE_TITLES,
         "formats": format_bars(view("format")),
         "emotions": emotion_bars(view("emotion")),
+        "emotion_examples": emotion_examples(view("emotion")),
         "emotions_available": emotions.available(),
         "emotion_names": emotions.ADJECTIVES,
         "leaderboards": leaderboards(view("word"), view("topic")) | {
@@ -679,6 +713,8 @@ def post_dict(row: PostRow, table: dict, *, reasons: bool = True) -> dict:
         "tone": row.features.sentiment_label if row.features else None,
         "emotion": {"key": row.features.emotion, "label": emotions.ADJECTIVES.get(row.features.emotion, row.features.emotion)} if row.features else None,
         "feelings": dict(list(row.features.feelings.items())[:3]) if row.features else {},
+        "emotion_words": row.features.triggers.get(row.features.emotion, [])[:TRIGGERS_SHOWN] if row.features else [],
+        "also_feels": [k for k, v in row.features.feelings.items() if k != row.features.emotion and v >= emotions.MIN_STRENGTH][:2] if row.features else [],
         "reasons": post_insights.reasons(row.features, table) if reasons and row.features and (row.score or 0) >= 1 else [],
     }
 

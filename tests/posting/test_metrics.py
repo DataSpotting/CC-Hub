@@ -534,3 +534,39 @@ async def test_an_ordinary_post_has_no_thread_fields_to_show(session):
     await _tagged(session, 3, NOW - DAY, "just a post", likes=3)
     (post,) = await ms.posts(session, _filters(days="30"), now=NOW)
     assert post["thread_posts"] == 1 and post["first_post"] is None
+
+
+# --- What each emotion label covers ---------------------------------------------------------------------------
+
+
+async def test_each_emotion_comes_with_a_few_example_posts_and_the_words_that_earned_the_label(session):
+    texts = ["delighted", "so happy and joyful, a delightful celebration", "happy day", "joyful and happy and delightful", "a joyful morning"]
+    for n, text in enumerate(texts):
+        await _tagged(session, n, NOW - (n + 1) * DAY, text, likes=5)
+    await _tagged(session, 20, NOW - DAY, "heartbroken, grieving and lonely", likes=5)
+    await _tagged(session, 21, NOW - 2 * DAY, "Buy now at the link " + "x" * 400, likes=5)
+    data = await ms.dashboard(session, _filters(days="30"), now=NOW)
+    examples = data["emotion_examples"]
+    joy = examples["joy"]
+    assert len(joy) == ms.EXAMPLES_PER_EMOTION == 3                     # a few, not all
+    strengths = [e["strength"] for e in joy]
+    assert strengths == sorted(strengths, reverse=True)                  # the clearest cases first
+    assert all(e["words"] for e in joy) and "joyful" in " ".join(" ".join(e["words"]) for e in joy)
+    assert examples["sadness"][0]["words"] and "grieving" in examples["sadness"][0]["words"]
+    (neutral,) = examples["neutral"]
+    assert neutral["words"] == [] and neutral["text"].endswith("...") and len(neutral["text"]) <= ms.EXAMPLE_CHARS
+    # Like the chart, the examples are not narrowed by the emotion you clicked.
+    picked = await ms.dashboard(session, _filters(days="30", emotion="sadness"), now=NOW)
+    assert set(picked["emotion_examples"]) == set(examples)
+
+
+async def test_a_post_says_which_words_gave_it_its_emotion(session):
+    await _tagged(session, 1, NOW - DAY, "so happy and joyful, a delightful celebration", likes=4)
+    await _tagged(session, 2, NOW - DAY, "Buy now at the link", likes=4)
+    posts = {p["text"]: p for p in await ms.posts(session, _filters(days="30"), now=NOW)}
+    joyful = posts["so happy and joyful, a delightful celebration"]
+    assert joyful["emotion"]["key"] == "joy" and {"happy", "joyful"} <= set(joyful["emotion_words"])
+    assert len(joyful["emotion_words"]) <= ms.TRIGGERS_SHOWN
+    assert all(k != "joy" for k in joyful["also_feels"])               # "also" never repeats the main one
+    plain = posts["Buy now at the link"]
+    assert plain["emotion"]["key"] == "neutral" and plain["emotion_words"] == [] and plain["also_feels"] == []

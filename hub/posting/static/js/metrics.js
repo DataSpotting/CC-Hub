@@ -569,8 +569,30 @@
   const emotionColour = (key) => (EMOTION_SLOT[key] ? css(`--s${EMOTION_SLOT[key]}`) : css('--muted'));
   const emotionName = (key) => (data && data.emotion_names && data.emotion_names[key]) || key;
 
+  const openEmotions = new Set();
+
+  function renderEmotionExamples() {
+    const host = clear($('#emotion-examples'));
+    if (!data.emotions_available) return;
+    for (const row of data.emotions) {
+      const details = el('details', { class: 'mx-ex' });
+      details.open = openEmotions.has(row.key);
+      details.addEventListener('toggle', () => { if (details.open) openEmotions.add(row.key); else openEmotions.delete(row.key); });
+      details.append(el('summary', {}, el('i', { class: 'mx-dot', style: `background:${emotionColour(row.key)}` }), ` ${row.label} \u00b7 ${row.posts} post${row.posts === 1 ? '' : 's'}`));
+      for (const ex of data.emotion_examples[row.key] || []) {
+        details.append(el('div', { class: 'mx-ex-item' },
+          el('div', { class: 'mx-ex-text', text: ex.text || '(no text)' }),
+          el('div', { class: 'small muted', text: ex.words.length ? `because of: ${ex.words.join(', ')}` : (row.key === 'neutral' ? 'no emotion words found' : '') }),
+          el('div', { class: 'small muted', text: `${platformName(ex.platform)} \u00b7 ${ex.posted}` })));
+      }
+      details.append(el('button', { type: 'button', class: 'btn btn-sm', onclick: () => { state.emotion = row.key; refresh(); openDrawer({ emotion: row.key }); } }, `See all ${row.posts} post${row.posts === 1 ? '' : 's'}`));
+      host.append(details);
+    }
+  }
+
   function renderEmotions() {
     const rows = data.emotions;
+    renderEmotionExamples();
     if (!data.emotions_available) {
       if (charts['ch-emotions']) { charts['ch-emotions'].destroy(); delete charts['ch-emotions']; }
       $('#emotion-note').textContent = 'The emotional read is switched off: its word-list file could not be read. Tone and everything else are unaffected.';
@@ -583,7 +605,13 @@
         indexAxis: 'y',
         scales: { x: { beginAtZero: true, title: { display: true, text: 'average score (1 = usual)' } }, y: { grid: { display: false } } },
         plugins: { tooltip: { callbacks: { label: (c) => { const r = rows[c.dataIndex]; return `${r.score == null ? 'not read yet' : `score ${r.score}`} · ${num(r.per_post)} interactions per post · ${r.read} of ${r.posts} read${r.read < 3 ? ' (too few to trust)' : ''}`; } } } },
-        onClick: (_e, els) => { if (els.length) toggle('emotion', rows[els[0].index].key); },
+        onClick: (_e, els) => {
+          if (!els.length) return;
+          const key = rows[els[0].index].key;
+          const turningOn = state.emotion !== key;
+          toggle('emotion', key);
+          if (turningOn) openDrawer({ emotion: key });
+        },
       },
     });
   }
@@ -690,6 +718,7 @@
         p.emotion && p.emotion.key !== 'neutral' ? el('span', { class: 'mx-badge', title: 'The main feeling in the words', text: p.emotion.label }) : null,
         p.read ? el('span', { class: 'mx-badge', text: `${p.score == null ? '' : `${p.score}× usual · `}${p.tone}` }) : el('span', { class: 'mx-badge', text: 'not read yet' }),
         safe ? el('a', { href: p.permalink, target: '_blank', rel: 'noopener noreferrer', text: 'Open' }) : null),
+      data.emotions_available && p.emotion ? el('div', { class: 'small muted', text: p.emotion.key === 'neutral' ? 'No clear emotion: no emotion words found.' : `Reads as ${p.emotion.label}${p.emotion_words.length ? ` because of: ${p.emotion_words.join(', ')}` : ''}${p.also_feels.length ? `; also ${p.also_feels.map(emotionName).join(', ')}` : ''}.` }) : null,
       p.thread_posts > 1 ? el('div', { class: 'small muted', text: `Thread of ${p.thread_posts} posts \u00b7 the numbers are the whole thread${p.first_post != null ? `; the first post alone: ${p.first_post} interactions` : ''}` }) : null,
       el('div', { class: 'mx-post-text', text: p.text || '(no text)' }),
       p.read ? el('div', { class: 'mx-post-nums' }, nums.map(([name, v]) => el('span', {}, `${name} `, el('b', { text: num(v) })))) : null,

@@ -104,20 +104,24 @@ def _entry(word: str, words: dict[str, tuple[str, ...]]) -> tuple[str, ...] | No
     return None
 
 
-def read(text: str | None) -> dict[str, float]:
-    """Each emotion's strength in ``text`` (only those above zero), strongest first.
+def analyse(text: str | None) -> tuple[dict[str, float], dict[str, list[str]]]:
+    """Each emotion's strength in ``text``, and the words that earned it.
 
-    Empty when the read is off or nothing in the text carries a feeling. A
-    negated word counts for nothing; an intensifier or diminisher just before a
-    word scales it; a word in capitals counts a little more, and each "!" (up to
-    three) lifts the whole read a little.
+    Strengths (only those above zero) come back strongest first. The words are
+    the ones that counted toward each emotion, as typed and lower-cased, the
+    biggest contributor first, so a page can say *why* a post got its label. A
+    negated word counts for nothing and so is never listed; an intensifier or
+    diminisher just before a word scales it; a word in capitals counts a little
+    more, and each "!" (up to three) lifts the whole read a little. Both are
+    empty when the read is off or nothing in the text carries a feeling.
     """
     loaded = _load()
     if loaded is None or not text:
-        return {}
+        return {}, {}
     words, weights = loaded
     tokens = _WORD.findall(text)
     scores: dict[str, float] = {}
+    earned: dict[str, dict[str, float]] = {}
     for index, token in enumerate(tokens):
         lowered = _norm(token)
         labels = _entry(lowered, words)
@@ -133,12 +137,24 @@ def read(text: str | None) -> dict[str, float]:
             scale *= 1.2
         share = scale / len(labels)
         for emotion in labels:
-            scores[emotion] = scores.get(emotion, 0.0) + share * weights[emotion]
+            amount = share * weights[emotion]
+            scores[emotion] = scores.get(emotion, 0.0) + amount
+            by_word = earned.setdefault(emotion, {})
+            by_word[lowered] = by_word.get(lowered, 0.0) + amount
     if not scores:
-        return {}
+        return {}, {}
     lift = 1 + 0.1 * min(text.count("!"), 3)
     ranked = sorted(scores.items(), key=lambda kv: (-kv[1], EMOTIONS.index(kv[0])))
-    return {emotion: round(strength * lift, 3) for emotion, strength in ranked}
+    triggers = {
+        emotion: [w for w, _ in sorted(earned[emotion].items(), key=lambda kv: (-kv[1], kv[0]))]
+        for emotion, _ in ranked
+    }
+    return {emotion: round(strength * lift, 3) for emotion, strength in ranked}, triggers
+
+
+def read(text: str | None) -> dict[str, float]:
+    """Each emotion's strength in ``text``, strongest first (see ``analyse``)."""
+    return analyse(text)[0]
 
 
 def dominant(scores: dict[str, float]) -> str:

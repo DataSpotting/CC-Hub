@@ -1040,3 +1040,10 @@ a.stat-link .go { color: var(--muted); font-size: .78rem; margin-top: .35rem; }
   body { background: #fff; }
   .card, .mx-post { box-shadow: none; break-inside: avoid; }
 }
+
+/* What each emotion label covers: collapsible examples with the words that earned it */
+.mx-ex { border-top: 1px solid var(--border); padding: .35rem 0; }
+.mx-ex summary { cursor: pointer; font-size: .9rem; display: flex; align-items: center; gap: .35rem; }
+.mx-ex-item { margin: .45rem 0 .45rem 1rem; padding-left: .6rem; border-left: 2px solid var(--border); }
+.mx-ex-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .88rem; }
+.mx-ex .btn { margin: .2rem 0 .3rem 1rem; }

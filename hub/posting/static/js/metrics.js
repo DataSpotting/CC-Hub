@@ -207,6 +207,8 @@
     $('#f-compare').addEventListener('change', (e) => { state.compare = e.target.checked; refresh(); });
     $('#f-reset').addEventListener('click', () => { state = fresh(); metric = 'interactions'; gran = 'day'; refresh(); });
     $('#c-metric').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { metric = b.dataset.metric; refresh(); } });
+    $('#ex-expand').addEventListener('click', () => { $$('#emotion-examples details').forEach((d) => { d.open = true; }); });
+    $('#ex-collapse').addEventListener('click', () => { $$('#emotion-examples details').forEach((d) => { d.open = false; }); });
     $('#c-board').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { board = b.dataset.board; renderBoard(); } });
     $('#c-gran').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { gran = b.dataset.gran; refresh(); } });
   }
@@ -573,6 +575,7 @@
 
   function renderEmotionExamples() {
     const host = clear($('#emotion-examples'));
+    $('#ex-controls').hidden = !data.emotions_available;
     if (!data.emotions_available) return;
     for (const row of data.emotions) {
       const details = el('details', { class: 'mx-ex' });
@@ -583,9 +586,9 @@
         details.append(el('div', { class: 'mx-ex-item' },
           el('div', { class: 'mx-ex-text', text: ex.text || '(no text)' }),
           el('div', { class: 'small muted', text: ex.words.length ? `because of: ${ex.words.join(', ')}` : (row.key === 'neutral' ? 'no emotion words found' : '') }),
-          el('div', { class: 'small muted', text: `${platformName(ex.platform)} \u00b7 ${ex.posted}` })));
+          el('div', { class: 'small muted', text: `${platformName(ex.platform)} \u00b7 ${ex.posted} \u00b7 ${ex.interactions == null ? 'not read yet' : `${num(ex.interactions)} interaction${ex.interactions === 1 ? '' : 's'}`}` })));
       }
-      details.append(el('button', { type: 'button', class: 'btn btn-sm', onclick: () => { state.emotion = row.key; refresh(); openDrawer({ emotion: row.key }); } }, `See all ${row.posts} post${row.posts === 1 ? '' : 's'}`));
+      details.append(el('button', { type: 'button', class: 'btn btn-sm', onclick: () => { state.emotion = row.key; refresh(); openDrawer({ emotion: row.key }, 'interactions'); } }, `See all ${row.posts} post${row.posts === 1 ? '' : 's'}`));
       host.append(details);
     }
   }
@@ -610,7 +613,7 @@
           const key = rows[els[0].index].key;
           const turningOn = state.emotion !== key;
           toggle('emotion', key);
-          if (turningOn) openDrawer({ emotion: key });
+          if (turningOn) openDrawer({ emotion: key }, 'interactions');
         },
       },
     });
@@ -677,8 +680,9 @@
     return bits.length ? bits.join(' · ') : 'All posts in this view';
   }
 
-  async function openDrawer(extra) {
+  async function openDrawer(extra, sort = 'score') {
     drawerExtra = extra;
+    $('#drawer-sort').value = sort;
     drawerOpener = document.activeElement;
     const drawer = $('#drawer');
     drawer.hidden = false;

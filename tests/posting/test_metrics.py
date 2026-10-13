@@ -570,3 +570,46 @@ async def test_a_post_says_which_words_gave_it_its_emotion(session):
     assert all(k != "joy" for k in joyful["also_feels"])               # "also" never repeats the main one
     plain = posts["Buy now at the link"]
     assert plain["emotion"]["key"] == "neutral" and plain["emotion_words"] == [] and plain["also_feels"] == []
+
+
+async def test_emotion_examples_run_from_most_to_fewest_interactions_unread_last(session):
+    texts = [("a delightful celebration", 5), ("so happy and joyful, a delightful celebration", 50), ("happy day, delighted", 20)]
+    for n, (text, likes) in enumerate(texts):
+        await _tagged(session, n, NOW - (n + 1) * DAY, text, likes=likes)
+    await _post(session, 9, NOW - DAY, text="delighted and joyful", likes=None)        # never read: no number, not zero
+    rows = await ms.load_posts(session, _filters(days="30"), NOW - 30 * DAY, NOW)
+    ms.score_posts(rows)
+    joy = ms.emotion_examples(rows, per=10)["joy"]
+    assert [e["interactions"] for e in joy] == [50, 20, 5, None]
+    assert all(e["words"] for e in joy)                                              # the reasons stay on every one
+    assert [e["interactions"] for e in ms.emotion_examples(rows)["joy"]] == [50, 20, 5]    # only a few are shown
+
+
+async def test_equal_interactions_fall_back_to_the_clearer_feeling_then_the_newer_post(session):
+    await _tagged(session, 1, NOW - 3 * DAY, "happy day", likes=10)                                       # the weakest joy
+    await _tagged(session, 2, NOW - 2 * DAY, "so happy and joyful, a delightful celebration", likes=10)     # the clearer joy
+    await _tagged(session, 3, NOW - DAY, "so happy and joyful, a delightful celebration", likes=10)         # same, and newer
+    rows = await ms.load_posts(session, _filters(days="30"), NOW - 30 * DAY, NOW)
+    ms.score_posts(rows)
+    ids = [e["id"] for e in ms.emotion_examples(rows)["joy"]]
+    by_text = {r.id: r.text for r in rows}
+    assert by_text[ids[2]] == "happy day"                                 # the weakest feeling is last
+    assert ids[0] > ids[1]                                                # between equals the newer comes first
+
+
+async def test_no_clear_emotion_is_ordered_the_same_way(session):
+    for n, likes in enumerate([3, 40, 12]):
+        await _tagged(session, n, NOW - (n + 1) * DAY, f"Buy now at the link {n}", likes=likes)
+    data = await ms.dashboard(session, _filters(days="30"), now=NOW)
+    assert [e["interactions"] for e in data["emotion_examples"]["neutral"]] == [40, 12, 3]
+
+
+async def test_the_posts_api_can_sort_by_raw_interactions_and_ignores_an_unknown_sort(client, session):
+    now = datetime.now(UTC).replace(tzinfo=None)
+    for n, likes in enumerate([7, 90, 30]):
+        await _tagged(session, n, now - (n + 1) * DAY, f"post {n}", likes=likes)
+    await _post(session, 9, now - DAY, text="unread one", likes=None)
+    by_interactions = (await client.get("/api/metrics/posts?days=7&sort=interactions")).json()["posts"]
+    assert [p["interactions"] for p in by_interactions] == [90, 30, 7, None]
+    default = (await client.get("/api/metrics/posts?days=7")).json()["posts"]
+    assert (await client.get("/api/metrics/posts?days=7&sort=bogus")).json()["posts"] == default

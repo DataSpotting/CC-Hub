@@ -65,7 +65,7 @@ async def dashboard_data(request: Request, granularity: str = "day", metric: str
 @router.get("/api/metrics/posts")
 async def posts_data(request: Request, sort: str = "score", db: AsyncSession = Depends(get_db),
                      _user: str = Depends(require_login)):
-    rows = await metrics_service.posts(db, _filters(request), sort="newest" if sort == "newest" else "score")
+    rows = await metrics_service.posts(db, _filters(request), sort=sort if sort in ("newest", "interactions") else "score")
     return JSONResponse({"posts": rows, "platform_names": platform_names()})
 
 

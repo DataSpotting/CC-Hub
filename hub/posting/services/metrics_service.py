@@ -526,12 +526,14 @@ TRIGGERS_SHOWN = 6
 
 
 def emotion_examples(rows: list[PostRow], per: int = EXAMPLES_PER_EMOTION) -> dict[str, list[dict]]:
-    """A few posts for each emotion, with the words that earned the label.
+    """A few posts for each emotion, most interactions first, with the words that
+    earned the label.
 
-    For a feeling: the posts that carry it most strongly, so the label's best
-    cases. For ``neutral``: the most recent, which is how you check what "no
-    clear emotion" is covering. Nothing here ranks by engagement; it is for
-    reading what the labels mean.
+    The top performers under each label, in the operator's order: most to least
+    interactions, a post not read yet (no number, which is not zero) after every
+    read one, then the more strongly it carries the feeling, then the newer. They
+    are therefore not necessarily the *clearest* cases of a label, which is why
+    each one lists the words behind it, so the label can still be checked.
     """
     by: dict[str, list[PostRow]] = defaultdict(list)
     for row in rows:
@@ -539,15 +541,13 @@ def emotion_examples(rows: list[PostRow], per: int = EXAMPLES_PER_EMOTION) -> di
             by[row.features.emotion].append(row)
     out: dict[str, list[dict]] = {}
     for key, group in by.items():
-        if key == emotions.NEUTRAL:
-            group.sort(key=lambda r: -r.id)
-        else:
-            group.sort(key=lambda r: (-r.features.feelings.get(key, 0.0), -r.id))
+        group.sort(key=lambda r: (r.interactions is None, -(r.interactions or 0), -r.features.feelings.get(key, 0.0), -r.id))
         out[key] = [{
             "id": r.id, "platform": r.platform, "posted": r.local.strftime("%b %-d"),
             "text": r.text if len(r.text) <= EXAMPLE_CHARS else r.text[: EXAMPLE_CHARS - 3].rstrip() + "...",
             "words": r.features.triggers.get(key, [])[:TRIGGERS_SHOWN],
             "strength": r.features.feelings.get(key),
+            "interactions": r.interactions,
         } for r in group[:per]]
     return out
 
@@ -720,7 +720,8 @@ def post_dict(row: PostRow, table: dict, *, reasons: bool = True) -> dict:
 
 
 async def posts(session: AsyncSession, filters: Filters, *, sort: str = "score", now: datetime | None = None, limit: int = POST_LIMIT) -> list[dict]:
-    """The posts behind whatever was clicked, best first (or newest)."""
+    """The posts behind whatever was clicked: best score first, or newest, or most
+    interactions (raw, a post not read yet last)."""
     now = now or utcnow()
     since, until = filters.window(now)
     base = filters.without("sentiment", "word", "weekday", "hour", "day", "post", "format", "topic", "emotion")
@@ -730,6 +731,8 @@ async def posts(session: AsyncSession, filters: Filters, *, sort: str = "score",
     chosen = narrow(rows, filters)
     if sort == "newest":
         chosen.sort(key=lambda r: r.posted_at, reverse=True)
+    elif sort == "interactions":
+        chosen.sort(key=lambda r: (r.interactions is None, -(r.interactions or 0), -r.id))
     else:
         chosen.sort(key=lambda r: (r.score is None, -(r.score or 0), -r.id))
     return [post_dict(r, table) for r in chosen[:limit]]

@@ -1231,9 +1231,12 @@ drawer chip, and the digest's "Best feeling". **The label is explainable:** `emo
 returns the words that earned each emotion (biggest contributor first, a negated word never
 listed), `Features.triggers` carries them, the drawer says "Reads as sad because of: grieving,
 lonely; also fearful", and the Emotions card has a collapsible "What each label covers" with
-`EXAMPLES_PER_EMOTION` posts per emotion (the clearest cases for a feeling, the most recent
-for `neutral`, ranked by the feeling's strength and never by engagement) plus "See all" and
-bar clicks that open that emotion's posts. The examples, like the chart, are not narrowed by
+`EXAMPLES_PER_EMOTION` posts per emotion, **most interactions first** (the operator's order:
+a post not read yet sorts after every read one, then the stronger feeling, then the newer), so
+they are the top performers under each label, not necessarily its clearest cases -- each lists
+the words behind it so the label can still be checked. Expand all / Collapse all sit by the
+heading, and "See all" and bar clicks open that emotion's posts in the drawer sorted by raw
+interactions (`sort=interactions`; the drawer's default is still "Best first", the score). The examples, like the chart, are not narrowed by
 the emotion you clicked. It cannot hear sarcasm and is weaker on short
 posts, and the pages say so: a lens across many posts, not a verdict on one.
 **Licence:** the lexicon is free for research and non-commercial use only (NRC Canada;

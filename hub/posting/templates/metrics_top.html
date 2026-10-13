@@ -37,6 +37,7 @@
       <span class="mx-badge">{{ p.score }}× usual · {{ p.tone }} tone</span>
       {% if p.permalink and (p.permalink.startswith('https://') or p.permalink.startswith('http://')) %}<a href="{{ p.permalink }}" target="_blank" rel="noopener noreferrer">Open post</a>{% endif %}
     </div>
+    {% if p.thread_posts > 1 %}<div class="small muted">Thread of {{ p.thread_posts }} posts &middot; the numbers are the whole thread{% if p.first_post is not none %}; the first post alone: {{ p.first_post }} interactions{% endif %}</div>{% endif %}
     <div class="mx-post-text">{{ p.text or '(no text)' }}</div>
     <div class="mx-post-nums">
       <span>Views <b>{{ num(p.views) }}</b></span><span>Reach <b>{{ num(p.reach) }}</b></span>

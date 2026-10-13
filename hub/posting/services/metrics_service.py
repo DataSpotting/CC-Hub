@@ -160,6 +160,10 @@ class PostRow:
     kind: post_kinds.Kind
     tags: tuple[str, ...] = ()
     topic: str | None = None
+    #: Posts in the thread this row stands for (1 for an ordinary post), and the
+    #: first post's own numbers when the totals are a whole thread's.
+    parts: int = 1
+    head: dict | None = None
     features: post_insights.Features | None = None
     score: float | None = None
 
@@ -236,7 +240,10 @@ async def load_posts(
     rows = []
     for post, snap in (await session.execute(query)).all():
         local = to_local(post.posted_at)
-        text = post.text_sent or post.quote_text or ""
+        # A thread is one row, but its tone, feeling and words are the whole
+        # thread's: its first post alone is usually the hook.
+        thread = post_kinds.thread_texts(post.extra)
+        text = "\n\n".join(thread) if thread else (post.text_sent or post.quote_text or "")
         rows.append(PostRow(
             id=post.id, platform=post.platform, posted_at=post.posted_at, local=local,
             text=text, content_type=post.content_type, author_field=post.author_field,
@@ -249,6 +256,8 @@ async def load_posts(
             kind=post_kinds.kind_of_published(post),
             tags=tuple(dict.fromkeys(post_insights.hashtags(text))),
             topic=(post.topic or None) if post.platform == "threads" else None,
+            parts=len(thread) if thread else 1,
+            head=(snap.extra or {}).get("head") if snap and isinstance((snap.extra or {}).get("head"), dict) else None,
         ))
     return rows
 
@@ -659,6 +668,8 @@ def post_dict(row: PostRow, table: dict, *, reasons: bool = True) -> dict:
         "posted": row.local.strftime("%b %d, %Y %-I:%M %p"), "date": row.local.date().isoformat(),
         "text": row.text, "permalink": row.permalink, "type": row.content_type, "origin": row.origin,
         "format": {"key": row.kind.key, "label": row.kind.label}, "tags": list(row.tags), "topic": row.topic,
+        "thread_posts": row.parts,
+        "first_post": (sum((row.head or {}).get(k) or 0 for k in ("likes", "reposts", "replies", "quotes")) if row.head else None),
         "field": row.author_field, "images": row.image_count,
         "read": row.read, "likes": row.likes, "reposts": row.reposts, "replies": row.replies,
         "quotes": row.quotes, "views": row.views, "saves": row.saves, "reach": row.reach,

@@ -81,6 +81,43 @@ def thread_in_extra(extra: dict | None) -> bool:
     return isinstance(progress, dict) and len(progress.get("posts") or []) > 1
 
 
+def thread_texts(extra: dict | None) -> list[str] | None:
+    """Every post of a sent thread, the first first, or None when it is not one.
+
+    The texts are saved with the first post (``response.thread.posts``), so a
+    thread can be read as a whole long after it went out. Only posts that went
+    out count, and a thread of one sent post is just that post (None). Kept as
+    strings only: this is read back from JSON and must never raise.
+    """
+    response = (extra or {}).get("response")
+    progress = response.get("thread") if isinstance(response, dict) else None
+    posts = progress.get("posts") if isinstance(progress, dict) else None
+    if not isinstance(posts, list) or len(posts) < 2:
+        return None
+    # A thread that stopped part-way has posts that never went out: not part of
+    # what was read, said or earned.
+    sent = len(thread_ids(extra))
+    texts = [str(p) for p in (posts[:sent] if sent else posts)]
+    return texts if len(texts) > 1 else None
+
+
+def thread_ids(extra: dict | None) -> list[str]:
+    """The ids of the posts of a thread that actually went out, the first first.
+
+    ``extra.thread.ids`` is rewritten after every reply, so it is the one to
+    read; the copy under ``response.thread`` was taken when only the first post
+    existed. A thread cut short has fewer ids than posts, and only those are
+    posts that can be read back.
+    """
+    saved = (extra or {}).get("thread")
+    ids = saved.get("ids") if isinstance(saved, dict) else None
+    if not isinstance(ids, list):
+        response = (extra or {}).get("response")
+        progress = response.get("thread") if isinstance(response, dict) else None
+        ids = progress.get("ids") if isinstance(progress, dict) else None
+    return [str(i) for i in ids or [] if i]
+
+
 def kind_of_scheduled(post) -> Kind:
     """The kind of a queued or finished ``ScheduledPost``.
 

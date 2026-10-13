@@ -1163,6 +1163,33 @@ and the `format` cross-filter plus the "What works" `format` feature replace the
 `content_type` feature (the format includes thread and photo; the Post type select still
 filters the stored `content_type`).
 
+**A thread is one row, read as a whole.** A thread (Bluesky, Mastodon, Threads share the
+code) gets one `published_posts` row per platform, for its *first* post: `text_sent` and
+`external_id` are the opening post's. It is still listed as one post -- that is how the
+operator thinks of it, and six rows per thread would skew every count -- but its numbers
+used to be the opening post's alone, and the opening post is usually the hook, so tone,
+emotion and engagement all under-read it. Now: (1) `post_kinds.thread_texts` joins the
+posts that actually went out (the texts are saved with the first post in
+`extra.response.thread.posts`; a thread that stopped part-way counts only what was sent), and
+`metrics_service.load_posts` reads that as the row's text, so tone, emotion, words, hashtags
+and length are the whole thread's. (2) `engagement_service.take_reading` reads *every* sent
+post of a thread (`post_kinds.thread_ids`: **`extra.thread.ids`**, rewritten after each
+reply -- the copy under `extra.response.thread` only has the first), sums them None-aware
+into the snapshot's ordinary columns, and keeps the first post's own numbers in
+`snapshot.extra["head"]` with `thread_posts` / `thread_read`. A later post that fails or is
+gone is skipped and never costs the first post's reading; a rate limit stops the rest;
+`MAX_THREAD_READS` caps the calls. So `PostRow.interactions`, the score, Results, the digest and
+the curator API's `engagement` are all the *whole thread's* number. **The score ranks a
+thread by that total** (the operator's choice), so threads score higher than single posts by
+design -- the Post types card and the digest say so. (3) `own_replies()` takes the author's own
+replies out of "replies": a platform counts every reply to a post, so each post with a
+follow-up in the thread carries one of the author's own, and a link comment the app posted
+(`extra.link_comment` starting "ok") is another; the number removed is kept in
+`snapshot.extra["own_replies"]`. That assumption comes from how the APIs count and has only
+run against fakes; check it on a real account. There is no backfill: past readings are never
+overwritten, so a thread read before this change stays first-post-only until "Refresh now"
+re-reads the last 30 days.
+
 **Leaderboards: hashtags across platforms, Threads topics on their own**
 (`post_insights.leaderboard`). Hashtags are read from `text_sent`, the text each platform
 actually received (so ones the app added count), lower-cased by `post_insights.hashtags`

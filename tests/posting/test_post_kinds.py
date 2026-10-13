@@ -53,3 +53,20 @@ def test_queued_and_sent_rows_are_classified_from_their_own_fields():
     assert pk.kind_of_published(sent).key == "quote"
     found = SimpleNamespace(content_type=None, image_count=0, origin="manual", extra=None)
     assert pk.kind_of_published(found).key == pk.OUTSIDE
+
+
+def test_a_threads_texts_and_ids_come_from_where_they_are_saved():
+    extra = {
+        "thread": {"sent": 2, "total": 3, "ids": ["a", "b"], "error": None},
+        "response": {"thread": {"posts": ["one", "two", "three"], "ids": ["a"]}},
+    }
+    assert pk.thread_ids(extra) == ["a", "b"]                      # extra.thread is rewritten after every reply
+    assert pk.thread_texts(extra) == ["one", "two"]                # a post that never went out is not part of it
+    only_first = {"response": {"thread": {"posts": ["one", "two"], "ids": ["a"]}}}
+    assert pk.thread_ids(only_first) == ["a"] and pk.thread_texts(only_first) is None   # one sent post is just that post
+
+
+def test_thread_readers_never_raise_on_what_is_not_a_thread():
+    for extra in (None, {}, {"response": "text"}, {"response": {"thread": "x"}}, {"thread": {"ids": "nope"}}, {"response": {"thread": {"posts": ["only"]}}}):
+        assert pk.thread_texts(extra) is None
+        assert isinstance(pk.thread_ids(extra), list)

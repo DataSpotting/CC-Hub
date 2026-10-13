@@ -37,7 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import database
 from app.models import AccountSnapshot, EngagementSnapshot, PublishedPost
 from app.timeutils import utcnow
-from services import settings_service
+from services import post_kinds, settings_service
 from services.platforms import registry
 from services.platforms.base import PlatformError, PostGone
 
@@ -56,6 +56,9 @@ MAX_PER_RUN = 300
 #: a listing can lag behind a post made a moment ago.
 LISTING_LAG = timedelta(hours=2)
 REFRESH = 0
+#: The most posts of one thread read back in a single reading: each is a call.
+MAX_THREAD_READS = 25
+NUMBERS = ("likes", "reposts", "replies", "quotes", "views", "saves")
 
 STATUS_KEY = "engagement_status"
 DRY_RUN_PREFIX = "dryrun-"
@@ -179,6 +182,49 @@ class _Adapters:
         return self.cache[platform]
 
 
+def own_replies(extra: dict | None, *, index: int, count: int) -> int:
+    """Replies the author made under post ``index`` of a ``count``-post thread.
+
+    A platform counts every reply to a post, the author's own included, so
+    post one's "replies" carries the thread's next post, and a link comment the
+    app put under a post is one more. Neither is anyone's engagement. Assumed,
+    from how the APIs count, not checked against a real account.
+    """
+    own = 1 if index < count - 1 else 0
+    if index == 0 and str((extra or {}).get("link_comment") or "").startswith("ok"):
+        own += 1
+    return own
+
+
+def _total(values: list[int | None]) -> int | None:
+    """A sum that is None only when no post reported the number (never a made-up 0)."""
+    present = [v for v in values if v is not None]
+    return sum(present) if present else None
+
+
+async def _read_thread(adapter, ids: list[str], head, row_extra: dict | None, report: RunReport, platform: str):
+    """The later posts of a thread, read one by one.
+
+    Returns (numbers per post including the head, how many were read). A later
+    post that fails or is gone is skipped and the reading stands without it: it
+    must never cost the first post's reading. A rate limit stops the rest, since
+    asking again would only make it worse.
+    """
+    found = [head]
+    for post_id in ids[1:MAX_THREAD_READS]:
+        try:
+            found.append(await adapter.fetch_metrics(post_id))
+        except PostGone:
+            logger.info("%s thread post %s no longer answers", platform, post_id)
+        except PlatformError as exc:
+            logger.warning("Reading %s thread post %s failed: %s", platform, post_id, exc.message)
+            if exc.rate_limited:
+                break
+        except Exception:
+            logger.exception("Reading %s thread post %s failed", platform, post_id)
+    return found
+
+
 async def take_reading(
     session: AsyncSession,
     row: PublishedPost,
@@ -211,18 +257,32 @@ async def take_reading(
         await _note_failure(session, row, report, f"Unexpected error: {exc}", now)
         return None
 
+    # A thread is one row but several posts; read all of them and keep the first
+    # post's own numbers beside the totals.
+    ids = [external_id, *post_kinds.thread_ids(row.extra)[1:]] if post_kinds.thread_in_extra(row.extra) else [external_id]
+    read = await _read_thread(adapter, ids, metrics, row.extra, report, platform) if len(ids) > 1 else [metrics]
+    removed = 0
+    per_post = []
+    for index, m in enumerate(read):
+        numbers = {name: getattr(m, name) for name in NUMBERS}
+        if numbers["replies"] is not None:
+            own = own_replies(row.extra, index=index, count=len(ids))
+            numbers["replies"], gone = max(0, numbers["replies"] - own), min(numbers["replies"], own)
+            removed += gone
+        per_post.append(numbers)
+    totals = {name: _total([n[name] for n in per_post]) for name in NUMBERS}
+    extra = {**metrics.extra, **({"missing": metrics.missing} if metrics.missing else {})}
+    if removed:
+        extra["own_replies"] = removed
+    if len(ids) > 1:
+        extra.update(head=per_post[0], thread_posts=len(ids), thread_read=f"{len(read)} of {len(ids)}")
     snapshot = EngagementSnapshot(
         published_post_id=row_id,
         platform=platform,
         checkpoint=checkpoint,
         fetched_at=now,
-        likes=metrics.likes,
-        reposts=metrics.reposts,
-        replies=metrics.replies,
-        quotes=metrics.quotes,
-        views=metrics.views,
-        saves=metrics.saves,
-        extra={**metrics.extra, **({"missing": metrics.missing} if metrics.missing else {})} or None,
+        extra=extra or None,
+        **totals,
     )
     session.add(snapshot)
     if any(key in (row.extra or {}) for key in ("gone_seen_at", "read_error")):

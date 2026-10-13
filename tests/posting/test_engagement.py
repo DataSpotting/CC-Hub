@@ -627,3 +627,110 @@ async def test_the_insights_check_prints_meta_s_own_answer(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert '"type": "USER"' in out and "needs a Page token" in out
     assert "SECRET-TOKEN" not in out
+
+
+# --- A thread is one row but several posts -------------------------------------------------
+
+
+def _thread_extra(ids, planned=None, **more):
+    planned = planned or len(ids)
+    return {
+        "thread": {"sent": len(ids), "total": planned, "ids": ids, "error": None},
+        "response": {"thread": {"posts": [f"post {i}" for i in range(planned)], "ids": ids[:1]}},
+        **more,
+    }
+
+
+async def _read_once(session, row, now):
+    row_id = row.id
+    report, _ = await eng.daily(now=now)
+    return report, await _readings(session, row_id)
+
+
+async def test_a_thread_reading_adds_up_every_post_and_keeps_the_first_posts_own_numbers(session, fake):
+    now = utcnow()
+    row = await _published(session, "at://t1", now - 2 * DAY, extra=_thread_extra(["at://t1", "at://t2", "at://t3"]))
+    fake.numbers.update({
+        "at://t1": Metrics(likes=10, reposts=2, replies=3),
+        "at://t2": Metrics(likes=4, reposts=1, replies=2),
+        "at://t3": Metrics(likes=1, reposts=None, replies=0),
+    })
+    report, (reading,) = await _read_once(session, row, now)
+    assert fake.asked[:3] == ["at://t1", "at://t2", "at://t3"]
+    # Replies: each post but the last has the author's own next post under it.
+    assert (reading.likes, reading.reposts, reading.replies, reading.views) == (15, 3, 3, None)
+    assert reading.extra["head"] == {"likes": 10, "reposts": 2, "replies": 2, "quotes": None, "views": None, "saves": None}
+    assert (reading.extra["thread_posts"], reading.extra["thread_read"], reading.extra["own_replies"]) == (3, "3 of 3", 2)
+    assert report.taken == 1
+
+
+async def test_a_later_post_that_fails_or_is_gone_never_costs_the_first_posts_reading(session, fake):
+    now = utcnow()
+    row = await _published(session, "at://t1", now - 2 * DAY, extra=_thread_extra(["at://t1", "at://t2", "at://t3"]))
+    fake.numbers["at://t1"] = Metrics(likes=10, replies=1)
+    fake.gone.add("at://t2")
+    fake.refuse["at://t3"] = "temporarily unavailable"
+    row_id = row.id
+    report, (reading,) = await _read_once(session, row, now)
+    assert (reading.likes, reading.replies, reading.extra["thread_read"]) == (10, 0, "1 of 3")
+    assert report.taken == 1 and not report.failed_by
+    await session.rollback()
+    assert "read_error" not in ((await session.get(PublishedPost, row_id)).extra or {})
+
+
+async def test_a_failed_first_post_is_a_failed_reading_and_later_posts_are_not_even_asked(session, fake):
+    now = utcnow()
+    row = await _published(session, "at://t1", now - 2 * DAY, extra=_thread_extra(["at://t1", "at://t2"]))
+    fake.refuse["at://t1"] = "refused"
+    report, readings = await _read_once(session, row, now)
+    assert readings == [] and report.failed_by == {"bluesky": 1}
+    assert "at://t2" not in fake.asked                              # the rest of the thread is never asked about
+
+
+async def test_a_thread_that_stopped_part_way_reads_only_the_posts_that_went_out(session, fake):
+    now = utcnow()
+    row = await _published(session, "at://t1", now - 2 * DAY, extra=_thread_extra(["at://t1", "at://t2"], planned=4))
+    fake.numbers.update({"at://t1": Metrics(likes=5, replies=2), "at://t2": Metrics(likes=2, replies=0)})
+    _, (reading,) = await _read_once(session, row, now)
+    assert fake.asked[:2] == ["at://t1", "at://t2"] and "at://t3" not in fake.asked
+    assert (reading.likes, reading.replies, reading.extra["thread_posts"]) == (7, 1, 2)    # only post one has a follow-up
+
+
+async def test_the_number_of_posts_read_in_one_reading_is_capped(session, fake, monkeypatch):
+    monkeypatch.setattr(eng, "MAX_THREAD_READS", 3)
+    now = utcnow()
+    ids = [f"at://t{i}" for i in range(6)]
+    row = await _published(session, ids[0], now - 2 * DAY, extra=_thread_extra(ids))
+    _, (reading,) = await _read_once(session, row, now)
+    assert fake.asked[:3] == ids[:3] and not set(ids[3:]) & set(fake.asked)
+    assert reading.extra["thread_read"] == "3 of 6"
+
+
+async def test_an_ordinary_post_is_read_exactly_as_before(session, fake):
+    now = utcnow()
+    row = await _published(session, "at://plain", now - 2 * DAY)
+    fake.numbers["at://plain"] = Metrics(likes=7, replies=3)
+    _, (reading,) = await _read_once(session, row, now)
+    assert (reading.likes, reading.replies, reading.extra) == (7, 3, None)
+
+
+async def test_the_link_comment_the_app_posted_is_not_counted_as_a_reply(session, fake):
+    now = utcnow()
+    posted = await _published(session, "at://a", now - 2 * DAY, extra={"link_comment": "ok: abc"})
+    failed = await _published(session, "at://b", now - 2 * DAY, extra={"link_comment": "failed: nope"})
+    fake.numbers.update({"at://a": Metrics(likes=1, replies=3), "at://b": Metrics(likes=1, replies=3)})
+    posted_id, failed_id = posted.id, failed.id
+    await eng.daily(now=now)
+    (a,) = await _readings(session, posted_id)
+    a_seen = (a.replies, a.extra)              # read now: the next _readings() rolls back and expires it
+    (b,) = await _readings(session, failed_id)
+    assert (a_seen[0], a_seen[1]["own_replies"]) == (2, 1)
+    assert (b.replies, b.extra) == (3, None)
+
+
+def test_own_replies_are_one_per_post_with_a_follow_up_plus_a_posted_link_comment():
+    assert eng.own_replies(None, index=0, count=1) == 0
+    assert eng.own_replies(None, index=0, count=3) == 1 and eng.own_replies(None, index=2, count=3) == 0
+    assert eng.own_replies({"link_comment": "ok: 1"}, index=0, count=1) == 1
+    assert eng.own_replies({"link_comment": "ok: 1"}, index=1, count=3) == 1      # the comment is under the first post only
+    assert eng.own_replies({"link_comment": "failed: x"}, index=0, count=1) == 0

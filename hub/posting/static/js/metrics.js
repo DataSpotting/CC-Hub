@@ -690,6 +690,7 @@
         p.emotion && p.emotion.key !== 'neutral' ? el('span', { class: 'mx-badge', title: 'The main feeling in the words', text: p.emotion.label }) : null,
         p.read ? el('span', { class: 'mx-badge', text: `${p.score == null ? '' : `${p.score}× usual · `}${p.tone}` }) : el('span', { class: 'mx-badge', text: 'not read yet' }),
         safe ? el('a', { href: p.permalink, target: '_blank', rel: 'noopener noreferrer', text: 'Open' }) : null),
+      p.thread_posts > 1 ? el('div', { class: 'small muted', text: `Thread of ${p.thread_posts} posts \u00b7 the numbers are the whole thread${p.first_post != null ? `; the first post alone: ${p.first_post} interactions` : ''}` }) : null,
       el('div', { class: 'mx-post-text', text: p.text || '(no text)' }),
       p.read ? el('div', { class: 'mx-post-nums' }, nums.map(([name, v]) => el('span', {}, `${name} `, el('b', { text: num(v) })))) : null,
       p.reasons.length ? el('div', {}, el('div', { class: 'small muted', text: 'Why it probably did well' }), el('ul', { class: 'mx-reasons' }, p.reasons.map((r) => el('li', { text: r })))) : null);

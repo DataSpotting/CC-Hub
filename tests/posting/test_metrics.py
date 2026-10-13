@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 import httpx
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 
 from app.models import (
     AccountSnapshot,
@@ -247,7 +248,6 @@ async def test_followers_are_stored_once_a_day_and_one_failure_stops_nobody(sess
     await eng.record_followers(session, adapters, report, now=NOW)
     await eng.record_followers(session, _Adapters({"mastodon": _Followers(count=80)}), eng.RunReport(), now=NOW + timedelta(hours=3))
     await session.rollback()
-    from sqlalchemy import select
     rows = (await session.execute(select(AccountSnapshot))).scalars().all()
     assert [(r.platform, r.followers) for r in rows] == [("mastodon", 80)]    # same day replaced, not doubled
     assert "bluesky" in report.follower_errors and report.followers == {"mastodon": 77}
@@ -494,3 +494,43 @@ async def test_the_dashboard_api_and_csv_carry_the_emotion(client, session):
     assert (await client.get("/api/metrics/dashboard?days=7&emotion=sadness")).json()["kpis"]["current"]["posts"] == 0
     csv = (await client.get("/api/metrics/posts.csv?days=7")).text
     assert "emotion" in csv.splitlines()[0] and "joyful" in csv
+
+
+# --- A thread is read as a whole -------------------------------------------------------------------------------
+
+
+def _sent_thread(parts, sent=None):
+    ids = [f"id-{i}" for i in range(sent or len(parts))]
+    return {
+        "thread": {"sent": len(ids), "total": len(parts), "ids": ids, "error": None},
+        "response": {"thread": {"posts": parts, "ids": ids[:1]}},
+    }
+
+
+async def test_a_thread_is_one_row_read_over_all_its_posts(session):
+    parts = ["A story about my week", "heartbroken, grieving and lonely #habits", "grieving and lonely again #habits"]
+    row = await _tagged(session, 1, NOW - DAY, parts[0], kind="custom_text", likes=9, extra=_sent_thread(parts))
+    snap = (await session.execute(select(EngagementSnapshot).where(EngagementSnapshot.published_post_id == row.id))).scalar_one()
+    snap.extra = {"head": {"likes": 4, "reposts": 1, "replies": 0, "quotes": None, "views": None, "saves": None}, "thread_posts": 3}
+    await session.commit()
+    posts = await ms.posts(session, _filters(days="30"), now=NOW)
+    assert len(posts) == 1                                           # one thread, one row
+    (post,) = posts
+    assert post["format"]["key"] == "thread" and post["thread_posts"] == 3
+    assert all(part in post["text"] for part in parts)               # the drawer shows the whole thread
+    assert post["emotion"]["key"] == "sadness"                       # the first post alone is neutral
+    assert post["tags"] == ["#habits"]                               # counted once for the thread
+    assert post["first_post"] == 5 and post["interactions"] == 9     # the totals, and the first post's own
+
+
+async def test_a_thread_that_stopped_part_way_is_read_only_as_far_as_it_went(session):
+    parts = ["so happy and joyful", "a delightful celebration", "this part never went out: heartbroken"]
+    await _tagged(session, 2, NOW - DAY, parts[0], kind="custom_text", likes=3, extra=_sent_thread(parts, sent=2))
+    (post,) = await ms.posts(session, _filters(days="30"), now=NOW)
+    assert post["thread_posts"] == 2 and "never went out" not in post["text"] and post["emotion"]["key"] == "joy"
+
+
+async def test_an_ordinary_post_has_no_thread_fields_to_show(session):
+    await _tagged(session, 3, NOW - DAY, "just a post", likes=3)
+    (post,) = await ms.posts(session, _filters(days="30"), now=NOW)
+    assert post["thread_posts"] == 1 and post["first_post"] is None

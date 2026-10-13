@@ -70,6 +70,7 @@
   </ul>
   {% if data.formats %}
   <h3>Posts by type</h3>
+  {% if data.formats|selectattr('key', 'equalto', 'thread')|list %}<p class="small muted">Threads add up all their posts, so they score higher than single posts by design.</p>{% endif %}
   <div class="mx-board">
     {% set top_score = (data.formats|map(attribute='score')|select|list|max) or 0 %}
     {% for f in data.formats %}
@@ -88,6 +89,7 @@
     <div class="mx-post-meta"><strong>{{ platform_names.get(p.platform, p.platform) }}</strong><span>{{ p.posted }}</span>
       <span class="kind-badge kind-{{ p.format.key }}">{{ p.format.label }}</span><span class="mx-badge">{{ p.score }}&times; usual</span>
       {% if p.permalink and (p.permalink.startswith('https://') or p.permalink.startswith('http://')) %}<a href="{{ p.permalink }}" target="_blank" rel="noopener noreferrer">Open post</a>{% endif %}</div>
+    {% if p.thread_posts > 1 %}<div class="small muted">Thread of {{ p.thread_posts }} posts &middot; the numbers are the whole thread{% if p.first_post is not none %}; the first post alone: {{ p.first_post }} interactions{% endif %}</div>{% endif %}
     <div class="mx-post-text">{{ p.text or '(no text)' }}</div>
     <div class="mx-post-nums"><span>Views <b>{{ num(p.views) }}</b></span><span>Likes <b>{{ num(p.likes) }}</b></span><span>Reposts <b>{{ num(p.reposts) }}</b></span><span>Replies <b>{{ num(p.replies) }}</b></span></div>
     {% if p.reasons %}<ul class="mx-reasons">{% for r in p.reasons %}<li>{{ r }}</li>{% endfor %}</ul>{% endif %}

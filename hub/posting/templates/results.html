@@ -111,6 +111,9 @@
                 {% if r.post.author_name %} · {{ r.post.author_name }}{% endif %}
                 {% if r.post.post_id %} · <a href="/posts/{{ r.post.post_id }}/edit">post #{{ r.post.post_id }}</a>{% endif %}
               </div>
+              {% set snap_extra = (r.latest.extra if r.latest else None) or {} %}
+              {% if snap_extra.get('thread_posts') %}<div class="small muted" style="margin:.3rem 0">Thread of {{ snap_extra.thread_posts }} posts ({{ snap_extra.thread_read }} read): the numbers are the whole thread{% if snap_extra.get('head') %}; the first post alone had {{ snap_extra.head.likes if snap_extra.head.likes is not none else '—' }} likes and {{ snap_extra.head.reposts if snap_extra.head.reposts is not none else '—' }} reposts{% endif %}.</div>{% endif %}
+              {% if snap_extra.get('own_replies') %}<div class="small muted" style="margin:.3rem 0">{{ snap_extra.own_replies }} repl{{ 'y' if snap_extra.own_replies == 1 else 'ies' }} by you (a thread's next post, or a link comment) {{ 'is' if snap_extra.own_replies == 1 else 'are' }} left out of the reply count.</div>{% endif %}
               {% if (r.post.extra or {}).get('read_error') %}
               <p class="small" style="color:var(--warn)">Its last reading failed ({{ r.post.extra.read_error_at[:16]|replace('T', ' ') }} UTC): {{ r.post.extra.read_error }}</p>
               {% endif %}

@@ -1147,6 +1147,46 @@ growth sparkline from the 1/7/15/30-day readings) and `/metrics/failures` (a pos
 succeeded on retry is not listed). The dashboard's stat tiles are links to them. Chart.js
 is vendored in `static/js/vendor/` (MIT, licence beside it) -- there is no CDN and no CSP.
 
+**"What type of post is this" is `services/post_kinds.py`, in one place.** `content_type`
+is how a post is *built*; the operator also means "is it a thread" and "did a photo go
+with it", and a post found on an account that this app did not send has no content type
+at all. `post_kind()` folds those into one `Kind(key, label)`: a thread wins over the
+plain text or news type it was built as, a text or quote post with photos becomes "Text
++ photo" / "Quote + photo", `origin = "manual"` is "Posted outside the app", and an
+unknown type shows its own name instead of failing. Thread-ness is read from a sent row's
+`extra.response.thread` (the progress saved with the first post) or `extra.thread`, and
+from a queued post's `options.thread` (`content_builder.thread_options`). Lists use the
+Jinja globals `kind_of_scheduled` / `kind_of_published` and the `_kind_badge.html` macro;
+`calendar_view.TYPE_NAMES` is now just `post_kinds.CONTENT_TYPE_NAMES`, so there is one
+list of labels. Analytics derives `PostRow.kind` once in `load_posts`, charts "Post types",
+and the `format` cross-filter plus the "What works" `format` feature replace the old
+`content_type` feature (the format includes thread and photo; the Post type select still
+filters the stored `content_type`).
+
+**Leaderboards: hashtags across platforms, Threads topics on their own**
+(`post_insights.leaderboard`). Hashtags are read from `text_sent`, the text each platform
+actually received (so ones the app added count), lower-cased by `post_insights.hashtags`
+and counted once per post however often typed. Threads takes one *topic* tag per post
+instead of hashtags (`published_posts.topic`), so it is a separate board over Threads rows
+only, and says so when Threads is filtered out. A label's number is its posts' average
+score and `lift` compares it with all the posts on the board; a label on fewer than
+`MIN_GROUP` posts is listed under `thin` and never ranked. Each board leaves out its own
+cross-filter (`word` for hashtags, `topic` for topics) like the other widgets.
+
+**The weekly digest is a frozen snapshot, written by the daily refill, shown in-app only**
+(`services/digest_service.py`, `weekly_digests`, `/metrics/digest[/<monday>]`; the operator
+chose in-app over email, so there is no SMTP anywhere). Weeks are Monday to Sunday in
+`APP_TIMEZONE`, from local midnight to local midnight seven calendar days later, so a week
+with a clock change is 167 or 169 hours. `ensure_latest()` rides `_refill_job` like token
+renewal (no polling), is idempotent, checks the last `CATCH_UP_WEEKS` completed weeks so a
+missed Monday is made up, skips weeks that end before the first published post (a fresh
+install does not get a shelf of empty digests), and one week failing never stops the others
+or the refill. Posts are scored against the last `HISTORY_DAYS`, not just the week, because
+a week of a few posts has no meaningful "usual". The digest of a week that ended yesterday
+has young readings for its last days, so the page says how many posts are still maturing and
+"Regenerate" rebuilds it later; the week in progress is built on the spot and never stored.
+Suggestions are rule-based, capped at `MAX_TRY`, and each cites its numbers.
+
 ## News curator
 
 **The curator lives in DataSpotting/CC-news-curator and runs on the operator's

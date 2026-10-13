@@ -689,6 +689,24 @@ class EngagementSnapshot(Base):
         return sum(v or 0 for v in (self.likes, self.reposts, self.replies, self.quotes))
 
 
+class WeeklyDigest(Base):
+    """A frozen summary of one week of posting, Monday to Sunday in local time.
+
+    ``week_start`` is the local Monday. The snapshot is stored rather than
+    recomputed so a past week keeps reading as it did when it was written; the
+    page's "Regenerate" rebuilds it once its numbers have matured.
+    """
+
+    __tablename__ = "weekly_digests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    week_start: Mapped[date] = mapped_column(Date, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    data: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+    __table_args__ = (UniqueConstraint("week_start", name="uq_weekly_digests_week"),)
+
+
 class AccountSnapshot(Base):
     """An account's follower count on one day, kept so growth can be charted.
 

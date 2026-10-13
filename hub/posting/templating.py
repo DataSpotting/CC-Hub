@@ -12,6 +12,7 @@ from fastapi.templating import Jinja2Templates
 
 from app.config import PROJECT_ROOT, settings
 from app.timeutils import format_local, format_local_input, humanize_delta
+from services import post_kinds
 
 templates = Jinja2Templates(directory=str(PROJECT_ROOT / "templates"))
 
@@ -42,3 +43,7 @@ def static_url(path: str) -> str:
 
 
 templates.env.globals["static_url"] = static_url
+
+# One answer to "what kind of post is this", for every list that shows it.
+templates.env.globals["kind_of_scheduled"] = post_kinds.kind_of_scheduled
+templates.env.globals["kind_of_published"] = post_kinds.kind_of_published

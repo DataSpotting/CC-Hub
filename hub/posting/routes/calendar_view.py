@@ -15,20 +15,12 @@ from app.models import Quote, ScheduledPost
 from app.security import require_login
 from app.templating import templates
 from app.timeutils import to_local, utcnow
-from services import automation_service, calendar_service
+from services import automation_service, calendar_service, post_kinds
 from services.platforms import registry
 
 router = APIRouter(tags=["calendar"])
 
-TYPE_NAMES = {
-    "custom_text": "Custom text",
-    "quote": "Quote (text)",
-    "quote_image": "Quote card",
-    "image": "Image post",
-    "custom_card": "Own-photo card",
-    "news_link": "News link",
-    "video": "Video",
-}
+TYPE_NAMES = post_kinds.CONTENT_TYPE_NAMES
 
 
 async def active_posts(db: AsyncSession) -> list[ScheduledPost]:

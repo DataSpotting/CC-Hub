@@ -32,7 +32,7 @@
     <div class="mx-post-meta">
       <span><strong>{{ platform_names.get(p.platform, p.platform) }}</strong></span>
       <span>{{ p.posted }}</span>
-      {% if p.type %}<span class="mx-badge">{{ type_names.get(p.type, p.type) }}</span>{% endif %}
+      <span class="kind-badge kind-{{ p.format.key }}">{{ p.format.label }}</span>
       <span class="mx-badge">{{ p.score }}× usual · {{ p.tone }} tone</span>
       {% if p.permalink and (p.permalink.startswith('https://') or p.permalink.startswith('http://')) %}<a href="{{ p.permalink }}" target="_blank" rel="noopener noreferrer">Open post</a>{% endif %}
     </div>

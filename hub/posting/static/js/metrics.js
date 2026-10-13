@@ -41,15 +41,16 @@
 
   // --- State -------------------------------------------------------------------------
 
-  const KEYS = ['sentiment', 'word', 'weekday', 'hour', 'day', 'post'];
+  const KEYS = ['sentiment', 'word', 'weekday', 'hour', 'day', 'post', 'format', 'topic'];
   const fresh = () => ({
     platforms: [], days: '30', start: '', end: '', kind: '', field: '', compare: true,
-    sentiment: '', word: '', weekday: '', hour: '', day: '', post: '',
+    sentiment: '', word: '', weekday: '', hour: '', day: '', post: '', format: '', topic: '',
   });
   let state = fresh();
   let metric = 'interactions';
   let gran = 'day';
-  let feature = 'content_type';
+  let feature = 'format';
+  let board = 'hashtags';
   let data = null;
   const hidden = new Set();
   const charts = {};
@@ -61,7 +62,7 @@
     state = fresh();
     state.platforms = (q.get('platform') || '').split(',').filter(Boolean);
     state.days = q.get('days') || '30';
-    for (const k of ['start', 'end', 'kind', 'sentiment', 'word', 'weekday', 'hour', 'day', 'post']) state[k] = q.get(k) || '';
+    for (const k of ['start', 'end', 'kind', 'sentiment', 'word', 'weekday', 'hour', 'day', 'post', 'format', 'topic']) state[k] = q.get(k) || '';
     state.field = q.get('author_field') || '';
     state.compare = q.get('compare') !== '0';
     if (state.start && state.end) state.days = 'custom';
@@ -172,6 +173,8 @@
     if (state.weekday !== '' && state.hour !== '') chip(`${WEEKDAYS[Number(state.weekday)]} ${hourName(Number(state.hour))}`, ['weekday', 'hour']);
     if (state.day) chip(`Day: ${dateName(state.day)}`, 'day');
     if (state.post) chip(`Post #${state.post}`, 'post');
+    if (state.format) chip(`Type: ${formatLabel(state.format)}`, 'format');
+    if (state.topic) chip(`Topic: ${state.topic}`, 'topic');
   }
 
   function fillSelect(select, values, current, label) {
@@ -203,6 +206,7 @@
     $('#f-compare').addEventListener('change', (e) => { state.compare = e.target.checked; refresh(); });
     $('#f-reset').addEventListener('click', () => { state = fresh(); metric = 'interactions'; gran = 'day'; refresh(); });
     $('#c-metric').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { metric = b.dataset.metric; refresh(); } });
+    $('#c-board').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { board = b.dataset.board; renderBoard(); } });
     $('#c-gran').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { gran = b.dataset.gran; refresh(); } });
   }
 
@@ -526,12 +530,76 @@
         onClick: (_e, els) => {
           if (!els.length) return;
           const g = groups[els[0].index];
-          if (g.feature === 'content_type') { state.kind = g.label; refresh(); }
+          if (g.feature === 'format') { const hit = data.options.formats.find(([, name]) => name === g.label); if (hit) toggle('format', hit[0]); }
           else if (g.feature === 'author_field') { state.field = g.label; refresh(); }
           else if (g.feature === 'sentiment') toggle('sentiment', g.label);
         },
       },
     });
+  }
+
+  // --- Post types --------------------------------------------------------------------------
+
+  const KIND_SLOT = { quote: 1, quote_photo: 1, quote_image: 7, custom_text: 3, text_photo: 3, image: 5, custom_card: 5, news_link: 4, thread: 2, video: 8 };
+  const kindColour = (key) => (KIND_SLOT[key] ? css(`--s${KIND_SLOT[key]}`) : css('--muted'));
+  const formatLabel = (key) => {
+    const hit = data && data.options.formats.find(([k]) => k === key);
+    return hit ? hit[1] : key;
+  };
+
+  function renderFormats() {
+    const rows = data.formats;
+    makeChart('ch-formats', {
+      type: 'bar',
+      data: { labels: rows.map((r) => `${r.label} (${r.posts})`), datasets: [{ data: rows.map((r) => r.score), backgroundColor: rows.map((r) => kindColour(r.key) + (r.read < 3 ? '66' : '')), borderRadius: 4 }] },
+      options: {
+        indexAxis: 'y',
+        scales: { x: { beginAtZero: true, title: { display: true, text: 'average score (1 = usual)' } }, y: { grid: { display: false } } },
+        plugins: { tooltip: { callbacks: { label: (c) => { const r = rows[c.dataIndex]; return `${r.score == null ? 'not read yet' : `score ${r.score}`} · ${num(r.per_post)} interactions per post · ${r.read} of ${r.posts} read${r.read < 3 ? ' (too few to trust)' : ''}`; } } } },
+        onClick: (_e, els) => { if (els.length) toggle('format', rows[els[0].index].key); },
+      },
+    });
+  }
+
+  // --- Leaderboards -----------------------------------------------------------------------
+
+  function boardRow(entry, index, max, kindBoard) {
+    const active = kindBoard === 'hashtags' ? state.word === entry.label.toLowerCase() : state.topic === entry.label.toLowerCase();
+    const width = entry.score != null && max ? Math.max(3, (entry.score / max) * 100) : 0;
+    const dots = entry.platforms.map((p) => el('i', { class: 'mx-dot', title: platformName(p), style: `background:${platformColor(p)}` }));
+    const bar = el('span', { class: 'bar' }, el('i', { style: `width:${width}%` }));
+    const numbers = [`score ${entry.score == null ? '—' : entry.score}`, entry.lift == null ? null : `${entry.lift}× avg`, `${entry.posts} post${entry.posts === 1 ? '' : 's'}`, `${num(entry.per_post)} per post`].filter(Boolean).join(' · ');
+    return el('div', { class: 'mx-row' },
+      el('span', { class: 'rank', text: index == null ? '' : String(index + 1) }),
+      el('button', { type: 'button', class: 'name', 'aria-pressed': String(active), title: 'Filter everything to this', onclick: () => toggle(kindBoard === 'hashtags' ? 'word' : 'topic', entry.label.toLowerCase()) }, entry.label),
+      bar,
+      el('span', { class: 'nums' }, numbers, ' ', dots, ' ',
+        entry.best_id ? el('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => openDrawer({ post: entry.best_id }) }, 'Best post') : null));
+  }
+
+  function renderBoard() {
+    for (const b of $$('#c-board button')) b.setAttribute('aria-pressed', String(b.dataset.board === board));
+    const lb = data.leaderboards;
+    const set = lb[board];
+    const host = clear($('#board'));
+    const thin = $('#board-thin');
+    $('#board-note').textContent = board === 'hashtags'
+      ? 'Hashtags in the text each platform received (including ones the app added), ranked by how their posts did against what is usual on their platform. Score 1 is usual; “× avg” compares with all your posts here.'
+      : 'Threads takes one topic tag per post instead of hashtags, so it has its own board. Ranked the same way, over Threads posts only.';
+    if (board === 'topics' && !lb.threads_selected) {
+      host.append(el('p', { class: 'muted', text: 'Threads is filtered out. Select Threads in the platform chips to see its topics.' }));
+      thin.hidden = true;
+      return;
+    }
+    if (!set.ranked.length) host.append(el('p', { class: 'muted', text: set.thin.length ? 'No tag has been used often enough to rank yet (it needs at least three posts).' : (board === 'hashtags' ? 'No hashtags in these posts.' : 'No Threads post in this view used a topic tag.') }));
+    const max = Math.max(0, ...set.ranked.map((r) => r.score || 0));
+    set.ranked.forEach((entry, i) => host.append(boardRow(entry, i, max, board)));
+    thin.hidden = !set.thin.length;
+    if (set.thin.length) {
+      $('#board-thin-title').textContent = `Too few posts to rank (${set.thin.length})`;
+      const body = clear($('#board-thin-body'));
+      set.thin.forEach((entry) => body.append(boardRow(entry, null, max, board)));
+    }
   }
 
   // --- Drawer ----------------------------------------------------------------------------
@@ -547,6 +615,8 @@
     if (s.start && s.end && extra.start) bits.push(`${dateName(s.start)} – ${dateName(s.end)}`);
     if (s.weekday !== '' && s.hour !== '') bits.push(`${WEEKDAYS[Number(s.weekday)]} ${hourName(Number(s.hour))}`);
     if (s.sentiment) bits.push(`${s.sentiment} tone`);
+    if (s.format) bits.push(`${formatLabel(s.format)}`);
+    if (s.topic) bits.push(`topic ${s.topic}`);
     if (s.word) bits.push(`“${s.word}”`);
     return bits.length ? bits.join(' · ') : 'All posts in this view';
   }
@@ -588,7 +658,7 @@
       el('div', { class: 'mx-post-meta' },
         el('span', {}, el('i', { class: 'mx-dot', style: `background:${platformColor(p.platform)}` }), ' ', platformName(p.platform)),
         el('span', { text: p.posted }),
-        p.type ? el('span', { class: 'mx-badge', text: typeNames[p.type] || p.type }) : null,
+        el('span', { class: `kind-badge kind-${p.format.key}`, text: p.format.label }),
         p.read ? el('span', { class: 'mx-badge', text: `${p.score == null ? '' : `${p.score}× usual · `}${p.tone}` }) : el('span', { class: 'mx-badge', text: 'not read yet' }),
         safe ? el('a', { href: p.permalink, target: '_blank', rel: 'noopener noreferrer', text: 'Open' }) : null),
       el('div', { class: 'mx-post-text', text: p.text || '(no text)' }),
@@ -621,7 +691,9 @@
     renderScatter();
     renderTimes();
     renderWords();
+    renderBoard();
     renderWorks();
+    renderFormats();
   }
 
   function init() {

@@ -95,7 +95,7 @@ WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", 
 
 #: Feature key -> the sentence that explains it, with {group} and {lift}.
 FEATURE_TITLES = {
-    "content_type": "Post type",
+    "format": "Format",
     "author_field": "Subject",
     "has_image": "Photo",
     "hashtags": "Hashtags",
@@ -143,7 +143,7 @@ class Features:
 def features_of(
     *,
     text: str | None,
-    content_type: str | None,
+    format_label: str | None,
     author_field: str | None,
     image_count: int | None,
     hour: int,
@@ -158,8 +158,8 @@ def features_of(
         "weekday": WEEKDAYS[weekday],
         "sentiment": sentiment_label(score),
     }
-    if content_type:
-        values["content_type"] = content_type
+    if format_label:
+        values["format"] = format_label
     if author_field:
         values["author_field"] = author_field
     return Features(values=values, sentiment=score)
@@ -217,8 +217,8 @@ def groups(items: Iterable[tuple[Features, float]]) -> dict[str, list[Group]]:
 def _sentence(feature: str, group: Group) -> str:
     gain = f"{group.lift:.1f}x your average" if group.lift >= 2 else f"{round((group.lift - 1) * 100)}% above your average"
     label = group.label
-    if feature == "content_type":
-        return f"{label.replace('_', ' ').capitalize()} posts do well for you ({gain}, {group.n} posts)"
+    if feature == "format":
+        return f"{label} posts do well for you ({gain}, {group.n} posts)"
     if feature == "author_field":
         return f"Quotes about {label} do well for you ({gain}, {group.n} posts)"
     if feature == "has_image":
@@ -282,3 +282,60 @@ def top_hashtags(texts: Iterable[str | None], *, limit: int = 15) -> list[dict]:
     for text in texts:
         counts.update(set(hashtags(text)))
     return [{"tag": t, "count": c} for t, c in sorted(counts.items(), key=lambda tc: (-tc[1], tc[0]))[:limit]]
+
+
+# --- Leaderboards ---------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class Entry:
+    """One post as a leaderboard sees it: the labels it used, and how it did."""
+
+    labels: list[str]
+    post_id: int
+    platform: str
+    score: float | None
+    interactions: int | None
+    when: str
+
+
+def leaderboard(entries: Iterable[Entry]) -> dict:
+    """Rank hashtags (or Threads topics) by how their posts did.
+
+    ``labels`` are compared case-insensitively and a label counts once per post
+    however often it was typed. A label's number is its posts' average score
+    (interactions against what is usual on their platform), and ``lift`` is that
+    against the average of *all* the posts given, so 2.0 is twice as good as
+    posting without caring. A label on fewer than ``MIN_GROUP`` posts is listed
+    under ``thin`` and never ranked: two lucky posts are not a pattern.
+    """
+    entries = list(entries)
+    scored = [e.score for e in entries if e.score is not None]
+    overall = sum(scored) / len(scored) if scored else 0.0
+    by_label: dict[str, dict] = {}
+    for entry in entries:
+        for label in dict.fromkeys(entry.labels):
+            key = label.lower()
+            slot = by_label.setdefault(key, {"label": label, "entries": []})
+            slot["entries"].append(entry)
+    ranked: list[dict] = []
+    thin: list[dict] = []
+    for slot in by_label.values():
+        group = slot["entries"]
+        scores = [e.score for e in group if e.score is not None]
+        read = [e for e in group if e.interactions is not None]
+        mean = sum(scores) / len(scores) if scores else None
+        best = max((e for e in group if e.score is not None), key=lambda e: (e.score, e.post_id), default=None)
+        row = {
+            "label": slot["label"], "posts": len(group), "read": len(read),
+            "score": round(mean, 2) if mean is not None else None,
+            "lift": round(mean / overall, 2) if mean is not None and overall > 0 else None,
+            "per_post": round(sum(e.interactions for e in read) / len(read), 1) if read else None,
+            "best_id": best.post_id if best else None,
+            "platforms": sorted({e.platform for e in group}),
+            "last_used": max(e.when for e in group),
+        }
+        (thin if len(group) < MIN_GROUP or mean is None else ranked).append(row)
+    ranked.sort(key=lambda r: (-r["score"], -r["posts"], r["label"].lower()))
+    thin.sort(key=lambda r: (-r["posts"], r["label"].lower()))
+    return {"ranked": ranked, "thin": thin, "average": round(overall, 2)}

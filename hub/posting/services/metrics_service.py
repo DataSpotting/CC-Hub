@@ -38,7 +38,7 @@ from app.models import (
     ScheduledPost,
 )
 from app.timeutils import local_day_start, to_local, utcnow
-from services import engagement_service, post_insights
+from services import engagement_service, post_insights, post_kinds
 from services.platforms import registry
 
 PERIODS = (7, 30, 90)
@@ -73,6 +73,8 @@ class Filters:
     hour: int | None = None
     day: date | None = None
     post: int | None = None
+    format: str = ""
+    topic: str = ""
     compare: bool = True
 
     def window(self, now: datetime) -> tuple[datetime, datetime]:
@@ -82,7 +84,7 @@ class Filters:
         return now - timedelta(days=self.days), now
 
     def without(self, *names: str) -> Filters:
-        blank = {"sentiment": "", "word": "", "weekday": None, "hour": None, "day": None, "post": None}
+        blank = {"sentiment": "", "word": "", "weekday": None, "hour": None, "day": None, "post": None, "format": "", "topic": ""}
         return replace(self, **{n: blank[n] for n in names})
 
 
@@ -100,6 +102,8 @@ def parse_filters(
     hour: str = "",
     day: str = "",
     post: str = "",
+    format: str = "",
+    topic: str = "",
     compare: str = "1",
 ) -> Filters:
     """Query-string values to a Filters; anything unreadable is dropped, not an error."""
@@ -121,6 +125,8 @@ def parse_filters(
         hour=hr if hr is not None and 0 <= hr <= 23 else None,
         day=form_values.day(day),
         post=form_values.digits(post),
+        format=format.strip().lower()[:30],
+        topic=topic.strip().lower()[:100],
         compare=compare not in ("0", "false", ""),
     )
 
@@ -148,6 +154,9 @@ class PostRow:
     views: int | None
     saves: int | None
     reach: int | None
+    kind: post_kinds.Kind
+    tags: tuple[str, ...] = ()
+    topic: str | None = None
     features: post_insights.Features | None = None
     score: float | None = None
 
@@ -234,6 +243,9 @@ async def load_posts(
             replies=snap.replies if snap else None, quotes=snap.quotes if snap else None,
             views=snap.views if snap else None, saves=snap.saves if snap else None,
             reach=_reach(snap.extra) if snap else None,
+            kind=post_kinds.kind_of_published(post),
+            tags=tuple(dict.fromkeys(post_insights.hashtags(text))),
+            topic=(post.topic or None) if post.platform == "threads" else None,
         ))
     return rows
 
@@ -254,7 +266,8 @@ def score_posts(rows: list[PostRow]) -> None:
         baseline[platform] = usual if usual > 0 else (sum(values) / len(values) or 1)
     for row in rows:
         row.features = post_insights.features_of(
-            text=row.text, content_type=row.content_type, author_field=row.author_field,
+            text=row.text, format_label=None if row.kind.key == post_kinds.OUTSIDE else row.kind.label,
+            author_field=row.author_field,
             image_count=row.image_count, hour=row.local.hour, weekday=row.local.weekday(),
         )
         if row.interactions is not None and row.platform in baseline:
@@ -276,6 +289,10 @@ def narrow(rows: list[PostRow], filters: Filters) -> list[PostRow]:
         out = [r for r in out if r.local.date() == filters.day]
     if filters.post is not None:
         out = [r for r in out if r.id == filters.post]
+    if filters.format:
+        out = [r for r in out if r.kind.key == filters.format]
+    if filters.topic:
+        out = [r for r in out if r.topic and r.topic.lower() == filters.topic]
     return out
 
 
@@ -447,6 +464,44 @@ async def failure_counts(
     return failed, failed + counts.get("posted", 0)
 
 
+# --- Formats and leaderboards ---------------------------------------------------------------
+
+
+def format_bars(rows: list[PostRow]) -> list[dict]:
+    """Per kind of post: how many, and how they did. Unread posts are counted, not scored."""
+    by: dict[str, list[PostRow]] = defaultdict(list)
+    for row in rows:
+        by[row.kind.key].append(row)
+    out = []
+    for key, group in by.items():
+        scores = [r.score for r in group if r.score is not None]
+        read = [r for r in group if r.interactions is not None]
+        out.append({
+            "key": key, "label": group[0].kind.label, "posts": len(group), "read": len(read),
+            "score": round(sum(scores) / len(scores), 2) if scores else None,
+            "per_post": round(sum(r.interactions for r in read) / len(read), 1) if read else None,
+        })
+    out.sort(key=lambda r: (-(r["score"] or 0), -r["posts"], r["label"]))
+    return out
+
+
+def _entry(row: PostRow, labels: list[str]) -> post_insights.Entry:
+    return post_insights.Entry(labels, row.id, row.platform, row.score, row.interactions, row.posted_at.isoformat())
+
+
+def leaderboards(hashtag_rows: list[PostRow], topic_rows: list[PostRow]) -> dict:
+    """Hashtags across every platform, and Threads' topic tag on its own.
+
+    Threads honours one topic per post rather than hashtags, so its tags are a
+    separate board. Hashtags are read from the text each platform was sent,
+    which already has the tags the app added.
+    """
+    return {
+        "hashtags": post_insights.leaderboard(_entry(r, [f"#{t.lstrip('#')}" for t in r.tags]) for r in hashtag_rows if r.tags),
+        "topics": post_insights.leaderboard(_entry(r, [r.topic]) for r in topic_rows if r.platform == "threads" and r.topic),
+    }
+
+
 # --- The page -----------------------------------------------------------------------------------
 
 
@@ -458,7 +513,7 @@ async def dashboard(session: AsyncSession, filters: Filters, *, granularity: str
     """Every widget's data for one set of filters, as JSON-ready dicts."""
     now = now or utcnow()
     since, until = filters.window(now)
-    base = filters.without("sentiment", "word", "weekday", "hour", "day", "post")
+    base = filters.without("sentiment", "word", "weekday", "hour", "day", "post", "format", "topic")
     rows = await load_posts(session, base, since, until)
     score_posts(rows)
     metric = metric if metric in METRICS else "interactions"
@@ -527,6 +582,10 @@ async def dashboard(session: AsyncSession, filters: Filters, *, granularity: str
         ],
         "works": {feature: [g.as_dict() for g in table[feature]] for feature in post_insights.FEATURE_TITLES if feature in table},
         "feature_titles": post_insights.FEATURE_TITLES,
+        "formats": format_bars(view("format")),
+        "leaderboards": leaderboards(view("word"), view("topic")) | {
+            "threads_selected": not filters.platforms or "threads" in filters.platforms,
+        },
         "times": best_times(view("weekday", "hour")),
         "words": post_insights.word_cloud(
             [(r.text, r.sentiment) for r in narrow(cloud_pool, filters.without("word"))]
@@ -536,6 +595,7 @@ async def dashboard(session: AsyncSession, filters: Filters, *, granularity: str
         "options": {
             "platforms": [{"key": k, "name": c.display_name} for k, c in registry.ADAPTERS.items() if getattr(c, "supports_metrics", False)],
             "kinds": sorted({r.content_type for r in rows if r.content_type}),
+            "formats": sorted({(r.kind.key, r.kind.label) for r in rows}),
             "fields": sorted({r.author_field for r in rows if r.author_field}),
         },
     }
@@ -570,6 +630,7 @@ def post_dict(row: PostRow, table: dict, *, reasons: bool = True) -> dict:
         "id": row.id, "platform": row.platform,
         "posted": row.local.strftime("%b %d, %Y %-I:%M %p"), "date": row.local.date().isoformat(),
         "text": row.text, "permalink": row.permalink, "type": row.content_type, "origin": row.origin,
+        "format": {"key": row.kind.key, "label": row.kind.label}, "tags": list(row.tags), "topic": row.topic,
         "field": row.author_field, "images": row.image_count,
         "read": row.read, "likes": row.likes, "reposts": row.reposts, "replies": row.replies,
         "quotes": row.quotes, "views": row.views, "saves": row.saves, "reach": row.reach,
@@ -585,7 +646,7 @@ async def posts(session: AsyncSession, filters: Filters, *, sort: str = "score",
     """The posts behind whatever was clicked, best first (or newest)."""
     now = now or utcnow()
     since, until = filters.window(now)
-    base = filters.without("sentiment", "word", "weekday", "hour", "day", "post")
+    base = filters.without("sentiment", "word", "weekday", "hour", "day", "post", "format", "topic")
     rows = await load_posts(session, base, since, until)
     score_posts(rows)
     table = post_insights.groups((r.features, r.score) for r in rows if r.score is not None)

@@ -1004,3 +1004,39 @@ a.mx-kpi { text-decoration: none; }
 a.stat-link { display: block; color: inherit; text-decoration: none; }
 a.stat-link:hover, a.stat-link:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), var(--shadow); }
 a.stat-link .go { color: var(--muted); font-size: .78rem; margin-top: .35rem; }
+
+/* What kind of post: a small badge with a coloured edge, so a list can be
+   scanned for threads or cards. Colours are the categorical palette slots. */
+.kind-badge {
+  display: inline-block; font-size: .72rem; line-height: 1.5; padding: 0 .5rem; border-radius: 999px;
+  border: 1px solid var(--border); border-left: 3px solid var(--muted); background: var(--surface); color: var(--text); white-space: nowrap;
+}
+.kind-quote, .kind-quote_photo { border-left-color: var(--s1); }
+.kind-quote_image { border-left-color: var(--s7); }
+.kind-custom_text, .kind-text_photo { border-left-color: var(--s3); }
+.kind-image, .kind-custom_card { border-left-color: var(--s5); }
+.kind-news_link { border-left-color: var(--s4); }
+.kind-thread { border-left-color: var(--s2); }
+.kind-video { border-left-color: var(--s8); }
+.kind-outside { border-left-style: dashed; color: var(--muted); }
+
+/* Leaderboards: ranked rows with an inline bar, not a table of text */
+.mx-board { display: flex; flex-direction: column; gap: .35rem; margin-top: .5rem; }
+.mx-row { display: grid; grid-template-columns: 1.6rem minmax(7rem, 14rem) 1fr auto; gap: .6rem; align-items: center; font-size: .88rem; }
+.mx-row .rank { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.mx-row .name { font: inherit; text-align: left; background: none; border: 0; padding: .1rem .3rem; border-radius: 4px; cursor: pointer; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mx-row .name:hover, .mx-row .name:focus-visible { background: var(--info-bg); }
+.mx-row .name[aria-pressed="true"] { outline: 2px solid var(--text); }
+.mx-row .bar { height: .7rem; background: var(--border); border-radius: 4px; overflow: hidden; }
+.mx-row .bar i { display: block; height: 100%; background: var(--s1); border-radius: 4px; }
+.mx-row .nums { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; font-size: .8rem; }
+.mx-thin { margin-top: .6rem; }
+.mx-thin .mx-row { opacity: .7; }
+@media (max-width: 700px) { .mx-row { grid-template-columns: 1.4rem 1fr; } .mx-row .bar, .mx-row .nums { grid-column: 2; } }
+
+/* The digest is meant to be saved as a PDF: drop the chrome when printing */
+@media print {
+  .site-header, .footer, .no-print, .dry-run-banner { display: none !important; }
+  body { background: #fff; }
+  .card, .mx-post { box-shadow: none; break-inside: avoid; }
+}

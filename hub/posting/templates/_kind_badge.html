@@ -1,0 +1,5 @@
+{# A small badge saying what kind of post this is. Pass a Kind (from
+   kind_of_scheduled / kind_of_published, or the API's {key, label}). #}
+{% macro kind_badge(kind) -%}
+<span class="kind-badge kind-{{ kind.key }}" title="Kind of post">{{ kind.label }}</span>
+{%- endmacro %}

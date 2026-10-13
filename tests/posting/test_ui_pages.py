@@ -45,6 +45,7 @@ async def test_every_page_has_a_sticky_header_with_jump_links(client):
         "/metrics": "#kpis",
         "/metrics/top": "#top",
         "/metrics/failures": "#failed",
+        "/metrics/digest": "#summary",
     }
     for path, anchor in expected.items():
         html = (await client.get(path)).text
@@ -56,7 +57,7 @@ async def test_every_page_has_a_sticky_header_with_jump_links(client):
 async def test_jump_targets_exist_on_each_page(client):
     import re
 
-    for path in ["/", "/compose", "/posts", "/posts/calendar", "/quotes", "/authors", "/library", "/automation", "/automation/new", "/results", "/metrics", "/metrics/top", "/metrics/failures", "/settings"]:
+    for path in ["/", "/compose", "/posts", "/posts/calendar", "/quotes", "/authors", "/library", "/automation", "/automation/new", "/results", "/metrics", "/metrics/top", "/metrics/failures", "/metrics/digest", "/settings"]:
         html = (await client.get(path)).text
         nav = html[html.index('class="subnav"'):]
         nav = nav[: nav.index("</nav>")]
@@ -238,7 +239,7 @@ async def test_no_page_repeats_an_element_id(client):
     import collections
     import re
 
-    for path in ["/", "/compose", "/posts", "/posts/calendar", "/quotes", "/authors", "/library", "/automation", "/automation/new", "/results", "/metrics", "/metrics/top", "/metrics/failures", "/settings"]:
+    for path in ["/", "/compose", "/posts", "/posts/calendar", "/quotes", "/authors", "/library", "/automation", "/automation/new", "/results", "/metrics", "/metrics/top", "/metrics/failures", "/metrics/digest", "/settings"]:
         html = (await client.get(path)).text
         ids = re.findall(r'\sid="([^"]+)"', html)
         dupes = [k for k, v in collections.Counter(ids).items() if v > 1]

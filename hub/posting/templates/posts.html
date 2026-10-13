@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Scheduled{% endblock %}
+{% from "_kind_badge.html" import kind_badge %}
 
 {% block jump %}
 <a href="#scheduled">Scheduled posts</a>
@@ -79,7 +80,7 @@
           </td>
           <td>
             <span class="truncate" style="display:inline-block">{{ summary_of(p) }}</span>
-            <br><span class="muted small">#{{ p.id }} · {{ p.content_type|replace('_', ' ') }}</span>
+            <br><span class="muted small">#{{ p.id }}</span> {{ kind_badge(kind_of_scheduled(p)) }}
             {% if p.recurrence %}<span class="badge badge-neutral mono">{{ p.recurrence }}</span>{% endif %}
             {% if managed %}<span class="badge badge-neutral">quote schedule</span>{% endif %}
             {% if is_curator_post(p) %}<span class="badge badge-neutral">from curator</span>{% endif %}

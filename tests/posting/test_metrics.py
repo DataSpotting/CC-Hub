@@ -372,3 +372,71 @@ async def test_a_refused_follower_read_is_a_platform_error_not_a_crash(monkeypat
     _mock(monkeypatch, mastodon, "build_client", lambda r: httpx.Response(401, json={"error": "bad token"}))
     with pytest.raises(PlatformError):
         await mastodon.MastodonAdapter({"instance_url": "https://m.test", "access_token": "t"}).fetch_followers()
+
+
+# --- Formats and leaderboards ----------------------------------------------------------------------
+
+
+async def _tagged(session, n, when, text, *, platform="bluesky", likes=5, topic=None, kind="quote", origin="system", extra=None):
+    row = PublishedPost(
+        platform=platform, external_id=f"t-{n}", posted_at=when, scheduled_time=when, origin=origin, status="live",
+        content_type=None if origin == "manual" else kind, text_sent=text, quote_text=text, topic=topic, extra=extra,
+    )
+    session.add(row)
+    await session.flush()
+    session.add(EngagementSnapshot(published_post_id=row.id, platform=platform, checkpoint=1, fetched_at=when + DAY, likes=likes))
+    await session.commit()
+    return row
+
+
+async def test_formats_are_derived_and_chartable(session):
+    await _tagged(session, 1, NOW - DAY, "plain quote", kind="quote", likes=2)
+    await _tagged(session, 2, NOW - 2 * DAY, "a thread", kind="custom_text", likes=40, extra={"response": {"thread": {"posts": [1, 2]}}})
+    await _tagged(session, 3, NOW - 3 * DAY, "found on the account", origin="manual", likes=3)
+    data = await ms.dashboard(session, _filters(days="30"), now=NOW)
+    labels = {f["label"] for f in data["formats"]}
+    assert labels == {"Quote (text)", "Thread", "Posted outside the app"}
+    only = await ms.dashboard(session, _filters(days="30", format="thread"), now=NOW)
+    assert only["kpis"]["current"]["posts"] == 1
+    assert len(only["formats"]) == 3             # the chart you clicked keeps its bars
+    posts = await ms.posts(session, _filters(days="30", format="thread"), now=NOW)
+    assert [p["format"]["key"] for p in posts] == ["thread"]
+    assert "format" in data["works"]
+
+
+async def test_hashtag_board_ranks_by_score_counts_once_per_post_and_sets_thin_tags_aside(session):
+    for n in range(4):
+        await _tagged(session, n, NOW - (n + 1) * DAY, "win #Stoic #stoic #STOIC text", likes=30)
+    for n in range(4, 8):
+        await _tagged(session, n, NOW - (n + 1) * DAY, "meh #habits text", likes=2)
+    await _tagged(session, 20, NOW - DAY, "one off #lucky", likes=500)
+    data = await ms.dashboard(session, _filters(days="30"), now=NOW)
+    board = data["leaderboards"]["hashtags"]
+    assert [r["label"] for r in board["ranked"]] == ["#stoic", "#habits"]
+    assert board["ranked"][0]["posts"] == 4            # case-insensitive, and once per post however often typed
+    assert board["ranked"][0]["score"] > board["ranked"][1]["score"]
+    assert [r["label"] for r in board["thin"]] == ["#lucky"]   # one post is not a pattern
+
+
+async def test_topic_board_is_threads_only_and_follows_the_platform_filter(session):
+    for n in range(3):
+        await _tagged(session, n, NOW - (n + 1) * DAY, "t one", platform="threads", topic="Philosophy", likes=20)
+        await _tagged(session, 10 + n, NOW - (n + 1) * DAY, "b one", platform="bluesky", topic="Ignored", likes=20)
+    data = await ms.dashboard(session, _filters(days="30"), now=NOW)
+    topics = data["leaderboards"]["topics"]
+    assert [r["label"] for r in topics["ranked"]] == ["Philosophy"]
+    assert data["leaderboards"]["threads_selected"] is True
+    bsky = await ms.dashboard(session, _filters(days="30", platform="bluesky"), now=NOW)
+    assert bsky["leaderboards"]["threads_selected"] is False
+    assert bsky["leaderboards"]["topics"]["ranked"] == []
+    picked = await ms.dashboard(session, _filters(days="30", topic="philosophy"), now=NOW)
+    assert picked["kpis"]["current"]["posts"] == 3
+    assert [r["label"] for r in picked["leaderboards"]["topics"]["ranked"]] == ["Philosophy"]   # its own board is not narrowed
+
+
+async def test_markup_in_a_post_comes_back_as_plain_data(client, session):
+    now = datetime.now(UTC).replace(tzinfo=None)
+    await _tagged(session, 1, now - DAY, "x #<b>bold</b> #ok y", likes=3)
+    (post,) = (await client.get("/api/metrics/posts?days=7")).json()["posts"]
+    assert post["text"] == "x #<b>bold</b> #ok y"       # the browser sets it with textContent
+    assert post["tags"] == ["#ok"]                       # a tag is word characters only

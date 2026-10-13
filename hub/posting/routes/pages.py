@@ -21,6 +21,7 @@ from app.timeutils import to_local, utcnow
 from services import (
     automation_service,
     calendar_service,
+    digest_service,
     posting_service,
     quote_service,
     settings_service,
@@ -226,6 +227,7 @@ async def dashboard(
             "created_note": note,
             "schedule_notes": schedule_notes,
             "best": best,
+            "latest_digest": await digest_service.latest_summary(db),
             "platform_names": {k: c.display_name for k, c in registry.ADAPTERS.items()},
             "gap_days": gap_days,
             "threads": threads,

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Dashboard{% endblock %}
+{% from "_kind_badge.html" import kind_badge %}
 
 {% block jump %}
 <a href="#scheduler">Scheduler</a>
@@ -97,6 +98,14 @@
   </a>
 </div>
 
+{% if latest_digest %}
+<a class="card stat-link" id="digest" href="/metrics/digest/{{ latest_digest.week_start.isoformat() }}">
+  <strong>Weekly digest &middot; {{ latest_digest.label }}</strong>
+  <div>{{ latest_digest.headline }}</div>
+  <div class="go">Read the digest &rarr;</div>
+</a>
+{% endif %}
+
 <div class="card" id="scheduler">
   <h2>Scheduler</h2>
   <p class="small">
@@ -146,6 +155,7 @@
             {% if p.recurrence %}
             <br><span class="badge badge-neutral mono">{{ p.recurrence }}</span>
             {% endif %}
+            <br>{{ kind_badge(kind_of_scheduled(p)) }}
           </td>
           <td class="small">{{ platforms_of(p.platforms).keys()|join(', ') }}</td>
           <td>
@@ -217,6 +227,7 @@
             {% else %}
               <span class="muted">{{ p.content_type }}</span>
             {% endif %}
+            <br>{{ kind_badge(kind_of_scheduled(p)) }}
           </td>
           <td><span class="badge badge-{{ p.status }}">{{ p.status }}</span></td>
           <td class="small muted">{{ p.error_message or '' }}

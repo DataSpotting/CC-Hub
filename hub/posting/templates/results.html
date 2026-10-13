@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Results{% endblock %}
+{% from "_kind_badge.html" import kind_badge %}
 
 {% block jump %}
 <a href="#totals">Totals</a>
@@ -96,6 +97,7 @@
         <tr>
           <td class="small">{{ r.post.posted_at|localtime }}</td>
           <td class="small">{{ platform_names.get(r.post.platform, r.post.platform) }}
+            <br>{{ kind_badge(kind_of_published(r.post)) }}
             {% if r.post.origin == 'manual' %}<br><span class="badge badge-neutral">by hand</span>{% endif %}
             {% if r.post.status == 'removed' %}<br><span class="badge badge-warn">removed</span>{% endif %}
             {% if (r.post.extra or {}).get('read_error') %}<br><span class="badge badge-warn" title="{{ r.post.extra.read_error }}">could not be read</span>{% endif %}

@@ -8,6 +8,7 @@ is where the operator finds out which one it was.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -31,6 +32,19 @@ CROSS_STATUS_KEY = "cross_status"
 
 #: How far back NewsAPI is asked to search when a query has never run.
 NEWSAPI_FIRST_LOOKBACK = timedelta(days=2)
+#: The widest window a search source asks for after a long gap (Google's
+#: ``when:7d``). Past that, stories are too old to post anyway.
+MAX_SEARCH_DAYS = 7
+
+
+def search_days(since: datetime, now: datetime) -> int:
+    """Whole days back to search so nothing since ``since`` is missed, 1-7.
+
+    Collection runs every few hours and asks for the last day; after the PC was
+    off for a weekend, a one-day window would never see Saturday's stories.
+    """
+    days = math.ceil((now - since).total_seconds() / 86_400)
+    return min(max(days, 1), MAX_SEARCH_DAYS)
 
 
 @dataclass
@@ -134,10 +148,12 @@ async def _search(
     *,
     dry_run: bool,
 ) -> tuple[list[CollectedArticle], str | None]:
-    """A topic's search, as the operator's order of backups runs it."""
+    """A topic's search, as the operator's order of backups runs it, over the
+    time since it last ran."""
+    since = source.last_checked or (now - NEWSAPI_FIRST_LOOKBACK)
     return await search_web(
         session, client, settings, (source.config or {})["query"],
-        since=source.last_checked or (now - NEWSAPI_FIRST_LOOKBACK), now=now, dry_run=dry_run,
+        since=since, now=now, days=search_days(since, now), dry_run=dry_run,
     )
 
 
@@ -196,42 +212,55 @@ async def collect_articles(
     now = now or utcnow()
     report = CollectionReport()
 
-    sources = (
+    # Ids, not rows: a rollback after a failed source expires every loaded
+    # row, and reading an expired one outside the database call cannot load it.
+    source_ids = (
         await session.scalars(
-            select(Source)
+            select(Source.id)
             .where(Source.is_active.is_(True), Source.source_type.in_(("rss", "search", "newsapi")))
             .order_by(Source.id)
         )
     ).all()
 
-    for source in sources:
-        if not source.is_fetchable:
+    for source_id in source_ids:
+        source = await session.get(Source, source_id)
+        if source is None or not source.is_fetchable:
             continue
         entry = SourceReport(name=source.name)
         report.sources.append(entry)
         try:
             items, note = await _fetch(session, client, settings, source, now, dry_run=dry_run)
-        except CollectorError as exc:
-            entry.error = str(exc)
-            logger.warning("Source %r failed: %s", source.name, exc)
+            entry.fetched = len(items)
+            if dry_run:
+                continue
+            entry.result = await store_articles(session, source, items, now=now)
+        except Exception as exc:
+            # A CollectorError is the expected kind; anything else (a source
+            # with a broken config, a database hiccup storing one feed) is
+            # still that source's failure, not the run's.
+            expected = isinstance(exc, CollectorError)
+            entry.error = str(exc) if expected else f"{exc.__class__.__name__}: {exc}"
+            entry.result = IngestResult()
+            if expected:
+                logger.warning("Source %r failed: %s", entry.name, exc)
+            else:
+                logger.exception("Source %r failed", entry.name)
             if not dry_run:
-                source.last_error = entry.error[:2000]
-                source.last_checked = now
-                await session.commit()
+                await session.rollback()
+                source = await session.get(Source, source_id)
+                if source is not None:
+                    source.last_error = entry.error[:2000]
+                    source.last_checked = now
+                    await session.commit()
             continue
 
-        entry.fetched = len(items)
-        if dry_run:
-            continue
-
-        entry.result = await store_articles(session, source, items, now=now)
         # A search that had to fall back still worked, but says how.
         source.last_error = note[:2000] if note else None
         source.last_checked = now
         await session.commit()
         logger.info(
             "Source %r: %d new, %d duplicates, %d already stored or unusable",
-            source.name,
+            entry.name,
             entry.result.stored,
             entry.result.duplicates,
             entry.result.skipped,

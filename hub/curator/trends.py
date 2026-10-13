@@ -41,7 +41,6 @@ LENSES = {"news": NEWS_CATEGORIES, "local": (LOCAL,)}
 async def boards(
     session: AsyncSession,
     *,
-    news_only: bool = False,
     lens: str | None = None,
     per_board: int = 10,
     errors: dict[str, dict] | None = None,
@@ -49,14 +48,14 @@ async def boards(
 ) -> list[Board]:
     """The current board of every platform that has one.
 
-    ``lens`` is "news" (news and politics), "local" or "all"; ``news_only`` is
-    the older spelling of "news". A lens drops a board with nothing left in it.
+    ``lens`` is "news" (news and politics), "local" or "all" (the default). A
+    lens drops a board with nothing left in it.
     ``errors`` is the ``feeds`` mapping of the collection status, to show a
     platform that is failing. A subreddit removed on the Trending page is
     hidden at once rather than lingering until its last batch is a day old.
     """
     now = now or utcnow()
-    wanted = LENSES.get(lens or ("news" if news_only else "all"))
+    wanted = LENSES.get(lens or "all")
     listed = await subreddits.known_names(session)
     latest = dict(
         (

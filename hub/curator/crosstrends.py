@@ -14,9 +14,11 @@ shared significant words, and says so.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
+import operator
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -124,28 +126,35 @@ def _group(count: int, linked) -> list[list[int]]:
 def group_by_vectors(items: list[Trend], vectors: list[list[float]], threshold: float) -> list[list[int]]:
     """Items on different boards whose vectors are at least ``threshold`` alike.
     Two items of one board are never joined to each other directly."""
-    def linked(i: int, j: int) -> bool:
-        if items[i].source == items[j].source:
-            return False
-        return sum(a * b for a, b in zip(vectors[i], vectors[j], strict=False)) >= threshold
+    return _group_vectors([i.source for i in items], vectors, threshold)
 
-    return _group(len(items), linked)
+
+def _group_vectors(boards: list[str], vectors: list[list[float]], threshold: float) -> list[list[int]]:
+    # Plain lists only: this runs in a worker thread (see ``build_clusters``).
+    def linked(i: int, j: int) -> bool:
+        if boards[i] == boards[j]:
+            return False
+        return sum(map(operator.mul, vectors[i], vectors[j])) >= threshold
+
+    return _group(len(boards), linked)
 
 
 def group_by_words(items: list[Trend]) -> list[list[int]]:
     """The fallback: two significant words in common (or one long one that is
     the whole of a short name), the rule ``scoring.trend_boost_for`` uses."""
-    words = [tokens(i.name.lstrip("#")) for i in items]
+    return _group_words([i.source for i in items], [tokens(i.name.lstrip("#")) for i in items])
 
+
+def _group_words(boards: list[str], words: list[set[str]]) -> list[list[int]]:
     def linked(i: int, j: int) -> bool:
-        if items[i].source == items[j].source:
+        if boards[i] == boards[j]:
             return False
         shared = words[i] & words[j]
         if len(shared) >= 2:
             return True
         return bool(shared) and len(shared) == min(len(words[i]), len(words[j])) and len(next(iter(shared))) >= 5
 
-    return _group(len(items), linked)
+    return _group(len(boards), linked)
 
 
 # --- Naming and checking -----------------------------------------------------
@@ -215,6 +224,7 @@ async def build_clusters(
     items = [item for board in boards for item in board.items]
     if len(items) < 2:
         return report
+    boards_of = [i.source for i in items]
 
     try:
         todo = [i for i in items if not i.embedding]
@@ -223,12 +233,19 @@ async def build_clusters(
             for item, vector in zip(chunk, await embed_texts(client, settings, [_text(i) for i in chunk]), strict=True):
                 item.embedding = vector
             await session.commit()
-        groups = group_by_vectors(items, [i.embedding for i in items], settings.cross_match_threshold)
+        # Every pair of items is compared: hundreds of thousands of dot
+        # products, seconds of pure Python. Off the event loop, so the page
+        # (served by the same process) does not freeze while it runs.
+        groups = await asyncio.to_thread(
+            _group_vectors, boards_of, [i.embedding for i in items], settings.cross_match_threshold
+        )
     except EmbedUnavailable as exc:
         report.method = "words"
         report.note = f"Matched by shared words only: {exc}"
         logger.warning("%s", report.note)
-        groups = group_by_words(items)
+        groups = await asyncio.to_thread(
+            _group_words, boards_of, [tokens(i.name.lstrip("#")) for i in items]
+        )
 
     ollama = OllamaClient(client, settings)
     candidates = sorted(([items[i] for i in g] for g in groups), key=_rank, reverse=True)

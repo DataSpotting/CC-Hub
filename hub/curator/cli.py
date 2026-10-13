@@ -103,6 +103,8 @@ def _print_cycle(report, *, dry_run: bool = False) -> None:
               f", Ollama unavailable: {s.unavailable}.")
         if s.stopped:
             print(f"Stopped early: {s.stopped}")
+        elif s.unavailable_error:
+            print(f"Ollama could not be used (the run went on): {s.unavailable_error}")
     if report.drafting is not None:
         d = report.drafting
         for title in d.titles:
@@ -419,7 +421,8 @@ async def _run(args) -> int:
 
             result = await run_prune(settings, dry_run=args.dry_run)
             verb = "Would prune" if args.dry_run else "Pruned"
-            print(f"{verb} {result.articles} articles older than {settings.prune_after_days} days.")
+            print(f"{verb} {result.articles} articles older than {settings.prune_after_days} days"
+                  + ("." if args.dry_run else f", and {result.photos} photos no post needs."))
     finally:
         await database.dispose()
     return 0

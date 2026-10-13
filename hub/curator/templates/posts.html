@@ -250,8 +250,8 @@
               — <span class="error-text">link comment failed, add it by hand ({{ result.link_comment[8:] }})</span>
             {% elif result.link_comment %}— link in first comment{% endif %}
             {% set engagement = (post.metrics or {}).get(name) or {} %}
-            {% set readings = engagement.get('readings') or [] %}
-            {% if readings %}{% set r = readings[-1] %}
+            {% set r = latest_reading(post, name) %}
+            {% if r %}
               {% set parts = [] %}{% for key in ('likes', 'reposts', 'replies', 'quotes', 'views') %}{% if r[key] is not none %}{% set _ = parts.append(r[key] ~ ' ' ~ key) %}{% endif %}{% endfor %}
               <span class="engagement">— {{ parts | join(' · ') or 'no numbers yet' }}
               <span class="muted">({{ 'day ' ~ r.checkpoint if r.checkpoint else 'latest' }})</span></span>

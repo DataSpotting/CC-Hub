@@ -25,7 +25,10 @@ from curator.models import (
 from curator.timeutils import utcnow
 
 #: Names the operator deleted. ``seed`` skips them, or the next run of it
-#: would quietly put back every source that was removed on purpose.
+#: would quietly put back every source that was removed on purpose; and
+#: ``ingest`` stores nothing credited to a deleted publisher, or the next
+#: search naming that outlet would make it again. Adding a source by that
+#: name on the Sources page takes it off the list.
 DELETED_SOURCES_KEY = "deleted_sources"
 
 #: SQLite caps the variables in one statement; ids go in a few hundred at a time.
@@ -72,6 +75,15 @@ async def _remember(session: AsyncSession, name: str) -> None:
         session.add(AppState(key=DELETED_SOURCES_KEY, value={"names": names}, updated_at=utcnow()))
     else:
         row.value = {"names": names}
+        row.updated_at = utcnow()
+
+
+async def forget_deleted(session: AsyncSession, name: str) -> None:
+    """Take a name off the deleted list: the operator has added it back."""
+    names = await deleted_names(session)
+    if name in names:
+        row = await session.get(AppState, DELETED_SOURCES_KEY)
+        row.value = {"names": sorted(names - {name})}
         row.updated_at = utcnow()
 
 

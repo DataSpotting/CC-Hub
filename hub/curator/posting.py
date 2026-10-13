@@ -24,14 +24,14 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from curator import links, media, threads
 from curator.droplet import DropletClient, DropletRejected, DropletUnavailable
 from curator.models import LIVE_STATUSES as ON_DROPLET
 from curator.models import ArticleRating, PublishedPost, post_kind, post_link
-from curator.timeutils import utcnow
+from curator.timeutils import to_naive_utc, utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +62,10 @@ NEEDS_RATING = ("Rate the story before sending a post that does not link to it: 
 FOLLOW_UP_POLLS = 3
 FOLLOW_UP_SECONDS = 5.0
 MAX_TAGS = 5
+#: Droplet ids asked about in one status request, so the query string stays short.
+STATUS_BATCH = 200
+ONE_ARTICLE_POST = ("This story already has a post sharing it; keep this one a "
+                    "summary or commentary.")
 
 
 class EditRejected(ValueError):
@@ -194,19 +198,50 @@ def apply_edits(
     platforms: list[str],
     link_placement: dict[str, str],
 ) -> None:
-    """The operator's edits, validated. Raises EditRejected."""
+    """The operator's edits, validated. Raises EditRejected.
+
+    The words are applied before the platforms are checked, so a refusal that
+    is kept as a draft (Approve, Schedule) still keeps what was typed.
+    """
     text = threads.normalise(text).strip()
     if not text:
         raise EditRejected("The post needs some text.")
-    if not platforms:
-        raise EditRejected("Choose at least one platform.")
     post.text = text[:5_000]
     post.hashtags = parse_hashtags(hashtags)
     post.topic = (topic or "").strip()[:100] or None
+    if not platforms:
+        raise EditRejected("Choose at least one platform.")
     post.platforms = {
         name: ({"link_placement": link_placement[name]} if name in link_placement else {})
         for name in platforms
     }
+
+
+async def article_post_for(
+    session: AsyncSession, article_id: int | None, *, besides: int | None = None
+) -> int | None:
+    """The id of the story's post that shares its link, if it has one.
+
+    One per story: summaries and commentary can be as many as wanted, but two
+    posts linking the same story would post it twice.
+    """
+    if article_id is None:
+        return None
+    query = select(PublishedPost.id).where(
+        PublishedPost.article_id == article_id,
+        or_(PublishedPost.kind.is_(None), PublishedPost.kind == "article"),
+    )
+    if besides is not None:
+        query = query.where(PublishedPost.id != besides)
+    return await session.scalar(query.limit(1))
+
+
+async def check_kind(session: AsyncSession, post: PublishedPost, kind: str) -> None:
+    """Refuse turning a post into the story's second article post. Raises EditRejected."""
+    if kind == "article" and post_kind(post) != "article" and await article_post_for(
+        session, post.article_id, besides=post.id
+    ):
+        raise EditRejected(ONE_ARTICLE_POST)
 
 
 async def check_ready_to_send(session: AsyncSession, post: PublishedPost) -> None:
@@ -348,7 +383,11 @@ async def refresh_statuses(
     if not waiting:
         return 0
     by_droplet_id = {post.droplet_post_id: post for post in waiting}
-    for remote in await client.statuses(list(by_droplet_id)):
+    ids = list(by_droplet_id)
+    answers = []
+    for start in range(0, len(ids), STATUS_BATCH):
+        answers += await client.statuses(ids[start : start + STATUS_BATCH])
+    for remote in answers:
         post = by_droplet_id.get(remote.get("id"))
         if post is None:
             continue
@@ -423,13 +462,13 @@ async def refresh_engagement(
         ).all()
     )
     changed = 0
-    for start in range(0, len(posts), 200):
-        batch = {post.droplet_post_id: post for post in posts[start : start + 200]}
+    for start in range(0, len(posts), STATUS_BATCH):
+        batch = {post.droplet_post_id: post for post in posts[start : start + STATUS_BATCH]}
         for remote in await client.statuses(list(batch)):
             post = batch.get(remote.get("id"))
             if post is None:
                 continue
-            metrics = {}
+            fresh = {}
             for platform, entry in (remote.get("platforms") or {}).items():
                 if not isinstance(entry, dict) or "engagement" not in entry:
                     continue
@@ -442,13 +481,32 @@ async def refresh_engagement(
                     for r in entry.get("engagement") or []
                     if isinstance(r, dict)
                 ]
-                metrics[platform] = {"live": entry.get("live", True), "readings": readings}
-            if metrics and metrics != (post.metrics or {}):
-                post.metrics = metrics
+                fresh[platform] = {"live": entry.get("live", True), "readings": readings}
+            merged = _merge_metrics(post.metrics, fresh)
+            if fresh and merged != (post.metrics or {}):
+                post.metrics = merged
                 post.metrics_updated_at = now
                 changed += 1
     await session.commit()
     return changed
+
+
+def _merge_metrics(stored: dict | None, fresh: dict) -> dict:
+    """``fresh`` laid over what is stored, never losing a reading.
+
+    A platform left out of this answer keeps its numbers, and within a platform
+    a checkpoint the droplet no longer lists stays: they are kept for good, and
+    one answer that lacks them (a platform whose read failed) must not erase them.
+    """
+    merged = {name: dict(entry) for name, entry in (stored or {}).items() if isinstance(entry, dict)}
+    for platform, entry in fresh.items():
+        new = entry["readings"]
+        seen = {r.get("checkpoint") for r in new}
+        kept = [r for r in (merged.get(platform) or {}).get("readings") or []
+                if isinstance(r, dict) and r.get("checkpoint") not in seen]
+        readings = sorted([*kept, *new], key=lambda r: (r.get("checkpoint") is None, r.get("checkpoint") or 0))
+        merged[platform] = {"live": entry["live"], "readings": readings}
+    return merged
 
 
 def latest_reading(post: PublishedPost, platform: str) -> dict | None:
@@ -583,11 +641,12 @@ async def cancel(session: AsyncSession, client: DropletClient, post: PublishedPo
 
 
 def _parse_time(raw: str) -> datetime | None:
+    """The droplet's ISO time as naive UTC; an offset is converted, not dropped."""
     try:
         parsed = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
     except ValueError:
         return None
-    return parsed.replace(tzinfo=None)
+    return to_naive_utc(parsed)
 
 
 async def wait_for(tasks: set[asyncio.Task]) -> None:

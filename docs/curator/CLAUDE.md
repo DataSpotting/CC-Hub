@@ -93,7 +93,12 @@ An invented score would be trained on later.
 with their written reasons, into every prompt. Ratings are append-only -- the
 history is the training set -- and rated or posted articles are never pruned.
 Everything else goes after `PRUNE_AFTER_DAYS` (14): an unrated backlog is not
-training data, and a two-week-old story will not be posted.
+training data, and a two-week-old story will not be posted. Inside `serve` the
+prune runs 10 minutes after start-up and then daily (`PRUNE_DELAY_MINUTES`): an
+interval job alone first fires a day after start, and the PC is restarted more
+often than that. It also drops the photos of rejected or cancelled posts past the
+cutoff (their words stay) and deletes any file in `data/media` no post names, after
+a day's grace (`housekeeping.PHOTO_GRACE`) for a request that has not committed yet.
 
 **A scoring batch covers every topic, and a run drains the queue** (`scoring.pick_batch`,
 `score_pending(drain=True)`). Topics belong to articles, not sources -- local outlets
@@ -128,9 +133,13 @@ production use, and its articles are a day late). A run that needed a backup
 records it in `last_error`, so a Google that keeps failing shows. A query is
 written as for Google -- words, "phrases", OR, -word -- and `gdelt_query`
 adds the parentheses GDELT wants around OR runs; NewsAPI reads it as it is.
-Collection still runs every 4 hours: each search asks for the last day
-(`when:1d`), and Google offers these feeds for news readers, not as an API, so
-a modest pace is the polite one. The old per-topic NewsAPI sources are turned
+Collection still runs every 4 hours: each search asks for the days since it last
+ran (`collection.search_days`: `when:1d` normally, up to `when:7d` after the PC was
+off), and Google offers these feeds for news readers, not as an API, so a modest
+pace is the polite one. A source that fails in a way nobody foresaw (not a
+`CollectorError`) is still that source's failure: it is rolled back, its row says
+why, and the rest run; `jobs.run_cycle` likewise logs and notes a stage that raises
+and goes on to the next. The old per-topic NewsAPI sources are turned
 off by `seed` (`RETIRED_NEWSAPI_SOURCES`), never deleted -- articles are
 credited through them.
 
@@ -272,8 +281,9 @@ the droplet first and changes nothing here if it refuses, for example once
 the droplet has started sending it.
 
 **A refusal goes back to draft; unreachable waits.** `DropletRejected` (a 422:
-too long for a platform, no credentials there) returns the post to `draft` with
-each platform's reason, because only an edit can fix it. `DropletUnavailable`
+too long for a platform, no credentials there; or a 400, 409, 413 or 415, the
+post itself malformed, `droplet.REFUSED`) returns the post to `draft` with the
+reason, because only an edit can fix it. `DropletUnavailable`
 (connection, 5xx, a wrong token) leaves it `approved`, because only time or the
 operator's config can.
 
@@ -340,7 +350,7 @@ outlet's `domain` keeps its path (`normalise.outlet_domain`) and only an exact a
 it -- a plain `cbsnews.com` feed never picks up a Dallas station's rating.
 
 **An article is scored only when its outlet has a reliability rating** (the operator's
-rule, instead of dropping unrated sources). `scoring.unscored_articles` joins
+rule, instead of dropping unrated sources). `scoring.eligible_pool` (`_eligible`) joins
 `Source.outlet_rating_id` -> `OutletRating` and requires `reliability_score`, so an
 unrated outlet's articles stay stored and unscored, sort last, and cost Ollama
 nothing -- and they cannot crowd the batch, because they are excluded in SQL, not
@@ -386,7 +396,9 @@ platform (`engagement`, plus `live` -- False once the post was deleted from the
 account). This copies them all, per platform, as `{"live", "readings": [...]}`, for
 posts up to `ENGAGEMENT_DAYS` old; past that nothing changes, so they are no longer
 asked about. A droplet too old to report numbers answers without them and nothing
-is written. The Posts page shows the latest reading. Nothing reads them into a
+is written. Readings are merged, never replaced (`posting._merge_metrics`): a
+platform missing from one answer, or a checkpoint no longer listed, keeps what was
+stored. The Posts page shows the latest reading. Nothing reads them into a
 prompt yet: they are the training data, waiting for the training.
 
 **A post is one of three kinds** (`published_posts.kind`, `models.POST_KINDS`; None
@@ -421,8 +433,12 @@ autocorrect. The draft shows the split live under the text box (`posts.js`,
 directive lines at the top of its part** (`threads.read_part`): `@photo 2` /
 `@photos 1,3` (numbers of the attached photos, which the draft page captions
 "Photo n"), `@tags #a #b`, `@topic Economy`. They are not words: `parts_of` and
-`plain` leave them out, so the text, counters and preview see only what is sent,
-and a lone post never sends one. The hand-off carries them as `thread_meta`
+`plain` leave them out, so the text, counters and preview see only what is sent.
+A lone post sends no `thread_meta` and is sent as typed: its first line is not
+read as a directive, because "@Photos from the scene..." is words and dropping it
+unseen sent a post the operator did not write. A first line that is plainly a
+directive left behind (`threads.stray_directive`: `@photo 2`, `@tags #a`, a short
+`@topic`) is refused by `marker_problems` instead, so the operator decides. The hand-off carries them as `thread_meta`
 (aligned with `thread`, left out when nothing is set); a photo no post claims goes
 on the first, and a GIF has to be in a post of its own (the droplet's Check says
 so). `marker_problems` refuses a photo number the post does not have and a topic
@@ -445,6 +461,17 @@ sent; a split only the droplet makes is caught by Check. The droplet's `warnings
 post ticked for it without one is refused before it is sent: Instagram takes
 nothing else.
 
+**One post per story shares its link.** `posting.article_post_for` is the check:
+Draft refuses a second, and so does switching a summary or commentary to
+`article` on Save or Redraft (`posting.check_kind`).
+
+**A refused Approve keeps the edits.** `_save_form` commits nothing itself (the
+draft rating included, `rate_article(commit=False)`), applies the words and photos
+first and makes the checks only sending needs last; Approve and Schedule commit
+what was applied even when they refuse, so "rate the story first" never costs the
+operator what they typed. A redraft whose reply is unusable keeps the draft as it
+stood, with the note.
+
 **Rejecting a draft is not a rating unless the operator says so.** Turning down
 the wording says nothing about the story; the "not worth posting" tick is what
 adds a low `ArticleRating` (interest 2, the reason as feedback).
@@ -457,8 +484,11 @@ duplicate links, post links (`PublishedPost.article_id` -> NULL: a post outlives
 story), ratings and scores explicitly -- not left to `ON DELETE`, which SQLite
 only honours with foreign keys on -- then the articles, then the source. The name
 goes into `app_state` (`deleted_sources`) and `seed` skips it, or the next `seed`
-would put back everything deleted on purpose. A deleted *search* source's
-publishers are separate rows and stay.
+would put back everything deleted on purpose. `ingest.store_articles` skips an
+article credited to a deleted publisher, or the next search naming that outlet
+would make it again; adding a source by that name on the Sources page takes it
+off the list (`sources.forget_deleted`). A deleted *search* source's publishers
+are separate rows and stay.
 
 **Article search is smarter `LIKE`** (`articles.parse_search`): every word, any order,
 over title, summary and the outlet's name or credit; `"phrases"`; `-exclusions`. `%`/`_`

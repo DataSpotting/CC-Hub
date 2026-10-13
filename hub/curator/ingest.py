@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from curator.collectors.base import CollectedArticle
 from curator.models import Article, Source
 from curator.ratings.link import link_source
+from curator.sources import deleted_names
 from curator.timeutils import to_naive_utc, utcnow
 
 #: How far back a same-titled article counts as the same story. Longer, and
@@ -36,7 +37,7 @@ MAX_CONTENT = 20_000
 #: Query parameters that identify a click, not a page.
 _TRACKING_PARAMS = {"fbclid", "gclid", "dclid", "msclkid", "mc_cid", "mc_eid", "ocid", "cmpid"}
 
-#: Credibility given to a publisher first seen through NewsAPI: "unknown",
+#: Credibility given to a publisher first seen through a search: "unknown",
 #: until the operator says otherwise on the Sources page.
 DEFAULT_PUBLISHER_CREDIBILITY = 0.5
 
@@ -166,6 +167,7 @@ async def store_articles(
     now = now or utcnow()
     result = IngestResult()
     seen_urls: set[str] = set()
+    deleted = await deleted_names(session) if any(item.publisher for item in items) else set()
 
     for item in items:
         url = normalise_url(item.url)
@@ -185,6 +187,13 @@ async def store_articles(
 
         credited = source
         if item.publisher and item.publisher != source.name:
+            publisher = item.publisher.strip()[:255]
+            if publisher in deleted and not await session.scalar(
+                select(Source.id).where(Source.name == publisher)
+            ):
+                # Deleted on purpose: making it again would undo that.
+                result.skipped += 1
+                continue
             credited = await publisher_source(session, item.publisher)
 
         t_hash = title_hash(title, credited.name)

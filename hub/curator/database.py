@@ -187,12 +187,28 @@ def _upgrade_schema(sync_conn) -> list[str]:
                     f"{table.name}.{column.name} cannot be added in place; "
                     "it needs a real migration."
                 )
-            ddl = CreateColumn(column).compile(dialect=sync_conn.dialect)
+            ddl = f"{CreateColumn(column).compile(dialect=sync_conn.dialect)}{_references(column)}"
             sync_conn.exec_driver_sql(f'ALTER TABLE "{table.name}" ADD COLUMN {ddl}')
             added.append(f"{table.name}.{column.name}")
         for index in table.indexes:
             index.create(sync_conn, checkfirst=True)
     return added
+
+
+def _references(column) -> str:
+    """The column's foreign key as an inline ``REFERENCES`` clause.
+
+    ``CreateColumn`` leaves foreign keys out (``create_all`` writes them as
+    table constraints), so a column added in place lost its ``ON DELETE``.
+    SQLite takes the clause on ``ADD COLUMN`` when the default is NULL, which
+    every column added here is. Columns added before this keep no constraint.
+    """
+    for fk in column.foreign_keys:
+        clause = f' REFERENCES "{fk.column.table.name}" ("{fk.column.name}")'
+        if fk.ondelete:
+            clause += f" ON DELETE {fk.ondelete}"
+        return clause
+    return ""
 
 
 async def dispose() -> None:

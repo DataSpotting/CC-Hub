@@ -245,7 +245,7 @@ async def test_boards_keep_platforms_apart_and_the_news_lens_filters(session):
                       detected_at=NOW - timedelta(days=3)))
     await session.commit()
 
-    news = await boards(session, news_only=True, now=NOW)
+    news = await boards(session, lens="news", now=NOW)
     assert {b.key: [t.name for t in b.items] for b in news} == {
         "bluesky": ["Senate vote"], "reddit-news": ["Storm hits"]}
     assert next(b for b in news if b.key == "bluesky").hidden == 1
@@ -329,7 +329,7 @@ def test_reddit_user_agent_uses_reddits_format(settings):
 
 
 async def test_reddit_falls_back_from_json_to_rss(settings):
-    from curator.collectors.trend_feeds import _reddit
+    from curator.collectors.trend_feeds import fetch_subreddit as _reddit
 
     seen = []
 
@@ -347,7 +347,7 @@ async def test_reddit_falls_back_from_json_to_rss(settings):
 
 
 async def test_reddit_json_is_used_when_it_works(settings):
-    from curator.collectors.trend_feeds import _reddit
+    from curator.collectors.trend_feeds import fetch_subreddit as _reddit
 
     async with mock_client(lambda r: httpx.Response(200, json=REDDIT_JSON)) as client:
         (post,) = await _reddit(client, "politics", settings)
@@ -373,7 +373,7 @@ async def test_reddit_blocking_is_reported_once_for_all_subreddits(session, sett
 
 
 async def test_reddit_uses_an_app_token_only_when_configured(settings):
-    from curator.collectors.trend_feeds import _reddit
+    from curator.collectors.trend_feeds import fetch_subreddit as _reddit
 
     configured = settings.model_copy(update={"reddit_client_id": "id", "reddit_client_secret": "secret"})
     hosts = []

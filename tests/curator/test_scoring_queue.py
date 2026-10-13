@@ -201,12 +201,25 @@ async def test_the_articles_page_says_why_and_offers_score_now(web, session):
 # --- Comparing models --------------------------------------------------------
 
 
-def _by_model(answers: dict, missing=()):
-    """A fake Ollama whose relevance depends on the model asked."""
+def _by_model(answers: dict, missing=(), events=None):
+    """A fake Ollama whose relevance depends on the model asked. ``events``, if
+    given, records each chat and unload in order."""
     seen = []
+    loaded: list[str] = []
 
     def handler(request):
+        if request.url.path == "/api/ps":
+            return httpx.Response(200, json={"models": [{"name": n} for n in loaded]})
         body = json.loads(request.content)
+        if request.url.path == "/api/generate":
+            loaded[:] = [n for n in loaded if n != body["model"]]
+            if events is not None:
+                events.append(("unload", body["model"]))
+            return httpx.Response(200, json={"done": True})
+        if body["model"] not in loaded:
+            loaded.append(body["model"])
+        if events is not None:
+            events.append(("chat", body["model"]))
         seen.append(body["model"])
         if body["model"] in missing:
             return httpx.Response(404, json={"error": "not found"})
@@ -248,6 +261,21 @@ async def test_each_model_is_tried_on_the_same_articles_and_nothing_is_written(s
     scores = (await session.scalars(select(ArticleScore))).all()
     assert {s.model_version for s in scores} == {"old"} and {s.combined_score for s in scores} == {50.0}
     assert await session.scalar(select(func.count(Article.id)).where(Article.score_error_kind.is_not(None))) == 0
+
+
+async def test_each_compared_model_starts_on_an_empty_gpu(session, settings):
+    from curator.scoring import compare_models
+
+    await _scored(session, 2)
+    events: list = []
+    handler, _ = _by_model({"big": 5, "small": 2}, events=events)
+    async with mock_client(handler) as client:
+        await compare_models(session, client, settings, ["big", "small"], limit=2, now=NOW)
+    assert events == [
+        ("chat", "big"), ("chat", "big"),
+        ("unload", "big"), ("chat", "small"), ("chat", "small"),
+        ("unload", "small"),
+    ], "the last model is unloaded before the next starts, and after the run"
 
 
 async def test_a_model_that_is_not_pulled_is_skipped_with_its_pull_command(session, settings):

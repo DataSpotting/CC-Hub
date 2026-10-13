@@ -87,7 +87,7 @@ All run from the repository root.
 | `python -m curator score --article 123` | Score that one article now, whatever state it is in |
 | `python -m curator draft` | Write draft posts for articles scoring `SUGGEST_THRESHOLD`+ |
 | `python -m curator sync` | Send approved posts waiting for the droplet; read back results, scheduled posts included |
-| `python -m curator prune` | Remove unrated articles older than `PRUNE_AFTER_DAYS` |
+| `python -m curator prune` | Remove unrated articles older than `PRUNE_AFTER_DAYS`, and photos no post needs (`serve` does this daily) |
 | `python -m curator seed` | Add the starting topics and sources (safe to re-run) |
 | `python -m curator ratings mbfc --from-file curator/data/ratings/mbfc_all.json --dry-run` | Read an outlet-ratings download and report what is in it; drop `--dry-run` to import (about once a year; `--force` to repeat) |
 | `python -m curator ratings match` | Which sources have an outside rating, and which do not (busiest unrated first) |

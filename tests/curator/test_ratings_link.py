@@ -22,8 +22,9 @@ from curator.scoring import (
     OllamaClient,
     build_messages,
     combined_score,
+    eligible_pool,
+    pick_batch,
     score_pending,
-    unscored_articles,
 )
 from curator.tests.conftest import (
     NOW,
@@ -87,7 +88,7 @@ async def test_articles_from_unrated_outlets_are_not_picked(session):
     unrated = await make_source(session, "Unrated")
     a = await make_article(session, rated, "Fed holds rates")
     await make_article(session, unrated, "Fed holds rates again")
-    batch = await unscored_articles(session, 10, [])
+    batch = pick_batch(await eligible_pool(session), 10, [])
     assert [x.id for x in batch] == [a.id]
 
 
@@ -98,7 +99,7 @@ async def test_a_rating_with_no_reliability_does_not_count_as_rated(session):
     await link_source(session, satire)
     await session.commit()
     await make_article(session, satire, "Onion-ish headline")
-    assert await unscored_articles(session, 10, []) == []
+    assert pick_batch(await eligible_pool(session), 10, []) == []
 
 
 async def test_scoring_links_a_new_outlet_on_its_own_and_skips_the_unrated(session, settings):
@@ -172,7 +173,7 @@ async def test_a_bridge_ties_a_source_to_an_outlet_and_future_articles_use_it(se
     await link_all(session)
     await session.refresh(source)
     assert source.outlet_rating_id == outlets["Associated Press"].id
-    assert len(await unscored_articles(session, 10, [])) == 1
+    assert len(pick_batch(await eligible_pool(session), 10, [])) == 1
 
 
 async def test_a_bridge_beats_an_automatic_match(session):
@@ -237,13 +238,13 @@ async def test_a_manual_rating_makes_an_unrated_outlet_scoreable(session):
     source = await make_source(session, "Federal Reserve press releases",
                                source_type="rss", config={"url": "https://fed.example/feed"})
     await make_article(session, source, "Rates announced")
-    assert await unscored_articles(session, 10, []) == []
+    assert pick_batch(await eligible_pool(session), 10, []) == []
     rating = await set_manual_rating(session, source, reliability="Very High", number=None,
                                      lean="Least Biased", now=NOW)
     await session.commit()
     assert (rating.provider, rating.reliability, rating.reliability_score) == ("manual", "Very High", 1.0)
     assert rating.lean_score == 0.0
-    assert len(await unscored_articles(session, 10, [])) == 1
+    assert len(pick_batch(await eligible_pool(session), 10, [])) == 1
 
 
 async def test_a_manual_number_alone_picks_the_label_and_scores_from_the_number(session):

@@ -205,10 +205,13 @@ async def rate_article(
     feedback: str | None,
     *,
     now: datetime | None = None,
+    commit: bool = True,
 ) -> ArticleRating:
     """Record a rating. Rating again adds a row: the history is training data.
 
     The page shows the newest one; ``Article.latest_rating`` is that.
+    ``commit=False`` leaves it to the caller, for a form that saves other
+    things in the same go (the draft form).
     """
     interest_value = _one_to_five(interest, "Interest")
     factuality_value = _one_to_five(factuality, "Factuality")
@@ -229,7 +232,8 @@ async def rate_article(
         created_at=now or utcnow(),
     )
     session.add(rating)
-    await session.commit()
+    if commit:
+        await session.commit()
     return rating
 
 

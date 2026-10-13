@@ -40,6 +40,8 @@ logger = logging.getLogger(__name__)
 #: Ollama calls are slow; collection calls are not. One client for both,
 #: with per-request timeouts set where each call is made.
 HTTP_LIMITS = httpx.Limits(max_connections=10)
+#: After start-up, before the first prune: clear of the first cycle's start.
+PRUNE_DELAY_MINUTES = 10
 
 
 @dataclass
@@ -62,34 +64,49 @@ async def run_cycle(
     transport: httpx.AsyncBaseTransport | None = None,
     droplet: DropletClient | None = None,
 ) -> CycleReport:
-    """Run the requested stages in order. One failing does not stop the next."""
+    """Run the requested stages in order. One failing does not stop the next:
+    each stage's own failures are handled inside it, and anything it did not
+    expect is logged and noted here, so a broken feed cannot cost the cycle its
+    scoring or its sync."""
     report = CycleReport()
     maker = database.sessionmaker()
+
+    def note(line: str) -> None:
+        report.notes = [*(report.notes or []), line]
+
+    async def stage(name: str, work):
+        try:
+            return await work()
+        except Exception as exc:
+            logger.exception("The %s stage failed", name)
+            note(f"The {name} stage failed: {exc.__class__.__name__}: {exc}")
+            return None
+
     async with httpx.AsyncClient(limits=HTTP_LIMITS, transport=transport) as client:
-        if "collect" in stages:
+        droplet = droplet or DropletClient(settings, transport=transport)
+
+        async def collect():
             async with maker() as session:
-                report.collection = await collect_articles(
-                    session, client, settings, dry_run=dry_run
-                )
-        if "trends" in stages:
+                return await collect_articles(session, client, settings, dry_run=dry_run)
+
+        async def trends():
             async with maker() as session:
-                report.trends = await collect_trends(session, client, settings, dry_run=dry_run)
-            if not dry_run:
-                # Which topics are on several boards at once. Never fatal: a
-                # failure here only means the Across platforms tab is stale.
-                async with maker() as session:
-                    try:
-                        report.cross = await build_clusters(session, client, settings)
-                        await set_state(session, CROSS_STATUS_KEY, {
-                            "method": report.cross.method, "count": report.cross.clusters,
-                            "note": report.cross.note, "at": utcnow().isoformat()})
-                        await session.commit()
-                    except Exception as exc:
-                        logger.exception("Cross-platform matching failed")
-                        report.cross = CrossReport(note=f"Cross-platform matching failed: {exc}")
-        if "score" in stages:
+                return await collect_trends(session, client, settings, dry_run=dry_run)
+
+        async def cross():
+            # Which topics are on several boards at once. A failure here only
+            # means the Across platforms tab is stale.
             async with maker() as session:
-                report.scoring = await score_pending(
+                found = await build_clusters(session, client, settings)
+                await set_state(session, CROSS_STATUS_KEY, {
+                    "method": found.method, "count": found.clusters,
+                    "note": found.note, "at": utcnow().isoformat()})
+                await session.commit()
+                return found
+
+        async def score():
+            async with maker() as session:
+                return await score_pending(
                     session,
                     OllamaClient(client, settings),
                     limit=score_limit or settings.score_batch_size,
@@ -100,8 +117,7 @@ async def run_cycle(
                     max_minutes=settings.score_max_minutes,
                 )
 
-        droplet = droplet or DropletClient(settings, transport=transport)
-        if "draft" in stages and not dry_run:
+        async def draft():
             fetched = None
             if settings.posting_configured:
                 try:
@@ -109,14 +125,25 @@ async def run_cycle(
                 except DropletError as exc:
                     # Drafting does not need the droplet; the cached or
                     # built-in limits will do until it is back.
-                    report.notes = [*(report.notes or []), f"Platform limits: {exc}"]
+                    note(f"Platform limits: {exc}")
             async with maker() as session:
                 rules = await platform_rules(session, settings, fetched)
-                report.drafting = await draft_pending(
-                    session, draft_client(client, settings), settings, rules
-                )
+                return await draft_pending(session, draft_client(client, settings), settings, rules)
+
+        if "collect" in stages:
+            report.collection = await stage("collect", collect)
+        if "trends" in stages:
+            report.trends = await stage("trends", trends)
+            if not dry_run:
+                report.cross = await stage("cross-platform", cross)
+                if report.cross is None:
+                    report.cross = CrossReport(note="Cross-platform matching failed; see the log.")
+        if "score" in stages:
+            report.scoring = await stage("score", score)
+        if "draft" in stages and not dry_run:
+            report.drafting = await stage("draft", draft)
         if "sync" in stages and not dry_run and settings.posting_configured:
-            report.sync = await sync(maker, droplet)
+            report.sync = await stage("sync", lambda: sync(maker, droplet))
     return report
 
 
@@ -137,7 +164,6 @@ class CuratorScheduler:
         self.scheduler = AsyncIOScheduler(timezone=UTC)
         self.lock = asyncio.Lock()
         self.last_run: datetime | None = None
-        self.last_report: CycleReport | None = None
 
     def start(self) -> None:
         self.scheduler.add_job(
@@ -151,7 +177,16 @@ class CuratorScheduler:
             coalesce=True,
         )
         self.scheduler.add_job(
-            self.prune, "interval", hours=24, id="prune", max_instances=1, coalesce=True
+            self.prune,
+            "interval",
+            hours=24,
+            # Soon after start-up as well as daily: an interval job otherwise
+            # first fires a day after the server starts, and a PC restarted
+            # each day would never prune at all.
+            next_run_time=datetime.now(UTC) + timedelta(minutes=PRUNE_DELAY_MINUTES),
+            id="prune",
+            max_instances=1,
+            coalesce=True,
         )
         self.scheduler.start()
 
@@ -173,7 +208,7 @@ class CuratorScheduler:
             return
         async with self.lock:
             try:
-                self.last_report = await run_cycle(self.settings, stages=stages)
+                await run_cycle(self.settings, stages=stages)
             except Exception:
                 logger.exception("Curator cycle failed")
             finally:
@@ -182,6 +217,7 @@ class CuratorScheduler:
     async def prune(self) -> None:
         try:
             result = await run_prune(self.settings)
-            logger.info("Pruned %d articles and %d trends", result.articles, result.trends)
+            logger.info("Pruned %d articles, %d trends and %d photos",
+                        result.articles, result.trends, result.photos)
         except Exception:
             logger.exception("Prune failed")

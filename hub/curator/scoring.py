@@ -89,12 +89,7 @@ def combined_score(relevance: int, trend_boost: float, source_reliability: float
     return round(score, 1)
 
 
-
-
-
 # --- Trends ------------------------------------------------------------------
-
-_tokens = tokens
 
 
 def trend_boost_for(text: str, trends: list[Trend]) -> tuple[float, str | None]:
@@ -105,10 +100,10 @@ def trend_boost_for(text: str, trends: list[Trend]) -> tuple[float, str | None]:
     "Powell's Books". A single short word ("fed", "nba") is too ambiguous to
     count on its own and is ignored. Higher-ranked trends are worth more.
     """
-    words = _tokens(text)
+    words = tokens(text)
     best: tuple[float, str | None] = (0.0, None)
     for trend in trends:
-        needed = _tokens(trend.name)
+        needed = tokens(trend.name)
         if not needed or (len(needed) == 1 and len(next(iter(needed))) < 4):
             continue
         if not needed <= words:
@@ -380,15 +375,20 @@ class ScoringReport:
     errors: int = 0
     #: Articles Ollama could not be reached for; they are first in the next run.
     unavailable: int = 0
+    #: What Ollama said the last time it could not be used (e.g. the
+    #: ``ollama pull`` line), whether or not the run went on past it.
+    unavailable_error: str | None = None
+    #: Set only when the run ended early: Ollama failing again and again, or
+    #: the ``max_minutes`` cap.
     stopped: str | None = None
     results: list[tuple[str, float]] = field(default_factory=list)
 
 
-def keyword_matches(text: str, keywords: list | None) -> bool:
-    """Whether any keyword appears in ``text``; a phrase needs all its words."""
-    words = _tokens(text)
+def keywords_in(words: set[str], keywords: list | None) -> bool:
+    """Whether any keyword is among ``words`` (a text's ``tokens``); a phrase
+    needs all its words."""
     for keyword in keywords or []:
-        needed = _tokens(str(keyword))
+        needed = tokens(str(keyword))
         if needed and needed <= words:
             return True
     return False
@@ -423,7 +423,10 @@ async def eligible_pool(session: AsyncSession) -> list[Article]:
 
 
 def pick_batch(
-    pool: list[Article], limit: int, topics: list[Topic] | None = None
+    pool: list[Article],
+    limit: int,
+    topics: list[Topic] | None = None,
+    words: dict[int, set[str]] | None = None,
 ) -> list[Article]:
     """Up to ``limit`` of ``pool`` (newest first): retries after an Ollama
     failure, then one per topic, then newest first, then unusable replies.
@@ -435,6 +438,8 @@ def pick_batch(
     the topic's keywords. The guess only chooses the batch; the model still
     files each article. Topics are served fewest candidates first, so an
     article matching both a rare and a common topic goes to the rare one.
+    ``words`` caches each article's words across the batches of one run, which
+    would otherwise tokenise the whole pool again for every batch.
     """
     retry = sorted(
         (a for a in pool if a.score_error_kind == FAIL_OLLAMA),
@@ -446,9 +451,12 @@ def pick_batch(
     picked: list[Article] = retry[:limit]
     taken: set[int] = {a.id for a in picked}
 
-    texts = {a.id: f"{a.title} {a.summary or ''}" for a in fresh}
+    words = {} if words is None else words
+    for a in fresh:
+        if a.id not in words:
+            words[a.id] = tokens(f"{a.title} {a.summary or ''}")
     candidates = {
-        topic.name: [a for a in fresh if keyword_matches(texts[a.id], topic.keywords)]
+        topic.name: [a for a in fresh if keywords_in(words[a.id], topic.keywords)]
         for topic in topics or []
     }
     for name, matches in sorted(candidates.items(), key=lambda item: len(item[1])):
@@ -468,17 +476,6 @@ def pick_batch(
             picked.append(article)
             taken.add(article.id)
     return picked
-
-
-async def unscored_articles(
-    session: AsyncSession, limit: int, topics: list[Topic] | None = None
-) -> list[Article]:
-    """The next batch of up to ``limit`` articles to score (see ``pick_batch``).
-
-    Only articles whose outlet has a reliability rating; link sources first
-    (``ratings.link.link_unlinked``) or newly arrived outlets are not seen.
-    """
-    return pick_batch(await eligible_pool(session), limit, topics)
 
 
 # --- Why an article is not scored --------------------------------------------
@@ -693,10 +690,11 @@ async def score_pending(
 
     pool = await eligible_pool(session)
     done: set[int] = set()
+    words: dict[int, set[str]] = {}
     unavailable_in_a_row = 0
     halted = False
     while not halted:
-        batch = pick_batch([a for a in pool if a.id not in done], limit, ctx.topics)
+        batch = pick_batch([a for a in pool if a.id not in done], limit, ctx.topics, words)
         if not batch:
             break
         for article in batch:
@@ -705,12 +703,15 @@ async def score_pending(
                 kind, value = await _attempt(session, ollama, article, ctx, now, dry_run=dry_run)
             except OllamaUnavailable as exc:
                 report.unavailable += 1
-                report.stopped = str(exc)
+                report.unavailable_error = str(exc)
                 logger.error("%s", exc)
                 unavailable_in_a_row += 1
                 if not dry_run:
                     await _record_failure(session, article, FAIL_OLLAMA, str(exc), now)
                 if unavailable_in_a_row >= MAX_CONSECUTIVE_UNAVAILABLE:
+                    # Only now has the run stopped; one failure it carried on
+                    # past is counted in ``unavailable``, not reported as a stop.
+                    report.stopped = str(exc)
                     halted = True
                     break
                 continue
@@ -792,41 +793,54 @@ async def compare_models(
 
     Not ``_attempt``: that stores a score and marks failures, and a comparison
     must change nothing. Each model's first answer is slow (Ollama loads it), so
-    ``seconds`` keeps every timing and the caller leaves the first out.
+    ``seconds`` keeps every timing and the caller leaves the first out. The GPU
+    is cleared before each model and after the last (``free_gpu``), as for a
+    draft trial: a model loaded partly onto the CPU beside the last one is slow
+    for reasons that are not its own.
     """
     now = now or utcnow()
     result = Comparison(articles=await comparison_sample(session, limit))
     ctx = await _context(session, now, settings)
-    for model in models:
-        trial = ModelTrial(model=model)
-        result.trials.append(trial)
-        ollama = OllamaClient(client, settings.model_copy(update={"ollama_model": model}))
-        for article in result.articles:
-            rating = article.source.rating if article.source is not None else None
-            reliability = rating.reliability_score if rating is not None else None
-            if reliability is None:
-                trial.answers.append(None)
-                continue
-            started = time.monotonic()
-            try:
-                raw = await ollama.chat(build_messages(article, ctx.topics, ctx.examples), ctx.schema)
-            except OllamaUnavailable as exc:
-                trial.skipped = str(exc)
-                trial.answers = []
-                break
-            except OllamaError:
-                trial.errors += 1
-                trial.answers.append(None)
-                continue
-            trial.seconds.append(time.monotonic() - started)
-            reply = parse_reply(raw, ctx.topic_names)
-            if reply is None:
-                trial.rejected += 1
-                trial.answers.append(None)
-                continue
-            boost = trend_boost_for(f"{article.title} {article.summary or ''}", ctx.trends)[0]
-            trial.answers.append((reply.relevance, combined_score(reply.relevance, boost, reliability)))
+    try:
+        for model in models:
+            await free_gpu(client, settings)
+            await _compare_one(client, settings, model, result, ctx)
+    finally:
+        await free_gpu(client, settings)
     return result
+
+
+async def _compare_one(
+    client: httpx.AsyncClient, settings: CuratorSettings, model: str, result: Comparison, ctx: _Context
+) -> None:
+    trial = ModelTrial(model=model)
+    result.trials.append(trial)
+    ollama = OllamaClient(client, settings.model_copy(update={"ollama_model": model}))
+    for article in result.articles:
+        rating = article.source.rating if article.source is not None else None
+        reliability = rating.reliability_score if rating is not None else None
+        if reliability is None:
+            trial.answers.append(None)
+            continue
+        started = time.monotonic()
+        try:
+            raw = await ollama.chat(build_messages(article, ctx.topics, ctx.examples), ctx.schema)
+        except OllamaUnavailable as exc:
+            trial.skipped = str(exc)
+            trial.answers = []
+            break
+        except OllamaError:
+            trial.errors += 1
+            trial.answers.append(None)
+            continue
+        trial.seconds.append(time.monotonic() - started)
+        reply = parse_reply(raw, ctx.topic_names)
+        if reply is None:
+            trial.rejected += 1
+            trial.answers.append(None)
+            continue
+        boost = trend_boost_for(f"{article.title} {article.summary or ''}", ctx.trends)[0]
+        trial.answers.append((reply.relevance, combined_score(reply.relevance, boost, reliability)))
 
 
 # --- Which models are installed ------------------------------------------------

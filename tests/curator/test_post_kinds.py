@@ -246,7 +246,14 @@ def test_directive_lines_set_things_for_one_post_and_are_not_sent():
     ]
     # No settings, no list; and a lone post never sends a directive as words.
     assert threads.part_settings("One.\n---\nTwo.") == []
-    assert threads.plain("@topic Economy\nJust a post.") == "Just a post."
+    # A lone post is sent as typed; a line plainly meant as a directive is
+    # asked about before sending, and one that is words is just sent.
+    assert threads.plain("@topic Economy\nJust a post.") == "@topic Economy\nJust a post."
+    assert threads.stray_directive("@topic Economy\nJust a post.") == "@topic Economy"
+    assert any("only sets something" in p for p in threads.marker_problems("@photo 1\nA post.", 1, {}, 1))
+    natural = "@Photos from the scene show the damage, according to AP."
+    assert threads.plain(natural) == natural and threads.stray_directive(natural) is None
+    assert threads.stray_directive("@tags are a thing now, according to AP.") is None
 
 
 def test_directives_round_trip_through_the_draft_box():

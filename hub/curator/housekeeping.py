@@ -2,6 +2,10 @@
 
 Rated articles are never pruned, nor ones that were posted: those are the
 training data, and the whole reason the curator keeps its own database.
+
+Photos go too, but only files: a rejected or cancelled post past the cutoff
+drops its photos (its words stay, as training data), and a file in
+``data/media`` that no post names any more is deleted.
 """
 
 from __future__ import annotations
@@ -12,6 +16,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import delete, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from curator import media
 from curator.collection import prune_trends
 from curator.models import Article, ArticleRating, PublishedPost
 from curator.timeutils import utcnow
@@ -21,6 +26,12 @@ from curator.timeutils import utcnow
 class PruneResult:
     articles: int = 0
     trends: int = 0
+    photos: int = 0
+
+
+#: A photo file no post names is left this long, in case the request that
+#: wrote it has not committed its post yet.
+PHOTO_GRACE = timedelta(days=1)
 
 
 async def prune(
@@ -49,5 +60,24 @@ async def prune(
         deleted = await session.execute(delete(Article).where(Article.id.in_(chunk)))
         result.articles += deleted.rowcount or 0
     result.trends = await prune_trends(session, cutoff)
+
+    finished = (
+        await session.scalars(
+            select(PublishedPost).where(
+                PublishedPost.status.in_(("rejected", "cancelled")),
+                PublishedPost.created_at < cutoff,
+            )
+        )
+    ).all()
+    for post in finished:
+        if post.images:
+            post.images = None
     await session.commit()
+    referenced = {
+        str(entry.get("file"))
+        for images in (await session.scalars(select(PublishedPost.images))).all()
+        for entry in images or []
+        if isinstance(entry, dict) and entry.get("file")
+    }
+    result.photos = media.remove_unreferenced(referenced, older_than=now - PHOTO_GRACE)
     return result

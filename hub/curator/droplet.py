@@ -21,6 +21,7 @@ from urllib.parse import urlencode, urlsplit
 
 import httpx
 
+from curator import links
 from curator.config import CuratorSettings
 
 logger = logging.getLogger(__name__)
@@ -84,18 +85,23 @@ def compose_url(
     """
     if not settings.droplet_url:
         return ""
-    if "news.google.com" in link:
+    if links.is_google_news(link):
         link = ""
     params = {"open": tool, **({"return": "1"} if send_back else {}), "words": words[:300], "text": text[:2000], "link": link[:1500],
               "credit": credit[:120]}
     return f"{settings.droplet_url}/compose?{urlencode({k: v for k, v in params.items() if v})}"
 
 
+#: Answers to a hand-off that say the post itself is wrong, so it goes back to
+#: a draft with the reason rather than waiting to be sent again unchanged:
+#: malformed, conflicting, too large, a type it cannot take. A 404 is left
+#: out (an older droplet without the route), as is 429 (only time fixes it).
+REFUSED = {400, 409, 413, 415, 422}
+
+
 @dataclass
 class Submitted:
     droplet_post_id: int
-    status: str
-    duplicate: bool = False
     platforms: dict[str, Any] = field(default_factory=dict)
 
 
@@ -187,14 +193,13 @@ class DropletClient:
         body = _json(response)
         if response.status_code == 422:
             raise _rejected(body)
+        if response.status_code in REFUSED:
+            raise DropletRejected(
+                str(body.get("error") or body.get("detail") or f"The droplet refused it: HTTP {response.status_code}.")
+            )
         if response.status_code not in (200, 201) or "id" not in body:
             raise DropletUnavailable(f"Submit: HTTP {response.status_code}.")
-        return Submitted(
-            droplet_post_id=int(body["id"]),
-            status=str(body.get("status") or "pending"),
-            duplicate=bool(body.get("duplicate")),
-            platforms=body.get("platforms") or {},
-        )
+        return Submitted(droplet_post_id=int(body["id"]), platforms=body.get("platforms") or {})
 
     async def upload_media(self, path: Path, content_type: str) -> str:
         """Hand one photo to the droplet ahead of its post. Returns its media id."""

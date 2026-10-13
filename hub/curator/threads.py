@@ -110,12 +110,37 @@ def normalise(text: str | None) -> str:
 
 
 def plain(text: str | None) -> str:
-    """The text without split marks: what a single post would say."""
+    """The text without split marks: what a single post would say.
+
+    A lone post is sent as typed. Its first line is not read as a directive:
+    "@Photos from the scene show..." is words, and dropping it unseen would
+    send a post the operator did not write. ``stray_directive`` says when the
+    line looks meant as one, so it is asked about before anything is sent.
+    """
     parts = parts_of(text)
     if parts:
         return "\n\n".join(parts)
-    # Directive lines mean nothing outside a thread; they are not words to send.
-    return read_part(normalise(text))[0]
+    return normalise(text).strip()
+
+
+def stray_directive(text: str | None) -> str | None:
+    """A lone post's first line, when it is plainly a directive left behind
+    (``@photo 2``, ``@tags #a #b``, ``@topic Economy``) rather than words."""
+    if parts_of(text):
+        return None
+    first = next((line for line in normalise(text).split("\n") if line.strip()), "")
+    found = DIRECTIVE.match(first)
+    if not found:
+        return None
+    _words, settings, problems = read_part(first)
+    kind, value = found.group(1).lower(), found.group(2).split()
+    if problems or not settings:
+        return None
+    if kind.startswith(("tag", "hashtag")) and not all(v.startswith("#") for v in value):
+        return None
+    if kind == "topic" and len(value) > 3:
+        return None
+    return first.strip()
 
 
 def with_marks(parts: list[str], meta: list[dict] | None = None) -> str:
@@ -156,10 +181,6 @@ def from_form(form) -> dict[str, Any] | None:
     return None if chosen == {"auto": False, "numbered": False, "link": "first"} else chosen
 
 
-def is_thread(post: Any) -> bool:
-    return bool(parts_of(post.text)) or settings_of(post)["auto"]
-
-
 #: Where a link goes in the text, as the droplet reads it: [link 1], [link 2]...
 LINK_MARKER = re.compile(r"\[\s*link(?:\s*(\d{1,2}))?\s*\]", re.IGNORECASE)
 
@@ -178,6 +199,11 @@ def marker_problems(text: str | None, link_count: int, platforms, photo_count: i
         )
     parts = parts_of(text)
     problems += directive_problems(text, photo_count)
+    stray = stray_directive(text)
+    if stray:
+        problems.append(f"The post starts with \u201c{stray[:60]}\u201d, which only sets something "
+                        "for a post of a thread; on its own it would be sent as words. Delete the line, "
+                        "or reword it if it is meant as words.")
     if "threads" in (platforms or {}) and parts and LINK_MARKER.search(parts[0]):
         problems.append("Threads can't take a link in the first post of a thread: "
                         "move the [link] marker to a later post, or untick Threads.")

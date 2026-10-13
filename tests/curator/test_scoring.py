@@ -13,13 +13,14 @@ from curator.scoring import (
     OllamaClient,
     build_messages,
     combined_score,
-    keyword_matches,
+    eligible_pool,
+    keywords_in,
     parse_reply,
+    pick_batch,
     rating_examples,
     reply_schema,
     score_pending,
     trend_boost_for,
-    unscored_articles,
 )
 from curator.tests.conftest import (
     NOW,
@@ -28,6 +29,7 @@ from curator.tests.conftest import (
     make_source,
     mock_client,
 )
+from curator.words import tokens
 
 TOPICS = ["Federal Reserve Policy", "Texas News"]
 
@@ -268,10 +270,32 @@ async def test_ollama_down_stops_the_run_after_three(session, settings):
 
 async def test_missing_model_stops_the_run_with_the_pull_command(session, settings):
     source = await make_rated_source(session)
-    await make_article(session, source, "Story")
+    for n in range(4):
+        await make_article(session, source, f"Story {n}")
     async with mock_client(lambda r: httpx.Response(404, json={"error": "not found"})) as c:
         report = await score_pending(session, OllamaClient(c, settings), limit=10, now=NOW)
     assert f"ollama pull {settings.ollama_model}" in report.stopped
+    assert report.unavailable == 3, "three in a row stop the run; the fourth is not tried"
+
+
+async def test_one_ollama_failure_is_not_reported_as_a_stop(session, settings):
+    source = await make_rated_source(session)
+    for n in range(3):
+        await make_article(session, source, f"Story {n}")
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        if len(calls) == 1:
+            raise httpx.ConnectError("refused")
+        return httpx.Response(200, json={"message": {"content": json.dumps(
+            {"relevance": 4, "topic": "none", "reasoning": "ok"})}})
+
+    async with mock_client(handler) as c:
+        report = await score_pending(session, OllamaClient(c, settings), limit=10, now=NOW)
+    assert (report.scored, report.unavailable) == (2, 1)
+    assert report.stopped is None, "the run carried on, so it did not stop"
+    assert "Could not reach Ollama" in report.unavailable_error
 
 
 async def test_newest_articles_are_scored_first(session, settings):
@@ -300,10 +324,10 @@ async def test_score_dry_run_writes_nothing(session, settings):
 
 
 def test_keyword_phrase_needs_every_word():
-    assert keyword_matches("Jerome Powell speaks", ["jerome powell"])
-    assert not keyword_matches("Powell's Books opens", ["jerome powell"])
-    assert keyword_matches("The Fed holds", ["fed"])
-    assert not keyword_matches("Nothing here", None)
+    assert keywords_in(tokens("Jerome Powell speaks"), ["jerome powell"])
+    assert not keywords_in(tokens("Powell's Books opens"), ["jerome powell"])
+    assert keywords_in(tokens("The Fed holds"), ["fed"])
+    assert not keywords_in(tokens("Nothing here"), None)
 
 
 def _topic(name, *keywords):
@@ -319,7 +343,7 @@ async def test_batch_includes_every_topic_with_a_candidate(session):
                                fetched_at=NOW - timedelta(days=3))
     topics = [_topic("Fed", "fed"), _topic("Texas", "austin"), _topic("Space", "nasa")]
 
-    batch = await unscored_articles(session, 3, topics)
+    batch = pick_batch(await eligible_pool(session), 3, topics)
 
     assert len(batch) == 3
     assert texas.id in {a.id for a in batch}
@@ -332,7 +356,7 @@ async def test_rare_topic_is_not_starved_by_a_shared_match(session):
     fed = await make_article(session, source, "Fed holds rates")
     topics = [_topic("Fed", "fed"), _topic("Weird News", "weird")]
 
-    batch = await unscored_articles(session, 2, topics)
+    batch = pick_batch(await eligible_pool(session), 2, topics)
 
     assert {a.id for a in batch} == {both.id, fed.id}
 
@@ -342,7 +366,7 @@ async def test_topics_without_candidates_leave_slots_to_the_newest(session):
     old = await make_article(session, source, "Old", fetched_at=NOW - timedelta(days=2))
     new = await make_article(session, source, "New", fetched_at=NOW)
 
-    batch = await unscored_articles(session, 2, [_topic("Space", "nasa")])
+    batch = pick_batch(await eligible_pool(session), 2, [_topic("Space", "nasa")])
 
     assert [a.id for a in batch] == [new.id, old.id]
 
@@ -352,4 +376,4 @@ async def test_batch_never_exceeds_the_limit(session):
     await make_article(session, source, "Fed news")
     await make_article(session, source, "Austin news")
     topics = [_topic("Fed", "fed"), _topic("Texas", "austin")]
-    assert len(await unscored_articles(session, 1, topics)) == 1
+    assert len(pick_batch(await eligible_pool(session), 1, topics)) == 1

@@ -13,6 +13,7 @@ anything it cannot read.
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 
 from curator.config import get_settings
@@ -142,3 +143,24 @@ def forget_uploads(post: PublishedPost, media_ids: list[str] | None = None) -> N
 
 def media_ids(post: PublishedPost) -> list[str]:
     return [str(e["media_id"]) for e in images_of(post) if e.get("media_id")]
+
+
+def remove_unreferenced(referenced: set[str], *, older_than: datetime) -> int:
+    """Delete stored photos no post names, last written before ``older_than``.
+
+    The grace period is for a photo just written by a request that has not
+    committed the post yet. Returns how many files went.
+    """
+    folder = media_dir()
+    if not folder.is_dir():
+        return 0
+    limit = older_than.replace(tzinfo=UTC).timestamp()
+    removed = 0
+    for path in folder.iterdir():
+        if not path.is_file() or path.suffix not in CONTENT_TYPES or path.name in referenced:
+            continue
+        if path.stat().st_mtime >= limit:
+            continue
+        path.unlink(missing_ok=True)
+        removed += 1
+    return removed

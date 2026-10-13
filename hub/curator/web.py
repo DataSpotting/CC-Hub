@@ -27,7 +27,7 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from curator import articles as article_service
@@ -129,6 +129,7 @@ def make_web_client() -> httpx.AsyncClient:
 templates = Jinja2Templates(directory=str(HERE / "templates"))
 templates.env.filters["local"] = format_local
 templates.env.globals["unscored_reason"] = scoring.unscored_reason
+templates.env.globals["latest_reading"] = posting.latest_reading
 templates.env.globals["droplet_origin"] = lambda: droplet_origin(get_settings())
 templates.env.globals["compose_url"] = lambda tool, **kw: compose_url(get_settings(), tool, **kw)
 
@@ -272,6 +273,7 @@ async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
         page=max(_int_or_none(q.get("page")) or 1, 1),
     )
     rows, total = await article_service.list_articles(db, filters)
+    wide = await trend_service.clusters(db)
     topics = (await db.scalars(select(Topic).order_by(Topic.name))).all()
     scheduler: CuratorScheduler = request.app.state.scheduler
     here = request.url.path + (f"?{request.url.query}" if request.url.query else "")
@@ -288,10 +290,8 @@ async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
             "bands": list(BAND_SCORE_RANGES),
             "agencies": await article_service.agencies(db),
             "trend_boards": await trend_service.boards(db, lens="news", per_board=5),
-            "wide": await trend_service.clusters(db, limit=5),
-            "wide_for": trend_service.match_articles(
-                rows, await trend_service.clusters(db)
-            ),
+            "wide": wide[:5],
+            "wide_for": trend_service.match_articles(rows, wide),
             "trends_status": await get_state(db, TRENDS_STATUS_KEY),
             "stats": await article_service.counts(db),
             "queue": await scoring.scoring_status(db),
@@ -403,7 +403,7 @@ async def add_subreddit(request: Request, db: AsyncSession = Depends(database.ge
     settings = get_settings()
     async with make_web_client() as client:
         try:
-            found = await trend_feeds._reddit(client, row.name, settings)
+            found = await trend_feeds.fetch_subreddit(client, row.name, settings)
             note = f"Added r/{row.name}: {len(found)} posts found."
         except CollectorError as exc:
             return _redirect(back, error=f"Added r/{row.name}, but fetching it failed: {exc}")
@@ -584,6 +584,7 @@ async def add_source(request: Request, db: AsyncSession = Depends(database.get_d
 
     db.add(Source(name=name, source_type=source_type, config=config,
                   credibility=credibility, is_active=True))
+    await source_admin.forget_deleted(db, name)
     await db.commit()
     return _redirect("/sources", msg=f"Added {name}.")
 
@@ -631,10 +632,12 @@ async def delete_source(source_id: int, request: Request,
             error=f"{source.name} has {taken.articles} articles; tick the box to delete them too, "
             "or turn the source off instead.",
         )
-    name = source.name
+    name, is_publisher = source.name, source.source_type == "publisher"
     await source_admin.delete_source(db, source)
     detail = f" and its {taken.articles} articles" if taken.articles else ""
-    return _redirect("/sources", msg=f"Deleted {name}{detail}.")
+    later = (" Articles credited to it will not be stored again; add a source by that name to undo."
+             if is_publisher else "")
+    return _redirect("/sources", msg=f"Deleted {name}{detail}.{later}")
 
 
 # --- Ratings -----------------------------------------------------------------
@@ -957,7 +960,10 @@ async def _save_form(db: AsyncSession, post: PublishedPost, form, *, sending: bo
     """Apply the draft form, photos included. Raises posting.EditRejected.
 
     Every button on a draft submits the whole form, so a photo pasted in and
-    then approved straight away is stored here like one saved first.
+    then approved straight away is stored here like one saved first. Nothing
+    is committed here: the route decides. Approve and Schedule commit what was
+    applied even when they refuse to send, so the checks only sending makes
+    come last, after the words and photos are on the post.
     """
     rules = await _rules(db)
     platforms = [p for p in form.getlist("platforms") if isinstance(p, str)]
@@ -969,6 +975,7 @@ async def _save_form(db: AsyncSession, post: PublishedPost, form, *, sending: bo
         # The article's own address needs no copy; blank goes back to it.
         post.link = link[:2048] if link and link != article_url else None
     if form.get("kind") in POST_KINDS:
+        await posting.check_kind(db, post, form.get("kind"))
         post.kind = form.get("kind")
     if "extra_links" in form:
         extra = []
@@ -985,17 +992,6 @@ async def _save_form(db: AsyncSession, post: PublishedPost, form, *, sending: bo
         post.extra_links = extra or None
     if any(key in form for key in ("thread_auto", "thread_numbered", "thread_link", "thread_shown")):
         post.thread = threads.from_form(form)
-    if form.get("interest") or form.get("factuality"):
-        # The rating sits on the draft for a post that sends no link: rating
-        # there is the same append-only rating as on Articles.
-        try:
-            await article_service.rate_article(db, post.article_id, form.get("interest"),
-                                        form.get("factuality"), form.get("feedback"))
-        except article_service.RatingRejected as exc:
-            raise posting.EditRejected(str(exc)) from exc
-    if sending and post_kind(post) == "article" and links.is_google_news(post_link(post)):
-        # Saved as a draft is fine; sent, it would link to Google, not the story.
-        raise posting.EditRejected(links.NEEDS_LINK_NOTE)
     posting.apply_edits(
         post,
         text=form.get("text") or "",
@@ -1004,11 +1000,24 @@ async def _save_form(db: AsyncSession, post: PublishedPost, form, *, sending: bo
         platforms=platforms,
         link_placement={name: rules[name].link_placement for name in platforms if name in rules},
     )
+    if form.get("interest") or form.get("factuality"):
+        # The rating sits on the draft for a post that sends no link: rating
+        # there is the same append-only rating as on Articles. Not committed
+        # on its own, so a refused save does not keep half of the form.
+        try:
+            await article_service.rate_article(db, post.article_id, form.get("interest"),
+                                               form.get("factuality"), form.get("feedback"),
+                                               commit=False)
+        except article_service.RatingRejected as exc:
+            raise posting.EditRejected(str(exc)) from exc
     try:
         await media.add_images(post, form.getlist("images"))
     except media.ImageRejected as exc:
         raise posting.EditRejected(str(exc)) from exc
     if sending:
+        if post_kind(post) == "article" and links.is_google_news(post_link(post)):
+            # Saved as a draft is fine; sent, it would link to Google, not the story.
+            raise posting.EditRejected(links.NEEDS_LINK_NOTE)
         await posting.check_ready_to_send(db, post)
 
 
@@ -1141,6 +1150,9 @@ async def approve_post(post_id: int, request: Request,
     try:
         await _save_form(db, post, await request.form(), sending=True)
     except posting.EditRejected as exc:
+        # Kept as a draft with the edits: the page reloads, and words typed
+        # before "rate the story first" must not be lost with it.
+        await db.commit()
         return _redirect("/posts", error=str(exc), anchor=f"p{post_id}")
     post.status = "sending"
     post.approved_at = utcnow()
@@ -1231,6 +1243,10 @@ async def redraft_post(post_id: int, request: Request, db: AsyncSession = Depend
     # to draft (switching a post to a summary and pressing Redraft).
     kind = (await request.form()).get("kind")
     if kind in POST_KINDS:
+        try:
+            await posting.check_kind(db, post, kind)
+        except posting.EditRejected as exc:
+            return _redirect("/posts", error=str(exc), anchor=f"p{post_id}")
         post.kind = kind
     if post_kind(post) == "commentary":
         return _redirect("/posts", error="Commentary is yours to write; choose a summary to have one drafted.",
@@ -1312,12 +1328,7 @@ async def draft_article(article_id: int, request: Request,
     if kind not in POST_KINDS:
         return _redirect("/", error="Unknown kind of post.", anchor=f"a{article_id}")
     if kind == "article":
-        existing = await db.scalar(
-            select(PublishedPost.id).where(
-                PublishedPost.article_id == article_id,
-                or_(PublishedPost.kind.is_(None), PublishedPost.kind == "article"),
-            )
-        )
+        existing = await posting.article_post_for(db, article_id)
         if existing:
             return _redirect("/posts", msg="This story already has a post.", anchor=f"p{existing}")
     article = await db.get(Article, article_id)

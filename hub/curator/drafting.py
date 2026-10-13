@@ -335,7 +335,13 @@ async def write_draft(
                                                      "text": reply.text})},
         {"role": "user", "content": "Fix this and answer again: " + " ".join(problems)},
     ]
-    retry = parse_draft(await ollama.chat(messages, REPLY_SCHEMA))
+    try:
+        retry = parse_draft(await ollama.chat(messages, REPLY_SCHEMA))
+    except (OllamaError, OllamaUnavailable) as exc:
+        # The first answer is still a draft; losing it to a failed second
+        # call would leave the operator nothing to fix.
+        logger.info("The correction round failed (%s); keeping the first draft.", exc)
+        return reply, problems
     if retry is None:
         return reply, problems
     return retry, draft_problems(retry, credit, budget)
@@ -490,10 +496,13 @@ async def draft_for_article(
     post.kind = kind
     post.status = "draft"
     post.link = link if link != article.url else post.link
-    post.headline = reply.headline if reply else None
-    post.body = reply.text if reply else None
-    post.text = reply.text if reply else ""
-    post.model_version = ollama.model
+    if reply is not None or not post.text:
+        post.headline = reply.headline if reply else None
+        post.body = reply.text if reply else None
+        post.text = reply.text if reply else ""
+        post.model_version = ollama.model
+    # Else a redraft whose reply was unusable: the draft as it stood is kept,
+    # with the note, rather than replaced by nothing.
     post.draft_note = " ".join(problems)[:500] or None
     post.created_at = post.created_at or (now or utcnow())
     await session.commit()

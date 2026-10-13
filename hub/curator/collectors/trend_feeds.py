@@ -17,6 +17,7 @@ recorded fakes. Each one returns nothing it cannot read rather than guessing.
 from __future__ import annotations
 
 import re
+import weakref
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -316,7 +317,7 @@ def feeds_for(
                         f"reddit-{sub}",
                         f"Reddit · r/{sub}",
                         category,
-                        lambda c, sub=sub: _reddit(c, sub, settings),
+                        lambda c, sub=sub: fetch_subreddit(c, sub, settings),
                         group="Reddit",
                         category_is_set=True,
                     )
@@ -373,7 +374,16 @@ async def _reddit_get(client, url, user_agent, *, params=None, headers=None):
     return response
 
 
+#: One app token per HTTP client, so a run over ten subreddits asks Reddit for
+#: a token once rather than ten times. Weak, so a closed client takes it along.
+_TOKENS: weakref.WeakKeyDictionary[httpx.AsyncClient, str] = weakref.WeakKeyDictionary()
+
+
 async def _reddit_token(client, settings, user_agent) -> str:
+    try:
+        return _TOKENS[client]
+    except (KeyError, TypeError):
+        pass
     response = await client.post(
         "https://www.reddit.com/api/v1/access_token",
         data={"grant_type": "client_credentials"},
@@ -385,10 +395,14 @@ async def _reddit_token(client, settings, user_agent) -> str:
     token = response.json().get("access_token")
     if not token:
         raise CollectorError("no token in the answer")
+    try:
+        _TOKENS[client] = token
+    except TypeError:
+        pass
     return token
 
 
-async def _reddit(client, sub: str, settings: CuratorSettings) -> list[CollectedTrend]:
+async def fetch_subreddit(client, sub: str, settings: CuratorSettings) -> list[CollectedTrend]:
     """A subreddit's hot posts, anonymously unless an app is configured.
 
     Tried in order: the app's token (only if one is set), the old site's JSON,
@@ -430,8 +444,9 @@ async def _reddit(client, sub: str, settings: CuratorSettings) -> list[Collected
         if trends:
             return trends
         failures.append(f"{name} empty")
+    asked = "requests" if settings.reddit_client_id and settings.reddit_client_secret else "anonymous requests"
     raise CollectorError(
-        f"Reddit is refusing anonymous requests ({', '.join(failures)}). "
+        f"Reddit is refusing {asked} ({', '.join(failures)}). "
         "Remove reddit from TREND_SOURCES to hide this."
     )
 

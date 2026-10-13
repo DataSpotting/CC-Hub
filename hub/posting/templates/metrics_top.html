@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}Top posts{% endblock %}
+
+{% block jump %}
+<a href="#top">Top posts</a>
+{% endblock %}
+
+{% macro num(v) %}{{ '—' if v is none else '{:,}'.format(v) }}{% endmacro %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Top posts</h1>
+    <p class="subtitle">Your best posts of the last {{ days }} days, ranked by how far they beat what is usual for their platform (1× is usual). The reasons come from comparing each post with your others, so each one is backed by several posts, not just this one.</p>
+  </div>
+  <div class="row-actions"><a class="btn" href="/metrics">Back to Analytics</a></div>
+</div>
+
+<form class="mx-sub-filters" method="get" action="/metrics/top">
+  <label class="mx-field"><span class="mx-label">Period</span>
+    <select name="days" onchange="this.form.submit()">{% for d in periods %}<option value="{{ d }}" {{ 'selected' if d == days }}>Last {{ d }} days</option>{% endfor %}</select></label>
+  <label class="mx-field"><span class="mx-label">Platform</span>
+    <select name="platform" onchange="this.form.submit()"><option value="">All platforms</option>{% for key, name in platform_names.items() %}<option value="{{ key }}" {{ 'selected' if key == platform }}>{{ name }}</option>{% endfor %}</select></label>
+  <label class="mx-field"><span class="mx-label">Post type</span>
+    <select name="kind" onchange="this.form.submit()"><option value="">All types</option>{% for key, name in type_names.items() %}<option value="{{ key }}" {{ 'selected' if key == kind }}>{{ name }}</option>{% endfor %}</select></label>
+  <noscript><button class="btn" type="submit">Apply</button></noscript>
+</form>
+
+<section id="top" class="mx-top">
+  {% for p in posts %}
+  <article class="mx-post">
+    <div class="mx-post-meta">
+      <span><strong>{{ platform_names.get(p.platform, p.platform) }}</strong></span>
+      <span>{{ p.posted }}</span>
+      {% if p.type %}<span class="mx-badge">{{ type_names.get(p.type, p.type) }}</span>{% endif %}
+      <span class="mx-badge">{{ p.score }}× usual · {{ p.tone }} tone</span>
+      {% if p.permalink and (p.permalink.startswith('https://') or p.permalink.startswith('http://')) %}<a href="{{ p.permalink }}" target="_blank" rel="noopener noreferrer">Open post</a>{% endif %}
+    </div>
+    <div class="mx-post-text">{{ p.text or '(no text)' }}</div>
+    <div class="mx-post-nums">
+      <span>Views <b>{{ num(p.views) }}</b></span><span>Reach <b>{{ num(p.reach) }}</b></span>
+      <span>Likes <b>{{ num(p.likes) }}</b></span><span>Reposts <b>{{ num(p.reposts) }}</b></span>
+      <span>Replies <b>{{ num(p.replies) }}</b></span><span>Quotes <b>{{ num(p.quotes) }}</b></span><span>Saves <b>{{ num(p.saves) }}</b></span>
+    </div>
+    {% set g = growth.get(p.id, []) %}
+    {% if g|length > 1 %}
+    {% set top = g|map(attribute='interactions')|max %}
+    <div class="small muted" style="margin-top:.4rem">Growth by reading ({% for c in g %}day {{ c.checkpoint }}: {{ c.interactions }}{{ ', ' if not loop.last }}{% endfor %})</div>
+    <svg class="mx-growth" viewBox="0 0 120 36" role="img" aria-label="Interactions at each reading">
+      {% set pts = [] %}
+      {% for c in g %}{% set _ = pts.append('%.1f,%.1f'|format((loop.index0 / (g|length - 1)) * 112 + 4, 32 - ((c.interactions / top) * 28 if top else 0))) %}{% endfor %}
+      <polyline points="{{ pts|join(' ') }}"></polyline>
+      {% for pt in pts %}<circle cx="{{ pt.split(',')[0] }}" cy="{{ pt.split(',')[1] }}" r="3"></circle>{% endfor %}
+    </svg>
+    {% endif %}
+    {% if p.reasons %}
+    <div class="small muted" style="margin-top:.5rem">Why it probably did well</div>
+    <ul class="mx-reasons">{% for r in p.reasons %}<li>{{ r }}</li>{% endfor %}</ul>
+    {% else %}
+    <p class="small muted" style="margin:.5rem 0 0">No single reason stands out yet: it needs a few more similar posts to compare with.</p>
+    {% endif %}
+  </article>
+  {% else %}
+  <div class="card"><p class="muted" style="margin:0">No read posts in this period yet. Numbers appear one day after a post goes out.</p></div>
+  {% endfor %}
+</section>
+{% endblock %}

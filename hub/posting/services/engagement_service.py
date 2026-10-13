@@ -35,7 +35,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import database
-from app.models import EngagementSnapshot, PublishedPost
+from app.models import AccountSnapshot, EngagementSnapshot, PublishedPost
 from app.timeutils import utcnow
 from services import settings_service
 from services.platforms import registry
@@ -74,6 +74,11 @@ class RunReport:
     failed_by: dict[str, int] = field(default_factory=dict)
     #: Platforms that answered "that post is gone": the token works there.
     reached: set[str] = field(default_factory=set)
+    #: Follower counts stored this pass, and what stopped the others. Kept apart
+    #: from ``errors``: a follower count that will not read says nothing about
+    #: whether the posts' numbers can be.
+    followers: dict[str, int] = field(default_factory=dict)
+    follower_errors: dict[str, str] = field(default_factory=dict)
 
     def summary(self) -> str:
         parts = [f"{self.taken} reading{'' if self.taken == 1 else 's'}"]
@@ -393,10 +398,53 @@ async def daily(now: datetime | None = None) -> tuple[RunReport, list[tuple[int,
                 logger.exception("Matching the %s account failed", platform)
                 await session.rollback()
                 report.errors.setdefault(platform, f"Unexpected error: {exc}")
+        await record_followers(session, adapters, report, now=now)
         await _record(session, report, now, matched=True)
         _due, later = await plan(session, now)
     logger.info("Engagement pass: %s", report.summary())
     return report, later
+
+
+async def record_followers(
+    session: AsyncSession, adapters: _Adapters, report: RunReport, *, now: datetime | None = None
+) -> None:
+    """Store today's follower count for every account that reports one.
+
+    One row per platform per UTC day: reading again the same day replaces it,
+    so "Refresh now" and the daily pass cannot double up. A platform that does
+    not say (None) gets no row, and one that fails never stops the others.
+    """
+    now = now or utcnow()
+    for platform, cls in registry.ADAPTERS.items():
+        if not getattr(cls, "supports_metrics", False):
+            continue
+        try:
+            adapter = await adapters.get(platform)
+            if adapter is None:
+                continue
+            count = await adapter.fetch_followers()
+            if count is None:
+                continue
+            row = (
+                await session.execute(
+                    select(AccountSnapshot).where(
+                        AccountSnapshot.platform == platform, AccountSnapshot.day == now.date()
+                    )
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                session.add(AccountSnapshot(platform=platform, day=now.date(), taken_at=now, followers=count))
+            else:
+                row.followers, row.taken_at = count, now
+            await session.commit()
+            report.followers[platform] = count
+        except PlatformError as exc:
+            await session.rollback()
+            report.follower_errors[platform] = exc.message
+        except Exception as exc:
+            logger.exception("Reading the %s follower count failed", platform)
+            await session.rollback()
+            report.follower_errors[platform] = f"Unexpected error: {exc}"
 
 
 async def read_one(published_post_id: int, now: datetime | None = None) -> None:
@@ -473,6 +521,11 @@ async def _record(session: AsyncSession, report: RunReport, now: datetime, *, ma
             entry["missing"] = missing
         elif answered:
             entry.pop("missing", None)
+        if matched:
+            if platform in report.follower_errors:
+                entry["followers_error"] = report.follower_errors[platform][:300]
+            elif platform in report.followers:
+                entry.pop("followers_error", None)
         entry["checked_at"] = now.isoformat()
         if matched:
             entry["matched_at"] = now.isoformat()

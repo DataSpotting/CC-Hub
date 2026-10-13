@@ -748,6 +748,14 @@ class BlueskyAdapter(PlatformAdapter):
             quotes=as_int(post.get("quoteCount")),
         )
 
+    async def fetch_followers(self) -> int | None:
+        handle = (self.credentials.get("handle") or "").strip().lstrip("@")
+        if not handle:
+            raise CredentialsMissing(self.display_name)
+        async with build_appview_client() as client:
+            data = await _appview(client, "app.bsky.actor.getProfile", {"actor": handle}, "reading the profile")
+        return as_int(data.get("followersCount"))
+
     async def list_recent(self, since: datetime) -> list[RemotePost]:
         handle = (self.credentials.get("handle") or "").strip().lstrip("@")
         if not handle:

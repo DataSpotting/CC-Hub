@@ -323,6 +323,11 @@ class PlatformAdapter(ABC):
         no longer exists, PlatformError for anything else."""
         raise NotImplementedError(f"{self.display_name} does not report numbers")
 
+    async def fetch_followers(self) -> int | None:
+        """The account's follower count now, or None where the platform does
+        not say. Raises PlatformError when it could not be read."""
+        return None
+
     async def list_recent(self, since: datetime) -> list[RemotePost]:
         """The account's own posts since ``since`` (naive UTC), newest first --
         top-level posts only: no replies, no reposts of others' posts."""

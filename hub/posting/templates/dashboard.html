@@ -69,23 +69,32 @@
 </div>
 {% endif %}
 
-<div class="grid">
-  <div class="card stat">
+<div class="grid grid-tiles">
+  <a class="card stat stat-link" href="/posts">
     <div class="value">{{ pending_count }}</div>
     <div class="label">Scheduled</div>
-  </div>
-  <div class="card stat">
+    <div class="go">See what is queued &rarr;</div>
+  </a>
+  <a class="card stat stat-link" href="/results?period=7&amp;sort=newest">
     <div class="value">{{ sent_24h }}</div>
     <div class="label">Delivered (24h)</div>
-  </div>
-  <div class="card stat">
+    <div class="go">See results &rarr;</div>
+  </a>
+  <a class="card stat stat-link" href="/metrics/failures?days=7">
     <div class="value" {% if failed_24h %}style="color:var(--err)"{% endif %}>{{ failed_24h }}</div>
     <div class="label">Failed (24h)</div>
-  </div>
-  <div class="card stat">
+    <div class="go">See every failed post &rarr;</div>
+  </a>
+  <a class="card stat stat-link" href="/quotes">
     <div class="value">{{ pool.available_now }}<span class="muted" style="font-size:1rem">/{{ pool.total_active }}</span></div>
     <div class="label">Quotes off cooldown</div>
-  </div>
+    <div class="go">Open the quotes &rarr;</div>
+  </a>
+  <a class="card stat stat-link" href="/metrics">
+    <div class="value">Analytics</div>
+    <div class="label">Trends, best times, what works</div>
+    <div class="go">Open the charts &rarr;</div>
+  </a>
 </div>
 
 <div class="card" id="scheduler">
@@ -167,7 +176,7 @@
 
 {% if best %}
 <div class="card" id="best">
-  <h2>Best this week</h2>
+  <h2><a href="/metrics/top?days=7">Best this week</a></h2>
   <div class="table-wrap">
     <table>
       <thead><tr><th>Post</th><th>Where</th><th>Likes</th><th>Reposts</th><th>Replies</th></tr></thead>
@@ -184,7 +193,7 @@
       </tbody>
     </table>
   </div>
-  <p class="small"><a href="/results">All results &rarr;</a></p>
+  <p class="small"><a href="/metrics/top?days=7">Why these did well &rarr;</a> &middot; <a href="/results">All results &rarr;</a></p>
 </div>
 {% endif %}
 

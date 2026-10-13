@@ -348,6 +348,14 @@ class FacebookAdapter(PlatformAdapter):
         async with build_client() as client:
             return await debug_token(client, self._auth(), platform=self.display_name)
 
+    async def fetch_followers(self) -> int | None:
+        async with build_client() as client:
+            page = await graph_get(
+                client, f"/{self._page()}", {**self._auth(), "fields": "followers_count"},
+                platform=self.display_name, action="reading the Page",
+            )
+        return as_int(page.get("followers_count"))
+
     async def fetch_metrics(self, external_id: str) -> Metrics:
         auth = self._auth()
         async with build_client() as client:

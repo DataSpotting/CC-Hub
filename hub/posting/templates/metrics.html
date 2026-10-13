@@ -1,0 +1,141 @@
+{% extends "base.html" %}
+{% block title %}Analytics{% endblock %}
+
+{% block jump %}
+<a href="#kpis">Summary</a>
+<a href="#trends">Trends</a>
+<a href="#mix">Breakdown</a>
+<a href="#times">Best times</a>
+<a href="#words">Words</a>
+<a href="#insights">What works</a>
+{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Analytics</h1>
+    <p class="subtitle">What your posts earn, and what the best ones have in common. Numbers belong to the day a post <em>went out</em>, at its latest reading (they are read 1, 7, 15 and 30 days later). Click any chart to filter everything else.</p>
+  </div>
+  <div class="row-actions">
+    <a class="btn" href="/metrics/top">Top posts</a>
+    <a class="btn" href="/metrics/failures">Failures</a>
+  </div>
+</div>
+
+<section class="mx-filters card" id="filters" aria-label="Filters">
+  <div class="mx-filter-row">
+    <div class="mx-field">
+      <span class="mx-label" id="lbl-platform">Platforms</span>
+      <div class="mx-chips" role="group" aria-labelledby="lbl-platform" id="f-platforms">
+        {% for p in platforms %}
+        <button type="button" class="mx-chip" data-platform="{{ p.key }}" aria-pressed="false"><i class="mx-dot" data-platform="{{ p.key }}"></i>{{ p.name }}</button>
+        {% endfor %}
+      </div>
+    </div>
+    <label class="mx-field">
+      <span class="mx-label">Period</span>
+      <select id="f-days">
+        {% for d in periods %}<option value="{{ d }}">Last {{ d }} days</option>{% endfor %}
+        <option value="custom">Custom…</option>
+      </select>
+    </label>
+    <span class="mx-field mx-custom" id="f-custom" hidden>
+      <label><span class="mx-label">From</span><input type="date" id="f-start"></label>
+      <label><span class="mx-label">To</span><input type="date" id="f-end"></label>
+    </span>
+    <label class="mx-field">
+      <span class="mx-label">Post type</span>
+      <select id="f-kind"><option value="">All types</option></select>
+    </label>
+    <label class="mx-field">
+      <span class="mx-label">Subject</span>
+      <select id="f-field"><option value="">All subjects</option></select>
+    </label>
+    <label class="mx-field mx-check"><input type="checkbox" id="f-compare" checked> Compare with the period before</label>
+    <button type="button" class="btn btn-ghost btn-sm" id="f-reset">Reset</button>
+  </div>
+  <div class="mx-active" id="f-active" aria-live="polite"></div>
+</section>
+
+<div id="mx-empty" class="alert alert-info" hidden></div>
+<div id="mx-error" class="alert alert-error" hidden></div>
+
+<section id="kpis" class="mx-kpis" aria-label="Summary"></section>
+
+<section id="trends" class="card">
+  <div class="mx-card-head">
+    <h2>Trends</h2>
+    <div class="mx-controls">
+      <div class="mx-seg" role="group" aria-label="Number to chart" id="c-metric">
+        {% for m in metrics %}<button type="button" data-metric="{{ m }}" aria-pressed="false">{{ m|capitalize }}</button>{% endfor %}
+      </div>
+      <div class="mx-seg" role="group" aria-label="Group by" id="c-gran">
+        <button type="button" data-gran="day" aria-pressed="true">Day</button>
+        <button type="button" data-gran="week" aria-pressed="false">Week</button>
+      </div>
+    </div>
+  </div>
+  <div class="mx-legend mx-toggle" id="trend-legend"></div>
+  <div class="mx-chart mx-chart-tall"><canvas id="ch-trend" role="img" aria-label="Line chart of the chosen number over time, one line per platform"></canvas></div>
+  <div class="mx-range" id="trend-range" hidden>
+    <label>Zoom from <input type="range" id="range-from" min="0" max="0" value="0" aria-label="Zoom start"></label>
+    <label>to <input type="range" id="range-to" min="0" max="0" value="0" aria-label="Zoom end"></label>
+    <button type="button" class="btn btn-ghost btn-sm" id="range-reset">Show all</button>
+  </div>
+  <p class="small muted" id="trend-note"></p>
+  <div class="mx-spikes" id="spikes"></div>
+</section>
+
+<section id="mix" class="mx-grid" aria-label="Breakdown">
+  <div class="card"><h2>Interaction mix</h2><p class="small muted">Likes, reposts, replies, quotes and saves, by day posted.</p><div class="mx-chart"><canvas id="ch-mix" role="img" aria-label="Stacked bars of interaction types over time"></canvas></div></div>
+  <div class="card"><h2>Platforms</h2><p class="small muted">Average interactions per post. Platforms count different things (a Reddit score is not a Bluesky like), so compare shapes, not exact sizes.</p><div class="mx-chart"><canvas id="ch-platforms" role="img" aria-label="Bars of average interactions per post, by platform"></canvas></div></div>
+  <div class="card"><h2>Followers</h2><p class="small muted" id="follow-note">Counted once a day.</p><div class="mx-chart"><canvas id="ch-followers" role="img" aria-label="Lines of follower counts over time"></canvas></div></div>
+  <div class="card"><h2>Tone</h2><p class="small muted">The sentiment of what you posted. Click a slice to see those posts.</p><div class="mx-chart mx-chart-sm"><canvas id="ch-tone" role="img" aria-label="Doughnut of positive, neutral and negative posts"></canvas></div><div class="mx-legend" id="tone-legend"></div></div>
+  <div class="card mx-wide"><h2>Length against results</h2><p class="small muted">Each dot is a post: how long it was, and how it did against what is usual for its platform (1 = usual). Bigger dots had more views. Click one to read it.</p><div class="mx-chart mx-chart-tall"><canvas id="ch-scatter" role="img" aria-label="Scatter of post length against score"></canvas></div></div>
+</section>
+
+<section id="times" class="card">
+  <h2>Best times to post</h2>
+  <p class="small muted">Average score by weekday and hour in <strong>{{ app_timezone }}</strong>. Darker is better; faint cells have too few posts to trust. Click a cell to see its posts.</p>
+  <div class="mx-slots" id="top-slots"></div>
+  <div class="mx-heat-wrap"><div class="mx-heat" id="heat" role="grid" aria-label="Score by weekday and hour"></div></div>
+</section>
+
+<section id="words" class="card">
+  <h2>Words in your best posts</h2>
+  <p class="small muted">The top quarter of posts by score. Size is how many of them use a word; colour is the tone of those posts. Click a word to see its posts.</p>
+  <div class="mx-legend" id="word-legend"></div>
+  <div class="mx-cloud" id="cloud"></div>
+  <h3>Hashtags</h3>
+  <div class="mx-chips" id="tags"></div>
+</section>
+
+<section id="insights" class="card">
+  <div class="mx-card-head">
+    <h2>What works</h2>
+    <div class="mx-seg" role="group" aria-label="Compare by" id="c-feature"></div>
+  </div>
+  <p class="small muted">How much better or worse than your average each kind of post does. Groups under three posts are faded and not ranked.</p>
+  <div class="mx-chart"><canvas id="ch-works" role="img" aria-label="Bars of how each kind of post compares with your average"></canvas></div>
+</section>
+
+<div class="mx-tip" id="tip" role="tooltip" hidden></div>
+
+<aside class="mx-drawer" id="drawer" aria-label="Posts" hidden>
+  <div class="mx-drawer-head">
+    <div><h2 id="drawer-title">Posts</h2><p class="small muted" id="drawer-sub"></p></div>
+    <div class="row-actions">
+      <select id="drawer-sort" aria-label="Order"><option value="score">Best first</option><option value="newest">Newest first</option></select>
+      <a class="btn btn-sm" id="drawer-csv" href="#">Download CSV</a>
+      <button type="button" class="btn btn-sm" id="drawer-close">Close</button>
+    </div>
+  </div>
+  <div id="drawer-body"></div>
+</aside>
+{% endblock %}
+
+{% block scripts %}
+<script type="application/json" id="type-names">{{ type_names|tojson }}</script>
+<script src="{{ static_url('js/vendor/chart.umd.js') }}"></script>
+<script src="{{ static_url('js/metrics.js') }}"></script>
+{% endblock %}

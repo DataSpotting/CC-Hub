@@ -540,6 +540,16 @@ class MastodonAdapter(PlatformAdapter):
             replies=as_int(status.get("replies_count")),
         )
 
+    async def fetch_followers(self) -> int | None:
+        async with self._client() as client:
+            try:
+                response = await client.get("/api/v1/accounts/verify_credentials")
+            except httpx.RequestError as exc:
+                raise network_error("Mastodon", exc, "reading the account") from exc
+        if response.status_code != 200:
+            raise http_error("Mastodon", response, "reading the account")
+        return as_int(response.json().get("followers_count"))
+
     async def list_recent(self, since: datetime) -> list[RemotePost]:
         found: list[RemotePost] = []
         async with self._client() as client:

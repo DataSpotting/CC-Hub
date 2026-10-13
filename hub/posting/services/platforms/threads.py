@@ -46,7 +46,7 @@ from services.platforms.meta_graph import (
     network_error,
     public_url_for,
 )
-from services.platforms.metrics_http import MAX_PAGES, parse_time
+from services.platforms.metrics_http import MAX_PAGES, as_int, parse_time
 
 logger = logging.getLogger(__name__)
 
@@ -532,6 +532,21 @@ class ThreadsAdapter(PlatformAdapter):
 
     supports_metrics = True
     metrics_permission = "threads_manage_insights"
+
+    async def fetch_followers(self) -> int | None:
+        # Unverified against a real account: followers_count is a lifetime
+        # account insight, answered as {"total_value": {"value": n}}.
+        user = (self.credentials.get("user_id") or "").strip() or "me"
+        async with build_client() as client:
+            data = await graph_get(
+                client, f"/v1.0/{user}/threads_insights",
+                {"access_token": self._token(), "metric": "followers_count"},
+                platform=self.display_name, action="reading the account",
+            )
+        for item in data.get("data") or []:
+            if item.get("name") == "followers_count":
+                return as_int((item.get("total_value") or {}).get("value"))
+        return None
 
     async def fetch_metrics(self, external_id: str) -> Metrics:
         auth = {"access_token": self._token()}

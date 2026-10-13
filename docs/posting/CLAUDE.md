@@ -1097,6 +1097,56 @@ still came with an end date. A check that cannot reach Meta keeps the last good
 answer and does not warn; a dead token, under `WARN_WITHIN` left, or data access
 ending that soon does.
 
+## Analytics
+
+**`/metrics` is one filter state and one fetch.** The page shell is Jinja; every
+widget is drawn by `static/js/metrics.js` from `GET /api/metrics/dashboard`, and a
+click on a chart (platform bar, tone slice, heatmap cell, word, spike) just adds a
+filter and refetches. Each widget leaves out its *own* cross-filter
+(`Filters.without`), so clicking a slice or a cell does not collapse the widget you
+clicked. `services/metrics_service.py` loads the posts for the window once and every
+widget is a pure function of that list; nothing there is SQL aggregation, which keeps
+it testable and is fine at this volume. The JS builds DOM with `el()`, never
+`innerHTML` (post text is untrusted).
+
+**"Over time" means by the day a post went out.** Readings are taken 1, 7, 15 and 30
+days after posting, so there is no daily view count to plot. A post's latest reading
+is attributed to its local posting day (and the page says so). A bucket's number is
+NULL when no post in it reported that metric -- Bluesky/Mastodon/Reddit have no views,
+only Facebook and Instagram have reach -- never zero.
+
+**Score = interactions / that platform's usual** (median of the window, the mean where
+the median is 0). Reddit scores, Bluesky likes and Facebook reactions are on different
+scales, so anything that ranks posts *across* platforms (top posts, best times, the
+"what works" lift) uses the score. The platform bar chart is raw interactions per post
+and is labelled as such. A post with no reading has `interactions = None` and no score.
+
+**Reasons a post did well are rule-based, not generated.** `post_insights.reasons`
+compares a post's features (type, subject, photo, hashtags, length, time band, weekday,
+tone) with groups of your other posts: a feature is only offered when its group has
+at least `MIN_GROUP` posts and beats the average by `MIN_LIFT`, so every reason is backed
+by more than the one post, and fewer than three come back when fewer qualify. Sentiment
+is VADER (a lexicon, `vaderSentiment`), scored per request, stored nowhere. Link
+placement and thread-ness are not on `published_posts`, so they are not features.
+
+**Spikes use median/MAD**, so one huge day does not hide itself by lifting the baseline;
+they need `SPIKE_MIN_DAYS` days with numbers. A heatmap cell below `CELL_MIN` posts is
+drawn faint and never called "best".
+
+**Profile visits are not collected** (the operator chose followers only). Followers are
+`account_snapshots` -- one row per platform per UTC day, replaced if read twice -- read by
+`engagement_service.record_followers` in the daily pass, one adapter's failure never
+stopping the others and kept apart from the post-reading errors (`followers_error` in
+`engagement_status`). `PlatformAdapter.fetch_followers` returns None where a platform
+does not say (Reddit). Threads' `followers_count` insight and every Meta call here have
+only run against `httpx.MockTransport`; check them on the droplet.
+
+**The detail pages are server-rendered.** `/metrics/top` (cards with the reasons and a
+growth sparkline from the 1/7/15/30-day readings) and `/metrics/failures` (a post's
+*latest* `post_log` row per platform decides, so a platform that failed and then
+succeeded on retry is not listed). The dashboard's stat tiles are links to them. Chart.js
+is vendored in `static/js/vendor/` (MIT, licence beside it) -- there is no CDN and no CSP.
+
 ## News curator
 
 **The curator lives in DataSpotting/CC-news-curator and runs on the operator's

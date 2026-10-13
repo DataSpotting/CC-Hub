@@ -1,0 +1,284 @@
+"""Text analysis for the Analytics page: sentiment, words, and post features.
+
+Pure functions over text and numbers -- nothing here touches the database, so
+everything is testable with a list of posts. Sentiment is VADER, which is
+built for short social text and is a lexicon, not a model: scoring a few
+thousand posts per request costs milliseconds and nothing is stored.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass
+from functools import lru_cache
+
+from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
+
+#: VADER's own cut-offs for "positive" and "negative" on the compound score.
+POSITIVE_AT = 0.05
+NEGATIVE_AT = -0.05
+
+#: A group of posts smaller than this is shown but never ranked or quoted as a
+#: reason: two lucky posts are not a pattern.
+MIN_GROUP = 3
+#: A feature must beat the average by this factor to be offered as a reason.
+MIN_LIFT = 1.15
+
+HASHTAG = re.compile(r"#\w+")
+_URL = re.compile(r"https?://\S+|www\.\S+")
+_MENTION = re.compile(r"@\w+")
+_WORD = re.compile(r"[^\W\d_][\w'\u2019-]*", re.UNICODE)
+
+STOPWORDS = frozenset(
+    """a about above after again all also am an and any are aren't as at be because been before being
+    below between both but by can can't cannot could couldn't did didn't do does doesn't doing don't down
+    during each few for from further get got had hadn't has hasn't have haven't having he her here hers
+    herself him himself his how i i'd i'll i'm i've if in into is isn't it it's its itself just let's like
+    me more most my myself no nor not now of off on once only or other our ours ourselves out over own same
+    she should shouldn't so some such than that that's the their theirs them themselves then there these they
+    this those through to too under until up us very was wasn't we were weren't what when where which while
+    who whom why will with won't would wouldn't you your yours yourself yourselves one also will via amp
+    every always never even still way make made much many""".split()
+)
+
+
+@lru_cache(maxsize=1)
+def _analyzer() -> SentimentIntensityAnalyzer:
+    return SentimentIntensityAnalyzer()
+
+
+def clean(text: str | None) -> str:
+    """The words of a post: no links, no @names, hashtags kept as words."""
+    text = _URL.sub(" ", text or "")
+    return _MENTION.sub(" ", text)
+
+
+def sentiment(text: str | None) -> float:
+    """VADER's compound score, -1 (negative) to 1 (positive)."""
+    cleaned = clean(text).strip()
+    if not cleaned:
+        return 0.0
+    return float(_analyzer().polarity_scores(cleaned)["compound"])
+
+
+def sentiment_label(score: float) -> str:
+    if score >= POSITIVE_AT:
+        return "positive"
+    if score <= NEGATIVE_AT:
+        return "negative"
+    return "neutral"
+
+
+def hashtags(text: str | None) -> list[str]:
+    return [t.lower() for t in HASHTAG.findall(text or "")]
+
+
+def words(text: str | None) -> list[str]:
+    """Lower-cased content words: stop words, short words and hashtags gone."""
+    without_tags = HASHTAG.sub(" ", clean(text))
+    out = []
+    for match in _WORD.findall(without_tags):
+        word = match.lower().strip("'\u2019-")
+        if len(word) >= 3 and word not in STOPWORDS:
+            out.append(word)
+    return out
+
+
+# --- Features -----------------------------------------------------------------------
+
+LENGTH_BUCKETS = ((100, "under 100 characters"), (200, "100-199 characters"), (280, "200-279 characters"))
+LENGTH_LAST = "280 characters or more"
+TIME_BANDS = ((5, 12, "morning"), (12, 17, "afternoon"), (17, 22, "evening"))
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+#: Feature key -> the sentence that explains it, with {group} and {lift}.
+FEATURE_TITLES = {
+    "content_type": "Post type",
+    "author_field": "Subject",
+    "has_image": "Photo",
+    "hashtags": "Hashtags",
+    "length": "Length",
+    "time_band": "Time of day",
+    "weekday": "Day of week",
+    "sentiment": "Tone",
+}
+
+
+def length_bucket(chars: int) -> str:
+    for limit, label in LENGTH_BUCKETS:
+        if chars < limit:
+            return label
+    return LENGTH_LAST
+
+
+def time_band(hour: int) -> str:
+    for start, end, label in TIME_BANDS:
+        if start <= hour < end:
+            return label
+    return "night"
+
+
+def hashtag_bucket(count: int) -> str:
+    if count == 0:
+        return "no hashtags"
+    if count <= 2:
+        return "1-2 hashtags"
+    return "3 or more hashtags"
+
+
+@dataclass(slots=True)
+class Features:
+    """What can be said about a post before its numbers are known."""
+
+    values: dict[str, str]
+    sentiment: float
+
+    @property
+    def sentiment_label(self) -> str:
+        return sentiment_label(self.sentiment)
+
+
+def features_of(
+    *,
+    text: str | None,
+    content_type: str | None,
+    author_field: str | None,
+    image_count: int | None,
+    hour: int,
+    weekday: int,
+) -> Features:
+    score = sentiment(text)
+    values = {
+        "length": length_bucket(len(text or "")),
+        "hashtags": hashtag_bucket(len(hashtags(text))),
+        "has_image": "with a photo" if (image_count or 0) > 0 else "text only",
+        "time_band": time_band(hour),
+        "weekday": WEEKDAYS[weekday],
+        "sentiment": sentiment_label(score),
+    }
+    if content_type:
+        values["content_type"] = content_type
+    if author_field:
+        values["author_field"] = author_field
+    return Features(values=values, sentiment=score)
+
+
+# --- Groups, lift and reasons --------------------------------------------------------
+
+
+@dataclass(slots=True)
+class Group:
+    feature: str
+    label: str
+    n: int
+    mean: float
+    lift: float
+
+    @property
+    def thin(self) -> bool:
+        return self.n < MIN_GROUP
+
+    def as_dict(self) -> dict:
+        return {
+            "feature": self.feature, "label": self.label, "n": self.n,
+            "mean": round(self.mean, 2), "lift": round(self.lift, 2), "thin": self.thin,
+        }
+
+
+def groups(items: Iterable[tuple[Features, float]]) -> dict[str, list[Group]]:
+    """Per feature, each value's average score and its lift over everyone.
+
+    ``items`` pairs a post's features with its score (interactions against its
+    platform's usual). Lift 1.0 is average, 2.0 is twice as good.
+    """
+    items = list(items)
+    if not items:
+        return {}
+    overall = sum(score for _, score in items) / len(items)
+    buckets: dict[str, dict[str, list[float]]] = {}
+    for feats, score in items:
+        for feature, value in feats.values.items():
+            buckets.setdefault(feature, {}).setdefault(value, []).append(score)
+    out: dict[str, list[Group]] = {}
+    for feature, by_value in buckets.items():
+        rows = [
+            Group(feature, value, len(scores), sum(scores) / len(scores),
+                  (sum(scores) / len(scores)) / overall if overall > 0 else 0.0)
+            for value, scores in by_value.items()
+        ]
+        # Ranked groups first, thin ones after; ties by label so the order is stable.
+        rows.sort(key=lambda g: (g.thin, -g.lift, g.label))
+        out[feature] = rows
+    return out
+
+
+def _sentence(feature: str, group: Group) -> str:
+    gain = f"{group.lift:.1f}x your average" if group.lift >= 2 else f"{round((group.lift - 1) * 100)}% above your average"
+    label = group.label
+    if feature == "content_type":
+        return f"{label.replace('_', ' ').capitalize()} posts do well for you ({gain}, {group.n} posts)"
+    if feature == "author_field":
+        return f"Quotes about {label} do well for you ({gain}, {group.n} posts)"
+    if feature == "has_image":
+        return f"Posts {label} do well for you ({gain}, {group.n} posts)"
+    if feature == "hashtags":
+        return f"Posts with {label} do well for you ({gain}, {group.n} posts)" if label != "no hashtags" else f"Posts with no hashtags do well for you ({gain}, {group.n} posts)"
+    if feature == "length":
+        return f"Posts of {label} do well for you ({gain}, {group.n} posts)"
+    if feature == "time_band":
+        return f"Posting in the {label} works for you ({gain}, {group.n} posts)"
+    if feature == "weekday":
+        return f"{label} is a strong day ({gain}, {group.n} posts)"
+    return f"A {label} tone does well for you ({gain}, {group.n} posts)"
+
+
+def reasons(feats: Features, table: dict[str, list[Group]], *, limit: int = 3) -> list[str]:
+    """Up to ``limit`` reasons a post did well, each with its numbers.
+
+    A reason is a feature of this post whose group beats the average by
+    ``MIN_LIFT`` over at least ``MIN_GROUP`` posts -- so every one is backed by
+    more than this single post. Fewer than ``limit`` come back when fewer
+    qualify; nothing is invented to fill the list.
+    """
+    found: list[tuple[float, str, str]] = []
+    for feature, value in feats.values.items():
+        for group in table.get(feature, ()):
+            if group.label == value and not group.thin and group.lift >= MIN_LIFT:
+                found.append((group.lift, feature, _sentence(feature, group)))
+    found.sort(key=lambda r: (-r[0], r[1]))
+    return [sentence for _, _, sentence in found[:limit]]
+
+
+# --- Words ----------------------------------------------------------------------------
+
+
+def word_cloud(posts: Iterable[tuple[str | None, float]], *, limit: int = 60) -> list[dict]:
+    """The words the given posts share, as ``{word, count, sentiment}``.
+
+    A word counts once per post. ``sentiment`` is the mean tone of the posts it
+    appears in, so the page can colour it. Words in a single post are left out:
+    they say nothing about what posts have in common (unless there is only one
+    post).
+    """
+    posts = list(posts)
+    counts: Counter[str] = Counter()
+    tone: dict[str, list[float]] = {}
+    for text, score in posts:
+        for word in set(words(text)):
+            counts[word] += 1
+            tone.setdefault(word, []).append(score)
+    floor = 2 if len(posts) > 1 else 1
+    ranked = sorted(((w, c) for w, c in counts.items() if c >= floor), key=lambda wc: (-wc[1], wc[0]))
+    return [
+        {"word": w, "count": c, "sentiment": round(sum(tone[w]) / len(tone[w]), 2)}
+        for w, c in ranked[:limit]
+    ]
+
+
+def top_hashtags(texts: Iterable[str | None], *, limit: int = 15) -> list[dict]:
+    counts: Counter[str] = Counter()
+    for text in texts:
+        counts.update(set(hashtags(text)))
+    return [{"tag": t, "count": c} for t, c in sorted(counts.items(), key=lambda tc: (-tc[1], tc[0]))[:limit]]

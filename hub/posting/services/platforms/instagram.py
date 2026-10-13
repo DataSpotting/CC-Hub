@@ -521,6 +521,14 @@ class InstagramAdapter(PlatformAdapter):
     supports_metrics = True
     metrics_permission = "instagram_manage_insights"
 
+    async def fetch_followers(self) -> int | None:
+        async with self._client() as client:
+            account = await graph_get(
+                client, f"/{self._user()}", {**self._auth(), "fields": "followers_count"},
+                platform=self.display_name, action="reading the account",
+            )
+        return as_int(account.get("followers_count"))
+
     async def fetch_metrics(self, external_id: str) -> Metrics:
         auth = self._auth()
         async with self._client() as client:

@@ -1,0 +1,374 @@
+"""The Analytics page: the maths, the filters, and the pages the cards open."""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, timedelta
+
+import httpx
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
+
+from app.models import (
+    AccountSnapshot,
+    EngagementSnapshot,
+    PostLog,
+    PublishedPost,
+    ScheduledPost,
+)
+from services import engagement_service as eng
+from services import metrics_service as ms
+from services import post_insights as pi
+from services.platforms import bluesky, facebook, instagram, mastodon, threads
+from services.platforms.base import PlatformError
+
+# A fixed Monday noon in New York (UTC-4): nothing here reads the real clock.
+NOW = datetime(2026, 6, 15, 16, 0)
+DAY = timedelta(days=1)
+
+
+@pytest_asyncio.fixture
+async def client(engine, monkeypatch):
+    from app import main as app_main
+    from app import security
+
+    async def noop():
+        return None
+
+    monkeypatch.setattr(app_main.scheduler_service, "start", noop)
+    monkeypatch.setattr(app_main.scheduler_service, "stop", noop)
+    monkeypatch.setattr(app_main, "dispose_engine", noop)
+    monkeypatch.setattr(security.settings, "admin_password_hash", security.hash_password("test-pw"))
+    async with AsyncClient(transport=ASGITransport(app=app_main.app), base_url="http://testserver", follow_redirects=False) as c:
+        await c.post("/login", data={"password": "test-pw", "next": "/"})
+        yield c
+
+
+async def _post(session, n, when, *, platform="bluesky", likes=None, views=None, text=None, kind="quote", images=0, field="Philosophy", reach=None):
+    row = PublishedPost(
+        platform=platform, external_id=f"id-{n}", posted_at=when, scheduled_time=when, origin="system", status="live",
+        content_type=kind, text_sent=text or f"post number {n}", quote_text=text, author_field=field, image_count=images,
+    )
+    session.add(row)
+    await session.flush()
+    if likes is not None:
+        session.add(EngagementSnapshot(
+            published_post_id=row.id, platform=platform, checkpoint=1, fetched_at=when + DAY,
+            likes=likes, views=views, extra={"reach": reach} if reach is not None else None,
+        ))
+    await session.commit()
+    return row
+
+
+def _filters(**kw):
+    return ms.parse_filters(**kw)
+
+
+# --- NLP ----------------------------------------------------------------------------------
+
+
+def test_sentiment_is_signed_and_labelled():
+    assert pi.sentiment_label(pi.sentiment("I love this wonderful, great day")) == "positive"
+    assert pi.sentiment_label(pi.sentiment("This is awful, terrible and I hate it")) == "negative"
+    assert pi.sentiment_label(pi.sentiment("")) == "neutral"
+
+
+def test_words_drop_links_names_stopwords_and_hashtags():
+    found = pi.words("Check https://x.com/a @bob the Courage of the brave #quote")
+    assert found == ["check", "courage", "brave"]
+
+
+def test_word_cloud_counts_a_word_once_per_post_and_skips_one_off_words():
+    cloud = pi.word_cloud([("courage courage wins", 0.5), ("courage fades", -0.5), ("lonely", 0.0)])
+    assert [w["word"] for w in cloud] == ["courage"]
+    assert cloud[0]["count"] == 2 and cloud[0]["sentiment"] == 0.0
+
+
+def test_reasons_need_a_big_enough_group_and_are_capped_at_three():
+    def feats(**v):
+        return pi.Features(values=v, sentiment=0.0)
+
+    winners = [(feats(has_image="with a photo", length="short", hashtags="no hashtags", time_band="morning", weekday="Monday"), 3.0)] * 3
+    losers = [(feats(has_image="text only", length="long", hashtags="3 or more hashtags", time_band="night", weekday="Friday"), 0.5)] * 6
+    table = pi.groups(winners + losers)
+    out = pi.reasons(winners[0][0], table)
+    assert len(out) == 3
+    assert out == pi.reasons(winners[0][0], table)  # deterministic
+    # Two posts are not a pattern: a group of two is never offered.
+    thin = pi.groups([(feats(has_image="with a photo"), 9.0)] * 2 + [(feats(has_image="text only"), 1.0)] * 6)
+    assert pi.reasons(feats(has_image="with a photo"), thin) == []
+
+
+# --- Series, NULLs, spikes, times ------------------------------------------------------------
+
+
+async def test_series_sums_by_local_day_and_keeps_unreported_numbers_null(session):
+    await _post(session, 1, NOW - DAY, platform="bluesky", likes=4)
+    await _post(session, 2, NOW - DAY, platform="facebook", likes=10, views=500, reach=300)
+    rows = await ms.load_posts(session, _filters(), NOW - 10 * DAY, NOW)
+    ms.score_posts(rows)
+    out = ms.series(rows)
+    assert out["all"][0]["interactions"] == 14
+    assert out["all"][0]["views"] == 500          # only Facebook reports views
+    assert out["bluesky"][0]["views"] is None      # not 0
+    assert out["facebook"][0]["reach"] == 300
+
+
+async def test_an_unread_post_has_no_numbers_not_zero(session):
+    await _post(session, 1, NOW - DAY, likes=None)
+    rows = await ms.load_posts(session, _filters(), NOW - 10 * DAY, NOW)
+    assert rows[0].interactions is None and rows[0].read is False
+    assert ms.series(rows)["all"][0]["interactions"] is None
+
+
+def test_a_spike_stands_out_and_a_flat_series_has_none():
+    flat = [{"date": f"2026-06-{d:02d}", "posts": 1, "likes": 10} for d in range(1, 12)]
+    assert ms.detect_spikes(flat, "likes") == []
+    spiked = [dict(p) for p in flat]
+    spiked[5]["likes"] = 400
+    found = ms.detect_spikes(spiked, "likes")
+    assert [s["date"] for s in found] == ["2026-06-06"]
+    assert ms.detect_spikes(spiked[:5], "likes") == []   # too few days to say
+
+
+async def test_best_times_use_local_time_and_never_call_a_thin_cell_best(session):
+    # 14:00 UTC is 10:00 in New York in June (UTC-4).
+    for n in range(3):
+        await _post(session, n, datetime(2026, 6, 1 + n * 7, 14, 0), likes=20)
+    await _post(session, 9, datetime(2026, 6, 3, 22, 0), likes=2)
+    await _post(session, 10, datetime(2026, 6, 4, 22, 0), likes=1)
+    rows = await ms.load_posts(session, _filters(), NOW - 30 * DAY, NOW)
+    ms.score_posts(rows)
+    times = ms.best_times(rows)
+    top = times["top"][0]
+    assert (top["weekday"], top["hour"], top["posts"]) == (0, 10, 3)
+    assert not any(c["thin"] for c in times["top"])
+    assert any(c["thin"] for c in times["cells"])
+
+
+async def test_the_best_time_follows_the_clock_change(session):
+    # Same 10:00 New York slot either side of the November fall-back.
+    await _post(session, 1, datetime(2026, 10, 26, 14, 0), likes=5)   # EDT, UTC-4
+    await _post(session, 2, datetime(2026, 11, 2, 15, 0), likes=5)    # EST, UTC-5
+    rows = await ms.load_posts(session, _filters(days="365"), datetime(2026, 10, 1), datetime(2026, 12, 1))
+    assert {(r.local.weekday(), r.local.hour) for r in rows} == {(0, 10)}
+
+
+async def test_score_compares_a_post_with_its_own_platforms_usual(session):
+    for n in range(4):
+        await _post(session, n, NOW - (n + 1) * DAY, platform="facebook", likes=100)
+    await _post(session, 10, NOW - DAY, platform="bluesky", likes=2)
+    await _post(session, 11, NOW - 2 * DAY, platform="bluesky", likes=2)
+    await _post(session, 12, NOW - 3 * DAY, platform="bluesky", likes=8)
+    rows = await ms.load_posts(session, _filters(), NOW - 10 * DAY, NOW)
+    ms.score_posts(rows)
+    scores = {r.id: r.score for r in rows}
+    best = max(scores, key=scores.get)
+    assert next(r for r in rows if r.id == best).platform == "bluesky"   # 8 vs usual 2, not 100
+
+
+# --- The dashboard -------------------------------------------------------------------------------
+
+
+async def test_dashboard_filters_and_compares_with_the_period_before(session):
+    for n in range(4):
+        await _post(session, n, NOW - (n + 1) * DAY, platform="bluesky", likes=10, kind="quote", field="Business")
+    await _post(session, 20, NOW - 5 * DAY, platform="threads", likes=30, kind="custom_text", field="")
+    for n in range(2):
+        await _post(session, 30 + n, NOW - (10 + n) * DAY, platform="bluesky", likes=10)
+    data = await ms.dashboard(session, _filters(days="7"), now=NOW)
+    assert data["kpis"]["current"]["posts"] == 5
+    assert data["kpis"]["current"]["interactions"] == 70
+    assert data["kpis"]["previous"]["posts"] == 2
+    assert data["kpis"]["change"]["posts"] == 1.5
+    only = await ms.dashboard(session, _filters(days="7", platform="threads"), now=NOW)
+    assert only["kpis"]["current"]["posts"] == 1
+    kind = await ms.dashboard(session, _filters(days="7", kind="custom_text"), now=NOW)
+    assert kind["kpis"]["current"]["posts"] == 1
+    bad = await ms.dashboard(session, _filters(days="7", platform="nope"), now=NOW)
+    assert bad["kpis"]["current"]["posts"] == 5     # an unknown platform is dropped, not an error
+
+
+async def test_a_cross_filter_narrows_other_widgets_but_not_its_own(session):
+    await _post(session, 1, datetime(2026, 6, 10, 14, 0), likes=20, text="I love this wonderful great day")
+    await _post(session, 2, datetime(2026, 6, 11, 14, 0), likes=2, text="This is awful and terrible, I hate it")
+    everything = await ms.dashboard(session, _filters(days="30"), now=NOW)
+    assert everything["sentiment"]["counts"] == {"positive": 1, "negative": 1}
+    positive = await ms.dashboard(session, _filters(days="30", sentiment="positive"), now=NOW)
+    assert positive["kpis"]["current"]["posts"] == 1             # the rest follow the click
+    assert positive["sentiment"]["counts"] == {"positive": 1, "negative": 1}   # the donut keeps its slices
+    cell = await ms.dashboard(session, _filters(days="30", weekday="2", hour="10"), now=NOW)
+    assert cell["kpis"]["current"]["posts"] == 1
+    assert len(cell["times"]["cells"]) == 2                        # the heatmap still shows every cell
+
+
+async def test_posts_drilldown_returns_reasons_and_respects_the_post_filter(session):
+    for n in range(8):
+        await _post(session, n, NOW - (n + 1) * DAY, likes=40 if n < 4 else 2, images=1 if n < 4 else 0, text=f"wonderful day {n}")
+    rows = await ms.posts(session, _filters(days="30"), now=NOW)
+    assert rows[0]["score"] >= rows[-1]["score"]
+    assert rows[0]["reasons"] and len(rows[0]["reasons"]) <= 3
+    one = await ms.posts(session, _filters(days="30", post=str(rows[0]["id"])), now=NOW)
+    assert [r["id"] for r in one] == [rows[0]["id"]]
+
+
+async def test_failure_rate_counts_failed_and_partial_against_all_finished(session):
+    for status in ("posted", "posted", "failed", "partial"):
+        session.add(ScheduledPost(source="manual", content_type="custom_text", custom_text="x", platforms={"bluesky": {}}, scheduled_time=NOW - DAY, status=status))
+    session.add(ScheduledPost(source="manual", content_type="custom_text", custom_text="x", platforms={"bluesky": {}}, scheduled_time=NOW - DAY, status="skipped"))
+    await session.commit()
+    failed, finished = await ms.failure_counts(session, _filters(), NOW - 7 * DAY, NOW)
+    assert (failed, finished) == (2, 4)
+
+
+# --- Followers -----------------------------------------------------------------------------------
+
+
+class _Followers:
+    def __init__(self, count=None, error=None):
+        self.count, self.error = count, error
+
+    async def fetch_followers(self):
+        if self.error:
+            raise self.error
+        return self.count
+
+
+class _Adapters:
+    def __init__(self, by):
+        self.by = by
+
+    async def get(self, platform):
+        return self.by.get(platform)
+
+
+async def test_followers_are_stored_once_a_day_and_one_failure_stops_nobody(session):
+    adapters = _Adapters({"bluesky": _Followers(error=PlatformError("down")), "mastodon": _Followers(count=77)})
+    report = eng.RunReport()
+    await eng.record_followers(session, adapters, report, now=NOW)
+    await eng.record_followers(session, _Adapters({"mastodon": _Followers(count=80)}), eng.RunReport(), now=NOW + timedelta(hours=3))
+    await session.rollback()
+    from sqlalchemy import select
+    rows = (await session.execute(select(AccountSnapshot))).scalars().all()
+    assert [(r.platform, r.followers) for r in rows] == [("mastodon", 80)]    # same day replaced, not doubled
+    assert "bluesky" in report.follower_errors and report.followers == {"mastodon": 77}
+
+
+async def test_follower_series_carries_a_platform_forward_into_the_total(session):
+    for platform, day, n in (("bluesky", date(2026, 6, 10), 100), ("mastodon", date(2026, 6, 11), 50), ("bluesky", date(2026, 6, 12), 110)):
+        session.add(AccountSnapshot(platform=platform, day=day, taken_at=datetime.combine(day, datetime.min.time()), followers=n))
+    await session.commit()
+    out = await ms.follower_series(session, _filters(), NOW - 10 * DAY, NOW)
+    assert [p["followers"] for p in out["all"]] == [100, 150, 160]
+
+
+# --- Routes ----------------------------------------------------------------------------------------
+
+
+async def test_the_pages_need_the_login(client):
+    from app import main as app_main
+
+    transport = ASGITransport(app=app_main.app)
+    async with AsyncClient(transport=transport, base_url="http://testserver", follow_redirects=False) as anon:
+        for path in ("/metrics", "/metrics/top", "/metrics/failures"):
+            assert (await anon.get(path, headers={"Accept": "text/html"})).status_code in (302, 303, 307), path
+        assert (await anon.get("/api/metrics/dashboard")).status_code == 401
+        assert (await anon.get("/api/metrics/posts.csv")).status_code == 401
+
+
+async def test_dashboard_api_survives_hostile_query_values(client):
+    junk = "days=%C2%B2&start=9999-12-31&end=1&weekday=99&hour=-1&day=nope&post=%C2%B2&platform=,,x&compare=zzz&sentiment=<script>"
+    response = await client.get(f"/api/metrics/dashboard?{junk}&granularity=bogus&metric=bogus")
+    assert response.status_code == 200
+    assert response.json()["metric"] == "interactions"
+    assert (await client.get("/api/metrics/posts?days=99999999999")).status_code == 200
+
+
+async def test_csv_neutralises_formulas_in_post_text(client, session):
+    now = datetime.now(UTC).replace(tzinfo=None)
+    await _post(session, 1, now - timedelta(hours=30), likes=3, text='=HYPERLINK("http://evil","x")')
+    body = (await client.get("/api/metrics/posts.csv?days=7")).text
+    assert "'=HYPERLINK" in body
+    assert "\n=HYPERLINK" not in body and ',=HYPERLINK' not in body
+
+
+async def test_top_page_lists_posts_with_reasons_and_failures_page_lists_failures(client, session):
+    now = datetime.now(UTC).replace(tzinfo=None)
+    for n in range(6):
+        await _post(session, n, now - (n + 1) * DAY, likes=50 if n < 3 else 1, images=1 if n < 3 else 0, text=f"top candidate {n}")
+    html = (await client.get("/metrics/top?days=30")).text
+    assert "top candidate" in html and "Why it probably did well" in html
+    bad = ScheduledPost(source="manual", content_type="custom_text", custom_text="this one broke", platforms={"threads": {}}, scheduled_time=now - DAY, status="failed")
+    skipped = ScheduledPost(source="manual", content_type="custom_text", custom_text="skipped one", platforms={"threads": {}}, scheduled_time=now - DAY, status="skipped")
+    session.add_all([bad, skipped])
+    await session.flush()
+    session.add(PostLog(post_id=bad.id, platform="threads", status="rate_limited", http_status_code=429, error_message="slow down", attempt_number=1))
+    await session.commit()
+    page = (await client.get("/metrics/failures?days=30")).text
+    assert "this one broke" in page and "slow down" in page and "skipped one" not in page
+    assert "this one broke" not in (await client.get("/metrics/failures?days=30&platform=bluesky")).text
+
+
+async def test_a_platform_that_succeeded_on_retry_is_not_listed_as_failed(client, session):
+    now = datetime.now(UTC).replace(tzinfo=None)
+    post = ScheduledPost(source="manual", content_type="custom_text", custom_text="eventually fine", platforms={"threads": {}}, scheduled_time=now - DAY, status="partial")
+    session.add(post)
+    await session.flush()
+    session.add(PostLog(post_id=post.id, platform="threads", status="failed", error_message="blip", attempt_number=1))
+    session.add(PostLog(post_id=post.id, platform="threads", status="success", attempt_number=2))
+    session.add(PostLog(post_id=post.id, platform="bluesky", status="failed", error_message="still broken", attempt_number=1))
+    await session.commit()
+    page = (await client.get("/metrics/failures?days=30")).text
+    assert "still broken" in page and "blip" not in page
+
+
+async def test_dashboard_cards_link_to_their_detail_pages(client):
+    html = (await client.get("/")).text
+    for href in ('href="/metrics/failures?days=7"', 'href="/metrics"', 'href="/posts"', 'href="/quotes"', 'href="/results?period=7&amp;sort=newest"'):
+        assert href in html, href
+
+
+def test_every_adapter_that_reads_numbers_can_say_followers():
+    from services.platforms import registry
+    from services.platforms.base import PlatformAdapter
+
+    for name, cls in registry.ADAPTERS.items():
+        if getattr(cls, "supports_metrics", False):
+            assert "fetch_followers" in cls.__dict__ or cls.fetch_followers is PlatformAdapter.fetch_followers, name
+
+
+
+# --- Each adapter's follower count, against a fake of its API -------------------------------------
+
+
+def _mock(monkeypatch, module, name, handler):
+    monkeypatch.setattr(module, name, lambda *a, **k: httpx.AsyncClient(base_url="https://fake.test", transport=httpx.MockTransport(handler)))
+
+
+async def test_each_adapter_reads_its_follower_count(monkeypatch):
+    _mock(monkeypatch, bluesky, "build_appview_client",
+          lambda r: httpx.Response(200, json={"followersCount": 1200}) if r.url.path.endswith("getProfile") and r.url.params["actor"] == "me.bsky.social" else httpx.Response(404))
+    assert await bluesky.BlueskyAdapter({"handle": "@me.bsky.social", "app_password": "x"}).fetch_followers() == 1200
+
+    _mock(monkeypatch, mastodon, "build_client",
+          lambda r: httpx.Response(200, json={"followers_count": 310}) if r.url.path.endswith("verify_credentials") else httpx.Response(404))
+    assert await mastodon.MastodonAdapter({"instance_url": "https://m.test", "access_token": "t"}).fetch_followers() == 310
+
+    _mock(monkeypatch, facebook, "build_client",
+          lambda r: httpx.Response(200, json={"followers_count": 905}) if r.url.path == "/111" else httpx.Response(404))
+    assert await facebook.FacebookAdapter({"page_id": "111", "page_access_token": "t"}).fetch_followers() == 905
+
+    _mock(monkeypatch, instagram, "build_client",
+          lambda r: httpx.Response(200, json={"followers_count": 77}) if r.url.path == "/9" else httpx.Response(404))
+    assert await instagram.InstagramAdapter({"ig_user_id": "9", "access_token": "EAAtoken"}).fetch_followers() == 77
+
+    _mock(monkeypatch, threads, "build_client",
+          lambda r: httpx.Response(200, json={"data": [{"name": "followers_count", "total_value": {"value": 2040}}]}) if r.url.path.endswith("threads_insights") else httpx.Response(404))
+    assert await threads.ThreadsAdapter({"access_token": "tok"}).fetch_followers() == 2040
+
+
+async def test_a_refused_follower_read_is_a_platform_error_not_a_crash(monkeypatch):
+    import pytest
+
+    _mock(monkeypatch, mastodon, "build_client", lambda r: httpx.Response(401, json={"error": "bad token"}))
+    with pytest.raises(PlatformError):
+        await mastodon.MastodonAdapter({"instance_url": "https://m.test", "access_token": "t"}).fetch_followers()

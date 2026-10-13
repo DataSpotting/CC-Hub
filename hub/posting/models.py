@@ -25,11 +25,12 @@ handled at the edges (see ``app.config.Settings.tz``).
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    Date,
     DateTime,
     Enum,
     ForeignKey,
@@ -686,3 +687,24 @@ class EngagementSnapshot(Base):
     def interactions(self) -> int:
         """Likes, reposts, replies and quotes together: the one number to sort by."""
         return sum(v or 0 for v in (self.likes, self.reposts, self.replies, self.quotes))
+
+
+class AccountSnapshot(Base):
+    """An account's follower count on one day, kept so growth can be charted.
+
+    One row per platform per UTC day (re-reading the same day replaces it). A
+    platform that does not report followers has no rows, which the charts say
+    rather than draw as zero.
+    """
+
+    __tablename__ = "account_snapshots"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    platform: Mapped[str] = mapped_column(String(50), nullable=False)
+    day: Mapped[date] = mapped_column(Date, nullable=False)
+    taken_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    followers: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("platform", "day", name="uq_account_snapshots_platform_day"),
+    )

@@ -107,6 +107,8 @@
             {% if score and score.trending_match %}· <span class="tag tag-trend" title="Matches a current trend">↑ {{ score.trending_match }}</span>{% endif %}
             {% if article.id in wide_for %}{% set w = wide_for[article.id] %}· <span class="tag tag-trend" title="This topic is on {{ w.boards | length }} trending boards">↑ trending on {{ w.boards | length }} boards: {{ w.label }}</span>{% endif %}
             {% if article.duplicate_of_id %}· <span class="tag">duplicate</span>{% endif %}
+            {% set others = (also_by.get(article.id) or []) | reject('equalto', article.source.name) | list %}
+            {% if others %}· <a class="tag" href="/?copies={{ article.id }}" title="Also reported by {{ others | join(', ') }}; their copies are folded into this one and not scored">also reported by {{ others[:2] | join(', ') }}{% if others | length > 2 %} +{{ others | length - 2 }}{% endif %}</a>{% endif %}
           </p>
           {% if article.summary %}<p class="summary">{{ article.summary[:400] }}{{ '…' if article.summary|length > 400 }}</p>{% endif %}
           {% if not score %}

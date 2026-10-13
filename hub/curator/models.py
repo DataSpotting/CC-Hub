@@ -29,6 +29,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -146,6 +147,9 @@ class Article(Base):
     score_error: Mapped[str | None] = mapped_column(Text)
     score_error_kind: Mapped[str | None] = mapped_column(String(10))
     score_failed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    #: The headline's embedding (``curator.stories``), float32 bytes: kept so a
+    #: headline is embedded once, and small enough to keep for every article.
+    title_embedding: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
 
     source: Mapped[Source] = relationship(back_populates="articles", lazy="joined")
     topic: Mapped[Topic | None] = relationship(lazy="joined")

@@ -143,6 +143,9 @@ def ollama_json(*replies):
     seen: list[dict] = []
 
     def handler(request):
+        if request.url.path == "/api/embed":
+            # No embedding model; see conftest.no_embedding.
+            return httpx.Response(404, json={"error": "model not found"})
         seen.append(json.loads(request.content))
         reply = queue.pop(0) if len(queue) > 1 else queue[0]
         content = reply if isinstance(reply, str) else json.dumps(reply)

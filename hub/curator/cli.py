@@ -53,6 +53,10 @@ def _parser() -> argparse.ArgumentParser:
                              help="try the models in --models on articles already scored; writes nothing")
             cmd.add_argument("--models", metavar="A,B",
                              help="comma-separated Ollama models for --compare")
+    stories = sub.add_parser("stories", help="fold the same story from several outlets into one")
+    stories.add_argument("--days", type=int, default=3, help="how far back to look (default 3)")
+    stories.add_argument("--dry-run", action="store_true",
+                         help="show the groups it would make; write nothing")
     prune = sub.add_parser("prune", help="remove old unrated articles")
     prune.add_argument("--dry-run", action="store_true")
     ratings = sub.add_parser(
@@ -97,6 +101,10 @@ def _print_cycle(report, *, dry_run: bool = False) -> None:
               + (f" {c.note}" if c.note else ""))
     if report.scoring is not None:
         s = report.scoring
+        if s.folded:
+            print(f"Folded {s.folded} copies of stories already stored from another outlet.")
+        if s.folded_note:
+            print(s.folded_note)
         for title, score in s.results:
             print(f"  {score:5.1f}  {title[:90]}")
         print(f"Scored: {s.scored}, unusable replies: {s.rejected}, errors: {s.errors}"
@@ -416,6 +424,8 @@ async def _run(args) -> int:
             _print_cycle(report, dry_run=args.dry_run)
         elif args.command == "ratings":
             return await _run_ratings(args)
+        elif args.command == "stories":
+            return await _stories(args, settings)
         elif args.command == "prune":
             from curator.jobs import run_prune
 
@@ -425,6 +435,29 @@ async def _run(args) -> int:
                   + ("." if args.dry_run else f", and {result.photos} photos no post needs."))
     finally:
         await database.dispose()
+    return 0
+
+
+async def _stories(args, settings) -> int:
+    import httpx
+
+    from curator.stories import fold_same_stories
+
+    days = max(1, min(args.days, settings.prune_after_days))
+    async with database.sessionmaker()() as session, httpx.AsyncClient() as client:
+        report = await fold_same_stories(session, client, settings, days=days, dry_run=args.dry_run)
+    if report.note:
+        print(report.note)
+    for group in report.sample:
+        print(f"\n  keep  {group.kept.title[:90]}  ({group.kept.outlet})")
+        for copy in group.folded:
+            print(f"  {copy.similarity:4.2f}  {copy.title[:90]}  ({copy.outlet})")
+    verb = "Would fold" if args.dry_run else "Folded"
+    print(f"\n{verb} {report.folded} articles into {report.groups} stories from the last {days} days"
+          f" (matched by {report.method}"
+          + (f", threshold {settings.story_match_threshold}" if report.method == "embedding" else "") + ").")
+    if args.dry_run and report.groups:
+        print("Too eager? Raise STORY_MATCH_THRESHOLD in curator/.env; missing some? Lower it.")
     return 0
 
 

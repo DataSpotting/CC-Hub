@@ -87,6 +87,20 @@ def mock_client(handler) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
 
+def no_embedding(handler):
+    """A fake Ollama with no embedding model: ``/api/embed`` answers as Ollama
+    does for a model not pulled, and the wrapped chat fake never sees it.
+
+    Scoring folds same-story copies first (``curator.stories``), embedding the
+    headlines; a chat-only fake would count that request as a chat."""
+    def wrapped(request):
+        if request.url.path == "/api/embed":
+            return httpx.Response(404, json={"error": "model not found"})
+        return handler(request)
+
+    return wrapped
+
+
 async def make_source(session, name="Test Feed", *, source_type="rss",
                       config=None, credibility=0.8, is_active=True):
     from curator.models import Source

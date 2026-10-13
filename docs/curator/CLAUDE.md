@@ -163,6 +163,24 @@ differed whenever the source did, the one case a duplicate check is for.
 folding to ASCII, which would otherwise delete the dash it looks for. Only
 within 72 hours: "Fed holds rates steady" next month is a new story.
 
+**The same story from several outlets is folded into the best-rated copy** (`curator/stories.py`,
+run by `score_pending` just before it picks, in its own session and never fatal). Outlets word one
+story differently, so the title hash misses it and each copy was scored and draftable. Headlines
+from the last 3 days are embedded once (`Article.title_embedding`, float32 bytes, a deferred
+column; `EMBED_MODEL`, as for trends) and grouped greedily, leader first -- never "linked to
+anything linked", which chains distinct stories that share a name. The leader is the operator's
+own (rated or posted, never folded), else the best-rated outlet (so an unrated outlet's story
+still gets scored, and the post credits the more reliable source), else one already scored, else
+the first seen. A copy joins the first leader at `STORY_MATCH_THRESHOLD` (cosine, default 0.85);
+only leaders sharing an uncommon word are compared (`COMMON_WORD_SHARE`), which keeps a window
+of ~4,500 at a few seconds in a worker thread. Without the embedding model it falls back to words,
+strictly (4 shared and 75% overlap: "school voucher bill" is not "school funding bill"). A folded
+copy simply gets `duplicate_of_id` -- so scoring, drafting, the page and prune treat it as any
+duplicate -- and its own exact duplicates are repointed, keeping chains one deep. A scored copy
+that is folded keeps its score, hidden. The Articles page shows "also reported by ..." on the kept
+one, linking to `/?copies=<id>`. `python -m curator stories --dry-run` prints the groups with their
+similarity for tuning the threshold; `--days N` (up to `PRUNE_AFTER_DAYS`) folds a backlog.
+
 **A search's articles are credited to the outlet, not the query.** Credibility
 is a property of a publisher, so `ingest.publisher_source` creates a `publisher`
 source per outlet (never fetched itself), starting at the credibility of any

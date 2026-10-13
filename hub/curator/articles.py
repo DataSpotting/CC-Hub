@@ -41,6 +41,8 @@ class ArticleFilters:
     q: str | None = None
     #: A news agency: an outlet's name or the name it is credited as.
     agency: str | None = None
+    #: One story's copies: the article and every article folded into it.
+    copies_of: int | None = None
     page: int = 1
 
 
@@ -133,7 +135,9 @@ async def list_articles(
     )
     has_rating = exists().where(ArticleRating.article_id == Article.id)
 
-    if not filters.show_duplicates:
+    if filters.copies_of is not None:
+        query = query.where(or_(Article.id == filters.copies_of, Article.duplicate_of_id == filters.copies_of))
+    elif not filters.show_duplicates:
         query = query.where(Article.duplicate_of_id.is_(None))
     if filters.topic_id is not None:
         query = query.where(Article.topic_id == filters.topic_id)

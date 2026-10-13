@@ -28,6 +28,7 @@ from curator.tests.conftest import (
     make_rated_source,
     make_source,
     mock_client,
+    no_embedding,
 )
 from curator.words import tokens
 
@@ -174,7 +175,7 @@ def ollama_replying(*replies, status=200):
         content = reply if isinstance(reply, str) else json.dumps(reply)
         return httpx.Response(status, json={"message": {"role": "assistant", "content": content}})
 
-    return handler, requests
+    return no_embedding(handler), requests
 
 
 GOOD = {"relevance": 5, "topic": "Federal Reserve Policy",
@@ -189,7 +190,7 @@ async def test_score_pending_scores_and_files_under_topic(session, settings):
     article = await make_article(session, source, "Jerome Powell holds rates")
     handler, requests = ollama_replying(GOOD)
 
-    async with mock_client(handler) as client:
+    async with mock_client(no_embedding(handler)) as client:
         report = await score_pending(session, OllamaClient(client, settings), limit=10, now=NOW)
 
     assert report.scored == 1
@@ -214,7 +215,7 @@ async def test_malformed_reply_leaves_article_unscored(session, settings):
     await make_article(session, source, "Two")
     handler, _ = ollama_replying("I think this is a 4/5", {**GOOD, "relevance": 9})
 
-    async with mock_client(handler) as client:
+    async with mock_client(no_embedding(handler)) as client:
         report = await score_pending(session, OllamaClient(client, settings), limit=10, now=NOW)
 
     assert (report.scored, report.rejected) == (0, 2)
@@ -227,7 +228,7 @@ async def test_duplicates_and_scored_articles_are_not_rescored(session, settings
     await make_article(session, source, "Copy", duplicate_of_id=original.id)
     handler, requests = ollama_replying(GOOD)
 
-    async with mock_client(handler) as client:
+    async with mock_client(no_embedding(handler)) as client:
         ollama = OllamaClient(client, settings)
         await score_pending(session, ollama, limit=10, now=NOW)
         second = await score_pending(session, ollama, limit=10, now=NOW)
@@ -261,7 +262,7 @@ async def test_ollama_down_stops_the_run_after_three(session, settings):
         calls.append(1)
         raise httpx.ConnectError("refused")
 
-    async with mock_client(handler) as client:
+    async with mock_client(no_embedding(handler)) as client:
         report = await score_pending(session, OllamaClient(client, settings), limit=10, now=NOW)
     # The article is not at fault, so the run tries on -- until three in a row.
     assert len(calls) == 3
@@ -291,7 +292,7 @@ async def test_one_ollama_failure_is_not_reported_as_a_stop(session, settings):
         return httpx.Response(200, json={"message": {"content": json.dumps(
             {"relevance": 4, "topic": "none", "reasoning": "ok"})}})
 
-    async with mock_client(handler) as c:
+    async with mock_client(no_embedding(handler)) as c:
         report = await score_pending(session, OllamaClient(c, settings), limit=10, now=NOW)
     assert (report.scored, report.unavailable) == (2, 1)
     assert report.stopped is None, "the run carried on, so it did not stop"
@@ -303,7 +304,7 @@ async def test_newest_articles_are_scored_first(session, settings):
     await make_article(session, source, "Old", fetched_at=NOW - timedelta(days=2))
     await make_article(session, source, "New", fetched_at=NOW)
     handler, requests = ollama_replying(GOOD)
-    async with mock_client(handler) as client:
+    async with mock_client(no_embedding(handler)) as client:
         await score_pending(session, OllamaClient(client, settings), limit=1, now=NOW)
     assert "Title: New" in requests[0]["messages"][1]["content"]
 
@@ -312,7 +313,7 @@ async def test_score_dry_run_writes_nothing(session, settings):
     source = await make_rated_source(session)
     await make_article(session, source, "Story")
     handler, _ = ollama_replying(GOOD)
-    async with mock_client(handler) as client:
+    async with mock_client(no_embedding(handler)) as client:
         report = await score_pending(
             session, OllamaClient(client, settings), limit=10, dry_run=True, now=NOW
         )

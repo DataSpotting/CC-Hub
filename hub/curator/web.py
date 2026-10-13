@@ -38,6 +38,7 @@ from curator import (
     media,
     posting,
     scoring,
+    stories,
     subreddits,
     threads,
 )
@@ -265,11 +266,12 @@ async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
         rated=q.get("rated") if q.get("rated") in ("yes", "no") else None,
         scored=q.get("scored") if q.get("scored") in ("yes", "no") else None,
         # Looking for something is not limited to the last week unless asked.
-        days=(0 if (q.get("q") or "").strip() else 7) if days is None else max(days, 0),
+        days=(0 if (q.get("q") or "").strip() or q.get("copies") else 7) if days is None else max(days, 0),
         show_duplicates=q.get("dupes") == "1",
         mbfc=q.get("mbfc") if q.get("mbfc") in (*BAND_SCORE_RANGES, "unrated") else None,
         q=(q.get("q") or "").strip()[:200] or None,
         agency=(q.get("agency") or "").strip()[:255] or None,
+        copies_of=_int_or_none(q.get("copies")),
         page=max(_int_or_none(q.get("page")) or 1, 1),
     )
     rows, total = await article_service.list_articles(db, filters)
@@ -292,6 +294,7 @@ async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
             "trend_boards": await trend_service.boards(db, lens="news", per_board=5),
             "wide": wide[:5],
             "wide_for": trend_service.match_articles(rows, wide),
+            "also_by": await stories.also_reported_by(db, [a.id for a in rows]),
             "trends_status": await get_state(db, TRENDS_STATUS_KEY),
             "stats": await article_service.counts(db),
             "queue": await scoring.scoring_status(db),

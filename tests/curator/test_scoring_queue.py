@@ -23,6 +23,7 @@ from curator.tests.conftest import (
     make_rated_source,
     make_source,
     mock_client,
+    no_embedding,
 )
 from curator.tests.test_scoring import GOOD, ollama_replying
 
@@ -41,7 +42,7 @@ async def test_one_run_takes_batches_until_nothing_is_left_whatever_the_age(sess
     await _many(session, source, 7)
     await _many(session, source, 3, days_old=9, tag="Old")  # old stories are scored too
     handler, requests = ollama_replying(GOOD)
-    async with mock_client(handler) as client:
+    async with mock_client(no_embedding(handler)) as client:
         report = await score_pending(session, OllamaClient(client, settings), limit=4,
                                      drain=True, now=NOW)
     assert report.scored == 10 and len(requests) == 10
@@ -53,7 +54,7 @@ async def test_without_drain_it_is_still_one_batch(session, settings):
     source = await make_rated_source(session)
     await _many(session, source, 7)
     handler, requests = ollama_replying(GOOD)
-    async with mock_client(handler) as client:
+    async with mock_client(no_embedding(handler)) as client:
         await score_pending(session, OllamaClient(client, settings), limit=4, now=NOW)
     assert len(requests) == 4
 
@@ -69,7 +70,7 @@ async def test_an_ollama_failure_is_marked_and_goes_first_next_run(session, sett
             raise httpx.ConnectError("refused")
         return httpx.Response(200, json={"message": {"content": __import__("json").dumps(GOOD)}})
 
-    async with mock_client(handler) as client:
+    async with mock_client(no_embedding(handler)) as client:
         ollama = OllamaClient(client, settings)
         report = await score_pending(session, ollama, limit=10, drain=True, now=NOW)
         assert (report.scored, report.unavailable) == (0, 3)
@@ -98,7 +99,7 @@ async def test_three_ollama_failures_in_a_row_stop_the_run_and_mark_only_those(s
     def handler(request):
         raise httpx.ConnectError("refused")
 
-    async with mock_client(handler) as client:
+    async with mock_client(no_embedding(handler)) as client:
         report = await score_pending(session, OllamaClient(client, settings), limit=10,
                                      drain=True, now=NOW)
     assert report.unavailable == 3 and "Is it running" in report.stopped
@@ -120,7 +121,7 @@ async def test_an_unusable_reply_does_not_stop_the_run_and_is_tried_again_last(s
         content = content if isinstance(content, str) else json.dumps(content)
         return httpx.Response(200, json={"message": {"content": content}})
 
-    async with mock_client(handler) as client:
+    async with mock_client(no_embedding(handler)) as client:
         ollama = OllamaClient(client, settings)
         report = await score_pending(session, ollama, limit=1, drain=True, now=NOW)
         # Never re-picked within the run: three articles, three requests.
@@ -250,7 +251,7 @@ async def test_each_model_is_tried_on_the_same_articles_and_nothing_is_written(s
 
     await _scored(session, 5)
     handler, seen = _by_model({"big": 5, "small": 2})
-    async with mock_client(handler) as client:
+    async with mock_client(no_embedding(handler)) as client:
         result = await compare_models(session, client, settings, ["big", "small"], limit=4, now=NOW)
     assert len(result.articles) == 4
     big, small = result.trials
@@ -269,7 +270,7 @@ async def test_each_compared_model_starts_on_an_empty_gpu(session, settings):
     await _scored(session, 2)
     events: list = []
     handler, _ = _by_model({"big": 5, "small": 2}, events=events)
-    async with mock_client(handler) as client:
+    async with mock_client(no_embedding(handler)) as client:
         await compare_models(session, client, settings, ["big", "small"], limit=2, now=NOW)
     assert events == [
         ("chat", "big"), ("chat", "big"),
@@ -283,7 +284,7 @@ async def test_a_model_that_is_not_pulled_is_skipped_with_its_pull_command(sessi
 
     await _scored(session, 3)
     handler, _ = _by_model({"ok": 4, "gone": 4}, missing={"gone"})
-    async with mock_client(handler) as client:
+    async with mock_client(no_embedding(handler)) as client:
         result = await compare_models(session, client, settings, ["gone", "ok"], limit=3, now=NOW)
     gone, ok = result.trials
     assert "ollama pull gone" in gone.skipped and gone.answers == []
@@ -368,6 +369,6 @@ async def test_the_draft_stage_and_buttons_ask_the_draft_model(session, settings
     assert "big" in asked and "fast" not in asked
 
     asked.clear()
-    async with mock_client(handler) as client:
+    async with mock_client(no_embedding(handler)) as client:
         await score_pending(session, OllamaClient(client, split), limit=5, now=NOW)
     assert asked and set(asked) == {"fast"}

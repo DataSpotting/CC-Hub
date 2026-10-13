@@ -382,6 +382,10 @@ class ScoringReport:
     #: the ``max_minutes`` cap.
     stopped: str | None = None
     results: list[tuple[str, float]] = field(default_factory=list)
+    #: Same-story copies folded into their best-rated outlet before picking
+    #: (``curator.stories``), and how they were matched or why it failed.
+    folded: int = 0
+    folded_note: str | None = None
 
 
 def keywords_in(words: set[str], keywords: list | None) -> bool:
@@ -687,6 +691,19 @@ async def score_pending(
     report = ScoringReport()
     ctx = await _context(session, now, ollama.settings)
     await link_unlinked(session)
+    # Fold each story's copies into the best-rated outlet's before picking, so
+    # Ollama scores a story once. Never fatal: scoring every copy is the old way.
+    # Its own session: a failure there must not leave this one needing a
+    # rollback, which would expire the topics already loaded for the prompts.
+    from curator import stories
+
+    try:
+        async with AsyncSession(session.bind, expire_on_commit=False) as own:
+            folded = await stories.fold_same_stories(own, ollama.client, ollama.settings, now=now, dry_run=dry_run)
+        report.folded, report.folded_note = folded.folded, folded.note
+    except Exception as exc:
+        logger.exception("Folding same-story articles failed; scoring every copy.")
+        report.folded_note = f"Folding same-story articles failed: {exc.__class__.__name__}: {exc}"
 
     pool = await eligible_pool(session)
     done: set[int] = set()

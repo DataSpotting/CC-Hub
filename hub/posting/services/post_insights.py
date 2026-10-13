@@ -11,10 +11,12 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 
 from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
+
+from services import emotions
 
 #: VADER's own cut-offs for "positive" and "negative" on the compound score.
 POSITIVE_AT = 0.05
@@ -103,6 +105,7 @@ FEATURE_TITLES = {
     "time_band": "Time of day",
     "weekday": "Day of week",
     "sentiment": "Tone",
+    "emotion": "Emotion",
 }
 
 
@@ -134,6 +137,10 @@ class Features:
 
     values: dict[str, str]
     sentiment: float
+    #: The dominant emotion (``emotions.NEUTRAL`` when none stands out or the
+    #: read is off) and every emotion's strength, strongest first.
+    emotion: str = emotions.NEUTRAL
+    feelings: dict[str, float] = field(default_factory=dict)
 
     @property
     def sentiment_label(self) -> str:
@@ -162,7 +169,11 @@ def features_of(
         values["format"] = format_label
     if author_field:
         values["author_field"] = author_field
-    return Features(values=values, sentiment=score)
+    feelings = emotions.read(clean(text))
+    emotion = emotions.dominant(feelings)
+    if emotions.available():
+        values["emotion"] = emotion
+    return Features(values=values, sentiment=score, emotion=emotion, feelings=feelings)
 
 
 # --- Groups, lift and reasons --------------------------------------------------------
@@ -231,6 +242,8 @@ def _sentence(feature: str, group: Group) -> str:
         return f"Posting in the {label} works for you ({gain}, {group.n} posts)"
     if feature == "weekday":
         return f"{label} is a strong day ({gain}, {group.n} posts)"
+    if feature == "emotion":
+        return f"Posts that read as {emotions.ADJECTIVES.get(label, label)} do well for you ({gain}, {group.n} posts)"
     return f"A {label} tone does well for you ({gain}, {group.n} posts)"
 
 
@@ -244,6 +257,8 @@ def reasons(feats: Features, table: dict[str, list[Group]], *, limit: int = 3) -
     """
     found: list[tuple[float, str, str]] = []
     for feature, value in feats.values.items():
+        if feature == "emotion" and value == emotions.NEUTRAL:
+            continue    # "no clear emotion" is the absence of a reason
         for group in table.get(feature, ()):
             if group.label == value and not group.thin and group.lift >= MIN_LIFT:
                 found.append((group.lift, feature, _sentence(feature, group)))

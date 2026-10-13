@@ -1187,6 +1187,30 @@ has young readings for its last days, so the page says how many posts are still 
 "Regenerate" rebuilds it later; the week in progress is built on the spot and never stored.
 Suggestions are rule-based, capped at `MAX_TRY`, and each cites its numbers.
 
+**The emotional read is the NRC lexicon plus a little grammar, per request, stored
+nowhere** (`services/emotions.py`, data in `services/data/nrc_emotions.json`). VADER says
+positive or negative; this says *which feeling* -- NRC's eight (joy, trust, anticipation,
+surprise, sadness, fear, anger, disgust) -- so the dashboard can show which emotions do well.
+It is a dictionary lookup per word (no model, nothing to load on the 1 GB droplet), with
+negation within three words (a negated word counts for nothing), intensifiers and
+diminishers, capitals, up to three "!", and a light suffix stemmer. A word listed under
+several feelings spreads its weight over them and the rarer feelings count slightly more,
+or "happy" (joy, trust and anticipation at once) would tie every time and fall to
+whichever is listed first. The strongest emotion must reach `MIN_STRENGTH` or the post is
+`neutral` ("no clear emotion", never forced into a label); a neutral post is never offered as
+a *reason*. It is a feature like tone: `post_insights.Features.emotion`, the "What works"
+`emotion` group, the `emotion` cross-filter (the Emotions card leaves out its own), the
+drawer chip, and the digest's "Best feeling". It cannot hear sarcasm and is weaker on short
+posts, and the pages say so: a lens across many posts, not a verdict on one.
+**Licence:** the lexicon is free for research and non-commercial use only (NRC Canada;
+`NRC-LICENSE.txt` sits beside the data with the attribution and the citation it requires:
+Mohammad and Turney, 2013). It is here because the operator is the only user and this is
+personal research. Do not make this app multi-user, commercial or public, or share the
+data file, without NRC's permission. If the file is missing or unreadable `available()` is
+False, the Emotions card says so, and nothing else on the page is affected. The curator
+(Ollama, on the operator's PC) could later supply richer per-post labels through a token-only
+endpoint and a `post_emotions` table that this read would fall back from; not built.
+
 ## News curator
 
 **The curator lives in DataSpotting/CC-news-curator and runs on the operator's

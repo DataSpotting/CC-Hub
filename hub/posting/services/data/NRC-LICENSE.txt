@@ -1,0 +1,16 @@
+nrc_emotions.json is derived from the NRC Word-Emotion Association Lexicon
+(EmoLex), (C) 2016 National Research Council Canada (NRC).
+Source: http://saifmohammad.com/WebPages/NRC-Emotion-Lexicon.htm
+
+Only the eight emotion columns (joy, trust, anticipation, surprise, sadness,
+fear, anger, disgust) are kept; the lexicon's separate positive/negative
+columns are dropped, because tone is scored by VADER instead.
+
+TERMS OF USE: the lexicon is free for research and non-commercial use. Any
+commercial use needs a licence from NRC. Do not redistribute this file or use
+it in a commercial product without NRC's permission. This copy is kept for the
+operator's own personal research, in an application only the operator uses.
+
+IF YOU USE THE LEXICON OR ANY DERIVATIVE OF IT, CITE:
+  Saif Mohammad and Peter Turney. "Crowdsourcing a Word-Emotion Association
+  Lexicon." Computational Intelligence, 29(3), 436-465, 2013.

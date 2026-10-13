@@ -59,6 +59,7 @@
   <h2>Highlights</h2>
   <ul class="mx-reasons" style="font-size:.95rem">
     {% if data.best_format %}<li><strong>Best type:</strong> {{ data.best_format.label }}, average score {{ data.best_format.score }} over {{ data.best_format.read }} read post{{ '' if data.best_format.read == 1 else 's' }} this week.</li>{% endif %}
+    {% if data.best_emotion %}<li><strong>Best feeling:</strong> posts that read as {{ data.best_emotion.label }}, average score {{ data.best_emotion.score }} over {{ data.best_emotion.read }} read post{{ '' if data.best_emotion.read == 1 else 's' }} this week (a word-list read, so a lens, not a verdict).</li>{% endif %}
     {% if data.best_slot %}<li><strong>Best time to post</strong> (last {{ data.history_days }} days): {{ data.best_slot.label }}, {{ data.best_slot.score }}&times; usual over {{ data.best_slot.posts }} posts.</li>{% endif %}
     {% if data.top_hashtag %}<li><strong>Top hashtag</strong> (last {{ data.history_days }} days): {{ data.top_hashtag.label }}, {{ data.top_hashtag.lift }}&times; your average over {{ data.top_hashtag.posts }} posts.</li>{% endif %}
     {% if data.top_topic %}<li><strong>Top Threads topic</strong> (last {{ data.history_days }} days): {{ data.top_topic.label }}, {{ data.top_topic.lift }}&times; your average over {{ data.top_topic.posts }} posts.</li>{% endif %}

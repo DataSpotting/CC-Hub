@@ -41,10 +41,10 @@
 
   // --- State -------------------------------------------------------------------------
 
-  const KEYS = ['sentiment', 'word', 'weekday', 'hour', 'day', 'post', 'format', 'topic'];
+  const KEYS = ['sentiment', 'word', 'weekday', 'hour', 'day', 'post', 'format', 'topic', 'emotion'];
   const fresh = () => ({
     platforms: [], days: '30', start: '', end: '', kind: '', field: '', compare: true,
-    sentiment: '', word: '', weekday: '', hour: '', day: '', post: '', format: '', topic: '',
+    sentiment: '', word: '', weekday: '', hour: '', day: '', post: '', format: '', topic: '', emotion: '',
   });
   let state = fresh();
   let metric = 'interactions';
@@ -62,7 +62,7 @@
     state = fresh();
     state.platforms = (q.get('platform') || '').split(',').filter(Boolean);
     state.days = q.get('days') || '30';
-    for (const k of ['start', 'end', 'kind', 'sentiment', 'word', 'weekday', 'hour', 'day', 'post', 'format', 'topic']) state[k] = q.get(k) || '';
+    for (const k of ['start', 'end', 'kind', 'sentiment', 'word', 'weekday', 'hour', 'day', 'post', 'format', 'topic', 'emotion']) state[k] = q.get(k) || '';
     state.field = q.get('author_field') || '';
     state.compare = q.get('compare') !== '0';
     if (state.start && state.end) state.days = 'custom';
@@ -175,6 +175,7 @@
     if (state.post) chip(`Post #${state.post}`, 'post');
     if (state.format) chip(`Type: ${formatLabel(state.format)}`, 'format');
     if (state.topic) chip(`Topic: ${state.topic}`, 'topic');
+    if (state.emotion) chip(`Emotion: ${emotionName(state.emotion)}`, 'emotion');
   }
 
   function fillSelect(select, values, current, label) {
@@ -520,7 +521,7 @@
     makeChart('ch-works', {
       type: 'bar',
       data: {
-        labels: groups.map((g) => `${g.label.replace(/_/g, ' ')} (${g.n})`),
+        labels: groups.map((g) => `${feature === 'emotion' ? emotionName(g.label) : g.label.replace(/_/g, ' ')} (${g.n})`),
         datasets: [{ data: groups.map((g) => Math.round((g.lift - 1) * 100)), backgroundColor: groups.map((g) => (g.lift >= 1 ? good : bad) + (g.thin ? '55' : '')), borderRadius: 4 }],
       },
       options: {
@@ -533,6 +534,7 @@
           if (g.feature === 'format') { const hit = data.options.formats.find(([, name]) => name === g.label); if (hit) toggle('format', hit[0]); }
           else if (g.feature === 'author_field') { state.field = g.label; refresh(); }
           else if (g.feature === 'sentiment') toggle('sentiment', g.label);
+          else if (g.feature === 'emotion') toggle('emotion', g.label);
         },
       },
     });
@@ -557,6 +559,31 @@
         scales: { x: { beginAtZero: true, title: { display: true, text: 'average score (1 = usual)' } }, y: { grid: { display: false } } },
         plugins: { tooltip: { callbacks: { label: (c) => { const r = rows[c.dataIndex]; return `${r.score == null ? 'not read yet' : `score ${r.score}`} · ${num(r.per_post)} interactions per post · ${r.read} of ${r.posts} read${r.read < 3 ? ' (too few to trust)' : ''}`; } } } },
         onClick: (_e, els) => { if (els.length) toggle('format', rows[els[0].index].key); },
+      },
+    });
+  }
+
+  // --- Emotions ---------------------------------------------------------------------------
+
+  const EMOTION_SLOT = { joy: 4, trust: 1, anticipation: 3, surprise: 5, sadness: 7, fear: 2, anger: 8, disgust: 6 };
+  const emotionColour = (key) => (EMOTION_SLOT[key] ? css(`--s${EMOTION_SLOT[key]}`) : css('--muted'));
+  const emotionName = (key) => (data && data.emotion_names && data.emotion_names[key]) || key;
+
+  function renderEmotions() {
+    const rows = data.emotions;
+    if (!data.emotions_available) {
+      if (charts['ch-emotions']) { charts['ch-emotions'].destroy(); delete charts['ch-emotions']; }
+      $('#emotion-note').textContent = 'The emotional read is switched off: its word-list file could not be read. Tone and everything else are unaffected.';
+      return;
+    }
+    makeChart('ch-emotions', {
+      type: 'bar',
+      data: { labels: rows.map((r) => `${r.label} (${r.posts})`), datasets: [{ data: rows.map((r) => r.score), backgroundColor: rows.map((r) => emotionColour(r.key) + (r.read < 3 ? '66' : '')), borderRadius: 4 }] },
+      options: {
+        indexAxis: 'y',
+        scales: { x: { beginAtZero: true, title: { display: true, text: 'average score (1 = usual)' } }, y: { grid: { display: false } } },
+        plugins: { tooltip: { callbacks: { label: (c) => { const r = rows[c.dataIndex]; return `${r.score == null ? 'not read yet' : `score ${r.score}`} · ${num(r.per_post)} interactions per post · ${r.read} of ${r.posts} read${r.read < 3 ? ' (too few to trust)' : ''}`; } } } },
+        onClick: (_e, els) => { if (els.length) toggle('emotion', rows[els[0].index].key); },
       },
     });
   }
@@ -617,6 +644,7 @@
     if (s.sentiment) bits.push(`${s.sentiment} tone`);
     if (s.format) bits.push(`${formatLabel(s.format)}`);
     if (s.topic) bits.push(`topic ${s.topic}`);
+    if (s.emotion) bits.push(emotionName(s.emotion));
     if (s.word) bits.push(`“${s.word}”`);
     return bits.length ? bits.join(' · ') : 'All posts in this view';
   }
@@ -659,6 +687,7 @@
         el('span', {}, el('i', { class: 'mx-dot', style: `background:${platformColor(p.platform)}` }), ' ', platformName(p.platform)),
         el('span', { text: p.posted }),
         el('span', { class: `kind-badge kind-${p.format.key}`, text: p.format.label }),
+        p.emotion && p.emotion.key !== 'neutral' ? el('span', { class: 'mx-badge', title: 'The main feeling in the words', text: p.emotion.label }) : null,
         p.read ? el('span', { class: 'mx-badge', text: `${p.score == null ? '' : `${p.score}× usual · `}${p.tone}` }) : el('span', { class: 'mx-badge', text: 'not read yet' }),
         safe ? el('a', { href: p.permalink, target: '_blank', rel: 'noopener noreferrer', text: 'Open' }) : null),
       el('div', { class: 'mx-post-text', text: p.text || '(no text)' }),
@@ -694,6 +723,7 @@
     renderBoard();
     renderWorks();
     renderFormats();
+    renderEmotions();
   }
 
   function init() {

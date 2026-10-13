@@ -76,6 +76,16 @@ async def test_a_digest_compares_with_the_week_before_and_names_the_best(session
     assert "2026-06-13" in data["empty_days"] and "2026-06-08" not in data["empty_days"]
 
 
+async def test_the_digest_names_the_feeling_that_did_best(session):
+    for i, (text, likes) in enumerate([("so happy and joyful, a delightful celebration", 40), ("what a joyful, wonderful day", 30),
+                                      ("heartbroken, grieving and lonely", 2), ("grieving and lonely again", 3)]):
+        await _post(session, 50 + i, datetime(2026, 6, 9 + i, 14, 0), likes=likes, text=text)
+    data = await ds.build(session, LAST, now=NOW)
+    assert data["best_emotion"]["key"] == "joy" and data["best_emotion"]["read"] == 2
+    assert data["best_emotion"]["score"] > next(e["score"] for e in data["emotions"] if e["key"] == "sadness")
+    assert data["best_emotion"]["key"] != "neutral"
+
+
 async def test_the_same_week_builds_the_same_digest(session):
     await _week_of_posts(session, LAST, likes=9)
     first = await ds.build(session, LAST, now=NOW)

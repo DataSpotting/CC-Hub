@@ -29,7 +29,7 @@ async def client(engine, monkeypatch):
         yield c
 
 
-async def test_every_page_has_a_sticky_header_with_jump_links(client):
+async def test_every_page_has_a_sticky_header_with_jump_links(client, session):  # session: start from a clean database, /metrics/digest redirects once one is stored
     expected = {
         "/": "#recent",
         "/compose": "#content",
@@ -54,7 +54,7 @@ async def test_every_page_has_a_sticky_header_with_jump_links(client):
         assert f'href="{anchor}"' in html, path
 
 
-async def test_jump_targets_exist_on_each_page(client):
+async def test_jump_targets_exist_on_each_page(client, session):  # session: start from a clean database, /metrics/digest redirects once one is stored
     import re
 
     for path in ["/", "/compose", "/posts", "/posts/calendar", "/quotes", "/authors", "/library", "/automation", "/automation/new", "/results", "/metrics", "/metrics/top", "/metrics/failures", "/metrics/digest", "/settings"]:
@@ -233,7 +233,7 @@ async def test_authors_filter_by_author(client, session):
     assert ">Alpha Only</h2>" in html and ">Beta Other</h2>" not in html
 
 
-async def test_no_page_repeats_an_element_id(client):
+async def test_no_page_repeats_an_element_id(client, session):  # session: start from a clean database, /metrics/digest redirects once one is stored
     """A template edit that pasted a section twice once left two
     #card-preview-img on Automation, so the script drove the wrong one."""
     import collections

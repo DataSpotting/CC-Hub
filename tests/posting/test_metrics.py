@@ -440,3 +440,57 @@ async def test_markup_in_a_post_comes_back_as_plain_data(client, session):
     (post,) = (await client.get("/api/metrics/posts?days=7")).json()["posts"]
     assert post["text"] == "x #<b>bold</b> #ok y"       # the browser sets it with textContent
     assert post["tags"] == ["#ok"]                       # a tag is word characters only
+
+
+# --- Emotions -------------------------------------------------------------------------------------------
+
+
+async def test_emotions_are_charted_and_filter_everything_but_themselves(session):
+    for n in range(3):
+        await _tagged(session, n, NOW - (n + 1) * DAY, "so happy and joyful, a delightful celebration", likes=30)
+        await _tagged(session, 10 + n, NOW - (n + 1) * DAY, "heartbroken, grieving and lonely", likes=2)
+    await _tagged(session, 20, NOW - DAY, "Buy now at the link", likes=4)
+    data = await ms.dashboard(session, _filters(days="30"), now=NOW)
+    assert data["emotions_available"] is True
+    bars = {b["key"]: b for b in data["emotions"]}
+    assert set(bars) == {"joy", "sadness", "neutral"}
+    assert bars["joy"]["posts"] == 3 and bars["joy"]["score"] > bars["sadness"]["score"]
+    assert data["emotions"][-1]["key"] == "neutral"                      # "no clear emotion" sorts last
+    assert data["emotion_names"]["joy"] == "joyful"
+    picked = await ms.dashboard(session, _filters(days="30", emotion="joy"), now=NOW)
+    assert picked["kpis"]["current"]["posts"] == 3                         # everything else follows the click
+    assert {b["key"] for b in picked["emotions"]} == {"joy", "sadness", "neutral"}   # the chart keeps its bars
+    posts = await ms.posts(session, _filters(days="30", emotion="sadness"), now=NOW)
+    assert len(posts) == 3 and {p["emotion"]["key"] for p in posts} == {"sadness"}
+    assert "emotion" in data["works"]
+
+
+async def test_an_unknown_emotion_filter_is_ignored_not_an_error(session):
+    assert _filters(emotion="<script>").emotion == ""
+    assert _filters(emotion="JOY").emotion == "joy"
+
+
+async def test_with_the_word_list_missing_the_page_says_so_and_nothing_else_breaks(session, monkeypatch, tmp_path):
+    from services import emotions
+
+    await _tagged(session, 1, NOW - DAY, "so happy and joyful", likes=9)
+    monkeypatch.setattr(emotions, "DATA", tmp_path / "gone.json")
+    emotions._load.cache_clear()
+    try:
+        data = await ms.dashboard(session, _filters(days="30"), now=NOW)
+        assert data["emotions_available"] is False
+        assert data["kpis"]["current"]["posts"] == 1 and "emotion" not in data["works"]
+    finally:
+        monkeypatch.undo()
+        emotions._load.cache_clear()
+
+
+async def test_the_dashboard_api_and_csv_carry_the_emotion(client, session):
+    now = datetime.now(UTC).replace(tzinfo=None)
+    await _tagged(session, 1, now - DAY, "so happy and joyful, a delightful celebration", likes=3)
+    (post,) = (await client.get("/api/metrics/posts?days=7")).json()["posts"]
+    assert post["emotion"] == {"key": "joy", "label": "joyful"} and "joy" in post["feelings"]
+    assert (await client.get("/api/metrics/dashboard?days=7&emotion=joy")).json()["kpis"]["current"]["posts"] == 1
+    assert (await client.get("/api/metrics/dashboard?days=7&emotion=sadness")).json()["kpis"]["current"]["posts"] == 0
+    csv = (await client.get("/api/metrics/posts.csv?days=7")).text
+    assert "emotion" in csv.splitlines()[0] and "joyful" in csv

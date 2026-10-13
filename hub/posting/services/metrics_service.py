@@ -38,7 +38,7 @@ from app.models import (
     ScheduledPost,
 )
 from app.timeutils import local_day_start, to_local, utcnow
-from services import engagement_service, post_insights, post_kinds
+from services import emotions, engagement_service, post_insights, post_kinds
 from services.platforms import registry
 
 PERIODS = (7, 30, 90)
@@ -75,6 +75,7 @@ class Filters:
     post: int | None = None
     format: str = ""
     topic: str = ""
+    emotion: str = ""
     compare: bool = True
 
     def window(self, now: datetime) -> tuple[datetime, datetime]:
@@ -84,7 +85,7 @@ class Filters:
         return now - timedelta(days=self.days), now
 
     def without(self, *names: str) -> Filters:
-        blank = {"sentiment": "", "word": "", "weekday": None, "hour": None, "day": None, "post": None, "format": "", "topic": ""}
+        blank = {"sentiment": "", "word": "", "weekday": None, "hour": None, "day": None, "post": None, "format": "", "topic": "", "emotion": ""}
         return replace(self, **{n: blank[n] for n in names})
 
 
@@ -104,6 +105,7 @@ def parse_filters(
     post: str = "",
     format: str = "",
     topic: str = "",
+    emotion: str = "",
     compare: str = "1",
 ) -> Filters:
     """Query-string values to a Filters; anything unreadable is dropped, not an error."""
@@ -127,6 +129,7 @@ def parse_filters(
         post=form_values.digits(post),
         format=format.strip().lower()[:30],
         topic=topic.strip().lower()[:100],
+        emotion=emotion.strip().lower() if emotion.strip().lower() in (*emotions.EMOTIONS, emotions.NEUTRAL) else "",
         compare=compare not in ("0", "false", ""),
     )
 
@@ -293,6 +296,8 @@ def narrow(rows: list[PostRow], filters: Filters) -> list[PostRow]:
         out = [r for r in out if r.kind.key == filters.format]
     if filters.topic:
         out = [r for r in out if r.topic and r.topic.lower() == filters.topic]
+    if filters.emotion:
+        out = [r for r in out if r.features and r.features.emotion == filters.emotion]
     return out
 
 
@@ -485,6 +490,26 @@ def format_bars(rows: list[PostRow]) -> list[dict]:
     return out
 
 
+def emotion_bars(rows: list[PostRow]) -> list[dict]:
+    """Per emotion: how many posts read that way, and how they did. ``neutral`` (no
+    emotion stood out) is included, so the others have something to be measured against."""
+    by: dict[str, list[PostRow]] = defaultdict(list)
+    for row in rows:
+        if row.features:
+            by[row.features.emotion].append(row)
+    out = []
+    for key, group in by.items():
+        scores = [r.score for r in group if r.score is not None]
+        read = [r for r in group if r.interactions is not None]
+        out.append({
+            "key": key, "label": emotions.ADJECTIVES.get(key, key), "posts": len(group), "read": len(read),
+            "score": round(sum(scores) / len(scores), 2) if scores else None,
+            "per_post": round(sum(r.interactions for r in read) / len(read), 1) if read else None,
+        })
+    out.sort(key=lambda r: (r["key"] == emotions.NEUTRAL, -(r["score"] or 0), -r["posts"], r["key"]))
+    return out
+
+
 def _entry(row: PostRow, labels: list[str]) -> post_insights.Entry:
     return post_insights.Entry(labels, row.id, row.platform, row.score, row.interactions, row.posted_at.isoformat())
 
@@ -513,7 +538,7 @@ async def dashboard(session: AsyncSession, filters: Filters, *, granularity: str
     """Every widget's data for one set of filters, as JSON-ready dicts."""
     now = now or utcnow()
     since, until = filters.window(now)
-    base = filters.without("sentiment", "word", "weekday", "hour", "day", "post", "format", "topic")
+    base = filters.without("sentiment", "word", "weekday", "hour", "day", "post", "format", "topic", "emotion")
     rows = await load_posts(session, base, since, until)
     score_posts(rows)
     metric = metric if metric in METRICS else "interactions"
@@ -583,6 +608,9 @@ async def dashboard(session: AsyncSession, filters: Filters, *, granularity: str
         "works": {feature: [g.as_dict() for g in table[feature]] for feature in post_insights.FEATURE_TITLES if feature in table},
         "feature_titles": post_insights.FEATURE_TITLES,
         "formats": format_bars(view("format")),
+        "emotions": emotion_bars(view("emotion")),
+        "emotions_available": emotions.available(),
+        "emotion_names": emotions.ADJECTIVES,
         "leaderboards": leaderboards(view("word"), view("topic")) | {
             "threads_selected": not filters.platforms or "threads" in filters.platforms,
         },
@@ -638,6 +666,8 @@ def post_dict(row: PostRow, table: dict, *, reasons: bool = True) -> dict:
         "score": round(row.score, 2) if row.score is not None else None,
         "sentiment": round(row.sentiment, 2),
         "tone": row.features.sentiment_label if row.features else None,
+        "emotion": {"key": row.features.emotion, "label": emotions.ADJECTIVES.get(row.features.emotion, row.features.emotion)} if row.features else None,
+        "feelings": dict(list(row.features.feelings.items())[:3]) if row.features else {},
         "reasons": post_insights.reasons(row.features, table) if reasons and row.features and (row.score or 0) >= 1 else [],
     }
 
@@ -646,7 +676,7 @@ async def posts(session: AsyncSession, filters: Filters, *, sort: str = "score",
     """The posts behind whatever was clicked, best first (or newest)."""
     now = now or utcnow()
     since, until = filters.window(now)
-    base = filters.without("sentiment", "word", "weekday", "hour", "day", "post", "format", "topic")
+    base = filters.without("sentiment", "word", "weekday", "hour", "day", "post", "format", "topic", "emotion")
     rows = await load_posts(session, base, since, until)
     score_posts(rows)
     table = post_insights.groups((r.features, r.score) for r in rows if r.score is not None)

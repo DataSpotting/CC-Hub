@@ -122,6 +122,8 @@ async def build(session: AsyncSession, week_start: date, *, now: datetime | None
 
     formats = [f for f in ms.format_bars(week_rows) if f["score"] is not None and f["read"] >= FORMAT_NEEDS]
     best_format = formats[0] if formats else None
+    feelings = [f for f in ms.emotion_bars(week_rows) if f["key"] != "neutral" and f["score"] is not None and f["read"] >= FORMAT_NEEDS]
+    best_emotion = feelings[0] if feelings else None
     worst_format = formats[-1] if len(formats) > 1 else None
     times = ms.best_times(history)
     best_slot = times["top"][0] if times["top"] else None
@@ -171,6 +173,7 @@ async def build(session: AsyncSession, week_start: date, *, now: datetime | None
                      "rate_before": (prior_failed / prior_finished) if prior_finished else None},
         "top_posts": top, "weakest": weakest,
         "best_format": best_format, "formats": ms.format_bars(week_rows),
+        "best_emotion": best_emotion, "emotions": ms.emotion_bars(week_rows),
         "best_slot": ({**best_slot, "label": f"{WEEKDAYS[best_slot['weekday']]} {_hour(best_slot['hour'])}"} if best_slot else None),
         "top_hashtag": top_tag, "top_topic": top_topic,
         "tone": round(sum(tones) / len(tones), 2) if tones else None,

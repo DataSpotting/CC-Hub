@@ -27,7 +27,7 @@ from services.platforms import registry
 router = APIRouter(tags=["metrics"])
 
 #: Query parameters every filter-aware route reads.
-_FILTER_KEYS = ("platform", "days", "start", "end", "kind", "author_field", "sentiment", "word", "weekday", "hour", "day", "post", "format", "topic", "compare")
+_FILTER_KEYS = ("platform", "days", "start", "end", "kind", "author_field", "sentiment", "word", "weekday", "hour", "day", "post", "format", "topic", "emotion", "compare")
 
 
 def _filters(request: Request) -> metrics_service.Filters:
@@ -74,14 +74,14 @@ async def posts_csv(request: Request, db: AsyncSession = Depends(get_db), _user:
     rows = await metrics_service.posts(db, _filters(request), sort="newest")
     out = io.StringIO()
     writer = csv.writer(out)
-    columns = ("posted", "platform", "type", "format", "topic", "text", "likes", "reposts", "replies", "quotes", "views", "saves", "reach", "score", "tone", "permalink")
+    columns = ("posted", "platform", "type", "format", "topic", "emotion", "text", "likes", "reposts", "replies", "quotes", "views", "saves", "reach", "score", "tone", "permalink")
     writer.writerow(columns)
     for row in rows:
         # A spreadsheet runs a cell that starts with = + - @ as a formula, and
         # quote text is pasted in from anywhere.
         writer.writerow([
             ("'" + str(v)) if isinstance(v, str) and v[:1] in ("=", "+", "-", "@") else ("" if v is None else v)
-            for v in ((row["format"]["label"] if c == "format" else row[c]) for c in columns)
+            for v in (((row[c] or {}).get("label") if c in ("format", "emotion") else row[c]) for c in columns)
         ])
     return Response(out.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": 'attachment; filename="posts.csv"'})

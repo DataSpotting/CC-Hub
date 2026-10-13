@@ -297,3 +297,24 @@ async def test_a_photo_the_post_does_not_have_is_refused_before_sending(session)
     post.images = [{"file": "a.png"}]
     with pytest.raises(posting.EditRejected, match="photo 4"):
         await posting.check_ready_to_send(session, post)
+
+
+async def test_every_kind_of_draft_offers_the_story_rating(web, session, droplet):
+    # The operator's ask: the rating box is there whatever the post is, an
+    # article post included, and even once the story has been rated.
+    article_post = await _draft(session)
+    summary = await _draft(session, kind="summary", title="Another story")
+    session.add(ArticleRating(article_id=article_post.article_id, interest=4, factuality=4,
+                              created_at=article_post.created_at))
+    await session.commit()
+    page = (await web.get("/posts")).text
+    assert page.count('class="wide rating-inline"') == 2
+    assert "You rated it interest 4/5" in page
+
+    await web.post(f"/posts/{summary.id}/save", data=form(kind="summary"), headers=LOCAL)
+    await web.post(f"/posts/{article_post.id}/save",
+                   data=form(interest="5", factuality="4", feedback="Worth it."), headers=LOCAL)
+    ratings = (await session.scalars(
+        select(ArticleRating).where(ArticleRating.article_id == article_post.article_id)
+        .order_by(ArticleRating.id))).all()
+    assert [(r.interest, r.feedback_text) for r in ratings] == [(4, None), (5, "Worth it.")]

@@ -408,8 +408,10 @@ is the model's summary (`build_messages(kind="summary")`, budget less
 operator writes (`drafting.blank_post`, no model); neither sends a link (`link: null`
 in the hand-off), and both keep `article_id`, so the story's numbers and rating stay
 tied to it. The operator's ask: a link-free post cannot be sent until the story is
-rated (`posting.check_ready_to_send`), and the draft carries the rating fields for
-that -- the same append-only `rate_article`. Only one `article` post per story;
+rated (`posting.check_ready_to_send`). Every draft shows the rating fields, whatever
+its kind and even once the story is rated (the operator's ask: rating is worth doing
+from wherever the story is open) -- the same append-only `rate_article`, required
+only for the link-free kinds. Only one `article` post per story;
 summaries and commentary as many as wanted. `approved_examples` reads only the same
 kind, so commentary never teaches an article post to have opinions.
 

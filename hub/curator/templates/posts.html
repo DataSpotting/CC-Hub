@@ -94,9 +94,12 @@
             <span class="muted">(always the last on Threads)</span>
           </label>
         </fieldset>
-        {% if card.kind != 'article' or not card.rating %}
-        <fieldset class="wide rating-inline" data-when-kind="summary commentary">
-          <legend>The story's rating <span class="muted">— needed before a post without its link goes out</span></legend>
+        {# Shown for every kind: rating the story is worth doing whatever the post is. #}
+        <fieldset class="wide rating-inline">
+          <legend>Rate the story
+            <span class="muted" data-when-kind="summary commentary">— needed before a post without its link goes out</span>
+            <span class="muted" data-when-kind="article">— optional; saved with the draft</span>
+          </legend>
           {% if card.rating %}
           <p class="small">You rated it interest {{ card.rating.interest }}/5, factuality {{ card.rating.factuality }}/5. Pick new values to rate it again.</p>
           {% endif %}
@@ -116,7 +119,6 @@
             <textarea name="feedback" rows="2" maxlength="4000"></textarea>
           </label>
         </fieldset>
-        {% endif %}
         <div class="wide photos">
           {% if card.images %}
           <div class="thumb-strip">

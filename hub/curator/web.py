@@ -133,6 +133,23 @@ def make_web_client() -> httpx.AsyncClient:
 
 
 templates = Jinja2Templates(directory=str(HERE / "templates"))
+STATIC_DIR = HERE / "static"
+
+
+def static_url(path: str) -> str:
+    """A static file's address, versioned by its modification time.
+
+    A browser keeps its cached copy of an unchanging address, so after a pull the
+    page went on using the old stylesheet; a new version is a new address.
+    """
+    try:
+        version = int((STATIC_DIR / path).stat().st_mtime)
+    except OSError:
+        return f"/static/{path}"
+    return f"/static/{path}?v={version}"
+
+
+templates.env.globals["static_url"] = static_url
 templates.env.globals["REASON_GROUPS"] = REASON_GROUPS
 templates.env.filters["local"] = format_local
 templates.env.globals["unscored_reason"] = scoring.unscored_reason
@@ -179,7 +196,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="News Curator", lifespan=lifespan, docs_url=None, redoc_url=None)
-app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 def _host_of(value: str | None) -> str | None:

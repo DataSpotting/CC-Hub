@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from datetime import timedelta
 
 import pytest
@@ -330,3 +331,40 @@ async def test_the_clean_up_list_opens_each_rating_box(web, session):
     await _rated(session, "Open box story")
     page = (await web.get("/?rated=noreasons")).text
     assert '<details class="rate" open>' in page
+
+
+# --- The drop-down ------------------------------------------------------------------
+
+
+async def test_the_picker_is_a_closed_drop_down_naming_saved_reasons(web, session):
+    article_id = await _rated(session, "Drop-down story")
+    await set_reasons(session, article_id, ["good analysis", "funny", "sad", "too local", "clickbait"])
+    page = (await web.get("/?days=0")).text
+    assert '<details class="reason-picker" >' in page, "closed unless asked"
+    assert "good analysis, funny, sad +2 more" in page
+    assert page.count('class="reason-group"') == len(REASON_GROUPS)
+
+
+async def test_the_picker_opens_on_the_clean_up_list(web, session):
+    await _rated(session, "Open picker story")
+    page = (await web.get("/?rated=noreasons")).text
+    assert '<details class="reason-picker" open>' in page
+
+
+def test_static_files_are_versioned_by_their_modification_time(tmp_path, monkeypatch):
+    from curator import web as web_module
+
+    monkeypatch.setattr(web_module, "STATIC_DIR", tmp_path)
+    sheet = tmp_path / "curator.css"
+    sheet.write_text("a {}")
+    os.utime(sheet, (1_000, 1_000))
+    first = web_module.static_url("curator.css")
+    os.utime(sheet, (2_000, 2_000))
+    assert first == "/static/curator.css?v=1000"
+    assert web_module.static_url("curator.css") == "/static/curator.css?v=2000"
+    assert web_module.static_url("missing.css") == "/static/missing.css"
+
+
+async def test_pages_link_the_versioned_stylesheet(web):
+    page = (await web.get("/")).text
+    assert 'href="/static/curator.css?v=' in page

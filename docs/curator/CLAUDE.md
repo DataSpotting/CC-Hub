@@ -499,7 +499,9 @@ adds a low `ArticleRating` (interest 2, the reason as feedback).
 **A rating's "why" is a pick box, with the note optional** (`models.REASON_GROUPS`, flattened
 into `RATING_REASONS`; `ArticleRating.reasons`, `articles.reasons_from`; one macro,
 `templates/_reasons.html`, for all three forms), so reasons can be counted and, later,
-learned from. Three groups: about the story, how it made me feel, why not. Feelings are
+learned from. It is a closed drop-down (`details.reason-picker`) that opens in place with the
+groups in three columns, one on a phone; the closed box names the saved reasons. Always open,
+the 24 boxes made the form two dozen lines tall. It opens by itself on the clean-up list. Three groups: about the story, how it made me feel, why not. Feelings are
 their own group because they point either way -- an infuriating story can be a 5 or a 1 --
 so the recommender should read them as describing the story, never as liked or not. A
 reason helps it most when it can be spotted in an unrated article's text, since only rated
@@ -659,6 +661,9 @@ nothing can ever match.
   sees what a script writes.
 - `curator.css` carries `[hidden] { display: none !important }`, because the
   UA rule loses to any element with a display of its own. Keep it.
+- Link static files through `static_url('...')`, never a bare `/static/...`: it adds the
+  file's modification time as `?v=`, so a pull that changes a file changes its address.
+  Without it the operator's browser kept the old stylesheet after an update.
 - Comments explain *why*. The code already says what.
 
 ## Testing

@@ -97,13 +97,30 @@ h2 { font-size: 1.05rem; margin: 0 0 .3rem; }
 label { display: flex; flex-direction: column; font-size: .82rem; color: var(--muted); gap: .15rem; }
 label.check { flex-direction: row; align-items: center; gap: .35rem; }
 label.wide { flex: 1 1 100%; }
-/* Reasons wrap in rows, one row per group: one per line made the form two dozen lines tall. */
-fieldset.reasons { flex: 1 1 100%; display: flex; flex-direction: column; gap: .35rem;
-  border: 1px solid var(--border); border-radius: var(--radius); padding: .4rem .7rem; margin: 0; }
-fieldset.reasons legend { font-size: .82rem; color: var(--muted); }
-.reason-group { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .9rem; }
-/* The name on its own line: beside the boxes, wrapped lines started under it. */
-.reason-group-name { flex: 1 1 100%; font-size: .82rem; font-weight: 600; color: var(--text); }
+/* The reasons: a drop-down that opens in place, its three groups side by side. Always
+   open, the 24 boxes made the rating form two dozen lines tall. The full row keeps
+   Interest and Factuality on their own line above it. */
+.reason-picker { flex: 1 1 100%; }
+/* details.: outranks ".rate summary", the rating box's own toggle, which it sits inside. */
+details.reason-picker > summary {
+  list-style: none; cursor: pointer; display: flex; align-items: baseline; gap: .5rem;
+  font-size: .88rem; color: var(--text); background: var(--bg);
+  border: 1px solid var(--border); border-radius: 6px; padding: .35rem .6rem;
+}
+details.reason-picker > summary::-webkit-details-marker { display: none; }
+details.reason-picker > summary::after { content: "▾"; margin-left: auto; color: var(--muted); }
+details.reason-picker[open] > summary { border-radius: 6px 6px 0 0; }
+details.reason-picker[open] > summary::after { content: "▴"; }
+.reason-legend { font-weight: 600; }
+.reason-picked { color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reason-columns {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem 1.2rem;
+  border: 1px solid var(--border); border-top: 0; border-radius: 0 0 6px 6px; padding: .55rem .7rem;
+}
+/* min-width: a fieldset will not shrink below its content in a grid otherwise. */
+.reason-group { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: .2rem; }
+.reason-group legend { padding: 0; margin-bottom: .2rem; font-size: .82rem; font-weight: 600; color: var(--text); }
+@media (max-width: 640px) { .reason-columns { grid-template-columns: 1fr; } }
 input, select, textarea {
   font: inherit; color: var(--text); background: var(--bg);
   border: 1px solid var(--border); border-radius: 6px; padding: .3rem .45rem;

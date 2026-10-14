@@ -293,6 +293,6 @@
   {% endfor %}
 </ol>
 <div id="maker-config" data-origin="{{ droplet_origin() }}" hidden></div>
-<script src="/static/js/image_drop.js"></script>
-<script src="/static/js/posts.js"></script>
+<script src="{{ static_url('js/image_drop.js') }}"></script>
+<script src="{{ static_url('js/posts.js') }}"></script>
 {% endblock %}

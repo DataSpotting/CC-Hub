@@ -193,7 +193,7 @@
                   {% endfor %}
                 </select>
               </label>
-              {{ reason_picker("Why?", rating.reasons if rating else None) }}
+              {{ reason_picker("Why?", rating.reasons if rating else None, open=filters.rated == 'noreasons') }}
               <label class="wide">Note <span class="muted">(optional, shown to the model as an example)</span>
                 <textarea name="feedback" rows="2" maxlength="4000">{{ (rating.feedback_text or '') if rating else '' }}</textarea>
               </label>

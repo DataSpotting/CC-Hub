@@ -1006,7 +1006,9 @@ async def _save_form(db: AsyncSession, post: PublishedPost, form, *, sending: bo
         platforms=platforms,
         link_placement={name: rules[name].link_placement for name in platforms if name in rules},
     )
-    if form.get("interest") or form.get("factuality"):
+    # Reasons count as starting a rating, so ticking them without an interest is
+    # refused with a message rather than dropped unseen.
+    if form.get("interest") or form.get("factuality") or form.getlist("reasons"):
         # The rating sits on the draft for a post that sends no link: rating
         # there is the same append-only rating as on Articles. Not committed
         # on its own, so a refused save does not keep half of the form.
@@ -1275,10 +1277,13 @@ async def reject_post(post_id: int, request: Request, db: AsyncSession = Depends
     if post is None or post.status != "draft":
         return _redirect("/posts", error="Only a draft can be rejected.")
     form = await request.form()
-    await posting.reject(
-        db, post, form.get("reason") or "", not_newsworthy=form.get("not_newsworthy") == "on",
-        reasons=form.getlist("reasons"),
-    )
+    try:
+        await posting.reject(
+            db, post, form.get("reason") or "", not_newsworthy=form.get("not_newsworthy") == "on",
+            reasons=form.getlist("reasons"),
+        )
+    except article_service.RatingRejected as exc:
+        return _redirect("/posts", error=str(exc), anchor=f"p{post_id}")
     return _redirect("/posts", msg="Rejected.")
 
 

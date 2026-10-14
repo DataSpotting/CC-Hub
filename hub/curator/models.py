@@ -240,8 +240,10 @@ class ArticleRating(Base):
     factuality: Mapped[int] = mapped_column(Integer, nullable=False)
     #: The optional note. The reasons below are what the learning reads.
     feedback_text: Mapped[str | None] = mapped_column(Text)
-    #: Entries from RATING_REASONS. None on rows made before the list existed.
-    reasons: Mapped[list | None] = mapped_column(JSON)
+    #: Entries from RATING_REASONS; NULL when none were picked, and on rows made
+    #: before the list existed. ``none_as_null``: plain JSON stores None as the
+    #: text 'null', which ``IS NULL`` does not see.
+    reasons: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
     #: The model that had scored the article when it was rated.
     model_version: Mapped[str | None] = mapped_column(String(100))
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)

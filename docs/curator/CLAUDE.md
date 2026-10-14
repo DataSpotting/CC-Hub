@@ -496,6 +496,18 @@ stood, with the note.
 the wording says nothing about the story; the "not worth posting" tick is what
 adds a low `ArticleRating` (interest 2, the reason as feedback).
 
+**A rating's "why" is a pick box, with the note optional** (`models.RATING_REASONS`,
+`ArticleRating.reasons`, `articles.reasons_from`), so reasons can be counted and, later,
+learned from. Stored as the label text: add to the list, never reword an entry, or the old
+rows stop matching. `reasons` is `JSON(none_as_null=True)` -- plain JSON writes None as the
+text `'null'`, which `IS NULL` does not see. Reasons are enough to make a rating a prompt
+example (`scoring.rating_examples`), except `TRUST_REASONS` ("factual", "not factual"), which
+never reach the prompt, for the same reason the model is given no trust hint. Ticked reasons
+are never dropped unseen: on a draft without an interest, or on a reject without the "not
+worth posting" tick, the form is refused with a message. The draft form does not pre-tick an
+old rating's reasons, because its interest box starts blank. Ratings made before the list keep
+their notes and have no reasons.
+
 ## Finding, trending and removing
 
 **Deleting a source takes its articles with it, behind a tick** (`curator/sources.py`).

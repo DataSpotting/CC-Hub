@@ -28,7 +28,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from curator import links, media, threads
-from curator.articles import reasons_from
+from curator.articles import RatingRejected, reasons_from
 from curator.droplet import DropletClient, DropletRejected, DropletUnavailable
 from curator.models import LIVE_STATUSES as ON_DROPLET
 from curator.models import ArticleRating, PublishedPost, post_kind, post_link
@@ -579,6 +579,13 @@ async def reject(
     """
     reason = (reason or "").strip()[:2_000]
     picked = reasons_from(reasons)
+    if picked and not not_newsworthy:
+        # Reasons belong to a rating, and without the tick there is none: refuse
+        # rather than drop what the operator picked.
+        raise RatingRejected(
+            "Those reasons are recorded with a low rating: tick \"The story isn't "
+            "worth posting\" too, or untick them."
+        )
     post.status = "rejected"
     post.rejection_reason = reason or None
     if not_newsworthy and post.article_id is not None:

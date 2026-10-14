@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 import httpx
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from curator import trends as trend_service
@@ -132,39 +132,67 @@ async def recent_trends(session: AsyncSession, now: datetime) -> list[Trend]:
 # --- The prompt --------------------------------------------------------------
 
 
+#: Reasons about trust. Never put in the prompt: the model does not judge trust,
+#: and a hint could only bleed into relevance (the reliability rating covers it).
+TRUST_REASONS = frozenset({"factual", "not factual"})
+
+
 @dataclass
 class Example:
     title: str
     source: str
     interest: int
     feedback: str
+    reasons: list[str] = field(default_factory=list)
 
 
 async def rating_examples(session: AsyncSession) -> list[Example]:
-    """The operator's recent clear judgements, both ways, with their reasons."""
+    """The operator's recent clear judgements, both ways, with their reasons.
+
+    A rating counts when it says why: a note, or a picked reason other than a
+    trust one. Without either it is only a number, and teaches the model nothing.
+    """
 
     async def pick(condition) -> list[Example]:
         rows = (
             await session.execute(
                 select(ArticleRating, Article)
                 .join(Article, Article.id == ArticleRating.article_id)
-                .where(condition, ArticleRating.feedback_text.is_not(None))
+                .where(
+                    condition,
+                    or_(ArticleRating.feedback_text.is_not(None),
+                        ArticleRating.reasons.is_not(None)),
+                )
                 .order_by(ArticleRating.created_at.desc())
-                .limit(EXAMPLES_PER_SIDE)
+                # Rows whose only reasons are trust ones are dropped below, so
+                # ask for spare ones rather than come up short.
+                .limit(EXAMPLES_PER_SIDE * 3)
             )
         ).all()
-        return [
-            Example(
-                title=article.title,
-                source=article.source.name,
-                interest=rating.interest,
-                feedback=(rating.feedback_text or "").strip(),
-            )
-            for rating, article in rows
-            if (rating.feedback_text or "").strip()
-        ]
+        examples = []
+        for rating, article in rows:
+            feedback = (rating.feedback_text or "").strip()
+            reasons = [r for r in rating.reasons or [] if r not in TRUST_REASONS]
+            if feedback or reasons:
+                examples.append(Example(
+                    title=article.title,
+                    source=article.source.name,
+                    interest=rating.interest,
+                    feedback=feedback,
+                    reasons=reasons,
+                ))
+        return examples[:EXAMPLES_PER_SIDE]
 
     return await pick(ArticleRating.interest >= 4) + await pick(ArticleRating.interest <= 2)
+
+
+def _example_line(ex: Example) -> str:
+    line = f'- "{ex.title}" ({ex.source}): interest {ex.interest}/5.'
+    if ex.reasons:
+        line += f" Reasons: {', '.join(ex.reasons)}."
+    if ex.feedback:
+        line += f" Reader said: {ex.feedback}"
+    return line
 
 
 def build_messages(article: Article, topics: list[Topic], examples: list[Example]) -> list[dict]:
@@ -191,11 +219,7 @@ def build_messages(article: Article, topics: list[Topic], examples: list[Example
     )
 
     if examples:
-        shown = "\n".join(
-            f'- "{ex.title}" ({ex.source}): interest {ex.interest}/5. '
-            f"Reader said: {ex.feedback}"
-            for ex in examples
-        )
+        shown = "\n".join(_example_line(ex) for ex in examples)
         system += (
             "\n\nHow this reader has rated articles recently -- follow their "
             "judgement:\n" + shown

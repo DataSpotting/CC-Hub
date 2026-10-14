@@ -96,6 +96,10 @@ h2 { font-size: 1.05rem; margin: 0 0 .3rem; }
 label { display: flex; flex-direction: column; font-size: .82rem; color: var(--muted); gap: .15rem; }
 label.check { flex-direction: row; align-items: center; gap: .35rem; }
 label.wide { flex: 1 1 100%; }
+/* Reasons wrap in rows: one per line made the rating form a dozen lines tall. */
+fieldset.reasons { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: .3rem .9rem;
+  border: 1px solid var(--border); border-radius: var(--radius); padding: .4rem .7rem; margin: 0; }
+fieldset.reasons legend { font-size: .82rem; color: var(--muted); }
 input, select, textarea {
   font: inherit; color: var(--text); background: var(--bg);
   border: 1px solid var(--border); border-radius: 6px; padding: .3rem .45rem;

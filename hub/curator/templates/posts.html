@@ -101,7 +101,7 @@
             <span class="muted" data-when-kind="article">— optional; saved with the draft</span>
           </legend>
           {% if card.rating %}
-          <p class="small">You rated it interest {{ card.rating.interest }}/5, factuality {{ card.rating.factuality }}/5. Pick new values to rate it again.</p>
+          <p class="small">You rated it interest {{ card.rating.interest }}/5, factuality {{ card.rating.factuality }}/5{% if card.rating.reasons %} ({{ card.rating.reasons | join(', ') }}){% endif %}. Pick new values to rate it again.</p>
           {% endif %}
           <label>Interest
             <select name="interest">
@@ -118,7 +118,7 @@
           <fieldset class="wide reasons">
             <legend>Why? <span class="muted">(pick any that fit)</span></legend>
             {% for reason in RATING_REASONS %}
-            <label class="check"><input type="checkbox" name="reasons" value="{{ reason }}" {{ 'checked' if card.rating and card.rating.reasons and reason in card.rating.reasons }}> {{ reason }}</label>
+            <label class="check"><input type="checkbox" name="reasons" value="{{ reason }}"> {{ reason }}</label>
             {% endfor %}
           </fieldset>
           <label class="wide">Note <span class="muted">(optional, shown to the model as an example)</span>
@@ -216,8 +216,8 @@
       <details class="rate">
         <summary>Reject</summary>
         <form method="post" action="/posts/{{ post.id }}/reject" class="rate-form">
-          <label class="wide">Why? <textarea name="reason" rows="2" maxlength="2000"></textarea></label>
-          <fieldset class="reasons">
+          <label class="wide">Why reject? <textarea name="reason" rows="2" maxlength="2000"></textarea></label>
+          <fieldset class="wide reasons">
             <legend>If the story isn't worth posting, why? <span class="muted">(recorded with the low rating)</span></legend>
             {% for reason in RATING_REASONS %}
             <label class="check"><input type="checkbox" name="reasons" value="{{ reason }}"> {{ reason }}</label>

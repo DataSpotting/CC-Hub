@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_reasons.html" import reason_picker %}
 {% block title %}Articles{% endblock %}
 {% block content %}
 <div class="layout">
@@ -160,12 +161,7 @@
                   {% endfor %}
                 </select>
               </label>
-              <fieldset class="wide reasons">
-                <legend>Why? <span class="muted">(pick any that fit)</span></legend>
-                {% for reason in RATING_REASONS %}
-                <label class="check"><input type="checkbox" name="reasons" value="{{ reason }}" {{ 'checked' if rating and rating.reasons and reason in rating.reasons }}> {{ reason }}</label>
-                {% endfor %}
-              </fieldset>
+              {{ reason_picker("Why?", rating.reasons if rating else None) }}
               <label class="wide">Note <span class="muted">(optional, shown to the model as an example)</span>
                 <textarea name="feedback" rows="2" maxlength="4000">{{ (rating.feedback_text or '') if rating else '' }}</textarea>
               </label>

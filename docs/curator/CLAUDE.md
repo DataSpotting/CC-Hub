@@ -496,10 +496,15 @@ stood, with the note.
 the wording says nothing about the story; the "not worth posting" tick is what
 adds a low `ArticleRating` (interest 2, the reason as feedback).
 
-**A rating's "why" is a pick box, with the note optional** (`models.RATING_REASONS`,
-`ArticleRating.reasons`, `articles.reasons_from`), so reasons can be counted and, later,
-learned from. Stored as the label text: add to the list, never reword an entry, or the old
-rows stop matching. `reasons` is `JSON(none_as_null=True)` -- plain JSON writes None as the
+**A rating's "why" is a pick box, with the note optional** (`models.REASON_GROUPS`, flattened
+into `RATING_REASONS`; `ArticleRating.reasons`, `articles.reasons_from`; one macro,
+`templates/_reasons.html`, for all three forms), so reasons can be counted and, later,
+learned from. Three groups: about the story, how it made me feel, why not. Feelings are
+their own group because they point either way -- an infuriating story can be a 5 or a 1 --
+so the recommender should read them as describing the story, never as liked or not. A
+reason helps it most when it can be spotted in an unrated article's text, since only rated
+ones carry reasons. Stored as the label text: add to the list, never reword an entry, or the
+old rows stop matching; moving one between groups is safe. `reasons` is `JSON(none_as_null=True)` -- plain JSON writes None as the
 text `'null'`, which `IS NULL` does not see. Reasons are enough to make a rating a prompt
 example (`scoring.rating_examples`), except `TRUST_REASONS` ("factual", "not factual"), which
 never reach the prompt, for the same reason the model is given no trust hint. Ticked reasons

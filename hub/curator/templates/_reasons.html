@@ -1,0 +1,14 @@
+{#- The rating's "why", in its groups. ``picked`` ticks those already chosen. -#}
+{% macro reason_picker(legend, picked=None, hint="pick any that fit") -%}
+<fieldset class="wide reasons">
+  <legend>{{ legend }} <span class="muted">({{ hint }})</span></legend>
+  {% for group, reasons in REASON_GROUPS %}
+  <div class="reason-group">
+    <span class="reason-group-name">{{ group }}</span>
+    {% for reason in reasons %}
+    <label class="check"><input type="checkbox" name="reasons" value="{{ reason }}" {{ 'checked' if picked and reason in picked }}> {{ reason }}</label>
+    {% endfor %}
+  </div>
+  {% endfor %}
+</fieldset>
+{%- endmacro %}

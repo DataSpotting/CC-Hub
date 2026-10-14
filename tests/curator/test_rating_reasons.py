@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import pytest
+from markupsafe import escape
 from sqlalchemy import select, text
 
 from curator import posting
 from curator.articles import RatingRejected, rate_article, reasons_from
-from curator.models import RATING_REASONS, ArticleRating, PublishedPost
+from curator.models import RATING_REASONS, REASON_GROUPS, ArticleRating, PublishedPost
 from curator.scoring import build_messages, rating_examples
 from curator.tests import test_posts_page
 from curator.tests.conftest import NOW, make_article, make_source
@@ -22,6 +23,15 @@ droplet = test_posts_page.droplet
 def test_the_reason_list_is_fixed_and_unique():
     assert len(RATING_REASONS) == len(set(RATING_REASONS))
     assert "good analysis" in RATING_REASONS and "too much opinion" in RATING_REASONS
+
+
+def test_every_reason_is_in_exactly_one_group():
+    grouped = [reason for _, reasons in REASON_GROUPS for reason in reasons]
+    assert sorted(grouped) == sorted(RATING_REASONS)
+    assert [name for name, _ in REASON_GROUPS] == [
+        "About the story", "How it made me feel", "Why not"]
+    feelings = dict(REASON_GROUPS)["How it made me feel"]
+    assert "infuriating" in feelings and "funny" in feelings
 
 
 def test_picks_are_kept_in_order_without_repeats():
@@ -191,4 +201,19 @@ async def test_the_articles_page_offers_every_reason(web, session):
     response = await web.get("/?days=0")
     assert response.status_code == 200
     for reason in RATING_REASONS:
-        assert f'value="{reason}"' in response.text
+        assert f'value="{escape(reason)}"' in response.text
+    for group, _ in REASON_GROUPS:
+        assert group in response.text
+
+
+async def test_a_reason_with_an_apostrophe_survives_the_form(web, session):
+    source = await make_source(session, "Apostrophe Feed")
+    article = await make_article(session, source, "Following story")
+    await session.commit()
+    article_id = article.id
+
+    await web.post(f"/articles/{article_id}/rate", headers=LOCAL,
+                   data={"interest": "5", "factuality": "4", "reasons": ["story I'm following"]})
+    stored = await session.scalar(select(ArticleRating.reasons).where(
+        ArticleRating.article_id == article_id))
+    assert stored == ["story I'm following"]

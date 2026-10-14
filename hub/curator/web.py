@@ -66,7 +66,7 @@ from curator.ingest import normalise_url, store_articles, url_hash
 from curator.jobs import ALL_STAGES, CuratorScheduler
 from curator.models import (
     POST_KINDS,
-    RATING_REASONS,
+    REASON_GROUPS,
     Article,
     OutletRating,
     PublishedPost,
@@ -129,7 +129,7 @@ def make_web_client() -> httpx.AsyncClient:
 
 
 templates = Jinja2Templates(directory=str(HERE / "templates"))
-templates.env.globals["RATING_REASONS"] = RATING_REASONS
+templates.env.globals["REASON_GROUPS"] = REASON_GROUPS
 templates.env.filters["local"] = format_local
 templates.env.globals["unscored_reason"] = scoring.unscored_reason
 templates.env.globals["latest_reading"] = posting.latest_reading

@@ -207,20 +207,42 @@ class ArticleScore(Base):
 #: Why the operator rated a story as they did, picked from a fixed list so the
 #: reasons can be counted and learned from. Stored as the text shown here: a
 #: rename would orphan the old rows, so add to the list, do not reword it.
-RATING_REASONS = (
-    "good analysis",
-    "factual",
-    "not factual",
-    "interesting story",
-    "not interested",
-    "not my topic",
-    "too local",
-    "infuriating",
-    "already covered",
-    "old news",
-    "clickbait",
-    "too much opinion",
+#: Moving an entry between groups is safe; the group is only how the form shows it.
+#: Feelings point either way (an infuriating story can be a 5 or a 1), so they
+#: describe the story rather than say whether it was liked.
+REASON_GROUPS = (
+    ("About the story", (
+        "good analysis",
+        "interesting story",
+        "story I'm following",
+        "new development",
+        "affects me",
+        "high stakes",
+        "worth sharing",
+        "underreported",
+        "factual",
+    )),
+    ("How it made me feel", (
+        "funny",
+        "uplifting",
+        "surprising",
+        "sad",
+        "alarming",
+        "infuriating",
+    )),
+    ("Why not", (
+        "not interested",
+        "not my topic",
+        "too local",
+        "already covered",
+        "old news",
+        "clickbait",
+        "too much opinion",
+        "not factual",
+        "paywalled",
+    )),
 )
+RATING_REASONS = tuple(reason for _, reasons in REASON_GROUPS for reason in reasons)
 
 
 class ArticleRating(Base):

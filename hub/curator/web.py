@@ -265,10 +265,12 @@ async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
     filters = article_service.ArticleFilters(
         topic_id=_int_or_none(q.get("topic")),
         min_score=_float_or_none(q.get("min_score")),
-        rated=q.get("rated") if q.get("rated") in ("yes", "no") else None,
+        rated=q.get("rated") if q.get("rated") in ("yes", "no", "noreasons") else None,
         scored=q.get("scored") if q.get("scored") in ("yes", "no") else None,
         # Looking for something is not limited to the last week unless asked.
-        days=(0 if (q.get("q") or "").strip() or q.get("copies") else 7) if days is None else max(days, 0),
+        # Nor is the clean-up list: the ratings it is for are mostly older than a week.
+        days=(0 if (q.get("q") or "").strip() or q.get("copies") or q.get("rated") == "noreasons"
+              else 7) if days is None else max(days, 0),
         show_duplicates=q.get("dupes") == "1",
         mbfc=q.get("mbfc") if q.get("mbfc") in (*BAND_SCORE_RANGES, "unrated") else None,
         q=(q.get("q") or "").strip()[:200] or None,
@@ -323,6 +325,22 @@ async def rate(article_id: int, request: Request, db: AsyncSession = Depends(dat
     except article_service.RatingRejected as exc:
         return _redirect(back, error=str(exc), anchor=f"a{article_id}")
     return _redirect(back, msg="Rating saved.", anchor=f"a{article_id}")
+
+
+@app.post("/articles/{article_id}/reasons")
+async def update_reasons(article_id: int, request: Request,
+                         db: AsyncSession = Depends(database.get_db)):
+    """Clean-up: change the newest rating's reasons, keeping its score and date."""
+    form = await request.form()
+    back = _safe_next(form.get("next"))
+    try:
+        await article_service.set_reasons(
+            db, article_id, form.getlist("reasons"), interest=form.get("interest"),
+            factuality=form.get("factuality"), feedback=form.get("feedback"),
+        )
+    except article_service.RatingRejected as exc:
+        return _redirect(back, error=str(exc), anchor=f"a{article_id}")
+    return _redirect(back, msg="Reasons updated.", anchor=f"a{article_id}")
 
 
 @app.post("/articles/{article_id}/score")

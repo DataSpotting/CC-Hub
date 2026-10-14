@@ -163,7 +163,9 @@ class Article(Base):
         back_populates="article",
         lazy="selectin",
         cascade="all, delete-orphan",
-        order_by="ArticleRating.created_at.desc()",
+        # The id breaks a tie, so "the latest rating" is one row everywhere:
+        # here, the clean-up filter and ``articles.set_reasons``.
+        order_by=lambda: (ArticleRating.created_at.desc(), ArticleRating.id.desc()),
     )
 
     __table_args__ = (

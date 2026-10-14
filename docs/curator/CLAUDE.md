@@ -513,6 +513,15 @@ worth posting" tick, the form is refused with a message. The draft form does not
 old rating's reasons, because its interest box starts blank. Ratings made before the list keep
 their notes and have no reasons.
 
+**Reasons can be added to a rating already made, in place** (`articles.set_reasons`,
+`POST /articles/{id}/reasons`, the "Update reasons only" button), for cleaning up ratings made
+before the list existed. It changes only the newest rating's `reasons` -- no new row -- because
+a re-rating is dated today, which would make an old judgement look new to anything weighting
+recent ratings ("For you" does). The judgement itself stays append-only. A changed interest,
+factuality or note with that button is refused, not dropped. `rated=noreasons` lists rated
+stories whose newest rating has none (`articles.lacks_reasons`), all time by default, boxes
+open; the header counts them. "Newest" is `created_at`, then `id`, everywhere.
+
 ## Finding, trending and removing
 
 **Deleting a source takes its articles with it, behind a tick** (`curator/sources.py`).

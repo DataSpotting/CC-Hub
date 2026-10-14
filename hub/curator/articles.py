@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from curator.models import (
     RATING_REASONS,
@@ -28,7 +29,7 @@ MAX_FEEDBACK = 4_000
 class ArticleFilters:
     topic_id: int | None = None
     min_score: float | None = None
-    #: "yes", "no" or None for either.
+    #: "yes", "no", "noreasons" (rated, newest rating has no reasons) or None for either.
     rated: str | None = None
     #: "yes", "no" or None for either.
     scored: str | None = None
@@ -148,6 +149,8 @@ async def list_articles(
         query = query.where(has_rating)
     elif filters.rated == "no":
         query = query.where(~has_rating)
+    elif filters.rated == "noreasons":
+        query = query.where(lacks_reasons())
     if filters.scored == "yes":
         query = query.where(ArticleScore.id.is_not(None))
     elif filters.scored == "no":
@@ -214,6 +217,73 @@ def reasons_from(raw) -> list[str]:
     return picked
 
 
+def _latest_rating_id():
+    """An article's newest rating, picked as ``Article.latest_rating`` picks it."""
+    newer = aliased(ArticleRating)
+    return (
+        select(newer.id)
+        .where(newer.article_id == Article.id)
+        .order_by(newer.created_at.desc(), newer.id.desc())
+        .limit(1)
+        .correlate(Article)
+        .scalar_subquery()
+    )
+
+
+def lacks_reasons():
+    """Rated, and the newest rating has no reasons: the clean-up list."""
+    return exists().where(ArticleRating.id == _latest_rating_id(), ArticleRating.reasons.is_(None))
+
+
+def _same_note(a: str | None, b: str | None) -> bool:
+    # A browser sends a textarea back with \r\n, whatever the stored note used.
+    def norm(text):
+        return (text or "").replace("\r\n", "\n").strip()[:MAX_FEEDBACK]
+    return norm(a) == norm(b)
+
+
+async def set_reasons(
+    session: AsyncSession,
+    article_id: int,
+    reasons,
+    *,
+    interest=None,
+    factuality=None,
+    feedback: str | None = None,
+) -> ArticleRating:
+    """Change the reasons on an article's newest rating, in place, for clean-up.
+
+    Unlike ``rate_article`` this adds no row: the rating keeps its interest,
+    note and date. A new row dated today would make an old judgement look new
+    to anything that weights recent ratings. The form's other fields are passed
+    only to refuse a changed one rather than drop it unseen.
+    """
+    picked = reasons_from(reasons)
+    rating = await session.scalar(
+        select(ArticleRating)
+        .where(ArticleRating.article_id == article_id)
+        .order_by(ArticleRating.created_at.desc(), ArticleRating.id.desc())
+        .limit(1)
+    )
+    if rating is None:
+        raise RatingRejected("This story has no rating yet: use Save rating.")
+    changed = []
+    if interest not in (None, "") and _one_to_five(interest, "Interest") != rating.interest:
+        changed.append("interest")
+    if factuality not in (None, "") and _one_to_five(factuality, "Factuality") != rating.factuality:
+        changed.append("factuality")
+    if feedback is not None and not _same_note(feedback, rating.feedback_text):
+        changed.append("note")
+    if changed:
+        raise RatingRejected(
+            f"You changed the {' and '.join(changed)}: use Save rating to record that. "
+            "Update reasons only changes nothing but the reasons."
+        )
+    rating.reasons = picked or None
+    await session.commit()
+    return rating
+
+
 async def rate_article(
     session: AsyncSession,
     article_id: int,
@@ -263,4 +333,6 @@ async def counts(session: AsyncSession) -> dict[str, int]:
     )
     scored = await session.scalar(select(func.count(ArticleScore.id)))
     rated = await session.scalar(select(func.count(func.distinct(ArticleRating.article_id))))
-    return {"articles": articles or 0, "scored": scored or 0, "rated": rated or 0}
+    no_reasons = await session.scalar(select(func.count(Article.id)).where(lacks_reasons()))
+    return {"articles": articles or 0, "scored": scored or 0, "rated": rated or 0,
+            "no_reasons": no_reasons or 0}

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 from markupsafe import escape
 from sqlalchemy import select, text
 
 from curator import posting
-from curator.articles import RatingRejected, rate_article, reasons_from
+from curator.articles import RatingRejected, rate_article, reasons_from, set_reasons
 from curator.models import RATING_REASONS, REASON_GROUPS, ArticleRating, PublishedPost
 from curator.scoring import build_messages, rating_examples
 from curator.tests import test_posts_page
@@ -217,3 +219,114 @@ async def test_a_reason_with_an_apostrophe_survives_the_form(web, session):
     stored = await session.scalar(select(ArticleRating.reasons).where(
         ArticleRating.article_id == article_id))
     assert stored == ["story I'm following"]
+
+
+# --- Clean-up: reasons added to a rating already made -----------------------
+
+
+async def _rated(session, title, interest=5, note="Shared it.", when=NOW):
+    source = await make_source(session, f"Clean {title}")
+    article = await make_article(session, source, title)
+    await rate_article(session, article.id, interest, 4, note, now=when)
+    await session.commit()
+    return article.id
+
+
+async def test_updating_reasons_changes_the_latest_rating_in_place(session):
+    article_id = await _rated(session, "Old shared story")
+    await set_reasons(session, article_id, ["story I'm following", "funny"],
+                      interest="5", factuality="4", feedback="Shared it.")
+
+    rows = (await session.scalars(select(ArticleRating).where(
+        ArticleRating.article_id == article_id))).all()
+    assert len(rows) == 1, "no new row: the rating keeps its date"
+    assert rows[0].reasons == ["story I'm following", "funny"]
+    assert (rows[0].interest, rows[0].created_at, rows[0].feedback_text) == (5, NOW, "Shared it.")
+
+
+async def test_updating_reasons_touches_only_the_newest_rating(session):
+    article_id = await _rated(session, "Rated twice", interest=3, when=NOW - timedelta(days=9))
+    await rate_article(session, article_id, 5, 4, "", now=NOW)
+    await session.commit()
+    await set_reasons(session, article_id, ["high stakes"])
+
+    rows = (await session.scalars(select(ArticleRating).where(
+        ArticleRating.article_id == article_id).order_by(ArticleRating.created_at))).all()
+    assert [(r.interest, r.reasons) for r in rows] == [(3, None), (5, ["high stakes"])]
+
+
+async def test_clearing_reasons_stores_null(session):
+    article_id = await _rated(session, "Cleared story")
+    await set_reasons(session, article_id, ["funny"])
+    await set_reasons(session, article_id, [])
+    raw = await session.scalar(text(
+        "SELECT reasons IS NULL FROM article_ratings WHERE article_id = :id"), {"id": article_id})
+    assert raw == 1
+
+
+async def test_reasons_need_a_rating_to_update(session):
+    source = await make_source(session, "Unrated Clean")
+    article = await make_article(session, source, "Never rated")
+    with pytest.raises(RatingRejected, match="no rating yet"):
+        await set_reasons(session, article.id, ["funny"])
+
+
+@pytest.mark.parametrize("changed, word", [
+    ({"interest": "3"}, "interest"),
+    ({"factuality": "2"}, "factuality"),
+    ({"feedback": "A different note"}, "note"),
+])
+async def test_a_changed_score_or_note_is_refused_not_dropped(session, changed, word):
+    article_id = await _rated(session, f"Changed {word}")
+    form_fields = {"interest": "5", "factuality": "4", "feedback": "Shared it.", **changed}
+    with pytest.raises(RatingRejected, match=word):
+        await set_reasons(session, article_id, ["funny"], **form_fields)
+    stored = await session.scalar(select(ArticleRating.reasons).where(
+        ArticleRating.article_id == article_id))
+    assert stored is None
+
+
+async def test_a_note_sent_back_with_windows_line_breaks_is_unchanged(session):
+    article_id = await _rated(session, "Two line note", note="Line one.\nLine two.")
+    await set_reasons(session, article_id, ["funny"], interest="5", factuality="4",
+                      feedback="Line one.\r\nLine two.")
+    stored = await session.scalar(select(ArticleRating.reasons).where(
+        ArticleRating.article_id == article_id))
+    assert stored == ["funny"]
+
+
+async def test_the_clean_up_list_holds_rated_stories_without_reasons_of_any_age(web, session):
+    old = await _rated(session, "A month old", when=NOW - timedelta(days=30))
+    done = await _rated(session, "Already has reasons")
+    await set_reasons(session, done, ["funny"])
+    source = await make_source(session, "Clean unrated")
+    unrated = (await make_article(session, source, "Not rated at all")).id
+    await session.commit()
+
+    page = (await web.get("/?rated=noreasons")).text
+    # By row anchor: outlet names also appear in the page's agency list.
+    assert f'id="a{old}"' in page
+    assert f'id="a{done}"' not in page and f'id="a{unrated}"' not in page
+    assert '/?rated=noreasons">1 without reasons' in page
+    assert f'formaction="/articles/{old}/reasons"' in page
+
+
+async def test_the_reasons_only_button_saves_through_the_form(web, session):
+    article_id = await _rated(session, "Form clean-up")
+    response = await web.post(
+        f"/articles/{article_id}/reasons", headers=LOCAL,
+        data={"interest": "5", "factuality": "4", "feedback": "Shared it.",
+              "reasons": ["worth sharing"], "next": "/?rated=noreasons"},
+    )
+    assert response.status_code == 303 and "Reasons+updated" in response.headers["location"]
+    await session.rollback()
+    session.expire_all()
+    rows = (await session.scalars(select(ArticleRating).where(
+        ArticleRating.article_id == article_id))).all()
+    assert [(r.reasons, r.created_at) for r in rows] == [(["worth sharing"], NOW)]
+
+
+async def test_the_clean_up_list_opens_each_rating_box(web, session):
+    await _rated(session, "Open box story")
+    page = (await web.get("/?rated=noreasons")).text
+    assert '<details class="rate" open>' in page

@@ -7,7 +7,7 @@
     <div class="page-head">
       <h1>Articles</h1>
       <p class="muted">
-        {{ stats.articles }} stored · {{ stats.scored }} scored · {{ stats.rated }} rated.
+        {{ stats.articles }} stored · {{ stats.scored }} scored · {{ stats.rated }} rated{% if stats.no_reasons %} (<a href="/?rated=noreasons">{{ stats.no_reasons }} without reasons</a>){% endif %}.
         {{ queue.waiting }} waiting to be scored{% if queue.oldest %} (oldest {{ queue.oldest | local }}){% endif %}{% if queue.ollama_retry %}, {{ queue.ollama_retry }} first next run because Ollama was down{% endif %}{% if queue.reply_failed %}, {{ queue.reply_failed }} the model could not read{% endif %};
         {{ queue.unrated + queue.no_number }} are from outlets with no usable rating.
         {% if scheduler.busy %}<strong>A run is in progress.</strong>{% endif %}
@@ -49,6 +49,7 @@
           <option value="">Either</option>
           <option value="no" {{ 'selected' if filters.rated == 'no' }}>Not yet</option>
           <option value="yes" {{ 'selected' if filters.rated == 'yes' }}>Rated</option>
+          <option value="noreasons" {{ 'selected' if filters.rated == 'noreasons' }}>Rated, no reasons yet</option>
         </select>
       </label>
       <label>Scored
@@ -141,7 +142,7 @@
             {% endif %}
           </form>
 
-          <details class="rate" {{ 'open' if not rating and score and score.combined_score >= 65 }}>
+          <details class="rate" {{ 'open' if (not rating and score and score.combined_score >= 65) or filters.rated == 'noreasons' }}>
             <summary>
               {% if rating %}You rated: interest {{ rating.interest }}/5, factuality {{ rating.factuality }}/5 — change{% else %}Rate this{% endif %}
             </summary>
@@ -166,6 +167,10 @@
                 <textarea name="feedback" rows="2" maxlength="4000">{{ (rating.feedback_text or '') if rating else '' }}</textarea>
               </label>
               <button type="submit" class="btn btn-primary btn-sm">Save rating</button>
+              {% if rating %}
+              <button type="submit" formaction="/articles/{{ article.id }}/reasons" class="btn btn-sm"
+                      title="Changes only the reasons on your rating; its score, note and date stay as they are">Update reasons only</button>
+              {% endif %}
             </form>
           </details>
         </div>

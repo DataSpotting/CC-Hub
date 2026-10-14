@@ -115,7 +115,13 @@
               {% for n, label in [(1, "1 · not credible"), (2, "2"), (3, "3"), (4, "4"), (5, "5 · verified")] %}<option value="{{ n }}">{{ label }}</option>{% endfor %}
             </select>
           </label>
-          <label class="wide">Why? <span class="muted">(this is what teaches the model)</span>
+          <fieldset class="wide reasons">
+            <legend>Why? <span class="muted">(pick any that fit)</span></legend>
+            {% for reason in RATING_REASONS %}
+            <label class="check"><input type="checkbox" name="reasons" value="{{ reason }}" {{ 'checked' if card.rating and card.rating.reasons and reason in card.rating.reasons }}> {{ reason }}</label>
+            {% endfor %}
+          </fieldset>
+          <label class="wide">Note <span class="muted">(optional, shown to the model as an example)</span>
             <textarea name="feedback" rows="2" maxlength="4000"></textarea>
           </label>
         </fieldset>
@@ -211,6 +217,12 @@
         <summary>Reject</summary>
         <form method="post" action="/posts/{{ post.id }}/reject" class="rate-form">
           <label class="wide">Why? <textarea name="reason" rows="2" maxlength="2000"></textarea></label>
+          <fieldset class="reasons">
+            <legend>If the story isn't worth posting, why? <span class="muted">(recorded with the low rating)</span></legend>
+            {% for reason in RATING_REASONS %}
+            <label class="check"><input type="checkbox" name="reasons" value="{{ reason }}"> {{ reason }}</label>
+            {% endfor %}
+          </fieldset>
           <label class="check"><input type="checkbox" name="not_newsworthy"> The story isn't worth posting (also records a low rating)</label>
           <button type="submit" class="btn btn-sm">Reject</button>
         </form>

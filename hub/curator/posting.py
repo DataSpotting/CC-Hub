@@ -28,6 +28,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from curator import links, media, threads
+from curator.articles import reasons_from
 from curator.droplet import DropletClient, DropletRejected, DropletUnavailable
 from curator.models import LIVE_STATUSES as ON_DROPLET
 from curator.models import ArticleRating, PublishedPost, post_kind, post_link
@@ -563,14 +564,21 @@ async def sync(
 
 
 async def reject(
-    session: AsyncSession, post: PublishedPost, reason: str, *, not_newsworthy: bool
+    session: AsyncSession,
+    post: PublishedPost,
+    reason: str,
+    *,
+    not_newsworthy: bool,
+    reasons=None,
 ) -> None:
     """Turn a draft down. Optionally also count it as a low rating of the story.
 
     Only when asked: rejecting a *draft* can mean the wording was off, which
-    says nothing about whether the story was worth reading.
+    says nothing about whether the story was worth reading. ``reasons`` are the
+    picks from RATING_REASONS for that low rating, the same list as on a rating.
     """
     reason = (reason or "").strip()[:2_000]
+    picked = reasons_from(reasons)
     post.status = "rejected"
     post.rejection_reason = reason or None
     if not_newsworthy and post.article_id is not None:
@@ -586,6 +594,7 @@ async def reject(
                 interest=2,
                 factuality=latest.factuality if latest else 3,
                 feedback_text=f"Not worth posting: {reason}" if reason else "Not worth posting.",
+                reasons=picked or None,
                 model_version=post.model_version,
                 created_at=utcnow(),
             )

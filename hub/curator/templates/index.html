@@ -160,7 +160,13 @@
                   {% endfor %}
                 </select>
               </label>
-              <label class="wide">Why? <span class="muted">(this is what teaches the model)</span>
+              <fieldset class="wide reasons">
+                <legend>Why? <span class="muted">(pick any that fit)</span></legend>
+                {% for reason in RATING_REASONS %}
+                <label class="check"><input type="checkbox" name="reasons" value="{{ reason }}" {{ 'checked' if rating and rating.reasons and reason in rating.reasons }}> {{ reason }}</label>
+                {% endfor %}
+              </fieldset>
+              <label class="wide">Note <span class="muted">(optional, shown to the model as an example)</span>
                 <textarea name="feedback" rows="2" maxlength="4000">{{ (rating.feedback_text or '') if rating else '' }}</textarea>
               </label>
               <button type="submit" class="btn btn-primary btn-sm">Save rating</button>

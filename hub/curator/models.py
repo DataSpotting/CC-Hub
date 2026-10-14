@@ -204,6 +204,25 @@ class ArticleScore(Base):
     __table_args__ = (Index("ix_article_scores_combined", "combined_score"),)
 
 
+#: Why the operator rated a story as they did, picked from a fixed list so the
+#: reasons can be counted and learned from. Stored as the text shown here: a
+#: rename would orphan the old rows, so add to the list, do not reword it.
+RATING_REASONS = (
+    "good analysis",
+    "factual",
+    "not factual",
+    "interesting story",
+    "not interested",
+    "not my topic",
+    "too local",
+    "infuriating",
+    "already covered",
+    "old news",
+    "clickbait",
+    "too much opinion",
+)
+
+
 class ArticleRating(Base):
     """The operator's judgement of an article: the training signal."""
 
@@ -219,7 +238,10 @@ class ArticleRating(Base):
     #: interesting but unreliable story and a dull but solid one are both
     #: things the model has to learn to tell apart.
     factuality: Mapped[int] = mapped_column(Integer, nullable=False)
+    #: The optional note. The reasons below are what the learning reads.
     feedback_text: Mapped[str | None] = mapped_column(Text)
+    #: Entries from RATING_REASONS. None on rows made before the list existed.
+    reasons: Mapped[list | None] = mapped_column(JSON)
     #: The model that had scored the article when it was rated.
     model_version: Mapped[str | None] = mapped_column(String(100))
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)

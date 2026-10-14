@@ -10,6 +10,7 @@ from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from curator.models import (
+    RATING_REASONS,
     Article,
     ArticleRating,
     ArticleScore,
@@ -201,6 +202,18 @@ def _one_to_five(raw, label: str) -> int:
     return value
 
 
+def reasons_from(raw) -> list[str]:
+    """The picked reasons, checked against RATING_REASONS. Order kept, repeats dropped."""
+    picked: list[str] = []
+    for reason in raw or []:
+        reason = str(reason).strip()
+        if reason not in RATING_REASONS:
+            raise RatingRejected(f"Unknown reason: {reason!r}.")
+        if reason not in picked:
+            picked.append(reason)
+    return picked
+
+
 async def rate_article(
     session: AsyncSession,
     article_id: int,
@@ -208,6 +221,7 @@ async def rate_article(
     factuality,
     feedback: str | None,
     *,
+    reasons=None,
     now: datetime | None = None,
     commit: bool = True,
 ) -> ArticleRating:
@@ -219,6 +233,7 @@ async def rate_article(
     """
     interest_value = _one_to_five(interest, "Interest")
     factuality_value = _one_to_five(factuality, "Factuality")
+    reason_values = reasons_from(reasons)
     if await session.scalar(select(Article.id).where(Article.id == article_id)) is None:
         raise RatingRejected("That article no longer exists.")
     # Queried rather than read off ``article.score``: an Article already in
@@ -232,6 +247,7 @@ async def rate_article(
         interest=interest_value,
         factuality=factuality_value,
         feedback_text=((feedback or "").strip()[:MAX_FEEDBACK] or None),
+        reasons=reason_values or None,
         model_version=model_version,
         created_at=now or utcnow(),
     )

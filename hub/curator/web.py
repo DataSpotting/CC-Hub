@@ -66,6 +66,7 @@ from curator.ingest import normalise_url, store_articles, url_hash
 from curator.jobs import ALL_STAGES, CuratorScheduler
 from curator.models import (
     POST_KINDS,
+    RATING_REASONS,
     Article,
     OutletRating,
     PublishedPost,
@@ -128,6 +129,7 @@ def make_web_client() -> httpx.AsyncClient:
 
 
 templates = Jinja2Templates(directory=str(HERE / "templates"))
+templates.env.globals["RATING_REASONS"] = RATING_REASONS
 templates.env.filters["local"] = format_local
 templates.env.globals["unscored_reason"] = scoring.unscored_reason
 templates.env.globals["latest_reading"] = posting.latest_reading
@@ -315,7 +317,8 @@ async def rate(article_id: int, request: Request, db: AsyncSession = Depends(dat
     back = _safe_next(form.get("next"))
     try:
         await article_service.rate_article(
-            db, article_id, form.get("interest"), form.get("factuality"), form.get("feedback")
+            db, article_id, form.get("interest"), form.get("factuality"), form.get("feedback"),
+            reasons=form.getlist("reasons"),
         )
     except article_service.RatingRejected as exc:
         return _redirect(back, error=str(exc), anchor=f"a{article_id}")
@@ -1010,7 +1013,7 @@ async def _save_form(db: AsyncSession, post: PublishedPost, form, *, sending: bo
         try:
             await article_service.rate_article(db, post.article_id, form.get("interest"),
                                                form.get("factuality"), form.get("feedback"),
-                                               commit=False)
+                                               reasons=form.getlist("reasons"), commit=False)
         except article_service.RatingRejected as exc:
             raise posting.EditRejected(str(exc)) from exc
     try:
@@ -1273,7 +1276,8 @@ async def reject_post(post_id: int, request: Request, db: AsyncSession = Depends
         return _redirect("/posts", error="Only a draft can be rejected.")
     form = await request.form()
     await posting.reject(
-        db, post, form.get("reason") or "", not_newsworthy=form.get("not_newsworthy") == "on"
+        db, post, form.get("reason") or "", not_newsworthy=form.get("not_newsworthy") == "on",
+        reasons=form.getlist("reasons"),
     )
     return _redirect("/posts", msg="Rejected.")
 

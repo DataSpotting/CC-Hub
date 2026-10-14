@@ -16,6 +16,7 @@ from curator.models import (
     ArticleRating,
     ArticleScore,
     OutletRating,
+    PublishedPost,
     Source,
 )
 from curator.ratings.normalise import BAND_SCORE_RANGES
@@ -45,6 +46,8 @@ class ArticleFilters:
     agency: str | None = None
     #: One story's copies: the article and every article folded into it.
     copies_of: int | None = None
+    #: The "For you" feed: ranked articles only, best match first.
+    for_you: bool = False
     page: int = 1
 
 
@@ -137,6 +140,10 @@ async def list_articles(
     )
     has_rating = exists().where(ArticleRating.article_id == Article.id)
 
+    if filters.for_you:
+        # Rated or posted since the last ranking: already seen, so out of the feed.
+        posted = exists().where(PublishedPost.article_id == Article.id)
+        query = query.where(Article.for_you.is_not(None), ~has_rating, ~posted)
     if filters.copies_of is not None:
         query = query.where(or_(Article.id == filters.copies_of, Article.duplicate_of_id == filters.copies_of))
     elif not filters.show_duplicates:
@@ -177,14 +184,15 @@ async def list_articles(
     total = await session.scalar(select(func.count()).select_from(query.subquery()))
 
     page = max(filters.page, 1)
+    order = (
+        (Article.for_you.desc(),)
+        if filters.for_you
+        # Unscored last, then best first.
+        else (ArticleScore.combined_score.is_(None), ArticleScore.combined_score.desc())
+    )
     rows = await session.scalars(
-        query.order_by(
-            # Unscored last, then best first; ties to the newest.
-            ArticleScore.combined_score.is_(None),
-            ArticleScore.combined_score.desc(),
-            Article.published_at.desc(),
-            Article.id.desc(),
-        )
+        # Ties to the newest.
+        query.order_by(*order, Article.published_at.desc(), Article.id.desc())
         .offset((page - 1) * PAGE_SIZE)
         .limit(PAGE_SIZE)
     )
@@ -217,7 +225,7 @@ def reasons_from(raw) -> list[str]:
     return picked
 
 
-def _latest_rating_id():
+def latest_rating_id():
     """An article's newest rating, picked as ``Article.latest_rating`` picks it."""
     newer = aliased(ArticleRating)
     return (
@@ -232,7 +240,7 @@ def _latest_rating_id():
 
 def lacks_reasons():
     """Rated, and the newest rating has no reasons: the clean-up list."""
-    return exists().where(ArticleRating.id == _latest_rating_id(), ArticleRating.reasons.is_(None))
+    return exists().where(ArticleRating.id == latest_rating_id(), ArticleRating.reasons.is_(None))
 
 
 def _same_note(a: str | None, b: str | None) -> bool:

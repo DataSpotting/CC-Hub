@@ -34,6 +34,7 @@ from curator import articles as article_service
 from curator import (
     database,
     drafting,
+    foryou,
     links,
     media,
     posting,
@@ -109,8 +110,11 @@ RUN_STAGES = {
     "score": ("score",),
     "draft": ("draft",),
     "sync": ("sync",),
+    "foryou": ("foryou",),
     "all": ALL_STAGES,
 }
+#: The Articles page's "For you" mode.
+FOR_YOU_URL = "/?feed=for-you"
 POST_TABS = {
     "drafts": ("draft", "sending", "approved"),
     "scheduled": ("scheduled",),
@@ -276,9 +280,11 @@ async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
         q=(q.get("q") or "").strip()[:200] or None,
         agency=(q.get("agency") or "").strip()[:255] or None,
         copies_of=_int_or_none(q.get("copies")),
+        for_you=q.get("feed") == "for-you",
         page=max(_int_or_none(q.get("page")) or 1, 1),
     )
     rows, total = await article_service.list_articles(db, filters)
+    for_you_status = await foryou.status(db) if filters.for_you else None
     wide = await trend_service.clusters(db)
     topics = (await db.scalars(select(Topic).order_by(Topic.name))).all()
     scheduler: CuratorScheduler = request.app.state.scheduler
@@ -299,6 +305,10 @@ async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
             "wide": wide[:5],
             "wide_for": trend_service.match_articles(rows, wide),
             "also_by": await stories.also_reported_by(db, [a.id for a in rows]),
+            "for_you_status": for_you_status,
+            "for_you_at": datetime.fromisoformat(for_you_status["at"])
+            if for_you_status and for_you_status.get("at") else None,
+            "because": await foryou.because_titles(db, rows) if filters.for_you else {},
             "trends_status": await get_state(db, TRENDS_STATUS_KEY),
             "stats": await article_service.counts(db),
             "queue": await scoring.scoring_status(db),
@@ -370,14 +380,15 @@ async def run_now(stage: str, request: Request):
     stages = RUN_STAGES.get(stage)
     if stages is None:
         return _redirect("/", error=f"Unknown step {stage!r}.")
+    back = FOR_YOU_URL if stage == "foryou" else "/"
     scheduler: CuratorScheduler = request.app.state.scheduler
     if scheduler.busy:
-        return _redirect("/", error="A run is already in progress.")
+        return _redirect(back, error="A run is already in progress.")
     # Not awaited: scoring a batch takes minutes, and the page should come
     # back now. The task is kept on the app so it is not garbage-collected.
     task = asyncio.create_task(scheduler.cycle(stages))
     request.app.state.run_task = task
-    return _redirect("/", msg=f"Started: {' → '.join(stages)}. Refresh in a minute.")
+    return _redirect(back, msg=f"Started: {' → '.join(stages)}. Refresh in a minute.")
 
 
 # --- Trends ------------------------------------------------------------------

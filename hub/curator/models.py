@@ -150,6 +150,14 @@ class Article(Base):
     #: The headline's embedding (``curator.stories``), float32 bytes: kept so a
     #: headline is embedded once, and small enough to keep for every article.
     title_embedding: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    #: "For you" (``curator.foryou``): this article's place among the week's,
+    #: 0-100, by how much it resembles what the operator liked. NULL outside the
+    #: feed (rated, posted, older, a duplicate) or before there are enough ratings.
+    for_you: Mapped[float | None] = mapped_column(Float)
+    #: The liked article it most resembles, for "Because you liked ...". Only for
+    #: the top of the feed. Not a foreign key: a hint, and the schema upgrade
+    #: adds plain columns only.
+    for_you_because: Mapped[int | None] = mapped_column(Integer)
 
     source: Mapped[Source] = relationship(back_populates="articles", lazy="joined")
     topic: Mapped[Topic | None] = relationship(lazy="joined")
@@ -173,6 +181,7 @@ class Article(Base):
         Index("ix_articles_fetched_at", "fetched_at"),
         Index("ix_articles_published_at", "published_at"),
         Index("ix_articles_category", "category"),
+        Index("ix_articles_for_you", "for_you"),
     )
 
     @property

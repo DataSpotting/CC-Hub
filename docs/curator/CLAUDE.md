@@ -522,6 +522,29 @@ factuality or note with that button is refused, not dropped. `rated=noreasons` l
 stories whose newest rating has none (`articles.lacks_reasons`), all time by default, boxes
 open; the header counts them. "Newest" is `created_at`, then `id`, everywhere.
 
+**"For you" ranks the week by resemblance to what the operator liked, with no model call per
+article** (`curator/foryou.py`, `Article.for_you` 0-100 and `for_you_because`, the `foryou`
+stage after `score`, `/?feed=for-you`). Each headline's embedding is compared with three
+weighted averages: liked (5 = +1, 4 = +0.6), disliked (2, 1), and the week's pool as the
+background; a 3 says nothing, the newest rating of each story counts, and a rating's pull
+halves every `HALF_LIFE_DAYS` (180) from its own date. Score = sim(liked) - sim(background) -
+0.5 sim(disliked), so **likes alone are enough**: the operator rated mostly what they shared,
+with no 1-2s, and wanted recommendations to start anyway and improve as ratings grow. It ranks
+only on taste (the operator's choice), and the page shows the usual score beside each match.
+The match is a percentile within the pool, so the whole week is re-ranked each run (about 2s
+for 14,000 against 300 ratings, in a worker thread) and last run's matches are cleared first.
+The pool is this week's originals not rated or posted; the feed also hides any rated or posted
+since. It appears at `MIN_RATINGS` (20, the operator's number) with at least one like; before
+that the page says how many more are needed. Headlines with no embedding (rated ones older than
+the `stories` window) are embedded on the next run; without Ollama it ranks what is already
+embedded and says so. "Because you liked ..." names the nearest like for the top
+`EXPLAIN_TOP` matches from place `EXPLAIN_FROM` (50) up: below that the nearest like is only the
+least unlike. An average is the right model for few, one-sided ratings and needs no numpy;
+`foryou --report` holds out the newest fifth of likes and gives their median place against the
+week (50 is chance), which is how to tell when logistic regression is worth the switch. Reasons
+are not used yet. Not built: "In case you missed it" (needs a decision on the 14-day prune) and
+"Break your bubble".
+
 ## Finding, trending and removing
 
 **Deleting a source takes its articles with it, behind a tick** (`curator/sources.py`).

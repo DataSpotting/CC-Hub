@@ -21,7 +21,7 @@ STAGES = {
     "score": ("score",),
     "draft": ("draft",),
     "sync": ("sync",),
-    "all": ("collect", "trends", "score", "draft", "sync"),
+    "all": ("collect", "trends", "score", "foryou", "draft", "sync"),
 }
 
 
@@ -37,7 +37,7 @@ def _parser() -> argparse.ArgumentParser:
         ("score", "score unscored articles with Ollama"),
         ("draft", "draft posts for high-scoring articles"),
         ("sync", "send approved posts to the droplet and read back results"),
-        ("all", "collect, trends, score, draft, then sync"),
+        ("all", "collect, trends, score, rank For you, draft, then sync"),
     ):
         cmd = sub.add_parser(name, help=text)
         cmd.add_argument("--dry-run", action="store_true", help="fetch and report; write nothing")
@@ -57,6 +57,9 @@ def _parser() -> argparse.ArgumentParser:
     stories.add_argument("--days", type=int, default=3, help="how far back to look (default 3)")
     stories.add_argument("--dry-run", action="store_true",
                          help="show the groups it would make; write nothing")
+    for_you = sub.add_parser("foryou", help="rank this week's articles for the For you feed")
+    for_you.add_argument("--report", action="store_true",
+                         help="show how well it finds your newest likes; writes nothing")
     prune = sub.add_parser("prune", help="remove old unrated articles")
     prune.add_argument("--dry-run", action="store_true")
     ratings = sub.add_parser(
@@ -113,6 +116,8 @@ def _print_cycle(report, *, dry_run: bool = False) -> None:
             print(f"Stopped early: {s.stopped}")
         elif s.unavailable_error:
             print(f"Ollama could not be used (the run went on): {s.unavailable_error}")
+    if report.for_you is not None:
+        _print_for_you(report.for_you)
     if report.drafting is not None:
         d = report.drafting
         for title in d.titles:
@@ -426,6 +431,8 @@ async def _run(args) -> int:
             return await _run_ratings(args)
         elif args.command == "stories":
             return await _stories(args, settings)
+        elif args.command == "foryou":
+            return await _for_you(args, settings)
         elif args.command == "prune":
             from curator.jobs import run_prune
 
@@ -458,6 +465,43 @@ async def _stories(args, settings) -> int:
           + (f", threshold {settings.story_match_threshold}" if report.method == "embedding" else "") + ").")
     if args.dry_run and report.groups:
         print("Too eager? Raise STORY_MATCH_THRESHOLD in curator/.env; missing some? Lower it.")
+    return 0
+
+
+def _print_for_you(r) -> None:
+    if r.state == "cold":
+        print(f"For you: rate {r.needed} more stories first ({r.rated} rated, {r.liked} liked).")
+    elif r.state == "empty":
+        print("For you: no article from this week has an embedded headline to rank.")
+    else:
+        print(f"For you: ranked {r.ranked} articles from {r.rated} ratings "
+              f"({r.liked} liked, {r.disliked} disliked).")
+    if r.embedded:
+        print(f"  Embedded {r.embedded} headlines that had none.")
+    if r.note:
+        print(f"  {r.note}")
+
+
+async def _for_you(args, settings) -> int:
+    import httpx
+
+    from curator import foryou
+
+    async with database.sessionmaker()() as session:
+        if not args.report:
+            async with httpx.AsyncClient() as client:
+                _print_for_you(await foryou.refresh(session, client, settings))
+            return 0
+        result = await foryou.evaluate(session)
+    if result.note:
+        print(result.note)
+        return 0
+    print(f"Held out your {result.held_out} newest likes; learned from the other "
+          f"{result.trained_on} ratings; ranked them against {result.pool} articles from this week.")
+    for title, place in sorted(result.rows, key=lambda row: -row[1]):
+        print(f"  {place:5.1f}  {title[:90]}")
+    print(f"Median place {result.median:.0f} of 100. 50 is chance; the higher, the better it "
+          "finds what you like.")
     return 0
 
 

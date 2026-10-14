@@ -77,7 +77,7 @@ All run from the repository root.
 | Command | Does |
 |---|---|
 | `python -m curator serve` | The web page, with the hourly schedule inside it |
-| `python -m curator all` | One collect → trends → score → draft → sync run, then exit |
+| `python -m curator all` | One collect → trends → score → For you → draft → sync run, then exit |
 | `python -m curator collect` | Fetch every active source |
 | `python -m curator trends` | Fetch every platform's trending list |
 | `python -m curator score` | Score every waiting article, in batches of `SCORE_BATCH_SIZE` |
@@ -88,6 +88,8 @@ All run from the repository root.
 | `python -m curator draft` | Write draft posts for articles scoring `SUGGEST_THRESHOLD`+ |
 | `python -m curator sync` | Send approved posts waiting for the droplet; read back results, scheduled posts included |
 | `python -m curator stories --dry-run` | Show which articles are the same story from several outlets (`--days N`, default 3); without `--dry-run` it folds them into the best-rated copy |
+| `python -m curator foryou` | Rank this week's articles for the For you feed (each run does this after scoring) |
+| `python -m curator foryou --report` | How well For you finds your newest likes when it has not seen them; writes nothing |
 | `python -m curator prune` | Remove unrated articles older than `PRUNE_AFTER_DAYS`, and photos no post needs (`serve` does this daily) |
 | `python -m curator seed` | Add the starting topics and sources (safe to re-run) |
 | `python -m curator ratings mbfc --from-file curator/data/ratings/mbfc_all.json --dry-run` | Read an outlet-ratings download and report what is in it; drop `--dry-run` to import (about once a year; `--force` to repeat) |

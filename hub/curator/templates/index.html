@@ -5,6 +5,23 @@
 <div class="layout">
   <section>
     <div class="page-head">
+      {% if filters.for_you %}
+      <h1>For you</h1>
+      {% set fy = for_you_status or {} %}
+      <p class="muted">
+        {% if not fy %}Not ranked yet: press Refresh, or wait for the next run.
+        {% elif fy.state == 'cold' %}For you needs <strong>{{ fy.needed }} more rated {{ 'story' if fy.needed == 1 else 'stories' }}</strong> (you have {{ fy.rated }}{% if not fy.liked %}, and at least one rated 4 or 5{% endif %}). Rate stories on the <a href="/">Articles</a> page; it starts on the next run.
+        {% elif fy.state == 'empty' %}Nothing from this week has a headline embedding to rank yet.
+        {% else %}This week's {{ fy.ranked }} articles, ranked by how much each resembles the {{ fy.liked }} {{ 'story' if fy.liked == 1 else 'stories' }} you liked{% if fy.disliked %}, and unlike the {{ fy.disliked }} you didn't{% endif %}. Rated and posted stories are left out.{% endif %}
+        {% if for_you_at %}Ranked {{ for_you_at | local }}.{% endif %}
+      </p>
+      {% if fy.note %}<p class="reasoning not-scored">Some headlines could not be embedded: {{ fy.note }}</p>{% endif %}
+      <div class="run-buttons">
+        <form method="post" action="/run/foryou">
+          <button type="submit" class="btn btn-ghost btn-sm" title="Rank this week's articles again from your ratings">Refresh</button>
+        </form>
+      </div>
+      {% else %}
       <h1>Articles</h1>
       <p class="muted">
         {{ stats.articles }} stored · {{ stats.scored }} scored · {{ stats.rated }} rated{% if stats.no_reasons %} (<a href="/?rated=noreasons">{{ stats.no_reasons }} without reasons</a>){% endif %}.
@@ -21,9 +38,11 @@
         </form>
         {% endfor %}
       </div>
+      {% endif %}
     </div>
 
     <form class="filters" method="get" action="/">
+      {% if filters.for_you %}<input type="hidden" name="feed" value="for-you">{% endif %}
       <label class="wide">Search articles
         <input type="search" name="q" value="{{ filters.q or '' }}" placeholder='fed "rate cut" -crypto' title="Every word must appear in the title, summary or outlet. &quot;Quotes&quot; keep a phrase together; -word leaves one out.">
       </label>
@@ -44,6 +63,7 @@
       <label>Min score
         <input type="number" name="min_score" min="0" max="100" step="5" value="{{ filters.min_score if filters.min_score is not none else '' }}">
       </label>
+      {% if not filters.for_you %}{# For you leaves rated stories out already #}
       <label>Rated
         <select name="rated">
           <option value="">Either</option>
@@ -52,6 +72,7 @@
           <option value="noreasons" {{ 'selected' if filters.rated == 'noreasons' }}>Rated, no reasons yet</option>
         </select>
       </label>
+      {% endif %}
       <label>Scored
         <select name="scored">
           <option value="">Either</option>
@@ -82,7 +103,7 @@
 
     {% if not articles %}
     <div class="empty">
-      <p>No articles match.</p>
+      <p>{% if filters.for_you %}Nothing in For you{% if for_you_status and for_you_status.state == 'ready' %} matches these filters{% endif %}.{% else %}No articles match.{% endif %}</p>
       {% if filters.q %}<p><a class="btn btn-sm" href="/search?q={{ filters.q | urlencode }}">Search the web for “{{ filters.q }}”</a></p>{% endif %}
       <p class="muted">New here? Run <code>python -m curator seed</code>, then press <em>Run everything now</em>.</p>
     </div>
@@ -93,9 +114,18 @@
       {% set score = article.score %}
       {% set rating = article.latest_rating %}
       <li class="article" id="a{{ article.id }}">
+        {% if filters.for_you %}
+        <div class="scores">
+          <div class="score score-foryou" title="For you: ranks above this share of the week's articles, by how much it resembles what you liked">{{ '%.0f' % article.for_you if article.for_you is not none else '—' }}</div>
+          <span class="score-label">for you</span>
+          <div class="score {{ (score.combined_score if score else none) | score_class }}" title="Combined score, 0-100">{{ '%.0f' % score.combined_score if score else '—' }}</div>
+          <span class="score-label">score</span>
+        </div>
+        {% else %}
         <div class="score {{ (score.combined_score if score else none) | score_class }}" title="Combined score, 0-100">
           {{ '%.0f' % score.combined_score if score else '—' }}
         </div>
+        {% endif %}
         <div class="article-body">
           <h2><a href="{{ article.url }}" target="_blank" rel="noopener noreferrer">{{ article.title }}</a></h2>
           <p class="meta">
@@ -112,6 +142,7 @@
             {% set others = (also_by.get(article.id) or []) | reject('equalto', article.source.name) | list %}
             {% if others %}· <a class="tag" href="/?copies={{ article.id }}" title="Also reported by {{ others | join(', ') }}; their copies are folded into this one and not scored">also reported by {{ others[:2] | join(', ') }}{% if others | length > 2 %} +{{ others | length - 2 }}{% endif %}</a>{% endif %}
           </p>
+          {% if article.id in because %}<p class="because">Because you liked “{{ because[article.id] }}”</p>{% endif %}
           {% if article.summary %}<p class="summary">{{ article.summary[:400] }}{{ '…' if article.summary|length > 400 }}</p>{% endif %}
           {% if not score %}
           {% set why = unscored_reason(article) %}

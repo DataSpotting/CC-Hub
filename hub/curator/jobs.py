@@ -28,12 +28,15 @@ from curator.config import CuratorSettings
 from curator.crosstrends import CrossReport, build_clusters
 from curator.drafting import DraftReport, draft_client, draft_pending, platform_rules
 from curator.droplet import DropletClient, DropletError
+from curator.foryou import ForYouReport
+from curator.foryou import refresh as refresh_for_you
 from curator.housekeeping import PruneResult, prune
 from curator.posting import SyncReport, sync
 from curator.scoring import OllamaClient, ScoringReport, score_pending
 from curator.timeutils import utcnow
 
-ALL_STAGES: tuple[str, ...] = ("collect", "trends", "score", "draft", "sync")
+#: "foryou" follows "score": it ranks what scoring and folding just settled.
+ALL_STAGES: tuple[str, ...] = ("collect", "trends", "score", "foryou", "draft", "sync")
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +53,7 @@ class CycleReport:
     trends: tuple[int, str | None] | None = None
     cross: CrossReport | None = None
     scoring: ScoringReport | None = None
+    for_you: ForYouReport | None = None
     drafting: DraftReport | None = None
     sync: SyncReport | None = None
     notes: list[str] | None = None
@@ -117,6 +121,10 @@ async def run_cycle(
                     max_minutes=settings.score_max_minutes,
                 )
 
+        async def rank_for_you():
+            async with maker() as session:
+                return await refresh_for_you(session, client, settings)
+
         async def draft():
             fetched = None
             if settings.posting_configured:
@@ -140,6 +148,8 @@ async def run_cycle(
                     report.cross = CrossReport(note="Cross-platform matching failed; see the log.")
         if "score" in stages:
             report.scoring = await stage("score", score)
+        if "foryou" in stages and not dry_run:
+            report.for_you = await stage("for you", rank_for_you)
         if "draft" in stages and not dry_run:
             report.drafting = await stage("draft", draft)
         if "sync" in stages and not dry_run and settings.posting_configured:

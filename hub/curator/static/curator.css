@@ -61,7 +61,8 @@ h2 { font-size: 1.05rem; margin: 0 0 .3rem; }
   border-bottom: 1px solid var(--border);
 }
 .brand { font-weight: 700; color: var(--text); text-decoration: none; }
-.nav { display: flex; gap: 1rem; }
+/* Wraps: on a phone the links ran off the screen. */
+.nav { display: flex; flex-wrap: wrap; gap: .2rem 1rem; }
 .nav a { color: var(--muted); text-decoration: none; padding: .2rem 0; }
 .nav a.active { color: var(--text); border-bottom: 2px solid var(--accent); }
 
@@ -134,6 +135,12 @@ input.num { width: 5.5rem; }
 .score-high { background: var(--ok-bg); color: var(--ok); }
 .score-mid { background: var(--warn-bg); color: var(--warn); }
 .score-low, .score-none { background: var(--bg); color: var(--muted); }
+/* For you: its match and the usual score, one above the other, each labelled. */
+.scores { flex: 0 0 3.2rem; display: flex; flex-direction: column; align-items: center; gap: .15rem; }
+.scores .score { flex: none; width: 3.2rem; }
+.score-label { font-size: .7rem; color: var(--muted); margin-bottom: .3rem; }
+.score-foryou { background: var(--info-bg); color: var(--accent-dark); }
+.because { margin: 0 0 .4rem; font-size: .88rem; color: var(--muted); }
 
 .rate summary { cursor: pointer; color: var(--accent); font-size: .9rem; }
 .rate-form { margin-top: .5rem; }

@@ -102,11 +102,11 @@ class _Item:
     vector: array | None
 
 
-def _pack(vector: list[float]) -> bytes:
+def pack_vector(vector) -> bytes:
     return array("f", vector).tobytes()
 
 
-def _unpack(blob: bytes | None) -> array | None:
+def unpack_vector(blob: bytes | None) -> array | None:
     if not blob:
         return None
     vector = array("f")
@@ -135,7 +135,7 @@ async def _window(session: AsyncSession, since: datetime) -> list[_Item]:
         _Item(
             id=row.id, title=row.title, outlet=row.name, reliability=row.reliability_score,
             scored=bool(row.scored), protected=bool(row.protected), fetched_at=row.fetched_at,
-            words=tokens(row.title), vector=_unpack(row.title_embedding),
+            words=tokens(row.title), vector=unpack_vector(row.title_embedding),
         )
         for row in rows
     ]
@@ -158,7 +158,7 @@ async def _embed_missing(
         if not dry_run:
             await session.execute(
                 update(Article),
-                [{"id": item.id, "title_embedding": _pack(item.vector)} for item in chunk],
+                [{"id": item.id, "title_embedding": pack_vector(item.vector)} for item in chunk],
             )
             await session.commit()
 

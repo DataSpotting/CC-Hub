@@ -688,6 +688,20 @@ Authors page button and `scripts/fetch_author_photos.py` both call it. The scrip
 only touches authors with no photo at all, so it never adds a second face to
 someone whose pool you curated by hand; `--author` overrides that for one name.
 
+**A library quote card's alt text describes the picture, never the quote**
+(`image_service.card_alt_text`, `colour_tone`; used by `_build_quote_content` for
+`quote_image`). The quote is already the post's text, so an alt text that repeated it
+told a screen reader the same words twice and said nothing about the image: "An image
+of <author> [by <photographer>] in <tone> tones with the provided quote." The
+photographer is named only where the licence owes a credit (`RenderedCard.credit_name`,
+set under the same `needs_attribution` rule as the printed line), and a photo is only
+claimed when one actually rendered -- otherwise "A quote card for <author> in <tone>
+tones", and with no author "An image with a quote on it". The tone comes from the
+Settings theme's two colours: near-grey is "black and white", otherwise the hue of the
+stronger colour as a plain word, warm oranges and yellows on a dark card as "brown".
+Instagram's per-post Photo description still wins; plain `quote` posts with an uploaded
+photo and the quote-card dialog's pictures keep their own alt behaviour.
+
 **Wikiquote imports skip non-English text** (`looks_english`, a stopword-ratio
 test with no language library): English pages quote some people in the original
 language, and a German bullet under an English author is worse than a lost quote.

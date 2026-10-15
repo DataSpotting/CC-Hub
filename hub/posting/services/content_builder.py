@@ -519,6 +519,7 @@ async def _build_quote_content(
     text = format_quote_text(quote.text, author_name)
 
     image_paths: list[Path] = []
+    card_alt: str | None = None
     if post.content_type == "quote_image":
         from services import image_service
 
@@ -541,6 +542,14 @@ async def _build_quote_content(
         }
         if card.style:
             side_effects["card_extra"] = card.style
+        # Describes the picture, not the quote: the words are already the post.
+        shadow, _, highlight = (card.theme or "").partition("|")
+        card_alt = image_service.card_alt_text(
+            author_name,
+            card.credit_name,
+            image_service.colour_tone(shadow, highlight),
+            card.background_used,
+        )
     else:
         # A plain quote post has no generated card, but the operator can
         # still attach their own photo the same way custom_text/news_link do.
@@ -574,7 +583,8 @@ async def _build_quote_content(
             # Reddit needs a title; the quote itself is the natural one.
             headline=post.custom_headline or _quote_headline(quote.text, author_name),
             image_paths=image_paths,
-            image_alt=f"{quote.text} — {author_name}" if author_name else quote.text,
+            image_alt=card_alt
+            or (f"{quote.text} — {author_name}" if author_name else quote.text),
             hashtags=hashtags,
             topic=topic,
         ),

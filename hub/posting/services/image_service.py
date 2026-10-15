@@ -138,6 +138,10 @@ class RenderedCard:
     preset: str = ""
     theme: str = ""
     attribution: str | None = None
+    #: The photographer's name alone, only where the licence makes a credit
+    #: owed -- what the alt text says ("by ..."), where ``attribution`` is the
+    #: whole printed line ("Photo: ..., CC BY").
+    credit_name: str | None = None
     #: The style it was drawn with, for the history row. Empty for the
     #: original card, so rows written before styles existed look the same.
     style: dict | None = None
@@ -385,6 +389,67 @@ CREDIT_MAX_CHARS = 40
 
 def needs_attribution(licence: str | None) -> bool:
     return bool(licence and _ATTRIBUTION_LICENCE.match(licence))
+
+
+#: Hue ranges (degrees) for the plain colour words a card's tone is named with.
+_HUE_WORDS = (
+    (15, "red"), (45, "orange"), (70, "yellow"), (160, "green"), (200, "teal"),
+    (255, "blue"), (290, "purple"), (335, "pink"), (361, "red"),
+)
+
+
+def colour_tone(shadow_hex: str, highlight_hex: str) -> str:
+    """The card's main colour as a plain word, for its alt text.
+
+    "black and white" when both of the theme's colours are close to grey;
+    otherwise the hue of the stronger (more saturated) one, with a dark warm
+    colour called brown, as an earth tone reads.
+    """
+    import colorsys
+
+    best: tuple[float, float, float] | None = None
+    lights: list[float] = []
+    for value in (shadow_hex, highlight_hex):
+        try:
+            red, green, blue = (c / 255 for c in hex_to_rgb(value))
+        except ValueError:
+            continue
+        hue, light, sat = colorsys.rgb_to_hls(red, green, blue)
+        lights.append(light)
+        strength = sat * (1 - abs(2 * light - 1))
+        if best is None or strength > best[0]:
+            best = (strength, hue * 360, light)
+    if best is None:
+        return "blue"
+    strength, hue, _light = best
+    if strength < 0.12:
+        return "black and white"
+    word = next(name for limit, name in _HUE_WORDS if hue < limit)
+    # Warm oranges and yellows on a dark card read as brown (an earth tone),
+    # judged on the whole card, not on its brightest colour.
+    if word in ("orange", "yellow") and sum(lights) / len(lights) < 0.5:
+        return "brown"
+    return word
+
+
+def card_alt_text(
+    author_name: str | None, credit: str | None, tone: str, photo_used: bool
+) -> str:
+    """What a quote card looks like, for screen readers -- never the quote.
+
+    The words are already the post's text; the alt text says what the picture
+    is. A photographer is named only when the licence owes one, and a photo is
+    only claimed when one is actually on the card.
+    """
+    author = " ".join((author_name or "").split())
+    by = f" by {' '.join(credit.split())}" if credit and photo_used else ""
+    if author and photo_used:
+        text = f"An image of {author}{by} in {tone} tones with the provided quote."
+    elif author:
+        text = f"A quote card for {author} in {tone} tones."
+    else:
+        text = f"An image with a quote on it, in {tone} tones."
+    return text[:1000]
 
 
 def attribution_line(credit: str | None, licence: str | None) -> str | None:
@@ -1316,6 +1381,7 @@ async def render_quote_card(
     background: Path | None = None
     author_image_id: int | None = None
     photo_credit: str | None = None
+    credit_name: str | None = None
     photo_focus: tuple[int | None, int | None] = (None, None)
     if quote.author_id or author_image is not None:
         image = author_image or await quote_service.select_author_image(
@@ -1332,6 +1398,9 @@ async def render_quote_card(
             if candidate.is_file():
                 background = candidate
                 photo_credit = attribution_line(image.credit, image.license)
+                if photo_credit:
+                    name = " ".join((image.credit or "").split())
+                    credit_name = name[:CREDIT_MAX_CHARS].rstrip() or None
                 photo_focus = (image.focus_x, image.focus_y)
             else:
                 logger.warning(
@@ -1381,10 +1450,11 @@ async def render_quote_card(
             path=output_path,
             author_image_id=author_image_id,
             cached=True,
-            background_used=author_image_id is not None,
+            background_used=background is not None,
             preset=preset,
             theme=theme_key,
             attribution=photo_credit,
+            credit_name=credit_name,
             style=None if plain else resolved,
         )
 
@@ -1423,6 +1493,7 @@ async def render_quote_card(
         preset=preset,
         theme=theme_key,
         attribution=photo_credit if render.background_used else None,
+        credit_name=credit_name if render.background_used else None,
         style=None if plain else resolved,
     )
 

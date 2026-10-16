@@ -144,6 +144,7 @@ input.num { width: 5.5rem; }
 .tag { background: var(--bg); border: 1px solid var(--border); border-radius: 999px;
   padding: 0 .5rem; font-size: .78rem; }
 .tag-trend { color: var(--warn); background: var(--warn-bg); border-color: transparent; }
+.tag-lasting { color: var(--ok); background: var(--ok-bg); border-color: transparent; }
 
 .score {
   flex: 0 0 3.2rem; height: 3.2rem; border-radius: 50%;
@@ -158,6 +159,9 @@ input.num { width: 5.5rem; }
 .score-label { font-size: .7rem; color: var(--muted); margin-bottom: .3rem; }
 .score-foryou { background: var(--info-bg); color: var(--accent-dark); }
 .because { margin: 0 0 .4rem; font-size: .88rem; color: var(--muted); }
+.keep-form { display: flex; align-items: center; gap: .5rem; margin: .1rem 0 .3rem; }
+.keep-form label.check { font-size: .85rem; }
+.keep-note { margin: .1rem 0 .3rem; font-size: .85rem; }
 
 .rate summary { cursor: pointer; color: var(--accent); font-size: .9rem; }
 .rate-form { margin-top: .5rem; }

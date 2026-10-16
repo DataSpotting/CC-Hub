@@ -158,6 +158,18 @@ class Article(Base):
     #: the top of the feed. Not a foreign key: a hint, and the schema upgrade
     #: adds plain columns only.
     for_you_because: Mapped[int | None] = mapped_column(Integer)
+    #: The best ``for_you`` it ever had. Never cleared, so a story stays
+    #: recommended after it leaves the week's ranking: the prune keeps the top
+    #: quarter for 30 days, and the For you page's Older and Timeless views list it.
+    for_you_best: Mapped[float | None] = mapped_column(Float)
+    #: Outlets whose copies of this story were pruned (``housekeeping``): the
+    #: copies go after a few days, and "also reported by" should not go with them.
+    also_reported: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
+    #: The operator's "Prevent prune" tick. The prune clears it once the story
+    #: has a post, which keeps it for good anyway.
+    keep_from_prune: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", nullable=False
+    )
 
     source: Mapped[Source] = relationship(back_populates="articles", lazy="joined")
     topic: Mapped[Topic | None] = relationship(lazy="joined")
@@ -182,6 +194,7 @@ class Article(Base):
         Index("ix_articles_published_at", "published_at"),
         Index("ix_articles_category", "category"),
         Index("ix_articles_for_you", "for_you"),
+        Index("ix_articles_for_you_best", "for_you_best"),
     )
 
     @property
@@ -206,6 +219,9 @@ class ArticleScore(Base):
     #: be explained and rescored later. NULL on scores from before ratings.
     source_reliability: Mapped[float | None] = mapped_column(Float)
     reasoning: Mapped[str | None] = mapped_column(Text)
+    #: "news" or "lasting" (``scoring.SHELF_LIVES``); NULL on older scores and
+    #: when the model gave neither. A lasting For you story outlives the prune.
+    shelf_life: Mapped[str | None] = mapped_column(String(10))
     trending_match: Mapped[str | None] = mapped_column(String(500))
     model_version: Mapped[str | None] = mapped_column(String(100))
     scored_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)

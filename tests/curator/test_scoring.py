@@ -95,7 +95,18 @@ def test_schema_constrains_topic_to_known_names():
     assert schema["properties"]["relevance"]["maximum"] == 5
     # Trust comes from the outlet's outside rating; the model is not asked.
     assert "factuality" not in schema["properties"]
-    assert schema["required"] == ["relevance", "topic", "reasoning"]
+    assert schema["required"] == ["relevance", "topic", "shelf_life", "reasoning"]
+    assert schema["properties"]["shelf_life"]["enum"] == ["news", "lasting"]
+
+
+def test_shelf_life_is_read_or_left_unknown_never_guessed():
+    lasting = parse_reply('{"relevance": 4, "topic": "none", "shelf_life": "Lasting", "reasoning": ""}', TOPICS)
+    assert lasting.shelf_life == "lasting"
+    for odd in ('"evergreen"', '""', "true", "3"):
+        reply = parse_reply(f'{{"relevance": 4, "topic": "none", "shelf_life": {odd}, "reasoning": ""}}', TOPICS)
+        assert reply is not None and reply.shelf_life is None, odd
+    missing = parse_reply('{"relevance": 4, "topic": "none", "reasoning": ""}', TOPICS)
+    assert missing is not None and missing.shelf_life is None, "the score itself is still usable"
 
 
 def _trend(name, rank):

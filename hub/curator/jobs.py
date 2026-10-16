@@ -22,6 +22,7 @@ from curator.collection import (
     CollectionReport,
     collect_articles,
     collect_trends,
+    get_state,
     set_state,
 )
 from curator.config import CuratorSettings
@@ -36,7 +37,12 @@ from curator.scoring import OllamaClient, ScoringReport, score_pending
 from curator.timeutils import utcnow
 
 #: "foryou" follows "score": it ranks what scoring and folding just settled.
-ALL_STAGES: tuple[str, ...] = ("collect", "trends", "score", "foryou", "draft", "sync")
+#: "prune" is last and runs only when the last prune is a day old, so a PC that
+#: collects from the command line or Task Scheduler, never ``serve``, prunes too.
+ALL_STAGES: tuple[str, ...] = ("collect", "trends", "score", "foryou", "draft", "sync", "prune")
+#: When the last prune ran, in ``app_state``: shared by every way the app runs.
+LAST_PRUNE_KEY = "last_prune"
+PRUNE_EVERY = timedelta(hours=24)
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +62,7 @@ class CycleReport:
     for_you: ForYouReport | None = None
     drafting: DraftReport | None = None
     sync: SyncReport | None = None
+    pruned: PruneResult | None = None
     notes: list[str] | None = None
 
 
@@ -154,12 +161,31 @@ async def run_cycle(
             report.drafting = await stage("draft", draft)
         if "sync" in stages and not dry_run and settings.posting_configured:
             report.sync = await stage("sync", lambda: sync(maker, droplet))
+        if "prune" in stages and not dry_run:
+            report.pruned = await stage("prune", lambda: prune_if_due(settings))
     return report
 
 
-async def run_prune(settings: CuratorSettings, *, dry_run: bool = False) -> PruneResult:
+async def run_prune(
+    settings: CuratorSettings, *, dry_run: bool = False, now: datetime | None = None
+) -> PruneResult:
+    now = now or utcnow()
     async with database.sessionmaker()() as session:
-        return await prune(session, settings.prune_after_days, dry_run=dry_run)
+        result = await prune(session, settings.prune_after_days, now=now, dry_run=dry_run)
+        if not dry_run:
+            await set_state(session, LAST_PRUNE_KEY, {"at": now.isoformat(), "articles": result.articles})
+            await session.commit()
+        return result
+
+
+async def prune_if_due(settings: CuratorSettings, *, now: datetime | None = None) -> PruneResult | None:
+    """Prune unless the last prune, by any route, was within the day."""
+    now = now or utcnow()
+    async with database.sessionmaker()() as session:
+        last = (await get_state(session, LAST_PRUNE_KEY)).get("at")
+    if last and now - datetime.fromisoformat(last) < PRUNE_EVERY:
+        return None
+    return await run_prune(settings, now=now)
 
 
 class CuratorScheduler:

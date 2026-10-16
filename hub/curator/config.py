@@ -86,7 +86,9 @@ class CuratorSettings(BaseSettings):
     run_jobs_in_server: bool = True
 
     # --- Housekeeping ---
-    prune_after_days: int = 14
+    #: Ordinary articles only: copies, recommendations and lasting stories have
+    #: their own windows in ``housekeeping``.
+    prune_after_days: int = 10
 
     # --- Drafting posts ---
     #: Articles scoring at least this (0-100) get a draft post.

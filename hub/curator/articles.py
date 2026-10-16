@@ -10,6 +10,7 @@ from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from curator.housekeeping import FOR_YOU_KEEP_FROM
 from curator.models import (
     RATING_REASONS,
     Article,
@@ -20,10 +21,15 @@ from curator.models import (
     Source,
 )
 from curator.ratings.normalise import BAND_SCORE_RANGES
+from curator.scoring import SHELF_LASTING
 from curator.timeutils import utcnow
 
 PAGE_SIZE = 50
 MAX_FEEDBACK = 4_000
+#: "For you" ranks this many days live; older recommendations keep their best match.
+FOR_YOU_POOL_DAYS = 7
+#: The For you page's views: this week, kept older ones, lasting ones of any age.
+FOR_YOU_VIEWS = ("recent", "older", "timeless")
 
 
 @dataclass
@@ -46,8 +52,8 @@ class ArticleFilters:
     agency: str | None = None
     #: One story's copies: the article and every article folded into it.
     copies_of: int | None = None
-    #: The "For you" feed: ranked articles only, best match first.
-    for_you: bool = False
+    #: The "For you" feed, as one of ``FOR_YOU_VIEWS``; None for the Articles page.
+    for_you: str | None = None
     page: int = 1
 
 
@@ -143,7 +149,17 @@ async def list_articles(
     if filters.for_you:
         # Rated or posted since the last ranking: already seen, so out of the feed.
         posted = exists().where(PublishedPost.article_id == Article.id)
-        query = query.where(Article.for_you.is_not(None), ~has_rating, ~posted)
+        query = query.where(~has_rating, ~posted)
+        if filters.for_you == "recent":
+            query = query.where(Article.for_you.is_not(None))
+        else:
+            # Recommended once, by the measure the prune keeps them on.
+            query = query.where(Article.for_you_best >= FOR_YOU_KEEP_FROM)
+        if filters.for_you == "older":
+            query = query.where(Article.fetched_at < now - timedelta(days=FOR_YOU_POOL_DAYS))
+        elif filters.for_you == "timeless":
+            # The list already joins the score: a sub-query on it would correlate away.
+            query = query.where(ArticleScore.shelf_life == SHELF_LASTING)
     if filters.copies_of is not None:
         query = query.where(or_(Article.id == filters.copies_of, Article.duplicate_of_id == filters.copies_of))
     elif not filters.show_duplicates:
@@ -186,6 +202,8 @@ async def list_articles(
     page = max(filters.page, 1)
     order = (
         (Article.for_you.desc(),)
+        if filters.for_you == "recent"
+        else (Article.for_you_best.desc(),)
         if filters.for_you
         # Unscored last, then best first.
         else (ArticleScore.combined_score.is_(None), ArticleScore.combined_score.desc())

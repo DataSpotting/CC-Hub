@@ -7,7 +7,17 @@
     <div class="page-head">
       {% if filters.for_you %}
       <h1>For you</h1>
+      <nav class="tabs">
+        {% for name, label in [("recent", "Last 7 days"), ("older", "Older than 7 days"), ("timeless", "Timeless")] %}
+        <a href="/?feed=for-you{% if name != 'recent' %}&view={{ name }}{% endif %}" class="{{ 'active' if filters.for_you == name }}">{{ label }}</a>
+        {% endfor %}
+      </nav>
       {% set fy = for_you_status or {} %}
+      {% if filters.for_you == 'older' %}
+      <p class="muted">Stories recommended while they were new (a best match of 75 or more), now older than a week, best first. They are kept at least 30 days from when they were gathered (lasting ones 180); the number is the best match they had.</p>
+      {% elif filters.for_you == 'timeless' %}
+      <p class="muted">Recommended stories the scoring model judged of lasting interest (studies, reports, guidance), of any age, best first. They are kept 180 days, the newest 500 past a month.</p>
+      {% else %}
       <p class="muted">
         {% if not fy %}Not ranked yet: press Refresh, or wait for the next run.
         {% elif fy.state == 'cold' %}For you needs <strong>{{ fy.needed }} more rated {{ 'story' if fy.needed == 1 else 'stories' }}</strong> (you have {{ fy.rated }}{% if not fy.liked %}, and at least one rated 4 or 5{% endif %}). Rate stories on the <a href="/">Articles</a> page; it starts on the next run.
@@ -15,6 +25,7 @@
         {% else %}This week's {{ fy.ranked }} articles, ranked by how much each resembles the {{ fy.liked }} {{ 'story' if fy.liked == 1 else 'stories' }} you liked{% if fy.disliked %}, and unlike the {{ fy.disliked }} you didn't{% endif %}. Rated and posted stories are left out.{% endif %}
         {% if for_you_at %}Ranked {{ for_you_at | local }}.{% endif %}
       </p>
+      {% endif %}
       {% if fy.note %}<p class="reasoning not-scored">Some headlines could not be embedded: {{ fy.note }}</p>{% endif %}
       <div class="run-buttons">
         <form method="post" action="/run/foryou">
@@ -42,7 +53,7 @@
     </div>
 
     <form class="filters" method="get" action="/">
-      {% if filters.for_you %}<input type="hidden" name="feed" value="for-you">{% endif %}
+      {% if filters.for_you %}<input type="hidden" name="feed" value="for-you">{% if filters.for_you != 'recent' %}<input type="hidden" name="view" value="{{ filters.for_you }}">{% endif %}{% endif %}
       <label class="wide">Search articles
         <input type="search" name="q" value="{{ filters.q or '' }}" placeholder='fed "rate cut" -crypto' title="Every word must appear in the title, summary or outlet. &quot;Quotes&quot; keep a phrase together; -word leaves one out.">
       </label>
@@ -116,8 +127,13 @@
       <li class="article" id="a{{ article.id }}">
         {% if filters.for_you %}
         <div class="scores">
+          {% if filters.for_you == 'recent' %}
           <div class="score score-foryou" title="For you: ranks above this share of the week's articles, by how much it resembles what you liked">{{ '%.0f' % article.for_you if article.for_you is not none else '—' }}</div>
           <span class="score-label">for you</span>
+          {% else %}
+          <div class="score score-foryou" title="The best For you match it had while it was new">{{ '%.0f' % article.for_you_best if article.for_you_best is not none else '—' }}</div>
+          <span class="score-label">best match</span>
+          {% endif %}
           <div class="score {{ (score.combined_score if score else none) | score_class }}" title="Combined score, 0-100">{{ '%.0f' % score.combined_score if score else '—' }}</div>
           <span class="score-label">score</span>
         </div>
@@ -136,6 +152,7 @@
             {% else %}<a class="band band-none" href="/ratings?q={{ article.source.name | urlencode }}" title="No outside rating for this outlet, so its articles are not scored. Link it to a rated outlet or rate it yourself.">unrated</a>{% endif %}
             · {{ (article.published_at or article.fetched_at) | local }}
             {% if article.topic %}· <span class="tag">{{ article.topic.name }}</span>{% endif %}
+            {% if score and score.shelf_life == 'lasting' %}· <span class="tag tag-lasting" title="The scoring model judged it of lasting interest; if For you recommends it, it is kept 180 days">lasting</span>{% endif %}
             {% if score and score.trending_match %}· <span class="tag tag-trend" title="Matches a current trend">↑ {{ score.trending_match }}</span>{% endif %}
             {% if article.id in wide_for %}{% set w = wide_for[article.id] %}· <span class="tag tag-trend" title="This topic is on {{ w.boards | length }} trending boards">↑ trending on {{ w.boards | length }} boards: {{ w.label }}</span>{% endif %}
             {% if article.duplicate_of_id %}· <span class="tag">duplicate</span>{% endif %}
@@ -172,6 +189,16 @@
             <a class="btn btn-ghost btn-sm" href="{{ compose_url('card', words=article.title, text=article.title, link=article.url, credit=article.source.credit) }}" target="_blank" rel="noopener" title="Opens the posting app's quote card maker with this headline in it">Make a quote card</a>
             {% endif %}
           </form>
+
+          {% if article.id in with_posts %}
+          <p class="keep-note muted" title="A story with a post is never pruned">Kept: it has a post.</p>
+          {% else %}
+          <form method="post" action="/articles/{{ article.id }}/keep" class="keep-form">
+            <input type="hidden" name="next" value="{{ here }}">
+            <label class="check" title="Keep this story past the usual prune until you untick it or give it a post"><input type="checkbox" name="keep" value="1" data-keep {{ 'checked' if article.keep_from_prune }}> Prevent prune</label>
+            <noscript><button type="submit" class="btn btn-ghost btn-sm">Save</button></noscript>
+          </form>
+          {% endif %}
 
           <details class="rate" {{ 'open' if (not rating and score and score.combined_score >= 65) or filters.rated == 'noreasons' }}>
             <summary>
@@ -251,4 +278,5 @@
     <p><a href="/trends">Every platform, side by side →</a></p>
   </aside>
 </div>
+<script src="{{ static_url('js/articles.js') }}"></script>
 {% endblock %}

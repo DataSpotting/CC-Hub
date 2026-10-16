@@ -30,7 +30,7 @@ import httpx
 from sqlalchemy import exists, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator.articles import latest_rating_id
+from curator.articles import FOR_YOU_POOL_DAYS, latest_rating_id
 from curator.collection import get_state, set_state
 from curator.config import CuratorSettings
 from curator.models import Article, ArticleRating, PublishedPost
@@ -40,7 +40,7 @@ from curator.timeutils import utcnow
 logger = logging.getLogger(__name__)
 
 #: The feed covers what the Articles page shows by default.
-POOL_DAYS = 7
+POOL_DAYS = FOR_YOU_POOL_DAYS
 #: Rated articles, with headline embeddings, before the feed appears (the
 #: operator's number). At least one of them must be liked.
 MIN_RATINGS = 20
@@ -70,6 +70,9 @@ class _Item:
     vector: array | None
     interest: int = 0
     rated_at: datetime | None = None
+    #: The pool's: the best match it has had, and the liked story named then.
+    best: float | None = None
+    because: int | None = None
 
 
 @dataclass
@@ -221,7 +224,8 @@ async def _pool(session: AsyncSession, now: datetime) -> list[_Item]:
     posted = exists().where(PublishedPost.article_id == Article.id)
     rows = (
         await session.execute(
-            select(Article.id, Article.title, Article.title_embedding).where(
+            select(Article.id, Article.title, Article.title_embedding,
+                   Article.for_you_best, Article.for_you_because).where(
                 Article.duplicate_of_id.is_(None),
                 Article.fetched_at >= now - timedelta(days=POOL_DAYS),
                 ~rated,
@@ -229,7 +233,11 @@ async def _pool(session: AsyncSession, now: datetime) -> list[_Item]:
             )
         )
     ).all()
-    return [_Item(row.id, row.title, unpack_vector(row.title_embedding)) for row in rows]
+    return [
+        _Item(row.id, row.title, unpack_vector(row.title_embedding),
+              best=row.for_you_best, because=row.for_you_because)
+        for row in rows
+    ]
 
 
 async def _embed_missing(
@@ -291,11 +299,10 @@ async def refresh(
     report.disliked = sum(1 for item in usable if INTEREST_WEIGHT.get(item.interest, 0) < 0)
     report.needed = _readiness(rated)
 
-    # Last run's matches go first: articles rated, posted or aged out since are
-    # no longer in the feed.
-    await session.execute(
-        update(Article).where(Article.for_you.is_not(None)).values(for_you=None, for_you_because=None)
-    )
+    # Last run's live matches go first: articles rated, posted or aged out since
+    # are no longer in this week's feed. The best match and its "because" stay:
+    # they keep an older story recommended (the prune and the Older view read them).
+    await session.execute(update(Article).where(Article.for_you.is_not(None)).values(for_you=None))
     if report.needed:
         report.state = "cold"
     elif not ranked:
@@ -304,13 +311,22 @@ async def refresh(
         _, places, because = await asyncio.to_thread(_rank, usable, ranked, now)
         await session.execute(
             update(Article),
-            [{"id": item.id, "for_you": round(place, 1), "for_you_because": because.get(item.id)}
+            [_match_row(item, round(place, 1), because.get(item.id))
              for item, place in zip(ranked, places, strict=True)],
         )
         report.ranked = len(ranked)
     await set_state(session, STATUS_KEY, {**asdict(report), "at": now.isoformat()})
     await session.commit()
     return report
+
+
+def _match_row(item: _Item, place: float, because: int | None) -> dict:
+    """This run's match, and the best one kept: a best match only ever rises."""
+    row = {"id": item.id, "for_you": place}
+    if item.best is None or place >= item.best:
+        row["for_you_best"] = place
+        row["for_you_because"] = because or item.because
+    return row
 
 
 async def status(session: AsyncSession) -> dict:

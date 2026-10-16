@@ -21,7 +21,7 @@ STAGES = {
     "score": ("score",),
     "draft": ("draft",),
     "sync": ("sync",),
-    "all": ("collect", "trends", "score", "foryou", "draft", "sync"),
+    "all": ("collect", "trends", "score", "foryou", "draft", "sync", "prune"),
 }
 
 
@@ -37,7 +37,7 @@ def _parser() -> argparse.ArgumentParser:
         ("score", "score unscored articles with Ollama"),
         ("draft", "draft posts for high-scoring articles"),
         ("sync", "send approved posts to the droplet and read back results"),
-        ("all", "collect, trends, score, rank For you, draft, then sync"),
+        ("all", "collect, trends, score, rank For you, draft, sync, then prune if a day has passed"),
     ):
         cmd = sub.add_parser(name, help=text)
         cmd.add_argument("--dry-run", action="store_true", help="fetch and report; write nothing")
@@ -135,8 +135,26 @@ def _print_cycle(report, *, dry_run: bool = False) -> None:
         print(f"Still posting on the droplet: {s.still_queued}.")
         if s.error:
             print(f"Droplet: {s.error}")
+    if report.pruned is not None:
+        _print_prune(report.pruned, get_settings())
     for note in report.notes or []:
         print(note)
+
+
+def _print_prune(result, settings, *, dry_run: bool = False) -> None:
+    from curator.housekeeping import COPY_DAYS, FOR_YOU_DAYS, TIMELESS_CAP, TIMELESS_DAYS
+
+    verb = "Would prune" if dry_run else "Pruned"
+    print(f"{verb} {result.articles} articles:")
+    print(f"  {result.copies:6} copies of a story kept elsewhere, older than {COPY_DAYS} days")
+    print(f"  {result.ordinary:6} ordinary articles older than {settings.prune_after_days} days")
+    print(f"  {result.for_you:6} For you recommendations older than {FOR_YOU_DAYS} days")
+    print(f"  {result.timeless:6} lasting recommendations older than {TIMELESS_DAYS} days")
+    print(f"  {result.over_cap:6} lasting recommendations past the newest {TIMELESS_CAP}")
+    if not dry_run:
+        print(f"Also {result.trends} old trends and {result.photos} photos no post needs"
+              + (f"; cleared {result.ticks_cleared} Prevent prune ticks on stories with a post."
+                 if result.ticks_cleared else "."))
 
 
 def _top(counter, limit: int = 12) -> str:
@@ -436,10 +454,8 @@ async def _run(args) -> int:
         elif args.command == "prune":
             from curator.jobs import run_prune
 
-            result = await run_prune(settings, dry_run=args.dry_run)
-            verb = "Would prune" if args.dry_run else "Pruned"
-            print(f"{verb} {result.articles} articles older than {settings.prune_after_days} days"
-                  + ("." if args.dry_run else f", and {result.photos} photos no post needs."))
+            _print_prune(await run_prune(settings, dry_run=args.dry_run), settings,
+                         dry_run=args.dry_run)
     finally:
         await database.dispose()
     return 0

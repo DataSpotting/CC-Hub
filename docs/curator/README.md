@@ -90,7 +90,7 @@ All run from the repository root.
 | `python -m curator stories --dry-run` | Show which articles are the same story from several outlets (`--days N`, default 3); without `--dry-run` it folds them into the best-rated copy |
 | `python -m curator foryou` | Rank this week's articles for the For you feed (each run does this after scoring) |
 | `python -m curator foryou --report` | How well For you finds your newest likes when it has not seen them; writes nothing |
-| `python -m curator prune` | Remove unrated articles older than `PRUNE_AFTER_DAYS`, and photos no post needs (`serve` does this daily) |
+| `python -m curator prune --dry-run` | Count what the prune would remove, by kind: copies after 3 days, ordinary articles after `PRUNE_AFTER_DAYS` (10), For you picks after 30, lasting ones after 180. Without `--dry-run` it prunes (`serve` and every run cycle do this daily) |
 | `python -m curator seed` | Add the starting topics and sources (safe to re-run) |
 | `python -m curator ratings mbfc --from-file curator/data/ratings/mbfc_all.json --dry-run` | Read an outlet-ratings download and report what is in it; drop `--dry-run` to import (about once a year; `--force` to repeat) |
 | `python -m curator ratings match` | Which sources have an outside rating, and which do not (busiest unrated first) |
@@ -332,8 +332,8 @@ scored.
 ## Data
 
 Everything lives in `curator/data/curator.db` (SQLite). Back it up by
-copying that file while `serve` is stopped. Rated articles are never pruned:
-they are the training set.
+copying that file while `serve` is stopped. Rated and posted articles, and
+ones ticked "Prevent prune", are never pruned: they are the training set.
 
 ## Development
 

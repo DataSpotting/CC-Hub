@@ -280,6 +280,12 @@ async def also_reported_by(session: AsyncSession, article_ids: list[int]) -> dic
         )
     ).all()
     found: dict[int, list[str]] = {}
+    # Outlets whose copies were pruned first: they were seen first.
+    for article_id, noted in (await session.execute(
+        select(Article.id, Article.also_reported)
+        .where(Article.id.in_(article_ids), Article.also_reported.is_not(None))
+    )).all():
+        found[article_id] = list(noted)
     for original, name in rows:
         names = found.setdefault(original, [])
         if name not in names:

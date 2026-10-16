@@ -27,7 +27,7 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from curator import articles as article_service
@@ -283,21 +283,27 @@ def _keywords(raw: str | None) -> list[str]:
 async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
     q = request.query_params
     days = _int_or_none(q.get("days"))
+    for_you_view = (
+        (q.get("view") if q.get("view") in article_service.FOR_YOU_VIEWS else "recent")
+        if q.get("feed") == "for-you" else None
+    )
     filters = article_service.ArticleFilters(
         topic_id=_int_or_none(q.get("topic")),
         min_score=_float_or_none(q.get("min_score")),
         rated=q.get("rated") if q.get("rated") in ("yes", "no", "noreasons") else None,
         scored=q.get("scored") if q.get("scored") in ("yes", "no") else None,
         # Looking for something is not limited to the last week unless asked.
-        # Nor is the clean-up list: the ratings it is for are mostly older than a week.
+        # Nor is the clean-up list, or For you's older views: what they list is
+        # mostly older than a week.
         days=(0 if (q.get("q") or "").strip() or q.get("copies") or q.get("rated") == "noreasons"
+              or (for_you_view or "recent") != "recent"
               else 7) if days is None else max(days, 0),
         show_duplicates=q.get("dupes") == "1",
         mbfc=q.get("mbfc") if q.get("mbfc") in (*BAND_SCORE_RANGES, "unrated") else None,
         q=(q.get("q") or "").strip()[:200] or None,
         agency=(q.get("agency") or "").strip()[:255] or None,
         copies_of=_int_or_none(q.get("copies")),
-        for_you=q.get("feed") == "for-you",
+        for_you=for_you_view,
         page=max(_int_or_none(q.get("page")) or 1, 1),
     )
     rows, total = await article_service.list_articles(db, filters)
@@ -322,6 +328,9 @@ async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
             "wide": wide[:5],
             "wide_for": trend_service.match_articles(rows, wide),
             "also_by": await stories.also_reported_by(db, [a.id for a in rows]),
+            "with_posts": set((await db.scalars(
+                select(PublishedPost.article_id).where(PublishedPost.article_id.in_([a.id for a in rows]))
+            )).all()),
             "for_you_status": for_you_status,
             "for_you_at": datetime.fromisoformat(for_you_status["at"])
             if for_you_status and for_you_status.get("at") else None,
@@ -352,6 +361,26 @@ async def rate(article_id: int, request: Request, db: AsyncSession = Depends(dat
     except article_service.RatingRejected as exc:
         return _redirect(back, error=str(exc), anchor=f"a{article_id}")
     return _redirect(back, msg="Rating saved.", anchor=f"a{article_id}")
+
+
+@app.post("/articles/{article_id}/keep")
+async def keep_from_prune(article_id: int, request: Request,
+                          db: AsyncSession = Depends(database.get_db)):
+    """The Prevent prune tick. The page asks before unticking (articles.js)."""
+    form = await request.form()
+    back = _safe_next(form.get("next"))
+    keep = "1" in form.getlist("keep")
+    done = await db.execute(
+        update(Article).where(Article.id == article_id).values(keep_from_prune=keep)
+    )
+    if not done.rowcount:
+        return _redirect(back, error="That article no longer exists.")
+    await db.commit()
+    return _redirect(
+        back, anchor=f"a{article_id}",
+        msg="Kept from pruning until you untick it or give it a post." if keep
+        else "It can be pruned again.",
+    )
 
 
 @app.post("/articles/{article_id}/reasons")

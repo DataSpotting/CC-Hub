@@ -55,6 +55,11 @@ logger = logging.getLogger(__name__)
 
 NO_TOPIC = "none"
 TREND_WINDOW = timedelta(hours=48)
+#: How long a story stays worth reading, as the model judges it while scoring.
+#: "lasting" ones (studies, reports, guidance) are kept far longer by the prune.
+SHELF_NEWS = "news"
+SHELF_LASTING = "lasting"
+SHELF_LIVES = (SHELF_NEWS, SHELF_LASTING)
 EXAMPLES_PER_SIDE = 3
 #: Characters of summary/content given to the model per article.
 MAX_ARTICLE_CHARS = 1_500
@@ -214,6 +219,9 @@ def build_messages(article: Article, topics: list[Topic], examples: list[Example
         "below (1 = unrelated, 5 = squarely on a topic and substantive).\n"
         f"topic: the single best-matching interest by its exact name, or "
         f'"{NO_TOPIC}".\n'
+        f'shelf_life: "{SHELF_LASTING}" if the story stays useful well past this '
+        "week's news -- a study or research finding, a report or data release, "
+        f'official guidance, an explainer -- otherwise "{SHELF_NEWS}".\n'
         "reasoning: one or two sentences.\n\n"
         "Reader interests:\n" + ("\n".join(topic_lines) or "- (none configured)")
     )
@@ -242,9 +250,10 @@ def reply_schema(topic_names: list[str]) -> dict:
         "properties": {
             "relevance": {"type": "integer", "minimum": 1, "maximum": 5},
             "topic": {"type": "string", "enum": [*topic_names, NO_TOPIC]},
+            "shelf_life": {"type": "string", "enum": list(SHELF_LIVES)},
             "reasoning": {"type": "string"},
         },
-        "required": ["relevance", "topic", "reasoning"],
+        "required": ["relevance", "topic", "shelf_life", "reasoning"],
     }
 
 
@@ -256,6 +265,8 @@ class ScoreReply:
     relevance: int
     topic: str | None
     reasoning: str
+    #: SHELF_NEWS or SHELF_LASTING; None when the model gave neither.
+    shelf_life: str | None = None
 
 
 def _scale_value(raw) -> int | None:
@@ -294,7 +305,10 @@ def parse_reply(text: str, topic_names: list[str]) -> ScoreReply | None:
         logger.info("Model named an unknown topic %r; storing none.", topic_raw)
 
     reasoning = str(data.get("reasoning") or "").strip()[:2000]
-    return ScoreReply(relevance, topic, reasoning)
+    # Unlike relevance, a missing or odd shelf life leaves the score usable: it
+    # is stored as unknown (never guessed) and the story counts as ordinary news.
+    shelf = str(data.get("shelf_life") or "").strip().lower()
+    return ScoreReply(relevance, topic, reasoning, shelf if shelf in SHELF_LIVES else None)
 
 
 # --- Ollama ------------------------------------------------------------------
@@ -381,6 +395,7 @@ async def save_score(
     score.source_reliability = source_reliability
     score.combined_score = combined_score(reply.relevance, boost, source_reliability)
     score.reasoning = reply.reasoning or None
+    score.shelf_life = reply.shelf_life
     score.model_version = model_version
     score.scored_at = now
     article.score_failures = 0

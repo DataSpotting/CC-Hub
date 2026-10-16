@@ -92,11 +92,29 @@ An invented score would be trained on later.
 `rating_examples` puts the operator's recent high- and low-interest ratings,
 with their written reasons, into every prompt. Ratings are append-only -- the
 history is the training set -- and rated or posted articles are never pruned.
-Everything else goes after `PRUNE_AFTER_DAYS` (14): an unrated backlog is not
-training data, and a two-week-old story will not be posted. Inside `serve` the
-prune runs 10 minutes after start-up and then daily (`PRUNE_DELAY_MINUTES`): an
+
+**The prune keeps what is worth keeping, and drops the rest sooner** (`housekeeping.prune`, the
+operator's numbers). Never pruned: stories the operator rated (their own 1-5 -- the automatic
+score protects nothing), stories with any post, and ones ticked "Prevent prune". Everything else
+goes once older, from when it was gathered, than its kind allows: a copy of a story kept elsewhere
+3 days (`COPY_DAYS`; never scored or shown, and its outlet is first written into the kept story's
+`also_reported` so "also reported by" survives); an ordinary article `PRUNE_AFTER_DAYS` (10, was
+14: the store had reached 14,000, a fortnight's intake); a "For you" recommendation -- best match
+ever `FOR_YOU_KEEP_FROM` (75, the top quarter) -- 30 days; and a recommendation the scoring model
+judged of lasting interest 180 days, at most `TIMELESS_CAP` (500) of those past 30 days, the
+oldest first. `prune --dry-run` counts each kind. **The tick** (`Article.keep_from_prune`,
+`POST /articles/{id}/keep`) holds a story until unticked or until it has a post, when the prune
+clears it: the post keeps the story for good anyway. Unticking asks first (`static/js/articles.js`,
+the Articles page's one script; without JavaScript the Save button unticks without asking).
+**Shelf life is asked in the scoring call itself** (`shelf_life`: "news" or "lasting" --
+studies, reports, data, guidance, explainers), so it costs no extra model call; an odd or
+missing answer is stored as unknown, never guessed, and unlike relevance it does not make the
+score unusable. Scores from before it have none, so those stories count as news. The prune runs
+inside `serve` 10 minutes after start-up and then daily (`PRUNE_DELAY_MINUTES`): an
 interval job alone first fires a day after start, and the PC is restarted more
-often than that. It also drops the photos of rejected or cancelled posts past the
+often than that. **Every cycle prunes too, when the last prune is a day old** (the `prune`
+stage, `jobs.prune_if_due`, `app_state` `last_prune`, shared by every route), because a PC that
+collects from the command line or Task Scheduler never ran `serve` and so never pruned. It also drops the photos of rejected or cancelled posts past the
 cutoff (their words stay) and deletes any file in `data/media` no post names, after
 a day's grace (`housekeeping.PHOTO_GRACE`) for a request that has not committed yet.
 
@@ -544,8 +562,11 @@ embedded and says so. "Because you liked ..." names the nearest like for the top
 least unlike. An average is the right model for few, one-sided ratings and needs no numpy;
 `foryou --report` holds out the newest fifth of likes and gives their median place against the
 week (50 is chance), which is how to tell when logistic regression is worth the switch. Reasons
-are not used yet. Not built: "In case you missed it" (needs a decision on the 14-day prune) and
-"Break your bubble".
+are not used yet. **The page has three views**: Last 7 days (the live match), Older than 7 days
+and Timeless (shelf life "lasting"), the last two by `Article.for_you_best` -- the best match a
+story ever had, raised by each refresh and never cleared, since the live match is cleared once a
+story leaves the week -- for stories with a best match of 75+, all time by default. "Older than 7
+days" is the "in case you missed it" the operator asked for. Not built: "Break your bubble".
 
 ## Finding, trending and removing
 
@@ -656,7 +677,8 @@ nothing can ever match.
   Jinja resolves `obj.values` to the dict method before the key.
 - The pages work without JavaScript; only the Posts page adds some
   (`static/js/posts.js` for live counts, `image_drop.js` for pasting photos),
-  and everything it does the server also does on submit. Build DOM with
+  and the Articles page one script (`articles.js`: the Prevent prune tick saves
+  itself and asks before unticking); everything they do the server also does on submit. Build DOM with
   elements and `textContent`, never `innerHTML`: Jinja's autoescaping never
   sees what a script writes.
 - `curator.css` carries `[hidden] { display: none !important }`, because the

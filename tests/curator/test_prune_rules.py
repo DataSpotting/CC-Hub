@@ -144,3 +144,19 @@ async def test_a_cycle_prunes_only_when_a_day_has_passed(session, settings, sinc
 
     assert (result is not None) is runs
     assert (await _left(session, [old]) == set()) is runs
+
+
+async def test_an_older_database_gets_the_copy_link_index(db, tmp_path):
+    # Without it every pruned article scanned the table for its copies (foreign
+    # keys on, ON DELETE SET NULL): the first big prune took a minute.
+    import sqlite3
+
+    from curator import database
+
+    path = tmp_path / "test.db"
+    with sqlite3.connect(path) as con:
+        con.execute("DROP INDEX ix_articles_duplicate_of_id")
+    await database.init_db()
+    with sqlite3.connect(path) as con:
+        names = {row[1] for row in con.execute("PRAGMA index_list(articles)")}
+    assert "ix_articles_duplicate_of_id" in names

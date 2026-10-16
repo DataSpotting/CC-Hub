@@ -102,7 +102,10 @@ goes once older, from when it was gathered, than its kind allows: a copy of a st
 14: the store had reached 14,000, a fortnight's intake); a "For you" recommendation -- best match
 ever `FOR_YOU_KEEP_FROM` (75, the top quarter) -- 30 days; and a recommendation the scoring model
 judged of lasting interest 180 days, at most `TIMELESS_CAP` (500) of those past 30 days, the
-oldest first. `prune --dry-run` counts each kind. **The tick** (`Article.keep_from_prune`,
+oldest first. `prune --dry-run` counts each kind. **`articles.duplicate_of_id` is indexed for
+the prune's sake**: foreign keys are on and the column is `ON DELETE SET NULL`, so without the
+index each deleted article scanned the whole table for its copies -- the operator's first prune of
+6,800 took a minute (37s for 6,500 in a test, 0.4s with the index). **The tick** (`Article.keep_from_prune`,
 `POST /articles/{id}/keep`) holds a story until unticked or until it has a post, when the prune
 clears it: the post keeps the story for good anyway. Unticking asks first (`static/js/articles.js`,
 the Articles page's one script; without JavaScript the Save button unticks without asking).

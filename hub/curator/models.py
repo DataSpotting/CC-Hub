@@ -190,6 +190,10 @@ class Article(Base):
 
     __table_args__ = (
         Index("ix_articles_title_hash", "title_hash"),
+        # Foreign keys are on and this column is ON DELETE SET NULL, so without
+        # an index every deleted article scanned the whole table for its copies:
+        # the first big prune took a minute. "Also reported by" filters on it too.
+        Index("ix_articles_duplicate_of_id", "duplicate_of_id"),
         Index("ix_articles_fetched_at", "fetched_at"),
         Index("ix_articles_published_at", "published_at"),
         Index("ix_articles_category", "category"),

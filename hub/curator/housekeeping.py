@@ -79,13 +79,20 @@ async def _note_outlets(session: AsyncSession, copy_ids: list[int], doomed: set[
     for original, name in rows:
         if original is not None and original not in doomed:
             by_original.setdefault(original, []).append(name)
-    for original, names in by_original.items():
-        kept = await session.get(Article, original)
-        if kept is None:
-            continue
-        merged = list(kept.also_reported or [])
-        merged += [name for name in names if name not in merged]
-        kept.also_reported = merged
+    # In chunks, not a load per story: the first prune notes thousands.
+    originals = list(by_original)
+    for start in range(0, len(originals), 500):
+        noted = dict((await session.execute(
+            select(Article.id, Article.also_reported)
+            .where(Article.id.in_(originals[start : start + 500]))
+        )).all())
+        changes = []
+        for original, before in noted.items():
+            merged = list(before or [])
+            merged += [name for name in by_original[original] if name not in merged]
+            changes.append({"id": original, "also_reported": merged})
+        if changes:
+            await session.execute(update(Article), changes)
 
 
 async def prune(

@@ -51,6 +51,9 @@ async def lifespan(app: FastAPI):
             + ", ".join(missing)
             + ". Generate them with: python scripts/gen_secrets.py"
         )
+    hash_problem = settings.admin_hash_problem()
+    if hash_problem:
+        raise RuntimeError(hash_problem)
 
     settings.ensure_media_dirs()
 

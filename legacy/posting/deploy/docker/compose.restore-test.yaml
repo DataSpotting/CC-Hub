@@ -28,7 +28,28 @@ services:
     <<: *service
     image: mysql:8.4.11@sha256:0f51e63e537a1f176423fa03ef559aabe6fa4372a53160a44bc7e75da7d15364
     user: "999:999"
-    env_file: ${RESTORE_DIR:?set RESTORE_DIR}/mysql.env
+    # MySQL's own setup script pastes these two passwords into SQL between single
+    # quotes, unescaped: a ' ends the string (setup fails, and the restart then
+    # skips it, leaving root with no password) and a \ is read as an escape (the
+    # stored password differs from this one). Refuse them before it runs.
+    entrypoint:
+      - sh
+      - -c
+      - |
+        for name in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD; do
+          case "$$(printenv "$$name")" in
+            *"'"*|*\\*)
+              echo "mysql.env: $$name contains ' or \\, which MySQL's setup cannot take." >&2
+              echo "Every other character is fine. Choose another password." >&2
+              exit 1 ;;
+          esac
+        done
+        exec docker-entrypoint.sh "$$@"
+      - docker-entrypoint.sh
+    # Taken literally, as in compose.yaml: a $ in a password stays a $.
+    env_file:
+      - path: ${RESTORE_DIR:?set RESTORE_DIR}/mysql.env
+        format: raw
     environment:
       TZ: UTC
     command:
@@ -55,7 +76,9 @@ services:
       dockerfile: deploy/docker/Dockerfile
     image: cc-socialposting:local
     user: "10001:10001"
-    env_file: ${RESTORE_DIR:?set RESTORE_DIR}/app.env
+    env_file:
+      - path: ${RESTORE_DIR:?set RESTORE_DIR}/app.env
+        format: raw
     environment:
       MEDIA_ROOT: /data/media
       FORWARDED_ALLOW_IPS: *nginx_web_ip

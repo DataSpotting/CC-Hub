@@ -66,9 +66,29 @@ are in the image) with `expires 7d`, which is not `add_header` and so keeps the
 four security headers. nginx mounts only `media/generated`, read-only, so no
 config mistake can serve an upload.
 
-**Compose expands `$` in `env_file` values.** The Argon2 hash is `$argon2id$v=19$...`,
-so unquoted in `app.env` it lost its `$argon2id`, `$v` and `$m` parts -- a warning
-at `docker compose` time, nothing at runtime -- and no password logged in. Single-quote it (and any value with a `$`); `app.env.example` says so.
+**Both env files are read literally (`format: raw`).** Compose's default env-file
+format expands `$NAME`, so the Argon2 hash (`$argon2id$v=19$...`) lost its `$`
+parts and no password logged in, and a `$` in a password changed silently;
+quoting fixed one value at a time and broke the old `.env` copied for the restore
+test. Raw means every character is taken as written, quotes and trailing spaces
+included -- so `Settings._unquote_hash` strips a pair of quotes from the hash (it
+never contains any), and `admin_hash_problem()` stops startup for a hash that does
+not start `$argon2`, which otherwise fails every login as a wrong password. A test
+checks every `env_file` in both compose files says `format: raw`.
+
+**The database password can stand apart from the URL** (`DATABASE_PASSWORD`,
+applied in `Settings._apply_database_password` with SQLAlchemy's own escaping). In
+`DATABASE_URL` an `@` ends the password and a `%` starts an escape. Because the
+rendered URL can then carry `%40`, `migrations/env.py` doubles `%` for alembic's
+ConfigParser, which reads `%` as interpolation.
+
+**The MySQL passwords cannot contain `'` or `\`**, and `compose.yaml` wraps the
+mysql entrypoint to refuse them. The image's `docker-entrypoint.sh` pastes
+`MYSQL_ROOT_PASSWORD` and `MYSQL_PASSWORD` into SQL between single quotes,
+unescaped: a `'` failed the setup, the restart skipped it (the data directory
+existed), and MySQL came up healthy with root's password still empty; a `\` is
+read as an escape, so the stored password differed from the file's. `$` in that
+wrapper is `$$` because the compose file itself is interpolated.
 
 **`stop_grace_period: 30s`.** The scheduler drains mid-send posts for up to
 `SHUTDOWN_DRAIN_SECONDS` (20) on SIGTERM; Docker's default of 10 seconds would kill

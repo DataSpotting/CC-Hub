@@ -229,9 +229,17 @@ mid-send when the old container is stopped finishes and is logged first.
 reported by name at startup. `docker compose ps` shows which container is not
 healthy; the app waits for MySQL's healthcheck before it starts at all.
 
-**The password is right but the login fails.** `ADMIN_PASSWORD_HASH` in
-`app.env` is not in single quotes, and Compose has expanded its `$` parts away.
-See the README, "Settings".
+**The app stops at startup: "ADMIN_PASSWORD_HASH does not look like an Argon2
+hash".** The hash in `app.env` is damaged, usually because its `$` parts were
+expanded away by an env file that was not read literally. Copy it again from the
+old `.env`, or make a new one; see the README, "Settings".
+
+**`Access denied` from MySQL, or the app cannot connect.** A password with an `@`
+or `%` inside `DATABASE_URL` breaks the address: put it in `DATABASE_PASSWORD`
+instead. The mysql container refusing to start over a `'` or `\` in a password
+is on purpose: MySQL's setup cannot take those two characters. If MySQL's
+passwords were changed in `mysql.env` after its first start, they changed
+nothing -- MySQL keeps the ones it was created with.
 
 **Login works, then the next page asks again.** `PUBLIC_BASE_URL` is `https://`
 while the page is open over plain http (the cookie is Secure). Through the

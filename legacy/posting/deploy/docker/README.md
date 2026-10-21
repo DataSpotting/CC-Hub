@@ -73,28 +73,53 @@ chmod 600 /srv/stacks/posting/*.env
 ```
 
 Edit both. `mysql.env` sets the root password and the app's database user;
-`app.env` takes the same user's password in `DATABASE_URL`, with `mysql` as the
-host.
+`app.env` takes the same user's password in `DATABASE_PASSWORD`, with `mysql` as
+the host in `DATABASE_URL`.
+
+**Passwords with special characters.** Both files are read *literally*
+(`format: raw` in `compose.yaml`), so write every value exactly as it is: no
+quotes, no backslashes, nothing after it. `$ @ % # ! & * ? / " :` and spaces are
+all just characters. Three rules are left:
+
+- **No quotes and no trailing spaces**, because they would become part of the
+  value. The exception is `ADMIN_PASSWORD_HASH`: an Argon2 hash never contains
+  quotes, so the app strips any around it. A hash put in single quotes (as an
+  earlier version of this README said to) still works, and so does the
+  unquoted hash from the old `.env`.
+- **The database password goes in `DATABASE_PASSWORD`, not inside
+  `DATABASE_URL`.** Inside the URL an `@` ends the password and a `%` starts an
+  escape. The app puts `DATABASE_PASSWORD` into the URL with the escaping done
+  for you; leave the password out of the URL
+  (`mysql+asyncmy://smp@mysql:3306/social_media_posting`).
+- **The two MySQL passwords cannot contain `'` or `\`.** MySQL's own setup
+  script pastes them into SQL unescaped. The mysql container refuses to start
+  with either, with a message saying so, instead of half-finishing its setup.
+
+Older Docker Compose releases do not know `format: raw` and refuse the file
+outright; if `docker compose config` complains about `format`, update Docker.
 
 **Coming from the current server's `.env`**, copy its values across with these
 changes:
 
 | Setting | Change |
 |---------|--------|
-| `DATABASE_URL` | host becomes `mysql:3306`; user and password as in `mysql.env` |
-| `ADMIN_PASSWORD_HASH` | **wrap it in single quotes**: `ADMIN_PASSWORD_HASH='$argon2id$v=19$...'` |
-| any other value containing `$` | single quotes too |
+| `DATABASE_URL` | `mysql+asyncmy://smp@mysql:3306/social_media_posting`, no password in it |
+| `DATABASE_PASSWORD` | new: `MYSQL_PASSWORD` from `mysql.env`, as it is |
+| `ADMIN_PASSWORD_HASH` | unchanged, copied as it is (quotes optional, see above) |
 | `MEDIA_ROOT`, `APP_HOST`, `APP_PORT` | delete (compose fixes `MEDIA_ROOT=/data/media`; the container always listens on 8080) |
 | `PUBLIC_BASE_URL` | the public `https://` hostname the tunnel serves |
 | everything else | unchanged -- above all the same `CREDENTIAL_ENCRYPTION_KEY`, or every stored platform token becomes unreadable |
 
-The quotes matter because Compose expands `$NAME` inside `env_file` values: an
-unquoted Argon2 hash loses its `$argon2id`, `$v` and `$m` parts without an
-error, and then no password logs in. Check what the container will get with:
+Check what the containers will get:
 
 ```bash
-docker compose config | grep ADMIN_PASSWORD_HASH    # shows $$argon2id$$... -- doubled $ is right
+docker compose config | grep -E 'ADMIN_PASSWORD_HASH|_PASSWORD'
+# The hash shows as $$argon2id$$v=19$$m=...: config prints each $ doubled, which is right.
 ```
+
+If the app's log says `ADMIN_PASSWORD_HASH does not look like an Argon2 hash`, the
+hash is damaged (usually its `$` parts were expanded away). Copy it again from the
+old `.env`, or make a new one (below).
 
 **Secrets for a new install.** Build the image, then generate them in a
 throwaway container with no network:
@@ -104,7 +129,7 @@ docker compose build app
 docker run --rm -it --network none cc-socialposting:local python scripts/gen_secrets.py
 ```
 
-Paste the three lines into `app.env`, putting the hash in single quotes.
+Paste the three lines into `app.env` as they are.
 
 ## 3. The tunnel
 
@@ -281,6 +306,16 @@ rt build app
 
 `mysql/` must start empty: MySQL creates the database and the app's user from
 `mysql.env` on that first start, and the dump fills it.
+
+`app.env` here can be the old server's `.env`, copied as it is: values are read
+literally, so the unquoted `ADMIN_PASSWORD_HASH` keeps its `$` parts (quotes
+around it are fine too). Its `DATABASE_URL` must point at `mysql:3306` with the
+password of `mysql.env`'s `MYSQL_PASSWORD`, best given as `DATABASE_PASSWORD`
+(README, [Settings](#2-settings)). Check before going on:
+
+```bash
+rt config | grep -E 'ADMIN_PASSWORD_HASH|_PASSWORD'    # the hash starts $$argon2id$$
+```
 
 **2. Check the isolation -- before the app is started.** A throwaway container
 on the app's own networks tries to reach the internet:

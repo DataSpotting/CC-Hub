@@ -19,7 +19,9 @@ from app.database import Base
 from app import models  # noqa: F401  (import registers the models)
 
 config = context.config
-config.set_main_option("sqlalchemy.url", settings.database_url)
+# Doubled because alembic's config is a ConfigParser, which reads % as the start
+# of an interpolation: a URL-escaped password (%40 for @) would not even load.
+config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)

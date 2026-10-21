@@ -8,8 +8,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -25,6 +26,11 @@ class Settings(BaseSettings):
     database_url: str = (
         "mysql+asyncmy://smp:devpass@127.0.0.1:3307/social_media_posting"
     )
+    #: The database password on its own, put into DATABASE_URL here with the
+    #: URL's own escaping. Typed into the URL itself, an @ ends the password
+    #: and a % starts an escape, so a password with either fails to connect.
+    #: Empty keeps whatever password DATABASE_URL carries.
+    database_password: str = ""
 
     # --- App ---
     app_host: str = "127.0.0.1"
@@ -80,6 +86,24 @@ class Settings(BaseSettings):
         except (ZoneInfoNotFoundError, ValueError) as exc:
             raise ValueError(f"APP_TIMEZONE {value!r} is not a valid IANA name") from exc
         return value
+
+    @field_validator("admin_password_hash")
+    @classmethod
+    def _unquote_hash(cls, value: str) -> str:
+        # An Argon2 hash never contains quotes or spaces, so a pair around it
+        # can only be left over from quoting it in an env file -- which a
+        # literal (format: raw) env file passes through as part of the value.
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1].strip()
+        return value
+
+    @model_validator(mode="after")
+    def _apply_database_password(self) -> Settings:
+        if self.database_password:
+            url = make_url(self.database_url).set(password=self.database_password)
+            self.database_url = url.render_as_string(hide_password=False)
+        return self
 
     @field_validator("public_base_url")
     @classmethod
@@ -165,6 +189,25 @@ class Settings(BaseSettings):
         if not self.admin_password_hash:
             missing.append("ADMIN_PASSWORD_HASH")
         return missing
+
+    def admin_hash_problem(self) -> str | None:
+        """Why ADMIN_PASSWORD_HASH cannot be a usable hash, or None.
+
+        A damaged hash is not an error anywhere else: every login just fails
+        as a wrong password. The usual damage is Docker Compose expanding the
+        hash's $argon2id, $v and $m parts away as if they were variables.
+        """
+        value = self.admin_password_hash
+        if not value or value.startswith("$argon2"):
+            return None
+        return (
+            # Not quoted back: a password pasted here by mistake would be logged.
+            "ADMIN_PASSWORD_HASH does not look like an Argon2 hash: it should "
+            "start with $argon2id$. If its $-parts are missing, something "
+            "expanded them as variables -- in Docker, the env file needs "
+            "`format: raw` (deploy/docker/compose.yaml). Otherwise make a new "
+            "one with scripts/gen_secrets.py."
+        )
 
 
 @lru_cache

@@ -39,10 +39,36 @@ services:
     # The image's own mysql user. Started as it, the entrypoint needs no root
     # to chown or step down, so no capability has to come back.
     user: "999:999"
+    # MySQL's own setup script pastes these two passwords into SQL between single
+    # quotes, unescaped: a ' ends the string (setup fails, and the restart then
+    # skips it, leaving root with no password) and a \ is read as an escape (the
+    # stored password differs from this one). Refuse them before it runs.
+    entrypoint:
+      - sh
+      - -c
+      - |
+        for name in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD; do
+          case "$$(printenv "$$name")" in
+            *"'"*|*\\*)
+              echo "mysql.env: $$name contains ' or \\, which MySQL's setup cannot take." >&2
+              echo "Every other character is fine. Choose another password." >&2
+              exit 1 ;;
+          esac
+        done
+        exec docker-entrypoint.sh "$$@"
+      - docker-entrypoint.sh
     # MYSQL_ROOT_PASSWORD, MYSQL_DATABASE, MYSQL_USER, MYSQL_PASSWORD. Kept in
     # the container's environment on purpose: the nightly backup reads
     # $MYSQL_ROOT_PASSWORD through `docker compose exec`.
-    env_file: /srv/stacks/posting/mysql.env
+    # format: raw on both env files: every character is taken as written. In
+    # Compose's default format a $ starts a variable, so the Argon2 hash lost
+    # its $argon2id, $v and $m parts and passwords with a $ changed silently.
+    # format: raw on both env files: every character is taken as written. In
+    # Compose's default format a $ starts a variable, so the Argon2 hash lost
+    # its $argon2id, $v and $m parts and passwords with a $ changed silently.
+    env_file:
+      - path: /srv/stacks/posting/mysql.env
+        format: raw
     environment:
       TZ: UTC
     command:
@@ -72,7 +98,9 @@ services:
       dockerfile: deploy/docker/Dockerfile
     image: cc-socialposting:local
     user: "10001:10001"
-    env_file: /srv/stacks/posting/app.env
+    env_file:
+      - path: /srv/stacks/posting/app.env
+        format: raw
     environment:
       # Set here so app.env cannot move them.
       MEDIA_ROOT: /data/media

@@ -1,8 +1,9 @@
 """Serving media files.
 
-In production Nginx serves ``/media/`` directly and never reaches this router
-(see deploy/nginx.conf). It exists so the app is fully usable in development,
-and as a fallback if the Nginx location is missing.
+In production Nginx serves ``/media/generated/`` directly and never reaches
+this router for it (see deploy/docker/nginx.conf); everything else under
+``/media/`` comes here, behind the login. It exists so the app is fully usable
+in development, and as a fallback if the Nginx location is missing.
 
 Generated cards are public: Instagram will later require media to be fetchable
 from a public HTTPS URL, and gating it behind the session cookie would make

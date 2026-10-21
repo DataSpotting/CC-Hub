@@ -1,7 +1,15 @@
 # Notes for future sessions
 
 Conventions and decisions that are not obvious from reading a single file.
-See `README.md` for what the project is and `deploy/DEPLOY.md` for the droplet.
+See `README.md` for what the project is, `deploy/DEPLOY.md` for the server and
+`deploy/docker/README.md` for its containers.
+
+"The droplet" in these notes, and in the curator's code (`DROPLET_URL`,
+`droplet.py`), is the server the app runs on. It was a 1 GB DigitalOcean droplet;
+it is now the operator's home server, in Docker behind a Cloudflare Tunnel. The
+1 GB and one-CPU figures in the reasons below are the droplet's, kept as the
+reasons were given -- the home server has more room, but one process and a
+light footprint are still the design.
 
 ## Environment
 
@@ -14,6 +22,72 @@ scripts/devserver.sh restart                      # start/stop/restart/log
 
 `scripts/devserver.sh log 40` tails the dev server. It runs one worker on
 purpose — see below.
+
+## Deployment (Docker)
+
+Production is `deploy/docker/compose.yaml`: `mysql`, `app`, `nginx`, `cloudflared`
+(names fixed: the operator's backup and the curator address them). The old
+droplet files are in `deploy/archive/droplet/`, for the record only.
+
+**Nothing is published on the host, and the tunnel is the only way in.**
+cloudflared dials out to Cloudflare and hands requests to nginx on 8081 over the
+internal `tunnel` network. `db`, `web`, `tunnel` and `posting-api` are internal (no
+route out); the app alone is on `egress`, for the platforms' APIs. cloudflared has
+its own `cloudflared-egress` rather than sharing `egress`: every container on a
+network can reach every other, so sharing it would let cloudflared reach the app's
+8080 directly and skip nginx -- its limits, headers and body cap.
+
+**Each container runs read-only, as a fixed non-root uid, with `cap_drop: ALL`
+and nothing added back** (none was needed: mysql 999, app 10001, nginx 101,
+cloudflared 65532; the host directories are chowned to those, so changing a uid
+means re-chowning). The app writes only under `MEDIA_ROOT` (`/data/media`, a
+volume) and `/tmp`, a tmpfs where python-multipart spools uploads over 1 MB.
+Bytecode is compiled into the image and `PYTHONDONTWRITEBYTECODE` is set, since
+nothing can cache it later. A new feature that writes anywhere else fails with
+EROFS in production while passing every test -- put it under `MEDIA_ROOT`. mysql
+runs as its own uid so its entrypoint needs no root to chown or step down. nginx
+bypasses its image's entrypoint scripts, which rewrite files under `/etc/nginx`.
+
+**Two proxies, each trusted only from one place.** nginx takes the visitor's
+address from `CF-Connecting-IP` only from the tunnel subnet (`set_real_ip_from`,
+which must match `compose.yaml`'s `tunnel` subnet), and sends the app
+`X-Forwarded-For: $remote_addr` -- that one address, whatever the client sent.
+uvicorn believes `X-Forwarded-For` only from nginx's fixed address on `web`
+(`FORWARDED_ALLOW_IPS`, one YAML anchor with the `ipv4_address`). Without the
+first, every visitor would arrive as cloudflared and the login limits would lock
+everyone out together; without the second, anyone on `posting-api` could name
+their own address. The app has a fixed address too, because nginx resolves
+`app` once at start and a recreated container would otherwise move away from it.
+
+**`proxy_set_header` follows the `add_header` rule**: a location with any of its
+own inherits none of the server's. `deploy/docker/nginx.conf` sets them all at
+server level and no location sets one; `/static/` is proxied to the app (its files
+are in the image) with `expires 7d`, which is not `add_header` and so keeps the
+four security headers. nginx mounts only `media/generated`, read-only, so no
+config mistake can serve an upload.
+
+**Compose expands `$` in `env_file` values.** The Argon2 hash is `$argon2id$v=19$...`,
+so unquoted in `app.env` it lost its `$argon2id`, `$v` and `$m` parts -- a warning
+at `docker compose` time, nothing at runtime -- and no password logged in. Single-quote it (and any value with a `$`); `app.env.example` says so.
+
+**`stop_grace_period: 30s`.** The scheduler drains mid-send posts for up to
+`SHUTDOWN_DRAIN_SECONDS` (20) on SIGTERM; Docker's default of 10 seconds would kill
+them first -- the same reason the systemd unit had `TimeoutStopSec=30`.
+
+**`posting-api` is created by this stack, named without the project prefix**, so
+the curator's compose can join it as `external`. The app is `posting-app` there.
+The curator reaches the app directly, not through nginx; its requests are not
+trusted for `X-Forwarded-For`, and `/api/curator/*` needs its token as ever.
+
+**The restore test (`compose.restore-test.yaml`) gives the app no route out.** A
+restored backup holds live tokens and posts that are due. nginx alone gets a
+non-internal network (`front`), only because Docker publishes no port for a
+container whose networks are all internal; it is published on 127.0.0.1. The file
+forces `PUBLIC_BASE_URL=http://localhost:8081` -- an `https://` one marks the
+login cookie Secure and a browser never sends it back over http -- and `DRY_RUN`.
+
+**Images are pinned by tag and digest** (the digest of the multi-arch index, so it
+works on any architecture). Moving one is a deliberate change, like `GRAPH_VERSION`.
 
 ## Decisions that will look odd without the reason
 
@@ -759,9 +833,10 @@ language, and a German bullet under an English author is worse than a lost quote
   encodes it. These messages are built from user input, and interpolated raw a
   `#` truncates the message and an `&` splits it into a second parameter.
 - `add_header` in Nginx does **not** inherit into a location that sets one of
-  its own. `deploy/nginx.conf` repeats the four security headers in every
+  its own. `deploy/docker/nginx.conf` repeats the four security headers in every
   location that adds a header; forgetting to silently drops all of them for
   that path, which is how `/media/generated/` was served without `nosniff`.
+  `proxy_set_header` works the same way, so those are set at server level only.
 - Jinja: do not name a template context key `values`, `items` or `keys` —
   Jinja resolves `obj.values` to the dict method before the key. That cost a
   500 once.
@@ -841,8 +916,9 @@ how often that test failed.
 
 **Changes go to `main` once the operator has approved the plan and tests and ruff
 pass** (operator's standing instruction, which replaced the UI-only rule): no side
-branches. Nothing deploys by itself -- the droplet updates on a manual `git pull`
-(deploy/DEPLOY.md, "Updating") -- and git keeps every step reversible.
+branches. Nothing deploys by itself -- the server updates on a manual `git pull`
+and image rebuild (deploy/DEPLOY.md, "Updating") -- and git keeps every step
+reversible.
 
 **The header is sticky and each page supplies its own "Jump to" row.** `base.html`
 renders `{% block jump %}` as a second row under the page links, and omits the row
@@ -989,7 +1065,7 @@ Icons, CC0, `currentColor`). A platform with no entry shows no icon, so a new ad
 does not break a page; add its path there to give it one.
 
 **Static files are linked through `static_url()`, which adds `?v=<mtime>`.** Nginx
-serves `/static/` with `expires 7d`, so an unversioned `app.css` stays in a browser
+caches `/static/` with `expires 7d`, so an unversioned `app.css` stays in a browser
 for a week after a deploy: new HTML, old styles (no pinned header, unstyled jump
 links). Use `static_url('...')` for any new CSS/JS link.
 

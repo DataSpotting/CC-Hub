@@ -2,7 +2,7 @@
 
 Self-hosted posting to several social platforms at once, with scheduling,
 quote rotation and generated quote cards. FastAPI, MySQL, plain HTML and CSS,
-running on a single small droplet.
+running in Docker on a small home server behind a Cloudflare Tunnel.
 
 **Working now:** manual scheduled posts, the quote poster with cooldown
 rotation configured from an **Automation** page, and the Pillow card generator,
@@ -46,7 +46,8 @@ Open <http://127.0.0.1:8080> and log in with the password you chose.
 validated against each platform's real rules and are written to the log, but
 nothing is sent. You can explore everything before touching an API key.
 
-For the droplet, see [deploy/DEPLOY.md](deploy/DEPLOY.md).
+For the server (Docker, behind a Cloudflare Tunnel), see [deploy/DEPLOY.md](deploy/DEPLOY.md)
+and [deploy/docker/README.md](deploy/docker/README.md).
 
 ---
 
@@ -215,7 +216,7 @@ services/
   token_refresh.py       renews expiring platform tokens from the daily job
 templates/ static/       Jinja2, one hand-written stylesheet, the card font
 scripts/                 init_db · seed_demo · fetch_wikiquote · fetch_author_photos · meta_token · gen_secrets · cleanup · devserver
-deploy/                  systemd unit, Nginx config, DEPLOY.md
+deploy/                  DEPLOY.md; docker/ (image, compose, Nginx); archive/droplet/
 tests/                   581 tests against a real MySQL
 ```
 
@@ -282,7 +283,7 @@ a public URL.
 
 **Threads** — free, no App Review: add yourself as a Threads Tester instead.
 500 characters, with emoji counted by their UTF-8 bytes, so one emoji is up to
-four. Text posts work anywhere; **image posts need the droplet**, because Meta
+four. Text posts work anywhere; **image posts need the server**, because Meta
 fetches the image from `PUBLIC_BASE_URL` rather than taking the bytes. Tokens
 last 60 days and are renewed weekly by the daily job; Settings shows when, and
 the dashboard warns if a renewal fails.
@@ -291,7 +292,7 @@ the dashboard warns if a renewal fails.
 Business Account linked to the Page, and the same kind of Page access token.
 No text-only post exists, so every post needs an image; cards render as
 **JPEG** for exactly this reason. Meta fetches the image from
-`PUBLIC_BASE_URL` like Threads, so **image posts need the droplet**. Capped at
+`PUBLIC_BASE_URL` like Threads, so **image posts need the server**. Capped at
 100 posts per rolling 24 hours; the app treats that error as final rather than
 retrying it. Unverified against a real account — see the caveat above.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Housekeeping for the droplet's disk.
+"""Housekeeping for the server's disk.
 
 Three things accumulate under MEDIA_ROOT and are pruned here:
 
@@ -10,10 +10,11 @@ Three things accumulate under MEDIA_ROOT and are pruned here:
 
 A photo belonging to a pending or processing post is never touched.
 
-It reads the database to know which posts still need their files, so run it as
-the user the app runs as (www-data). From that user's crontab, e.g. weekly:
-    0 4 * * 0 /home/social-media-posting/venv/bin/python \
-        /home/social-media-posting/scripts/cleanup.py --days 30 --apply
+It reads the database to know which posts still need their files, so run it
+inside the app container, as the app's own user. From root's crontab, e.g.
+weekly (deploy/docker/README.md):
+    0 4 * * 0 cd /srv/stacks/posting && \
+        docker compose exec -T app python scripts/cleanup.py --days 30 --apply
 
 Usage:
     python scripts/cleanup.py                 # dry run, shows what would go
@@ -35,8 +36,14 @@ from services import housekeeping
 
 
 async def run(args: argparse.Namespace) -> int:
-    async with SessionLocal() as session:
-        plan = await housekeeping.plan_cleanup(session, days=args.days)
+    try:
+        async with SessionLocal() as session:
+            plan = await housekeeping.plan_cleanup(session, days=args.days)
+    finally:
+        # In this loop, not a second asyncio.run(): the pooled connection was
+        # opened here, and closing it from another loop printed a traceback
+        # ("Event loop is closed") at the end of every run.
+        await dispose_engine()
 
     if not plan.total:
         print(f"Nothing older than {args.days} days to remove.", end="")
@@ -75,10 +82,7 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    try:
-        return asyncio.run(run(args))
-    finally:
-        asyncio.run(dispose_engine())
+    return asyncio.run(run(args))
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
-# /etc/systemd/system/social-posting.service
+# /etc/systemd/system/social-posting.service  (ARCHIVED: the droplet setup; the
+# app now runs in Docker, deploy/docker/compose.yaml)
 #
 # Differs from the spec's unit in three ways that matter:
 #

@@ -1,0 +1,181 @@
+# CC-SocialPosting on the home server, behind a Cloudflare Tunnel.
+# Setup, first start and day-to-day commands: deploy/docker/README.md.
+#
+# Every path is absolute, so this file can be used in place or through a
+# symlink at /srv/stacks/posting/compose.yaml. Nothing publishes a port on the
+# host: the only way in from outside is cloudflared, which dials out.
+#
+#   cloudflared ──tunnel── nginx ──web── app ──db── mysql
+#        │                                │
+#   cloudflared-egress (internet)         ├── egress (internet: the platforms)
+#                                         └── posting-api (the curator)
+
+name: posting
+
+# The addresses the configuration depends on. nginx's on `web` is the one
+# address the app believes X-Forwarded-For from; the tunnel subnet is repeated
+# in nginx.conf (set_real_ip_from). If a subnet clashes with your LAN, change
+# it here and there together.
+x-addresses:
+  nginx-web: &nginx_web_ip 172.31.241.10
+  app-web: &app_web_ip 172.31.241.20
+  nginx-tunnel: &nginx_tunnel_ip 172.31.242.10
+  cloudflared-tunnel: &cloudflared_tunnel_ip 172.31.242.20
+
+x-service: &service
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  # Docker's default log driver never rotates.
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "5"}
+
+services:
+  mysql:
+    <<: *service
+    image: mysql:8.4.11@sha256:0f51e63e537a1f176423fa03ef559aabe6fa4372a53160a44bc7e75da7d15364
+    # The image's own mysql user. Started as it, the entrypoint needs no root
+    # to chown or step down, so no capability has to come back.
+    user: "999:999"
+    # MYSQL_ROOT_PASSWORD, MYSQL_DATABASE, MYSQL_USER, MYSQL_PASSWORD. Kept in
+    # the container's environment on purpose: the nightly backup reads
+    # $MYSQL_ROOT_PASSWORD through `docker compose exec`.
+    env_file: /srv/stacks/posting/mysql.env
+    environment:
+      TZ: UTC
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      # Scheduling is all UTC; keep the server honest about it.
+      - --default-time-zone=+00:00
+    volumes:
+      - /srv/data/posting/mysql:/var/lib/mysql
+    tmpfs:
+      - /var/run/mysqld:uid=999,gid=999,mode=0755
+      - /tmp:uid=999,gid=999,mode=0700
+    networks: [db]
+    healthcheck:
+      # Over TCP, so the entrypoint's first-run server (which has networking
+      # off) does not count as up. A ping needs no password.
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+
+  app:
+    <<: *service
+    build:
+      context: /srv/src/CC-SocialPosting
+      dockerfile: deploy/docker/Dockerfile
+    image: cc-socialposting:local
+    user: "10001:10001"
+    env_file: /srv/stacks/posting/app.env
+    environment:
+      # Set here so app.env cannot move them.
+      MEDIA_ROOT: /data/media
+      FORWARDED_ALLOW_IPS: *nginx_web_ip
+    volumes:
+      - /srv/data/posting/media:/data/media
+    tmpfs:
+      # python-multipart spools uploads over 1 MB here; a 32 MB request fits
+      # several times over.
+      - /tmp:size=256m,mode=1777
+    # The scheduler drains posts mid-send for up to 20 s
+    # (SHUTDOWN_DRAIN_SECONDS); Docker's default 10 s would kill them first.
+    stop_grace_period: 30s
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks:
+      db: {}
+      web:
+        ipv4_address: *app_web_ip
+      egress: {}
+      posting-api:
+        aliases: [posting-app]
+
+  nginx:
+    <<: *service
+    image: nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+    user: "101:101"
+    # Straight to nginx: the image's entrypoint scripts rewrite files under
+    # /etc/nginx, which a read-only root refuses, and the config is ours.
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    volumes:
+      - /srv/src/CC-SocialPosting/deploy/docker/nginx.conf:/etc/nginx/nginx.conf:ro
+      - /srv/data/posting/media/generated:/srv/media/generated:ro
+    tmpfs:
+      - /tmp:mode=1777
+    depends_on:
+      app:
+        condition: service_healthy
+    networks:
+      web:
+        ipv4_address: *nginx_web_ip
+      tunnel:
+        ipv4_address: *nginx_tunnel_ip
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/nginx-health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  cloudflared:
+    <<: *service
+    image: cloudflare/cloudflared:2026.10.2@sha256:0e56c13c7058fcef9c4f0e7d83372f82330548dbf8f8b366f3d8b506526d93b2
+    user: "65532:65532"
+    # Metrics on loopback only, for the healthcheck; on 0.0.0.0 nginx could
+    # reach them across the tunnel network.
+    command:
+      - tunnel
+      - --no-autoupdate
+      - --config
+      - /etc/cloudflared/config.yml
+      - --metrics
+      - 127.0.0.1:20241
+      - run
+    volumes:
+      # config.yml and the tunnel's credentials JSON; ingress -> http://nginx:8081.
+      - /srv/data/posting/cloudflared:/etc/cloudflared:ro
+    depends_on:
+      nginx:
+        condition: service_healthy
+    networks:
+      tunnel:
+        ipv4_address: *cloudflared_tunnel_ip
+      cloudflared-egress: {}
+    healthcheck:
+      test: ["CMD", "cloudflared", "tunnel", "--metrics", "127.0.0.1:20241", "ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+networks:
+  db:
+    internal: true
+  web:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.241.0/24
+  tunnel:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.242.0/24
+  # The curator's compose joins this as `external: true` and calls
+  # http://posting-app:8080/api/curator/* and /health. Named without the
+  # project prefix so that name is fixed.
+  posting-api:
+    name: posting-api
+    internal: true
+  # The app's way out to the platforms' APIs, GIPHY and Wikipedia.
+  egress: {}
+  # cloudflared's own way out, not shared with the app: a container on a
+  # network can reach every other container on it, so sharing `egress` would
+  # let cloudflared talk to the app's port 8080 and skip nginx.
+  cloudflared-egress: {}

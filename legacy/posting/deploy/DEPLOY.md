@@ -1,181 +1,27 @@
-# Deploying to the droplet
+# Deploying
 
-Target: the existing $7 DigitalOcean droplet, behind Nginx and TLS on a real
-domain, with MySQL already installed.
+The app runs in Docker on the operator's home server, reached only through a
+Cloudflare Tunnel: MySQL, the app, nginx and cloudflared, each in its own
+read-only container with no port open on the host. Earlier notes (CLAUDE.md,
+the curator's `DROPLET_URL`) still call it "the droplet"; that now means this
+server.
 
-Work through this in order. Steps 1–6 get the app running behind a login;
-step 7 onwards connects the platforms.
+The droplet's instructions -- apt, certbot, ufw, systemd, a venv -- are kept in
+[deploy/archive/droplet/](archive/droplet/DEPLOY.md) for the record.
+
+Work through this in order. Step 1 gets the app running behind a login; step 2
+onwards connects the platforms. Commands run on the server as root, from
+`/srv/stacks/posting`.
 
 ---
 
-## 1. Point a domain at the droplet
+## 1. Install
 
-Create an `A` record for the hostname you want (say `posting.example.com`)
-pointing at the droplet's IPv4 address. Confirm before continuing, since
-certbot will fail otherwise:
+[deploy/docker/README.md](docker/README.md): directories and owners, `app.env`
+and `mysql.env`, the tunnel's `config.yml`, first start (a fresh database or the
+current server's data), Alembic, and the restore test.
 
-```bash
-dig +short posting.example.com
-```
-
-## 2. System packages
-
-```bash
-sudo apt update
-sudo apt install -y python3-venv python3-dev build-essential \
-                    nginx certbot python3-certbot-nginx \
-                    libjpeg-dev zlib1g-dev fonts-dejavu-core
-```
-
-`fonts-dejavu-core` matters: without a TrueType font the quote cards fall back
-to a bitmap font that cannot scale, and the autofit stops working.
-
-## 3. Database
-
-```bash
-sudo mysql
-```
-
-```sql
-CREATE DATABASE social_media_posting
-  CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE USER 'smp'@'localhost' IDENTIFIED BY 'a-long-random-password';
-GRANT ALL PRIVILEGES ON social_media_posting.* TO 'smp'@'localhost';
-FLUSH PRIVILEGES;
-```
-
-The app stores every datetime in UTC and converts for display, so the server's
-timezone does not matter. If you would rather it were explicit:
-
-```sql
-SET GLOBAL time_zone = '+00:00';
-```
-
-## 4. Application
-
-```bash
-sudo mkdir -p /home/social-media-posting /var/log/social-posting
-sudo chown -R www-data:www-data /home/social-media-posting /var/log/social-posting
-
-sudo -u www-data git clone https://github.com/DataSpotting/CC-SocialPosting.git \
-    /home/social-media-posting
-cd /home/social-media-posting
-
-sudo -u www-data python3 -m venv venv
-sudo -u www-data venv/bin/pip install --upgrade pip
-sudo -u www-data venv/bin/pip install -r requirements.txt
-```
-
-## 5. Configuration
-
-Generate the secrets:
-
-```bash
-sudo -u www-data venv/bin/python scripts/gen_secrets.py
-```
-
-It prints three lines and prompts for the dashboard password. Write the `.env`:
-
-```bash
-sudo -u www-data tee /home/social-media-posting/.env > /dev/null <<'EOF'
-DATABASE_URL=mysql+asyncmy://smp:a-long-random-password@127.0.0.1:3306/social_media_posting
-
-APP_HOST=127.0.0.1
-APP_PORT=8080
-APP_TIMEZONE=America/New_York
-PUBLIC_BASE_URL=https://posting.example.com
-LOG_LEVEL=INFO
-
-# Leave this on until you have watched a few posts go through in the log.
-DRY_RUN=true
-
-CREDENTIAL_ENCRYPTION_KEY=<from gen_secrets.py>
-SESSION_SECRET=<from gen_secrets.py>
-ADMIN_PASSWORD_HASH=<from gen_secrets.py>
-SESSION_MAX_AGE_SECONDS=604800
-
-MEDIA_ROOT=/home/social-media-posting/media
-MAX_UPLOAD_MB=25
-# Optional: GIF search on Compose (free key from developers.giphy.com). Blank = search off; GIF uploads still work.
-GIPHY_API_KEY=
-
-MISFIRE_GRACE_HOURS=2
-SCHEDULER_HORIZON_HOURS=26
-SCHEDULER_REFILL_HOUR=3
-EOF
-
-sudo chmod 600 /home/social-media-posting/.env
-sudo chown www-data:www-data /home/social-media-posting/.env
-```
-
-`CREDENTIAL_ENCRYPTION_KEY` decrypts every stored platform token. Back it up
-somewhere outside the droplet. Changing it does not break the app, but every
-saved credential becomes unreadable and has to be re-entered in Settings.
-
-Create the schema:
-
-```bash
-cd /home/social-media-posting
-sudo -u www-data venv/bin/python scripts/init_db.py
-sudo -u www-data venv/bin/alembic stamp head
-```
-
-`alembic stamp head` records that the schema is current, so later upgrades run
-only the migrations added after this point.
-
-Optionally load demo quotes:
-
-```bash
-sudo -u www-data venv/bin/python scripts/seed_demo.py
-```
-
-## 6. Service, Nginx and TLS
-
-```bash
-sudo cp deploy/social-posting.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now social-posting
-sudo systemctl status social-posting
-curl -s localhost:8080/health    # {"status":"ok","dry_run":true}
-```
-
-Then Nginx:
-
-```bash
-sudo cp deploy/nginx.conf /etc/nginx/sites-available/social-posting
-sudo sed -i 's/posting.example.com/YOUR-DOMAIN/g' \
-    /etc/nginx/sites-available/social-posting
-sudo ln -sf /etc/nginx/sites-available/social-posting /etc/nginx/sites-enabled/
-sudo rm -f /etc/nginx/sites-enabled/default
-sudo nginx -t
-sudo systemctl reload nginx
-```
-
-The config references certificate files that do not exist yet, so `nginx -t`
-will fail on the TLS block until certbot has run. Either comment out the
-`listen 443` block for the first `nginx -t`, or just run certbot now and let it
-sort the config out:
-
-```bash
-sudo certbot --nginx -d YOUR-DOMAIN
-sudo nginx -t && sudo systemctl reload nginx
-```
-
-Certbot installs its own renewal timer; confirm with
-`sudo systemctl list-timers | grep certbot`.
-
-Open `https://YOUR-DOMAIN`, log in, and check that the Dashboard shows the
-scheduler as running.
-
-Lock the firewall down to the two ports that need to be open:
-
-```bash
-sudo ufw allow OpenSSH
-sudo ufw allow 'Nginx Full'
-sudo ufw enable
-```
-
-## 7. Platform credentials
+## 2. Platform credentials
 
 ### Bluesky
 
@@ -236,8 +82,11 @@ verification** -- that is only for apps other people log in to.
    with it. Swap it for one that does not expire:
 
    ```bash
-   .venv/bin/python scripts/meta_token.py --app-id YOUR_APP_ID
+   cd /srv/stacks/posting
+   docker compose run --rm --no-deps app python scripts/meta_token.py --app-id YOUR_APP_ID
    ```
+
+   (Or `.venv/bin/python scripts/meta_token.py ...` from any checkout with a venv.)
 
    It prompts for the app secret and the token, so neither is left in your
    shell history, and prints each Page's ID and a token marked
@@ -247,7 +96,7 @@ verification** -- that is only for apps other people log in to.
    "Require App Secret" under App settings -> Advanced.
 
 Facebook uploads images directly, so card posts work from your own machine
-as well as the droplet.
+as well as the server.
 
 **Threads.**
 
@@ -262,7 +111,7 @@ as well as the droplet.
    App Review for it). It lasts an hour; swap it for a 60-day one:
 
    ```bash
-   .venv/bin/python scripts/meta_token.py --threads
+   docker compose run --rm --no-deps app python scripts/meta_token.py --threads
    ```
 
    The Threads use case has its own app secret, shown in its settings.
@@ -274,7 +123,7 @@ and Settings shows when it was last renewed and when it expires. If a renewal
 fails, Settings says why and the dashboard warns you with two weeks to spare.
 
 Threads fetches images from a URL rather than taking the bytes, so **card
-posts to Threads only work on the droplet** with HTTPS and `PUBLIC_BASE_URL`
+posts to Threads only work on the server** with HTTPS and `PUBLIC_BASE_URL`
 set to its address. Run locally, image posts to Threads are refused with that
 explanation; text posts work anywhere.
 
@@ -298,116 +147,109 @@ If the account has 2FA, script auth needs `password:123456` with a current
 code, which expires — a dedicated posting account without 2FA is far easier to
 automate.
 
-## 8. Going live
+## 3. Going live
 
 Watch a few dry runs first:
 
 ```bash
-sudo tail -f /var/log/social-posting/error.log
+docker compose logs -f app
 ```
 
-The app's own messages -- posts, dry runs, readings, warnings -- are in
-`error.log` despite the name: Python's logging writes to stderr, and the service
-sends stderr there. `app.log` holds only uvicorn's request lines. `journalctl -u
-social-posting` shows starts and stops, not these messages.
+Every message the app writes -- posts, dry runs, readings, warnings, and
+uvicorn's request lines -- is in that one log.
 
 Compose a post scheduled a couple of minutes out and confirm the log shows
-`[DRY RUN] would post to ...` at the right second. When you are satisfied:
+`[DRY RUN] would post to ...` at the right second. When you are satisfied, set
+`DRY_RUN=false` in `/srv/stacks/posting/app.env` and recreate the app (a plain
+`restart` keeps the old environment):
 
 ```bash
-sudo sed -i 's/^DRY_RUN=true/DRY_RUN=false/' /home/social-media-posting/.env
-sudo systemctl restart social-posting
+docker compose up -d app
 ```
 
 The dry-run banner disappears from the dashboard. Send one real post to each
 platform and check it landed before setting up recurring schedules.
 
-## 8a. The news curator (optional)
+## 3a. The news curator (optional)
 
-The curator (DataSpotting/CC-news-curator) runs on your PC and hands approved
-stories to this app. To let it in:
+The curator (DataSpotting/CC-news-curator) hands approved stories to this app.
+To let it in:
 
 ```bash
 python3 -c "import secrets; print(secrets.token_urlsafe(32))"
-sudo -u www-data nano /home/social-media-posting/.env    # CURATOR_API_TOKEN=<that value>
-sudo -u www-data venv/bin/alembic upgrade head           # adds scheduled_posts.external_ref
-sudo systemctl restart social-posting
+nano /srv/stacks/posting/app.env                    # CURATOR_API_TOKEN=<that value>
+docker compose run --rm app alembic upgrade head    # adds scheduled_posts.external_ref
+docker compose up -d app
 ```
 
-Put the same token and `DROPLET_URL=https://your.domain` in the curator's
-`curator/.env`. Nothing else is exposed: `/api/curator/*` answers only to that
-token, and with no token set it answers 503. Nginx needs no change -- it already
-proxies `/api/`.
+Put the same token in the curator's settings, with `DROPLET_URL` set to
+`http://posting-app:8080` if it runs in Docker on this server (it joins the
+`posting-api` network; see the README, "The curator"), or to the public
+`https://` address if it runs elsewhere. Nothing else is exposed:
+`/api/curator/*` answers only to that token, and with no token set it answers
+503.
 
-## 9. Housekeeping
+## 4. Housekeeping
 
 Prune old quote cards, finished posts' uploaded photos and image-post copies
 weekly. It reads the database to know which posts still need their files, so it
-runs as `www-data` (a dry run without `--apply` shows what would go):
-
-```bash
-sudo crontab -u www-data -e
-```
+runs inside the app container (a dry run without `--apply` shows what would
+go). From root's crontab:
 
 ```cron
-0 4 * * 0 /home/social-media-posting/venv/bin/python /home/social-media-posting/scripts/cleanup.py --days 30 --apply
+0 4 * * 0 cd /srv/stacks/posting && docker compose exec -T app python scripts/cleanup.py --days 30 --apply
 ```
 
-Back up the database:
-
-```cron
-30 3 * * * mysqldump --single-transaction social_media_posting | gzip > /home/social-media-posting/backups/db-$(date +\%F).sql.gz
-```
-
-Create `backups/` first and prune it; a 1 GB droplet fills faster than you
-expect.
+Back up the database nightly, and `/srv/data/posting/media` and the two env
+files with it -- the README, "Backups", has the command. Prune old dumps.
 
 ---
 
 ## Updating
 
 ```bash
-cd /home/social-media-posting
-# Back up first. As root, with full paths, so the file has somewhere to go.
-sudo mkdir -p /home/social-media-posting/backups
-sudo sh -c 'mysqldump --single-transaction social_media_posting | gzip > /home/social-media-posting/backups/db-$(date +%F).sql.gz'
-
-sudo -u deployer git pull origin main
-sudo -u deployer venv/bin/pip install -r requirements.txt
-sudo -u www-data venv/bin/alembic upgrade head
-sudo systemctl restart social-posting
-curl -s https://YOUR-DOMAIN/health
+cd /srv/stacks/posting
+# Back up first (README, "Backups").
+git -C /srv/src/CC-SocialPosting pull
+docker compose build app
+docker compose run --rm app alembic upgrade head
+docker compose up -d
+docker compose ps
 ```
 
-Each step runs as the user it needs. The checkout and the venv belong to
-`deployer`, and git refuses to work in a folder owned by someone else ("dubious
-ownership"). `.env` is readable by `www-data` only, as it holds the secrets, so
-alembic, which reads the database URL from it, runs as `www-data`, the same
-user as the service. git pulls over SSH with a read-only deploy key,
-`/home/deployer/.ssh/github_cc_socialposting`, set as the checkout's
-`core.sshCommand`.
-
 Pending posts are rebuilt from the database on startup, so a restart does not
-lose scheduled work. A post whose slot passes while the service is down still
-goes out if it is within `MISFIRE_GRACE_HOURS`; beyond that it is marked
-skipped rather than posted late.
+lose scheduled work. A post whose slot passes while the app is down still goes
+out if it is within `MISFIRE_GRACE_HOURS`; beyond that it is marked skipped
+rather than posted late. The app is given 30 seconds to stop, so a post that is
+mid-send when the old container is stopped finishes and is logged first.
 
 ## Troubleshooting
 
-**Service will not start.** `sudo journalctl -u social-posting -n 50`. A
-missing secret is reported by name at startup.
+**The app will not start.** `docker compose logs app`. A missing secret is
+reported by name at startup. `docker compose ps` shows which container is not
+healthy; the app waits for MySQL's healthcheck before it starts at all.
+
+**The password is right but the login fails.** `ADMIN_PASSWORD_HASH` in
+`app.env` is not in single quotes, and Compose has expanded its `$` parts away.
+See the README, "Settings".
+
+**Login works, then the next page asks again.** `PUBLIC_BASE_URL` is `https://`
+while the page is open over plain http (the cookie is Secure). Through the
+tunnel it should be the https address; only the restore test uses
+`http://localhost:8081`.
 
 **Posts stay pending.** Check the Dashboard's scheduler line. `next wake`
 should be the earliest scheduled post. There is no polling loop, so silence in
 the log between posts is normal and not a sign of a problem.
 
-**Everything posts as a dry run.** Either `DRY_RUN=true` is still set, or that
-platform has no stored credentials — the delivery log says which, in the
-`reason` field.
+**Everything posts as a dry run.** Either `DRY_RUN=true` is still set (or was
+changed without `docker compose up -d app`), or that platform has no stored
+credentials -- the delivery log says which, in the `reason` field.
 
-**`Can't connect to MySQL`.** Confirm `DATABASE_URL` uses `127.0.0.1` rather
-than `localhost`; the latter makes the driver try a unix socket.
+**The site is unreachable but the containers are healthy.** `docker compose logs
+cloudflared`: the tunnel's credentials, or its ingress not pointing at
+`http://nginx:8081`.
 
-**Quote posts are skipped.** The pool is exhausted — every active quote was
+**Quote posts are skipped.** The pool is exhausted -- every active quote was
 posted inside the cooldown. Add quotes, shorten the cooldown on the series, or
 reset a quote's cooldown from the Quotes page.

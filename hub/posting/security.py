@@ -61,15 +61,17 @@ class LoginThrottle:
     was the only thing standing in the way.
 
     State is in-process, which is coherent because the app runs a single worker
-    by design (see deploy/social-posting.service). It resets on restart, so
+    by design (see deploy/docker/Dockerfile). It resets on restart, so
     Nginx's ``limit_req`` on /login is the layer that does not -- this one is
     what protects a development server, and what gives the operator a clear
     message rather than a silent 503.
 
-    The address comes from ``request.client.host``. Behind the shipped Nginx
-    config uvicorn runs with ``--forwarded-allow-ips 127.0.0.1``, so that is
-    the rightmost untrusted X-Forwarded-For entry -- the real peer, not
-    anything a client put there itself.
+    The address comes from ``request.client.host``. In deploy/docker uvicorn
+    believes X-Forwarded-For only from nginx's fixed address
+    (``FORWARDED_ALLOW_IPS``), and nginx sets it to the visitor's address alone,
+    taken from Cloudflare's CF-Connecting-IP only when the request came through
+    the tunnel -- so it is the real peer, not anything a client put there
+    itself.
     """
 
     def __init__(self, *, now: Callable[[], float] = time.monotonic) -> None:

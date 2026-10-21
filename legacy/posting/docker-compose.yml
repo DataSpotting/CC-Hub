@@ -1,4 +1,4 @@
-# Local development only. Production uses the MySQL already running on the droplet.
+# Local development only. Production is deploy/docker/compose.yaml.
 services:
   mysql:
     image: mysql:8.0

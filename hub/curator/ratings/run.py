@@ -40,8 +40,25 @@ def state_key(provider: str) -> str:
     return f"ratings_import:{provider}"
 
 
+def ratings_dir() -> Path:
+    """Where downloaded rating files are kept: ``ratings`` in the data folder."""
+    from curator.config import get_settings
+
+    return get_settings().curator_data_dir / "ratings"
+
+
+def find_file(path: Path) -> Path:
+    """``path`` as given, or else in ``ratings_dir()``: in Docker the working
+    folder is the app, and the files are in the data volume."""
+    if path.exists() or path.is_absolute():
+        return path
+    kept = ratings_dir() / path
+    return kept if kept.exists() else path
+
+
 def load_file(path: Path) -> object:
     """The file's JSON. ``utf-8-sig`` so a Windows-saved byte-order mark is no problem."""
+    path = find_file(path)
     try:
         text = path.read_text(encoding="utf-8-sig")
     except OSError as exc:

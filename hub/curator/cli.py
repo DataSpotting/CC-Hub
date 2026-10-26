@@ -70,12 +70,16 @@ def _parser() -> argparse.ArgumentParser:
                               "'find' to search the stored ratings, or 'link' to re-tie every "
                               "source to its rating (after an import or an alias change)")
     ratings.add_argument("terms", nargs="*", help="for 'find': words in an outlet's name or address")
-    ratings.add_argument("--from-file", type=Path, help="the provider's downloaded JSON file")
+    ratings.add_argument("--from-file", type=Path,
+                         help="the provider's downloaded JSON file; a bare name is also looked "
+                              "for in the data folder's 'ratings'")
     ratings.add_argument("--dry-run", action="store_true",
                          help="read the file and report what is in it; write nothing")
     ratings.add_argument("--force", action="store_true",
                          help="import again although the provider was imported recently")
     sub.add_parser("serve", help="run the web page, with the schedule inside it")
+    sub.add_parser("hash-password",
+                   help="make the CURATOR_PASSWORD_HASH and CURATOR_SESSION_SECRET lines for the login")
     return parser
 
 
@@ -122,7 +126,10 @@ def _print_cycle(report, *, dry_run: bool = False) -> None:
         d = report.drafting
         for title in d.titles:
             print(f"  drafted: {title[:90]}")
-        print(f"Drafts: {d.drafted} new ({d.flagged} need a look), {d.failed} failed.")
+        if d.skipped:
+            print(f"Drafts: {d.skipped}")
+        else:
+            print(f"Drafts: {d.drafted} new ({d.flagged} need a look), {d.failed} failed.")
         if d.stopped:
             print(f"Stopped early: {d.stopped}")
     if report.sync is not None:
@@ -440,9 +447,11 @@ async def _run(args) -> int:
 
             if args.dry_run:
                 print("Dry run: nothing will be written.")
+            # "all" is what Task Scheduler runs, so it keeps to the scoring
+            # window like the schedule; a single stage is asked for on purpose.
             report = await run_cycle(
                 settings, stages=STAGES[args.command], dry_run=args.dry_run,
-                score_limit=args.limit,
+                score_limit=args.limit, window=args.command == "all",
             )
             _print_cycle(report, dry_run=args.dry_run)
         elif args.command == "ratings":
@@ -521,8 +530,32 @@ async def _for_you(args, settings) -> int:
     return 0
 
 
+def _hash_password() -> int:
+    import getpass
+    import secrets
+
+    from curator.auth import MIN_PASSWORD, hash_password
+
+    password = getpass.getpass("New password for the curator page: ")
+    if len(password) < MIN_PASSWORD:
+        print(f"Use at least {MIN_PASSWORD} characters: other machines on the network can try it.")
+        return 1
+    if getpass.getpass("The same again: ") != password:
+        print("The two did not match; nothing was made.")
+        return 1
+    print("\nPut these two lines in the settings (curator/.env, or the server's env file):\n")
+    print(f"CURATOR_PASSWORD_HASH={hash_password(password)}")
+    print(f"CURATOR_SESSION_SECRET={secrets.token_urlsafe(32)}")
+    print("\nA new secret logs every browser out; so does a new password.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "hash-password":
+        # Before settings are read: it must work with the very settings that
+        # are still missing a hash, whatever else in them is unfinished.
+        return _hash_password()
     settings = get_settings()
     logging.basicConfig(
         level=getattr(logging, settings.log_level.upper(), logging.INFO),
@@ -531,6 +564,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "serve":
         import uvicorn
 
+        problems = settings.serve_problems()
+        if problems:
+            for problem in problems:
+                print(problem)
+            return 1
         uvicorn.run(
             "curator.web:app",
             host=settings.curator_host,

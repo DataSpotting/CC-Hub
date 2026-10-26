@@ -357,6 +357,8 @@ class DraftReport:
     failed: int = 0
     stopped: str | None = None
     titles: list[str] = field(default_factory=list)
+    #: Why the stage did nothing at all: switched off, or Ollama not answering.
+    skipped: str | None = None
 
 
 async def articles_to_draft(
@@ -552,9 +554,11 @@ async def draft_pending(
     limit: int | None = None,
 ) -> DraftReport:
     report = DraftReport()
-    for article in await articles_to_draft(
-        session, settings.suggest_threshold, limit or settings.drafts_per_cycle
-    ):
+    limit = settings.drafts_per_cycle if limit is None else limit
+    if limit <= 0:
+        report.skipped = "Drafting is off (DRAFTS_PER_CYCLE=0)."
+        return report
+    for article in await articles_to_draft(session, settings.suggest_threshold, limit):
         try:
             post = await draft_for_article(session, ollama, settings, article, rules)
         except OllamaUnavailable as exc:

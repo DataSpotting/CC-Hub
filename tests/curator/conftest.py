@@ -69,11 +69,18 @@ def settings():
 
 
 @pytest_asyncio.fixture
-async def web(db, settings) -> AsyncIterator[httpx.AsyncClient]:
+async def web(db, settings, monkeypatch) -> AsyncIterator[httpx.AsyncClient]:
     """The web app, reached on localhost as a browser on the same machine would."""
+    from curator import web as web_module
     from curator.jobs import CuratorScheduler
     from curator.web import app
 
+    # The Articles page says whether Ollama answers; never ask a real one.
+    async def no_ollama() -> bool:
+        return False
+
+    monkeypatch.setattr(web_module, "ollama_probe", no_ollama)
+    monkeypatch.setattr(web_module, "_ollama_seen", {})
     app.state.scheduler = CuratorScheduler(settings)
     app.state.send_tasks = set()
     transport = httpx.ASGITransport(app=app)

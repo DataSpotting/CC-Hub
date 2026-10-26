@@ -42,10 +42,19 @@
         {% if scheduler.last_run %}Last run {{ scheduler.last_run | local }}.{% endif %}
         {% if scheduler.next_run() %}Next {{ scheduler.next_run().replace(tzinfo=None) | local }}.{% endif %}
       </p>
+      {% set si = scoring_info %}
+      <p class="muted scoring-info">
+        {% if si.window %}Scoring window {{ si.window }} ({{ 'open now' if si.in_window else 'closed now' }}).{% endif %}
+        Ollama {{ 'answers' if si.ollama else 'does not answer' }}.
+        Scoring last finished {{ si.last_done | local if si.last_done else 'never' }}{% if si.last_done %} ({{ si.scored or 0 }} scored){% endif %}.
+        {% if si.last_failed %}A later run at {{ si.last_failed | local }} stopped early{% if si.last_failed_why %}: {{ si.last_failed_why }}{% endif %}.{% endif %}
+        Next scoring {{ si.next | local if si.next else 'not scheduled' }}{% if si.window and si.next %}, if anything is waiting and Ollama answers{% endif %}.
+        {% if si.ran_today %}It has run today, so Catch up is not needed.{% endif %}
+      </p>
       <div class="run-buttons">
-        {% for stage, label in [("all", "Run everything now"), ("collect", "Collect"), ("trends", "Trends"), ("score", "Score"), ("draft", "Draft posts"), ("sync", "Send & sync")] %}
+        {% for stage, label in [("all", "Run everything now"), ("collect", "Collect"), ("trends", "Trends"), ("catch-up", "Catch up"), ("draft", "Draft posts"), ("sync", "Send & sync")] %}
         <form method="post" action="/run/{{ stage }}">
-          <button type="submit" class="btn {{ 'btn-primary' if stage == 'all' else 'btn-ghost' }} btn-sm">{{ label }}</button>
+          <button type="submit" class="btn {{ 'btn-primary' if stage == 'all' else 'btn-ghost' }} btn-sm"{% if stage == 'catch-up' %} title="Score what is waiting, unless scoring already ran today"{% endif %}>{{ label }}</button>
         </form>
         {% endfor %}
       </div>

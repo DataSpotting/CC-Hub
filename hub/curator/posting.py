@@ -150,7 +150,7 @@ async def upload_images(session: AsyncSession, client: DropletClient, post: Publ
         name = str(entry.get("file") or "")
         path = media.path_of(name)
         if path is None:
-            raise EditRejected(f"The photo {name} is missing from curator/data/media; "
+            raise EditRejected(f"The photo {name} is missing from {media.media_dir()}; "
                                "remove it and add it again.")
         media_id = await client.upload_media(path, media.CONTENT_TYPES[path.suffix])
         entries = media.images_of(post)

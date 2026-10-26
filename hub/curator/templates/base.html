@@ -10,6 +10,7 @@
 <body>
   <header class="topbar">
     <a class="brand" href="/">📰 News Curator</a>
+    {% block nav %}
     <nav class="nav">
       {% set current = request.url.path %}
       {% set for_you = current == '/' and request.query_params.get('feed') == 'for-you' %}
@@ -21,6 +22,10 @@
       <a href="/ratings" class="{{ 'active' if current.startswith('/ratings') }}">Ratings</a>
       <a href="/sources" class="{{ 'active' if current.startswith('/sources') }}">Sources &amp; topics</a>
     </nav>
+    {% if login_enabled() %}
+    <form method="post" action="/logout" class="logout"><button type="submit" class="btn btn-ghost btn-sm">Log out</button></form>
+    {% endif %}
+    {% endblock %}
   </header>
 
   <main class="container">

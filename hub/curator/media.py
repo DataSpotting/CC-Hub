@@ -1,6 +1,6 @@
 """Photos attached to a post: stored here, uploaded to the droplet when sent.
 
-Each photo is a file under ``data/media`` and an entry in ``PublishedPost.images``:
+Each photo is a file in the data folder's ``media`` (``CURATOR_DATA_DIR``) and an entry in ``PublishedPost.images``:
 ``{"file": "<name>", "media_id": null | "<droplet id>"}``. The droplet id is
 kept once a photo is uploaded, so a retried send names the same file there
 instead of uploading it again -- the same reason the idempotency key is.
@@ -36,7 +36,7 @@ class ImageRejected(ValueError):
 
 
 def media_dir() -> Path:
-    return get_settings().curator_db_path.parent / "media"
+    return get_settings().curator_data_dir / "media"
 
 
 def sniff(head: bytes) -> str | None:

@@ -425,6 +425,13 @@ class ScoringReport:
     #: (``curator.stories``), and how they were matched or why it failed.
     folded: int = 0
     folded_note: str | None = None
+    #: The run stopped because Ollama kept failing (the PC went off, say), so
+    #: it did not finish its work and Catch up may run again today.
+    ollama_halted: bool = False
+
+    @property
+    def finished(self) -> bool:
+        return not self.ollama_halted and not (self.unavailable and not self.scored)
 
 
 def keywords_in(words: set[str], keywords: list | None) -> bool:
@@ -714,6 +721,7 @@ async def score_pending(
     now: datetime | None = None,
     drain: bool = False,
     max_minutes: int = 0,
+    until: datetime | None = None,
 ) -> ScoringReport:
     """Score unscored articles in batches of ``limit``.
 
@@ -723,7 +731,9 @@ async def score_pending(
     marked with why, skipped for the rest of this run, and tried again in the
     next -- an Ollama failure at the front of it. Only
     ``MAX_CONSECUTIVE_UNAVAILABLE`` Ollama failures in a row stop the run,
-    since every article after them would fail the same way.
+    since every article after them would fail the same way. ``until`` (naive
+    UTC, by the real clock) is the scoring window's end: the operator may switch
+    the PC off then, and each article after it would only fail.
     """
     now = now or utcnow()
     started = time.monotonic()
@@ -754,6 +764,10 @@ async def score_pending(
         if not batch:
             break
         for article in batch:
+            if until is not None and utcnow() >= until:
+                report.stopped = "The scoring window closed; the next window carries on."
+                halted = True
+                break
             done.add(article.id)
             try:
                 kind, value = await _attempt(session, ollama, article, ctx, now, dry_run=dry_run)
@@ -768,6 +782,7 @@ async def score_pending(
                     # Only now has the run stopped; one failure it carried on
                     # past is counted in ``unavailable``, not reported as a stop.
                     report.stopped = str(exc)
+                    report.ollama_halted = True
                     halted = True
                     break
                 continue
@@ -900,6 +915,17 @@ async def _compare_one(
 
 
 # --- Which models are installed ------------------------------------------------
+
+
+async def ollama_answers(client: httpx.AsyncClient, settings: CuratorSettings,
+                         timeout: float = 3.0) -> bool:
+    """Whether Ollama is up: the PC it runs on may be off, and is outside the
+    scoring window. A model list is the cheapest thing to ask for."""
+    try:
+        response = await client.get(f"{settings.ollama_url}/api/tags", timeout=timeout)
+    except httpx.HTTPError:
+        return False
+    return response.status_code < 400
 
 
 @dataclass(frozen=True)

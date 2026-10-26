@@ -58,8 +58,9 @@ class DropletRejected(DropletError):
 
 
 def droplet_origin(settings: CuratorSettings) -> str:
-    """scheme://host of the posting app, which a popup's reply must come from."""
-    parts = urlsplit(settings.droplet_url)
+    """scheme://host of the posting app as the browser sees it, which a popup's
+    reply must come from: the public address, not the one this app calls."""
+    parts = urlsplit(settings.droplet_public)
     return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else ""
 
 
@@ -81,15 +82,16 @@ def compose_url(
     "meme" or "card". Empty when no droplet is configured. A Google News link
     is left off: it is not one to post. ``send_back`` asks the page, opened as a
     popup, to hand the finished picture back to this page (``return=1``); the
-    droplet only does so for the origin its own settings name.
+    droplet only does so for the origin its own settings name. The browser
+    opens it, so it is the public address (``DROPLET_PUBLIC_URL``).
     """
-    if not settings.droplet_url:
+    if not settings.droplet_public:
         return ""
     if links.is_google_news(link):
         link = ""
     params = {"open": tool, **({"return": "1"} if send_back else {}), "words": words[:300], "text": text[:2000], "link": link[:1500],
               "credit": credit[:120]}
-    return f"{settings.droplet_url}/compose?{urlencode({k: v for k, v in params.items() if v})}"
+    return f"{settings.droplet_public}/compose?{urlencode({k: v for k, v in params.items() if v})}"
 
 
 #: Answers to a hand-off that say the post itself is wrong, so it goes back to

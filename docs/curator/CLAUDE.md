@@ -16,15 +16,24 @@ python -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 Run everything from the repository root: `curator` is a package there, and
 `python -m curator` needs it importable. Settings come from `curator/.env`
-(see `curator/.env.example`), not a root `.env`.
+(see `curator/.env.example`), not a root `.env`. In Docker they come from the
+environment instead (`deploy/docker/`); pydantic-settings reads both, and a
+missing `curator/.env` is fine.
 
 ## Where this sits
 
-**It runs on the operator's PC, not the droplet.** The droplet has 1 GB;
-Ollama with even a 3B model needs more than twice that, and the operator has a
-4070 Ti at home. So collecting, scoring and rating all happen locally.
+**It runs on the operator's home server, in Docker; Ollama stays on their PC.** The droplet has
+1 GB, and Ollama with even a 3B model needs more than twice that; the operator's 4070 Ti is in the
+PC. The curator first ran on the PC itself; it moved to the home server (Ubuntu, `deploy/docker/`)
+so it can collect and post with the PC off, and reaches Ollama over the home network
+(`OLLAMA_URL=http://192.168.1.245:11434`). Hence the scoring window and Catch up (below). It still
+runs on Windows exactly as before -- every new setting defaults to the old behaviour -- and
+development and the tests stay there.
 
-**Posting belongs to DataSpotting/CC-SocialPosting**, the app on the droplet.
+**Posting belongs to DataSpotting/CC-SocialPosting**, the posting app (still called "the droplet"
+throughout: it was one, and the code and its CLAUDE.md say so). It now runs on the same home
+server; the curator reaches it on the posting stack's internal `posting-api` network at
+`http://posting-app:8080`.
 It stays the one thing that holds platform keys and posts. The curator hands it
 approved stories through its token-guarded `/api/curator/*` (see its CLAUDE.md,
 "News curator"): `curator/droplet.py` is the only code here that talks to it.
@@ -213,11 +222,34 @@ and the server as separate processes.
 timeout, ignores the proxy settings httpx honours, and cannot be pointed at a
 mock transport in tests.
 
-**The page has no login, so `web._local_only` guards it.** It binds to
-127.0.0.1, but any page open in the operator's browser can still POST to
+**`web._local_only` guards the Host and the origin of every POST.** Even bound to
+127.0.0.1, any page open in the operator's browser can still POST to
 localhost, and a DNS-rebinding page can read the answers. Requests must carry
-a local Host, and a POST with an Origin or Referer must match Host exactly --
-port included, so another local dev server is another site. Article URLs are
+a local Host -- or, only with a login, one of `CURATOR_ALLOWED_HOSTS`, matched
+whole (`192.168.1.208:8001`, port included) -- and a POST with an Origin or Referer
+must match Host exactly, port included, so another local dev server is another
+site. Allowed hosts are ignored without a password, as defence in depth beside
+`serve_problems`.
+
+**On the home server the page has a login** (`curator/auth.py`, `web._login_required`): the
+operator reaches it from the home network and WireGuard, and AI agents on the PC share that
+network. One password, no users. Standard library only (scrypt; an HMAC-signed cookie), so the
+Windows install gains nothing to compile. The hash is written `scrypt:n:r:p:salt:hash`, never
+with `$`: Docker Compose reads `$` in an env file as a variable. The cookie carries issue and
+expiry times (30 days) and is signed over a fingerprint of the hash too, so a new password or
+`CURATOR_SESSION_SECRET` logs every browser out. HttpOnly, SameSite=Lax, Secure only when the
+request came over https (the home network is plain http; a Secure cookie would never come back).
+Every page and POST needs it; `/static/`, `/login` and `/healthz` (Docker's health check, "ok"
+and nothing else) do not. A page request without it is sent to `/login?next=`; a POST or
+`/api/*` call gets a 401, never a redirect, since a redirected POST loses its form. The throttle
+(`auth.LoginThrottle`) is in memory: 5 failures per address or 20 in all per 15 minutes, the
+second because Docker can show every visitor as one gateway address. **Blank
+`CURATOR_PASSWORD_HASH` is the old behaviour** (no login, localhost only), and `serve`
+(`CuratorSettings.serve_problems`, checked in `cli` and the app's lifespan) refuses a non-local
+`CURATOR_HOST` or any allowed host without one. It is checked at serve time, not when settings
+load, because `hash-password` must run with the very settings that lack a hash -- that command
+also returns before reading settings at all. `_login_required` is registered before
+`_local_only`, so it runs after it: a wrong Host is refused before it is asked to log in. Article URLs are
 restricted to http(s) at ingest because they are rendered as `href`, which
 Jinja's escaping does not make safe.
 
@@ -571,6 +603,52 @@ story ever had, raised by each refresh and never cleared, since the live match i
 story leaves the week -- for stories with a best match of 75+, all time by default. "Older than 7
 days" is the "in case you missed it" the operator asked for. Not built: "Break your bubble".
 
+**The scoring window: the PC need only be on for it** (`SCORE_WINDOW`, `curator/window.py`). The
+operator wants to shut the PC (and Ollama) down outside, say, 07:00-12:00 `APP_TIMEZONE`. The
+whole cycle -- the scheduled one, "Run everything now", `python -m curator all` (what Task Scheduler
+ran) -- passes `run_cycle(window=True)`: outside the window scoring (story folding is inside it),
+For you and the embedding/naming half of trend clustering do not run, and clustering uses its
+word fallback (`build_clusters(use_ollama=False)`) without calling Ollama at all. Collection,
+trend fetching, sync and prune are untouched. Inside, a second scheduler job
+(`CuratorScheduler.window_check`) fires every 30 minutes counted from the window's start (a cron
+on `start.minute` and `+30`, so 07:15 means 07:15) and runs score -> For you -> draft only when
+the queue has something besides replies the model could not read (those wait for the cycle, or
+each check would ask again) and Ollama answers `/api/tags` -- quiet otherwise, so a PC that is off
+costs nothing, and the articles are not marked with Ollama failures. A run stops at the window's
+end (`score_pending(until=)`, checked per article) rather than failing article after article
+when the PC goes off. **Drafting is not in the window** (the operator's call: models are tried
+on drafts on a whim): the draft stage runs whenever Ollama answers, and with a window it asks
+first and skips quietly if not. A stage asked for by name -- "Score now", Draft, Redraft, Try a
+model, For you's Refresh, `python -m curator score` -- is a deliberate request and runs at any
+hour. Blank is the old behaviour: everything on the 4-hour cycle.
+
+**Catch up replaced the Score button** (`POST /run/catch-up`): it scores now unless a scoring run
+*finished* today, local time, and otherwise says when it did. Each run is recorded in `app_state`
+(`jobs.record_score_run`): `last_score_run` for every run, `last_score_done` only for one that
+took the whole queue (not a `--limit` batch) and was not stopped by Ollama failing
+(`ScoringReport.finished`; a window closing does count). The Articles page shows the window,
+whether Ollama answers (asked with a 2-second timeout and remembered a minute,
+`web.ollama_up`, so the page does not wait on a switched-off PC), when scoring last finished,
+a later run that stopped early, and when it next runs (`CuratorScheduler.next_scoring`: the
+window's next check, or the next cycle without one) -- so the operator can tell whether to
+catch up or wait.
+
+**`DRAFTS_PER_CYCLE=0` turns the draft stage off** without a model call or a `/platforms` fetch.
+`draft_pending`'s limit used to be `limit or drafts_per_cycle`, which read 0 as "use the
+setting"; an explicit `limit` is now taken as given.
+
+**`CURATOR_DATA_DIR` holds everything the app writes** besides `/tmp`: the database (unless
+`CURATOR_DB_PATH` says otherwise), `media/`, and `ratings/` (`ratings mbfc --from-file NAME` looks
+there when `NAME` is not found as given -- in Docker the working folder is the app, read-only).
+Each defaults to the other's folder, so an old `.env` with only `CURATOR_DB_PATH` keeps its photos
+beside the database. **The Docker image** (`deploy/docker/`) runs as uid 10001 on a read-only root
+with a tmpfs `/tmp`, `PYTHONDONTWRITEBYTECODE` because nothing may write `.pyc`, and compose pins
+the data paths and the bind address so the env file cannot move them. Its `egress` network is
+the stack's own (the operator's rule: containers on one network reach each other, so each stack
+keeps its own way out) with no subnet pinned; `posting-api` is the posting stack's, internal. The
+operator's nightly backup runs SQLite's online backup through `docker compose exec`, which works
+with WAL on and the app running.
+
 ## Finding, trending and removing
 
 **Deleting a source takes its articles with it, behind a tick** (`curator/sources.py`).
@@ -650,6 +728,10 @@ Compose page as a popup with `return=1`; its maker then `postMessage`s the finis
 `initImageDrop(...).add` -- uploaded at send time like any photo, so the draft keeps its
 rating, idempotency key and numbers. It listens only for the popup it opened
 (`event.source`), from the droplet's origin (`#maker-config`, `droplet.droplet_origin`).
+**Both use `DROPLET_PUBLIC_URL`, not `DROPLET_URL`**: on the home server the API address is
+internal to Docker (`http://posting-app:8080`) and means nothing to a browser, while the popup
+comes from `https://post.cypherreport.com`. Blank, the public address is `DROPLET_URL`, as before.
+Everything the curator itself calls (hand-offs, status, `/health`) stays on `DROPLET_URL`.
 The droplet must have `CURATOR_ORIGIN` set to this page's origin or it will not send
 anything back. The Articles page has no draft form, so its buttons are plain links that
 open Compose (no `return`); make the draft first to get the picture attached. An iframe

@@ -6,11 +6,13 @@ different machine, with different secrets, and must not need that app's.
 
 from __future__ import annotations
 
+import re
+from datetime import time
 from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 CURATOR_ROOT = Path(__file__).resolve().parent
@@ -24,15 +26,26 @@ class CuratorSettings(BaseSettings):
     )
 
     # --- Storage ---
+    #: Where the database, photos (``media``) and downloaded rating files
+    #: (``ratings``) live. Unset: the database's folder, as before it existed.
+    curator_data_dir: Path | None = None
     # A path, not a URL: the operator edits this on Windows, where a
     # sqlite:/// URL with backslashes is an easy thing to get wrong.
-    curator_db_path: Path = CURATOR_ROOT / "data" / "curator.db"
+    #: Unset: ``curator.db`` in the data folder, else ``curator/data``.
+    curator_db_path: Path | None = None
 
     # --- Web UI ---
-    # Localhost only. Phase 1 has no login, so binding anywhere else would
-    # publish the rating page to the whole network.
+    # Localhost unless a password is set: ``serve_problems`` refuses anything
+    # wider without one, since the page would be open to the whole network.
     curator_host: str = "127.0.0.1"
     curator_port: int = 8001
+    #: Exact Host values ("192.168.1.208:8001") answered besides the local ones.
+    #: Only with a password: they are how the page is reached from elsewhere.
+    curator_allowed_hosts: str = ""
+    #: From ``python -m curator hash-password``. Blank: no login, localhost only.
+    curator_password_hash: str = ""
+    #: Signs the login cookie. Changing it logs every browser out.
+    curator_session_secret: str = ""
     app_timezone: str = "America/Chicago"
     log_level: str = "INFO"
 
@@ -80,6 +93,10 @@ class CuratorSettings(BaseSettings):
     #: A scoring run keeps taking batches until nothing eligible is left. This
     #: stops it after so many minutes (0 = no limit); the next run carries on.
     score_max_minutes: int = 0
+    #: "07:00-12:00" in APP_TIMEZONE: the only hours the schedule asks Ollama
+    #: for anything but drafts, so the PC running it can be off the rest of the
+    #: day (``curator.window``). Blank: any time, as before.
+    score_window: str = ""
 
     # --- Schedule (inside `serve`) ---
     collect_interval_minutes: int = 240
@@ -93,11 +110,16 @@ class CuratorSettings(BaseSettings):
     # --- Drafting posts ---
     #: Articles scoring at least this (0-100) get a draft post.
     suggest_threshold: float = 65.0
+    #: 0 turns the draft stage off: no model is asked.
     drafts_per_cycle: int = 10
 
     # --- Posting through the droplet ---
-    #: The posting app's public address, e.g. https://posts.example.com.
+    #: Where this app reaches the posting app's API: hand-offs, status, /health.
+    #: May be an internal address (http://posting-app:8080 inside Docker).
     droplet_url: str = ""
+    #: The address a browser opens it at: Compose links, and the origin a
+    #: picture handed back from its popup must come from. Blank: DROPLET_URL.
+    droplet_public_url: str = ""
     #: Same value as CURATOR_API_TOKEN in the posting app's .env.
     curator_api_token: str = ""
     #: Ping the droplet, wait this long, then post. The droplet never sleeps,
@@ -123,15 +145,33 @@ class CuratorSettings(BaseSettings):
             raise ValueError(f"APP_TIMEZONE {value!r} is not a valid IANA name") from exc
         return value
 
-    @field_validator("curator_db_path")
+    @field_validator("curator_db_path", "curator_data_dir")
     @classmethod
-    def _absolute_db_path(cls, value: Path) -> Path:
+    def _absolute_path(cls, value: Path | None) -> Path | None:
+        if value is None or not str(value).strip():
+            return None
         return value if value.is_absolute() else (CURATOR_ROOT / value).resolve()
 
-    @field_validator("ollama_url", "droplet_url")
+    @model_validator(mode="after")
+    def _storage_paths(self) -> CuratorSettings:
+        # Each follows the other when unset, so one setting moves both and an
+        # existing .env with only CURATOR_DB_PATH keeps its photos beside it.
+        if self.curator_db_path is None:
+            self.curator_db_path = (self.curator_data_dir or CURATOR_ROOT / "data") / "curator.db"
+        if self.curator_data_dir is None:
+            self.curator_data_dir = self.curator_db_path.parent
+        return self
+
+    @field_validator("ollama_url", "droplet_url", "droplet_public_url")
     @classmethod
     def _strip_trailing_slash(cls, value: str) -> str:
         return value.strip().rstrip("/")
+
+    @field_validator("score_window")
+    @classmethod
+    def _valid_window(cls, value: str) -> str:
+        parse_window(value)
+        return value.strip()
 
     @property
     def tz(self) -> ZoneInfo:
@@ -162,8 +202,76 @@ class CuratorSettings(BaseSettings):
         return bool(self.droplet_url.strip() and self.curator_api_token.strip())
 
     @property
+    def droplet_public(self) -> str:
+        return self.droplet_public_url or self.droplet_url
+
+    @property
+    def score_window_times(self) -> tuple[time, time] | None:
+        return parse_window(self.score_window)
+
+    @property
+    def login_enabled(self) -> bool:
+        return bool(self.curator_password_hash.strip())
+
+    @property
+    def allowed_hosts(self) -> set[str]:
+        return {h.strip().lower() for h in self.curator_allowed_hosts.split(",") if h.strip()}
+
+    def serve_problems(self) -> list[str]:
+        """Why ``serve`` must not start with these settings.
+
+        Checked when serving, not on loading: ``hash-password`` has to run with
+        the very settings that are missing a hash.
+        """
+        from curator.auth import valid_hash
+
+        problems = []
+        if self.login_enabled:
+            if not valid_hash(self.curator_password_hash.strip()):
+                problems.append("CURATOR_PASSWORD_HASH is not one made by "
+                                "`python -m curator hash-password`.")
+            if len(self.curator_session_secret.strip()) < 32:
+                problems.append("CURATOR_SESSION_SECRET must be at least 32 characters; "
+                                "`python -m curator hash-password` prints one.")
+        else:
+            if self.allowed_hosts:
+                problems.append("CURATOR_ALLOWED_HOSTS opens the page to other machines, "
+                                "so it needs a login: set CURATOR_PASSWORD_HASH and "
+                                "CURATOR_SESSION_SECRET (`python -m curator hash-password`).")
+            if self.curator_host.strip().lower() not in ("127.0.0.1", "localhost", "::1"):
+                problems.append(f"CURATOR_HOST={self.curator_host} listens beyond this computer, "
+                                "so it needs a login: set CURATOR_PASSWORD_HASH and "
+                                "CURATOR_SESSION_SECRET (`python -m curator hash-password`).")
+        for host in self.allowed_hosts:
+            if not re.fullmatch(r"[a-z0-9.\-]+:\d{1,5}|\[[0-9a-f:.]+\]:\d{1,5}", host):
+                problems.append(f"CURATOR_ALLOWED_HOSTS entry {host!r} must be host:port, "
+                                "exactly as the browser's address bar has it.")
+        return problems
+
+    @property
     def database_url(self) -> str:
         return f"sqlite+aiosqlite:///{self.curator_db_path.as_posix()}"
+
+
+_WINDOW = re.compile(r"^\s*(\d{1,2}):(\d{2})\s*[-\u2013\u2014]\s*(\d{1,2}):(\d{2})\s*$")
+
+
+def parse_window(raw: str | None) -> tuple[time, time] | None:
+    """"07:00-12:00" -> (07:00, 12:00); blank -> None. An end before the
+    start runs past midnight. Raises ValueError for anything else."""
+    if not (raw or "").strip():
+        return None
+    match = _WINDOW.match(raw)
+    if not match:
+        raise ValueError(f"SCORE_WINDOW {raw!r} must look like 07:00-12:00")
+    h1, m1, h2, m2 = (int(g) for g in match.groups())
+    if h1 > 23 or h2 > 24 or m1 > 59 or m2 > 59 or (h2 == 24 and m2):
+        raise ValueError(f"SCORE_WINDOW {raw!r} is not a time of day")
+    start, end = time(h1, m1), time(0, 0) if h2 == 24 else time(h2, m2)
+    if start == end:
+        raise ValueError(f"SCORE_WINDOW {raw!r} starts and ends at the same time; "
+                         "leave it blank to score at any hour")
+    return start, end
 
 
 def _names(raw: str) -> list[str]:

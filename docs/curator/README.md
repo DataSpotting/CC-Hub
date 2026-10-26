@@ -23,6 +23,9 @@ Your PC                                             Droplet
                   ◄── engagement (Phase 3) ────
 ```
 
+**On a home server instead:** the curator also runs in Docker, with Ollama left
+on the PC and a login on the page. See [`deploy/docker/README.md`](deploy/docker/README.md).
+
 ## Setup (Windows)
 
 Needs Python 3.11 or newer (tested on 3.11 and 3.14). From the repository
@@ -77,10 +80,11 @@ All run from the repository root.
 | Command | Does |
 |---|---|
 | `python -m curator serve` | The web page, with the hourly schedule inside it |
-| `python -m curator all` | One collect → trends → score → For you → draft → sync run, then exit |
+| `python -m curator hash-password` | Make the two login settings, `CURATOR_PASSWORD_HASH` and `CURATOR_SESSION_SECRET` |
+| `python -m curator all` | One collect → trends → score → For you → draft → sync run, then exit (keeps to `SCORE_WINDOW`, like the schedule) |
 | `python -m curator collect` | Fetch every active source |
 | `python -m curator trends` | Fetch every platform's trending list |
-| `python -m curator score` | Score every waiting article, in batches of `SCORE_BATCH_SIZE` |
+| `python -m curator score` | Score every waiting article, in batches of `SCORE_BATCH_SIZE` (whatever the time: asked for by name) |
 | `python -m curator score --limit 50` | Score one batch of 50 |
 | `python -m curator score --status` | What is waiting, and what is not queued and why |
 | `python -m curator score --compare --models a,b --limit 20` | Try models on articles already scored, side by side; writes nothing |
@@ -92,7 +96,7 @@ All run from the repository root.
 | `python -m curator foryou --report` | How well For you finds your newest likes when it has not seen them; writes nothing |
 | `python -m curator prune --dry-run` | Count what the prune would remove, by kind: copies after 3 days, ordinary articles after `PRUNE_AFTER_DAYS` (10), For you picks after 30, lasting ones after 180. Without `--dry-run` it prunes (`serve` and every run cycle do this daily) |
 | `python -m curator seed` | Add the starting topics and sources (safe to re-run) |
-| `python -m curator ratings mbfc --from-file curator/data/ratings/mbfc_all.json --dry-run` | Read an outlet-ratings download and report what is in it; drop `--dry-run` to import (about once a year; `--force` to repeat) |
+| `python -m curator ratings mbfc --from-file curator/data/ratings/mbfc_all.json --dry-run` | Read an outlet-ratings download and report what is in it; drop `--dry-run` to import (about once a year; `--force` to repeat). A bare file name is also looked for in the data folder's `ratings` |
 | `python -m curator ratings match` | Which sources have an outside rating, and which do not (busiest unrated first) |
 | `python -m curator ratings link` | Re-tie every source to its rating (after an import or an alias change; an import does this too) |
 | `python -m curator ratings find pbs "express news"` | Search the stored ratings by outlet name or address, to find what MBFC calls an outlet |
@@ -132,6 +136,11 @@ name matches; the Ratings page is where you add your own.
 DROPLET_URL=https://your.posting.app.domain
 CURATOR_API_TOKEN=<the same value>
 ```
+
+`DROPLET_URL` is where the curator calls the posting app's API. When that is an
+internal address (`http://posting-app:8080` inside Docker), set
+`DROPLET_PUBLIC_URL` to the address a browser opens it at, for the meme and
+quote-card popup. Left blank, it is `DROPLET_URL`.
 
 and restart `serve`. The **Posts** page says so if either is missing.
 
@@ -236,6 +245,21 @@ A reply that is not valid, or has a value out of range, leaves the article
 unscored rather than guessing — a made-up score would be trained on later.
 If Ollama is not running, the run stops at the first article and says so.
 
+**The scoring window.** With Ollama on a PC that is not always on, set
+`SCORE_WINDOW=07:00-12:00` (in `APP_TIMEZONE`). Outside those hours the schedule
+skips scoring, story folding and For you, and matches trends across boards by
+shared words. Collection, trends, sending and pruning carry on. Inside the
+window it checks every 30 minutes and scores whatever is waiting, if Ollama
+answers. A run stops when the window closes, and the next window carries on.
+Drafting runs whenever Ollama answers. The Draft, Redraft, Try a model and
+**Score now** buttons work at any hour, provided the PC is on. Blank keeps
+scoring on the 4-hour cycle.
+
+**Catch up** (Articles page) scores everything waiting, unless a scoring run
+already finished today. It replaces the old Score button. Beside it the page
+shows the window, whether Ollama answers, when scoring last finished and when it
+next runs. `DRAFTS_PER_CYCLE=0` turns the draft stage off.
+
 ## Choosing a model
 
 `llama3.2` (3B) is fast and fine to start. A 16 GB GPU also runs models that
@@ -309,7 +333,8 @@ finishes; **Use this one** fills the draft's box (press Save to keep it).
 - **Make a meme / quote card**: with `DROPLET_URL` set, a draft's buttons open the
   posting app's meme maker or quote card maker in a popup with the story's words in
   it; "Add to the post" there puts the finished picture among the draft's photos
-  (set `CURATOR_ORIGIN=http://127.0.0.1:8001` in the posting app's `.env`). Articles'
+  (set `CURATOR_ORIGIN` in the posting app's `.env` to this page's address,
+  `http://127.0.0.1:8001` or `http://192.168.1.208:8001`). Articles'
   own buttons just open Compose.
 
 The same story from two sources is stored once and linked; the copy is never
@@ -331,9 +356,12 @@ scored.
 
 ## Data
 
-Everything lives in `curator/data/curator.db` (SQLite). Back it up by
-copying that file while `serve` is stopped. Rated and posted articles, and
-ones ticked "Prevent prune", are never pruned: they are the training set.
+Everything lives in `curator/data/` by default: the database (`curator.db`,
+SQLite), post photos in `media/`, and rating downloads in `ratings/`.
+`CURATOR_DATA_DIR` moves the whole folder (`/data` in Docker), and
+`CURATOR_DB_PATH` moves the database alone. Back the database up by copying
+that file while `serve` is stopped. Rated and posted articles, and ones ticked
+"Prevent prune", are never pruned: they are the training set.
 
 ## Development
 
@@ -347,7 +375,18 @@ departs from them, and why, is in [`CLAUDE.md`](CLAUDE.md).
 
 ## Security
 
-The page has no login, so it only listens on 127.0.0.1 — keep
-`CURATOR_HOST` that way. It also refuses requests whose Host is not local
-(DNS rebinding) and form posts from any other site, since any page open in
-your browser could otherwise submit to `127.0.0.1:8001`.
+Without a password the page has no login, so it only listens on 127.0.0.1.
+`serve` refuses to start with any wider `CURATOR_HOST`, or with
+`CURATOR_ALLOWED_HOSTS`, until both of these are set:
+`CURATOR_PASSWORD_HASH` and `CURATOR_SESSION_SECRET`. Make them with
+`python -m curator hash-password`. With a password, every page and form needs
+the login.
+- The cookie is HttpOnly and SameSite=Lax, and Secure only over https.
+- Five wrong passwords from one address in 15 minutes, or twenty in all, lock
+  the login for a while.
+- `CURATOR_ALLOWED_HOSTS` lists the exact `host:port` values answered besides
+  localhost.
+
+The page also refuses any other Host (DNS rebinding), and form posts from any
+other site, port included: any page open in your browser could otherwise submit
+to it.

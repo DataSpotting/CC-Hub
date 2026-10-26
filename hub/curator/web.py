@@ -1,16 +1,22 @@
 """The curator's web page: rank, rate, draft and approve posts, manage sources.
 
-Served on localhost only, with no login in Phase 1. Being on localhost is not
+Without a password it answers on localhost only. Being on localhost is not
 the same as being private, though -- any web page open in the same browser
 can submit a form to http://127.0.0.1:8001, and a DNS-rebinding page can even
 read the answers. ``_local_only`` refuses both: requests must name a local
-Host, and a POST that says where it came from must have come from here.
+Host (or, with a login, one in ``CURATOR_ALLOWED_HOSTS``), and a POST that
+says where it came from must have come from here.
+
+With ``CURATOR_PASSWORD_HASH`` set, ``_login_required`` asks for the password
+before every page and every POST: on the home server the page is reachable
+from the whole network, AI agents on the PC included.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -32,6 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from curator import articles as article_service
 from curator import (
+    auth,
     database,
     drafting,
     foryou,
@@ -45,6 +52,7 @@ from curator import (
 )
 from curator import sources as source_admin
 from curator import trends as trend_service
+from curator import window as score_window
 from curator.collection import (
     CROSS_STATUS_KEY,
     NEWSAPI_USAGE_KEY,
@@ -104,10 +112,11 @@ WEB_SEARCH_SOURCE = "Web search"
 
 HERE = Path(__file__).resolve().parent
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
+#: The run buttons. Scoring has no button of its own: Catch up
+#: (``/run/catch-up``) runs it, once a day, and "Score now" does one article.
 RUN_STAGES = {
     "collect": ("collect",),
     "trends": ("trends",),
-    "score": ("score",),
     "draft": ("draft",),
     "sync": ("sync",),
     "foryou": ("foryou",),
@@ -156,6 +165,7 @@ templates.env.globals["unscored_reason"] = scoring.unscored_reason
 templates.env.globals["latest_reading"] = posting.latest_reading
 templates.env.globals["droplet_origin"] = lambda: droplet_origin(get_settings())
 templates.env.globals["compose_url"] = lambda tool, **kw: compose_url(get_settings(), tool, **kw)
+templates.env.globals["login_enabled"] = lambda: get_settings().login_enabled
 
 
 def _score_class(score: float | None) -> str:
@@ -183,6 +193,9 @@ templates.env.filters["band_class"] = lambda band: (band or "none").replace(" ",
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
+    problems = settings.serve_problems()
+    if problems:
+        raise RuntimeError(" ".join(problems))
     await database.init_db()
     scheduler = CuratorScheduler(settings)
     app.state.scheduler = scheduler
@@ -208,11 +221,47 @@ def _host_of(value: str | None) -> str | None:
         return None
 
 
+#: Reached without logging in: the login itself, the stylesheet it uses, and
+#: Docker's health check, which learns nothing but "up".
+OPEN_PATHS = {"/login", "/healthz"}
+login_throttle = auth.LoginThrottle()
+
+
+def _logged_in(request: Request) -> bool:
+    settings = get_settings()
+    return auth.session_valid(
+        request.cookies.get(auth.COOKIE_NAME), settings.curator_session_secret.strip(),
+        settings.curator_password_hash, time.time(),
+    )
+
+
+# Registered before ``_local_only`` so that it runs after it: a request for a
+# wrong Host is refused before it is asked to log in.
+@app.middleware("http")
+async def _login_required(request: Request, call_next):
+    path = request.url.path
+    if (not get_settings().login_enabled or path in OPEN_PATHS
+            or path.startswith("/static/") or _logged_in(request)):
+        return await call_next(request)
+    if request.method in ("GET", "HEAD") and not path.startswith("/api/"):
+        here = path + (f"?{request.url.query}" if request.url.query else "")
+        return RedirectResponse(f"/login?{urlencode({'next': here})}", status_code=303)
+    # A form or a script's call is never redirected: a POST would be lost on
+    # the way, and a script wants a status, not a login page.
+    return PlainTextResponse("Log in first.", status_code=401)
+
+
 @app.middleware("http")
 async def _local_only(request: Request, call_next):
-    host = _host_of(request.headers.get("host"))
-    if host not in LOCAL_HOSTS:
-        return PlainTextResponse("This page only answers on localhost.", status_code=403)
+    settings = get_settings()
+    claimed_host = (request.headers.get("host") or "").strip().lower()
+    host = _host_of(claimed_host)
+    # Other hosts only with a login: they are how the page is reached from
+    # other machines. Matched whole, port included, as the browser sends it.
+    allowed = host in LOCAL_HOSTS or (settings.login_enabled and claimed_host in settings.allowed_hosts)
+    if not allowed:
+        return PlainTextResponse("This page only answers on localhost or CURATOR_ALLOWED_HOSTS.",
+                                 status_code=403)
     if request.method == "POST":
         # Browsers send Origin on every cross-site POST; Referer as a fallback.
         # Compared host *and port*: another dev server on localhost:3000 is a
@@ -229,6 +278,33 @@ async def _local_only(request: Request, call_next):
 
 
 # --- Helpers -----------------------------------------------------------------
+
+
+def _when(raw: str | None) -> datetime | None:
+    try:
+        return datetime.fromisoformat(raw) if raw else None
+    except ValueError:
+        return None
+
+
+#: Whether Ollama answered, and when that was asked (monotonic seconds).
+_ollama_seen: dict = {}
+OLLAMA_CHECK_SECONDS = 60
+
+
+async def ollama_probe() -> bool:
+    """Ask Ollama whether it is up. A function so tests can swap it."""
+    async with make_web_client() as client:
+        return await scoring.ollama_answers(client, get_settings(), timeout=2.0)
+
+
+async def ollama_up() -> bool:
+    """Whether Ollama answers, remembered for a minute so the Articles page
+    does not wait on the PC at every load."""
+    at = _ollama_seen.get("at")
+    if at is None or time.monotonic() - at > OLLAMA_CHECK_SECONDS:
+        _ollama_seen.update(ok=await ollama_probe(), at=time.monotonic())
+    return _ollama_seen["ok"]
 
 
 def _safe_next(raw: str | None, default: str = "/") -> str:
@@ -312,6 +388,10 @@ async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
     topics = (await db.scalars(select(Topic).order_by(Topic.name))).all()
     scheduler: CuratorScheduler = request.app.state.scheduler
     here = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+    settings = get_settings()
+    now = utcnow()
+    last_done = await get_state(db, score_window.LAST_DONE_KEY)
+    last_run = await get_state(db, score_window.LAST_RUN_KEY)
 
     return templates.TemplateResponse(
         request,
@@ -339,6 +419,19 @@ async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
             "stats": await article_service.counts(db),
             "queue": await scoring.scoring_status(db),
             "scheduler": scheduler,
+            "scoring_info": {
+                "window": score_window.describe(settings),
+                "in_window": score_window.in_window(settings, now),
+                "ollama": await ollama_up(),
+                "last_done": _when(last_done.get("finished")),
+                "scored": last_done.get("scored"),
+                # A later run Ollama stopped: the PC went off, say.
+                "last_failed": _when(last_run.get("finished"))
+                if last_run.get("complete") is False and last_run.get("stopped") else None,
+                "last_failed_why": last_run.get("stopped"),
+                "next": scheduler.next_scoring(now),
+                "ran_today": score_window.ran_today(last_done, settings, now),
+            },
             "here": _safe_next(here),
             "query_without_page": urlencode(
                 [(k, v) for k, v in q.multi_items() if k not in ("page", "msg", "error")]
@@ -421,6 +514,97 @@ async def score_now(article_id: int, request: Request,
     return _redirect(back, error=f"Not scored ({kind}): {str(value)[:200]}", anchor=f"a{article_id}")
 
 
+# --- Login --------------------------------------------------------------------
+
+
+@app.get("/healthz")
+async def healthz():
+    return PlainTextResponse("ok")
+
+
+@app.get("/login", response_class=HTMLResponse)
+async def login_page(request: Request):
+    q = request.query_params
+    back = _safe_next(q.get("next"))
+    if not get_settings().login_enabled or _logged_in(request):
+        return RedirectResponse(back, status_code=303)
+    return templates.TemplateResponse(
+        request, "login.html", {"next": back, "msg": q.get("msg"), "error": q.get("error")}
+    )
+
+
+@app.post("/login")
+async def login(request: Request):
+    settings = get_settings()
+    form = await request.form()
+    back = _safe_next(form.get("next"))
+    if not settings.login_enabled:
+        return _redirect(back)
+    address = request.client.host if request.client else "unknown"
+    wait = login_throttle.wait_seconds(address)
+    if wait:
+        minutes = max(1, round(wait / 60))
+        return _redirect(f"/login?{urlencode({'next': back})}",
+                         error=f"Too many wrong passwords. Try again in {minutes} minute{'s' if minutes != 1 else ''}.")
+    password = str(form.get("password") or "")
+    # scrypt takes a while on purpose; off the event loop so the page and the
+    # schedule carry on meanwhile.
+    if not await asyncio.to_thread(auth.verify_password, password, settings.curator_password_hash):
+        login_throttle.failed(address)
+        logger.warning("Wrong password for the curator page from %s", address)
+        return _redirect(f"/login?{urlencode({'next': back})}", error="Wrong password.")
+    login_throttle.succeeded(address)
+    response = _redirect(back)
+    response.set_cookie(
+        auth.COOKIE_NAME,
+        auth.make_session(settings.curator_session_secret.strip(), settings.curator_password_hash, time.time()),
+        max_age=auth.SESSION_DAYS * 86400,
+        httponly=True,
+        samesite="lax",
+        # Only over https: on plain http a Secure cookie is never sent back.
+        secure=request.url.scheme == "https",
+        path="/",
+    )
+    return response
+
+
+@app.post("/logout")
+async def logout(request: Request):
+    response = _redirect("/login" if get_settings().login_enabled else "/", msg="Logged out.")
+    response.delete_cookie(auth.COOKIE_NAME, path="/")
+    return response
+
+
+# --- Running the cycle -----------------------------------------------------------
+
+
+@app.post("/run/catch-up")
+async def catch_up(request: Request):
+    """Score now, unless a scoring run already finished today (local time).
+
+    For a day the PC was off through the scoring window. Once a day so a click
+    on a busy morning does not start a second pass over what was just scored.
+    """
+    settings = get_settings()
+    scheduler: CuratorScheduler = request.app.state.scheduler
+    if scheduler.busy:
+        return _redirect("/", error="A run is already in progress.")
+    async with database.sessionmaker()() as db:
+        done = await get_state(db, score_window.LAST_DONE_KEY)
+    now = utcnow()
+    if score_window.ran_today(done, settings, now):
+        upcoming = scheduler.next_scoring(now)
+        return _redirect("/", msg=(
+            f"Scoring already ran today: finished {format_local(datetime.fromisoformat(done['finished']))}, "
+            f"{done.get('scored', 0)} scored."
+            + (f" Next scoring {format_local(upcoming)}." if upcoming else "")
+            + " Use Score now on an article to score it anyway."
+        ))
+    task = asyncio.create_task(scheduler.cycle(("score", "foryou")))
+    request.app.state.run_task = task
+    return _redirect("/", msg="Catching up: scoring, then For you. Refresh in a minute.")
+
+
 @app.post("/run/{stage}")
 async def run_now(stage: str, request: Request):
     stages = RUN_STAGES.get(stage)
@@ -432,7 +616,8 @@ async def run_now(stage: str, request: Request):
         return _redirect(back, error="A run is already in progress.")
     # Not awaited: scoring a batch takes minutes, and the page should come
     # back now. The task is kept on the app so it is not garbage-collected.
-    task = asyncio.create_task(scheduler.cycle(stages))
+    # "Run everything now" keeps to the scoring window, as the schedule does.
+    task = asyncio.create_task(scheduler.cycle(stages, window=stage == "all"))
     request.app.state.run_task = task
     return _redirect(back, msg=f"Started: {' → '.join(stages)}. Refresh in a minute.")
 

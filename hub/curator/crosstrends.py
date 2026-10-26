@@ -216,8 +216,14 @@ async def build_clusters(
     settings: CuratorSettings,
     *,
     now: datetime | None = None,
+    use_ollama: bool = True,
 ) -> CrossReport:
-    """Find the topics on two or more boards in the newest batches and store them."""
+    """Find the topics on two or more boards in the newest batches and store them.
+
+    ``use_ollama=False`` (outside the scoring window, when the PC that runs
+    Ollama may be off) matches by shared words and names each group after its
+    shortest member, asking Ollama nothing.
+    """
     now = now or utcnow()
     report = CrossReport()
     boards = await trend_service.boards(session, lens="all", per_board=100, now=now)
@@ -227,6 +233,8 @@ async def build_clusters(
     boards_of = [i.source for i in items]
 
     try:
+        if not use_ollama:
+            raise EmbedUnavailable("outside the scoring window, Ollama is not asked.")
         todo = [i for i in items if not i.embedding]
         for start in range(0, len(todo), EMBED_BATCH):
             chunk = todo[start : start + EMBED_BATCH]
@@ -242,7 +250,7 @@ async def build_clusters(
     except EmbedUnavailable as exc:
         report.method = "words"
         report.note = f"Matched by shared words only: {exc}"
-        logger.warning("%s", report.note)
+        logger.log(logging.WARNING if use_ollama else logging.INFO, "%s", report.note)
         groups = await asyncio.to_thread(
             _group_words, boards_of, [tokens(i.name.lstrip("#")) for i in items]
         )
@@ -254,7 +262,7 @@ async def build_clusters(
         if len({m.source for m in members}) < 2:
             continue
         label = _shortest(members)
-        if position < MAX_CHECKED:
+        if use_ollama and position < MAX_CHECKED:
             label, unrelated = await name_group(ollama, members)
             members = [m for n, m in enumerate(members) if n not in unrelated]
             if len({m.source for m in members}) < 2:

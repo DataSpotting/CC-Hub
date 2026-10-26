@@ -4,6 +4,10 @@ Inside ``serve`` the cycle runs on an interval; from Task Scheduler or a
 terminal it is ``python -m curator all``. Both call ``run_cycle``. A cycle
 missed while the PC slept is not made up: the next one collects whatever is
 new since, so nothing is lost by skipping.
+
+With a ``SCORE_WINDOW`` the whole cycle (``window=True``) leaves Ollama alone
+outside it, and a second job checks every 30 minutes inside it for articles
+waiting to be scored (``curator.window``).
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ import httpx
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from curator import database
+from curator import window as score_window
 from curator.collection import (
     CROSS_STATUS_KEY,
     CollectionReport,
@@ -33,7 +38,13 @@ from curator.foryou import ForYouReport
 from curator.foryou import refresh as refresh_for_you
 from curator.housekeeping import PruneResult, prune
 from curator.posting import SyncReport, sync
-from curator.scoring import OllamaClient, ScoringReport, score_pending
+from curator.scoring import (
+    OllamaClient,
+    ScoringReport,
+    ollama_answers,
+    score_pending,
+    scoring_status,
+)
 from curator.timeutils import utcnow
 
 #: "foryou" follows "score": it ranks what scoring and folding just settled.
@@ -74,13 +85,25 @@ async def run_cycle(
     score_limit: int | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
     droplet: DropletClient | None = None,
+    window: bool = False,
+    now: datetime | None = None,
 ) -> CycleReport:
     """Run the requested stages in order. One failing does not stop the next:
     each stage's own failures are handled inside it, and anything it did not
     expect is logged and noted here, so a broken feed cannot cost the cycle its
-    scoring or its sync."""
+    scoring or its sync.
+
+    ``window`` is for the schedule and "Run everything now": with a scoring
+    window set, scoring and For you run only inside it (and stop at its end),
+    trend clusters outside it are matched by words, and drafting runs only if
+    Ollama answers. A stage asked for by name is a deliberate request and runs.
+    """
     report = CycleReport()
     maker = database.sessionmaker()
+    now = now or utcnow()
+    windowed = window and settings.score_window_times is not None
+    open_now = not windowed or score_window.in_window(settings, now)
+    until = score_window.window_end(settings, now) if windowed else None
 
     def note(line: str) -> None:
         report.notes = [*(report.notes or []), line]
@@ -108,7 +131,7 @@ async def run_cycle(
             # Which topics are on several boards at once. A failure here only
             # means the Across platforms tab is stale.
             async with maker() as session:
-                found = await build_clusters(session, client, settings)
+                found = await build_clusters(session, client, settings, use_ollama=open_now)
                 await set_state(session, CROSS_STATUS_KEY, {
                     "method": found.method, "count": found.clusters,
                     "note": found.note, "at": utcnow().isoformat()})
@@ -116,8 +139,9 @@ async def run_cycle(
                 return found
 
         async def score():
+            started = utcnow()
             async with maker() as session:
-                return await score_pending(
+                result = await score_pending(
                     session,
                     OllamaClient(client, settings),
                     limit=score_limit or settings.score_batch_size,
@@ -126,13 +150,21 @@ async def run_cycle(
                     # batches until nothing is left.
                     drain=score_limit is None,
                     max_minutes=settings.score_max_minutes,
+                    until=until,
                 )
+                if not dry_run:
+                    await record_score_run(session, result, started, drained=score_limit is None)
+                return result
 
         async def rank_for_you():
             async with maker() as session:
                 return await refresh_for_you(session, client, settings)
 
         async def draft():
+            if settings.drafts_per_cycle <= 0:
+                return DraftReport(skipped="Drafting is off (DRAFTS_PER_CYCLE=0).")
+            if windowed and not await ollama_answers(client, settings):
+                return DraftReport(skipped="Ollama does not answer; drafting waits for it.")
             fetched = None
             if settings.posting_configured:
                 try:
@@ -153,10 +185,17 @@ async def run_cycle(
                 report.cross = await stage("cross-platform", cross)
                 if report.cross is None:
                     report.cross = CrossReport(note="Cross-platform matching failed; see the log.")
-        if "score" in stages:
-            report.scoring = await stage("score", score)
-        if "foryou" in stages and not dry_run:
-            report.for_you = await stage("for you", rank_for_you)
+        if not open_now and ({"score", "foryou"} & set(stages)):
+            note(f"Scoring and For you wait for the scoring window ({score_window.describe(settings)}).")
+        elif windowed and "score" in stages and not await ollama_answers(client, settings):
+            # Asked first so the queue is not marked with three failures each
+            # half-hour the PC is off inside the window.
+            note(f"Ollama does not answer at {settings.ollama_url}; scoring waits for it.")
+        else:
+            if "score" in stages:
+                report.scoring = await stage("score", score)
+            if "foryou" in stages and not dry_run:
+                report.for_you = await stage("for you", rank_for_you)
         if "draft" in stages and not dry_run:
             report.drafting = await stage("draft", draft)
         if "sync" in stages and not dry_run and settings.posting_configured:
@@ -164,6 +203,28 @@ async def run_cycle(
         if "prune" in stages and not dry_run:
             report.pruned = await stage("prune", lambda: prune_if_due(settings))
     return report
+
+
+async def record_score_run(session, result: ScoringReport, started: datetime, *,
+                           drained: bool, now: datetime | None = None) -> None:
+    """Remember the run for the Articles page and for Catch up. Only a run that
+    took everything waiting, and was not stopped by Ollama failing, counts as
+    done: one batch (``--limit``) or a PC switched off midway does not."""
+    complete = drained and result.finished
+    record = {"started": started.isoformat(), "finished": (now or utcnow()).isoformat(),
+              "scored": result.scored, "stopped": result.stopped, "complete": complete}
+    await set_state(session, score_window.LAST_RUN_KEY, record)
+    if complete:
+        await set_state(session, score_window.LAST_DONE_KEY, record)
+    await session.commit()
+
+
+async def score_queue_waiting(settings: CuratorSettings) -> int:
+    """Articles worth a run: a reply the model could not read is left to the
+    cycle, or every half-hour check would ask about it again."""
+    async with database.sessionmaker()() as session:
+        status = await scoring_status(session)
+        return status.waiting - status.reply_failed
 
 
 async def run_prune(
@@ -203,7 +264,7 @@ class CuratorScheduler:
 
     def start(self) -> None:
         self.scheduler.add_job(
-            self.cycle,
+            self.scheduled_cycle,
             "interval",
             minutes=self.settings.collect_interval_minutes,
             # A minute after start-up, so the page is usable first.
@@ -224,6 +285,20 @@ class CuratorScheduler:
             max_instances=1,
             coalesce=True,
         )
+        times = self.settings.score_window_times
+        if times is not None:
+            # Every half hour from the window's start, so 07:15-12:00 checks at
+            # 07:15, not 07:30. The job only acts inside the window.
+            minute = times[0].minute
+            self.scheduler.add_job(
+                self.window_check,
+                "cron",
+                minute=",".join(str(m) for m in sorted({minute, (minute + 30) % 60})),
+                timezone=self.settings.tz,
+                id="score-window",
+                max_instances=1,
+                coalesce=True,
+            )
         self.scheduler.start()
 
     def shutdown(self) -> None:
@@ -234,21 +309,55 @@ class CuratorScheduler:
     def busy(self) -> bool:
         return self.lock.locked()
 
+    @property
+    def running(self) -> bool:
+        return self.scheduler.running
+
     def next_run(self) -> datetime | None:
         job = self.scheduler.get_job("cycle") if self.scheduler.running else None
         return job.next_run_time if job else None
 
-    async def cycle(self, stages: tuple[str, ...] = ALL_STAGES) -> None:
+    def next_scoring(self, now: datetime | None = None) -> datetime | None:
+        """When scoring is next tried, naive UTC: the window's next check, or
+        with no window the next cycle. None when nothing is scheduled."""
+        if not self.scheduler.running:
+            return None
+        if self.settings.score_window_times is not None:
+            return score_window.next_check(self.settings, now or utcnow())
+        upcoming = self.next_run()
+        return upcoming.astimezone(UTC).replace(tzinfo=None) if upcoming else None
+
+    async def cycle(self, stages: tuple[str, ...] = ALL_STAGES, *, window: bool = False) -> None:
         if self.lock.locked():
             logger.info("A run is already in progress; skipping this one.")
             return
         async with self.lock:
             try:
-                await run_cycle(self.settings, stages=stages)
+                await run_cycle(self.settings, stages=stages, window=window)
             except Exception:
                 logger.exception("Curator cycle failed")
             finally:
                 self.last_run = datetime.now(UTC).replace(tzinfo=None)
+
+    async def scheduled_cycle(self) -> None:
+        await self.cycle(window=True)
+
+    async def window_check(self) -> None:
+        """Inside the window: score, rank and draft if anything is waiting and
+        Ollama answers. Quiet otherwise -- it runs every half hour."""
+        if self.lock.locked() or not score_window.in_window(self.settings, utcnow()):
+            return
+        try:
+            if not await score_queue_waiting(self.settings):
+                return
+            async with httpx.AsyncClient() as client:
+                if not await ollama_answers(client, self.settings):
+                    logger.info("Scoring window: Ollama does not answer; trying again in 30 minutes.")
+                    return
+        except Exception:
+            logger.exception("Scoring window check failed")
+            return
+        await self.cycle(("score", "foryou", "draft"), window=True)
 
     async def prune(self) -> None:
         try:

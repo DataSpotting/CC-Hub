@@ -75,6 +75,9 @@ class CuratorSettings(BaseSettings):
     #: Reddit refuses anonymous requests that do not say who is asking, in its
     #: own format: "<platform>:<app>:<version> (by /u/<name>)". Your Reddit name.
     reddit_user_agent_name: str = ""
+    #: Seconds between subreddits in a trends run. Reddit rate-limits anonymous
+    #: readers by the second, and answered 429 to subreddits fetched back to back.
+    reddit_pace_seconds: float = 3.0
     #: Only if Reddit ever grants an app: the app-only token flow is then used.
     reddit_client_id: str = ""
     reddit_client_secret: str = ""

@@ -693,7 +693,17 @@ app token (only if `REDDIT_CLIENT_ID`/`SECRET` are set), `old.reddit.com/r/<sub>
 then the `.rss`, always with Reddit's own User-Agent format (`REDDIT_USER_AGENT_NAME`). If
 all refuse, the error says what each answered, and `collect_trends` reports a platform whose
 every feed failed (`Feed.group`) once, not once per subreddit. Nothing replaces it: Lemmy was
-rejected as having no scale. Whether the anonymous attempts work is unverified.
+rejected as having no scale. **On the home server the RSS works but is rate-limited by the second**:
+r/austin came back, then the next three answered 429 within a second, because each subreddit cost
+three requests back to back (hot.json, its 302 to the login page, that page's 403, then the RSS).
+So a run's subreddits share one `trend_feeds.RedditPace`: they start `REDDIT_PACE_SECONDS` (3) after
+the previous one finished; hot.json is asked without following redirects, so a 302 to `/login` is
+the refusal itself (other redirects are followed), and once JSON is refused (that, 401 or 403) it is
+not asked again that run -- later subreddits record the same answer, so the "refusing anonymous
+requests (json ..., rss ...)" message is unchanged. A 429 is waited out once per subreddit, for its
+`Retry-After` (seconds or a date, capped at 30 s, 10 s when absent), and a second 429 skips that
+subreddit until the next run with its own "asked us to slow down" message, rather than trying the
+next way in.
 
 **Subreddits are rows, not config** (`curator/subreddits.py`, `trend_subreddits`). The Trending
 page adds (test-fetching at once, and keeping the row even if the fetch fails), retypes, switches

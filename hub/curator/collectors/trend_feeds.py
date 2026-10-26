@@ -16,11 +16,14 @@ recorded fakes. Each one returns nothing it cannot read rather than guessing.
 
 from __future__ import annotations
 
+import asyncio
 import re
+import time
 import weakref
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from email.utils import parsedate_to_datetime
+from urllib.parse import urljoin, urlsplit
 
 import feedparser
 import httpx
@@ -311,13 +314,16 @@ def feeds_for(
             listed = subreddits if subreddits is not None else [
                 (sub, POLITICS if sub in POLITICS_SUBREDDITS else NEWS) for sub in settings.subreddits
             ]
+            # One pace for the whole run: the gap and "JSON is refused" are
+            # about Reddit, not about any one subreddit.
+            pace = RedditPace(settings.reddit_pace_seconds)
             for sub, category in listed:
                 feeds.append(
                     Feed(
                         f"reddit-{sub}",
                         f"Reddit · r/{sub}",
                         category,
-                        lambda c, sub=sub: fetch_subreddit(c, sub, settings),
+                        lambda c, sub=sub, pace=pace: fetch_subreddit(c, sub, settings, pace),
                         group="Reddit",
                         category_is_set=True,
                     )
@@ -364,11 +370,87 @@ def parse_reddit_rss(raw: bytes, subreddit: str) -> list[CollectedTrend]:
     return trends[:LIMIT]
 
 
-async def _reddit_get(client, url, user_agent, *, params=None, headers=None):
-    response = await client.get(
-        url, params=params, timeout=TIMEOUT_SECONDS, follow_redirects=True,
-        headers={"User-Agent": user_agent, **(headers or {})},
-    )
+#: A 429's Retry-After is honoured up to this long, and this when it gives none.
+RETRY_AFTER_CAP = 30.0
+RETRY_AFTER_DEFAULT = 10.0
+
+
+class RedditPace:
+    """One trends run's manners towards Reddit, shared by its subreddits.
+
+    Reddit rate-limits anonymous readers by the second: on the home server
+    r/austin came back, then the next three subreddits all got 429 within a
+    second, because each cost three requests back to back (hot.json, its 302
+    to the login page, which answers 403, then the RSS). So subreddits wait
+    ``gap`` seconds apart, and once JSON has been refused it is not asked again
+    this run.
+    """
+
+    def __init__(self, gap: float = 0.0, *, sleep=asyncio.sleep, clock=time.monotonic) -> None:
+        self.gap = max(0.0, gap)
+        #: Swappable so tests do not wait real seconds.
+        self.sleep = sleep
+        self.clock = clock
+        self.last: float | None = None
+        #: What JSON answered when it was refused ("HTTP 403"), or None.
+        self.json_refused: str | None = None
+
+    async def turn(self) -> None:
+        if self.last is not None:
+            wait = self.gap - (self.clock() - self.last)
+            if wait > 0:
+                await self.sleep(wait)
+
+    def done(self) -> None:
+        self.last = self.clock()
+
+
+class RedditRefused(CollectorError):
+    """Reddit will not serve this kind of request to us (401/403, or a login)."""
+
+
+class RedditSlowDown(CollectorError):
+    """Still 429 after waiting once: this subreddit waits for the next run."""
+
+
+def retry_after(response: httpx.Response) -> float:
+    """Seconds a 429 asks for, capped. Retry-After is seconds or an HTTP date."""
+    raw = (response.headers.get("retry-after") or "").strip()
+    try:
+        seconds = float(raw)
+    except ValueError:
+        try:
+            when = parsedate_to_datetime(raw)
+            seconds = when.timestamp() - time.time()
+        except (TypeError, ValueError, IndexError, OverflowError):
+            seconds = RETRY_AFTER_DEFAULT
+    return min(max(seconds, 0.0), RETRY_AFTER_CAP)
+
+
+async def _reddit_get(client, url, user_agent, *, params=None, headers=None,
+                      wait_once=None, follow=True):
+    """GET with Reddit's rules. ``wait_once`` is the subreddit's one honouring
+    of a 429; it returns False once spent. ``follow=False`` stops at a redirect
+    to the login page, which is how Reddit refuses JSON, instead of spending a
+    request on the page that answers 403."""
+    while True:
+        response = await client.get(
+            url, params=params, timeout=TIMEOUT_SECONDS, follow_redirects=follow,
+            headers={"User-Agent": user_agent, **(headers or {})},
+        )
+        if response.status_code == 429 and wait_once is not None and await wait_once(response):
+            continue
+        break
+    if response.status_code == 429:
+        raise RedditSlowDown("HTTP 429")
+    if response.is_redirect:
+        location = response.headers.get("location") or ""
+        if "/login" in urlsplit(location).path:
+            raise RedditRefused(f"HTTP {response.status_code} to the login page")
+        return await _reddit_get(client, urljoin(url, location), user_agent, headers=headers,
+                                 wait_once=wait_once)
+    if response.status_code in (401, 403):
+        raise RedditRefused(f"HTTP {response.status_code}")
     if response.status_code >= 400:
         raise CollectorError(f"HTTP {response.status_code}")
     return response
@@ -402,42 +484,81 @@ async def _reddit_token(client, settings, user_agent) -> str:
     return token
 
 
-async def fetch_subreddit(client, sub: str, settings: CuratorSettings) -> list[CollectedTrend]:
+async def fetch_subreddit(client, sub: str, settings: CuratorSettings,
+                          pace: RedditPace | None = None) -> list[CollectedTrend]:
     """A subreddit's hot posts, anonymously unless an app is configured.
 
-    Tried in order: the app's token (only if one is set), the old site's JSON,
-    then the RSS feed. What each answered is in the error, so a block is
-    plain. The message names no subreddit: it is the same for all of them and is
-    reported once.
+    Tried in order: the app's token (only if one is set), the old site's JSON
+    (unless refused earlier this run), then the RSS feed. What each answered is
+    in the error, so a block is plain. The message names no subreddit: it is the
+    same for all of them and is reported once. ``pace`` is the run's shared
+    one; a single fetch (the Trending page's test) gets its own.
     """
+    pace = pace or RedditPace(settings.reddit_pace_seconds)
+    await pace.turn()
+    try:
+        return await _fetch_subreddit(client, sub, settings, pace)
+    finally:
+        pace.done()
+
+
+async def _fetch_subreddit(client, sub: str, settings: CuratorSettings,
+                           pace: RedditPace) -> list[CollectedTrend]:
     agent = reddit_user_agent(settings)
     failures: list[str] = []
     attempts = []
+    waited: list[float] = []
+
+    async def wait_once(response: httpx.Response) -> bool:
+        if waited:
+            return False
+        waited.append(retry_after(response))
+        await pace.sleep(waited[0])
+        return True
+
     if settings.reddit_client_id and settings.reddit_client_secret:
         async def oauth():
             token = await _reddit_token(client, settings, agent)
             response = await _reddit_get(
                 client, f"https://oauth.reddit.com/r/{sub}/hot", agent,
                 params={"limit": 40, "raw_json": 1}, headers={"Authorization": f"bearer {token}"},
+                wait_once=wait_once,
             )
             return parse_reddit(response.json(), sub)
         attempts.append(("app token", oauth))
 
     async def old_json():
-        response = await _reddit_get(
-            client, f"https://old.reddit.com/r/{sub}/hot.json", agent,
-            params={"limit": 40, "raw_json": 1}, headers={"Accept": "application/json"},
-        )
+        if pace.json_refused:
+            # Refused for one subreddit means refused for all: straight to RSS.
+            raise RedditRefused(pace.json_refused)
+        try:
+            response = await _reddit_get(
+                client, f"https://old.reddit.com/r/{sub}/hot.json", agent,
+                params={"limit": 40, "raw_json": 1}, headers={"Accept": "application/json"},
+                wait_once=wait_once, follow=False,
+            )
+        except RedditRefused as exc:
+            pace.json_refused = str(exc)
+            raise
         return parse_reddit(response.json(), sub)
 
     async def rss():
-        response = await _reddit_get(client, f"https://www.reddit.com/r/{sub}/hot/.rss", agent)
+        response = await _reddit_get(client, f"https://www.reddit.com/r/{sub}/hot/.rss", agent,
+                                     wait_once=wait_once)
         return parse_reddit_rss(response.content, sub)
 
     attempts += [("json", old_json), ("rss", rss)]
     for name, attempt in attempts:
         try:
             trends = await attempt()
+        except RedditSlowDown:
+            # Asked to slow down, waited once, asked again: leave this
+            # subreddit for the next run rather than press on.
+            raise CollectorError(
+                f"Reddit asked us to slow down (HTTP 429 after waiting {waited[0]:.0f}s as it asked); "
+                "skipped until the next run."
+                if waited else "Reddit asked us to slow down (HTTP 429); skipped until the next run."
+            ) from None
         except (CollectorError, httpx.HTTPError, ValueError) as exc:
             failures.append(f"{name} {exc if isinstance(exc, CollectorError) else exc.__class__.__name__}")
             continue

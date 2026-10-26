@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 
 import httpx
+import pytest
 from sqlalchemy import func, select
 
 from curator import web as web_module
 from curator.articles import ArticleFilters, list_articles, rate_article
 from curator.collection import collect_trends, get_state
 from curator.collectors import trend_feeds
+from curator.collectors.base import CollectorError
 from curator.models import (
     Article,
     ArticleScore,
@@ -388,3 +391,140 @@ async def test_reddit_uses_an_app_token_only_when_configured(settings):
     async with mock_client(handler) as client:
         await _reddit(client, "politics", configured)
     assert hosts == ["www.reddit.com", "oauth.reddit.com"]
+
+
+# --- Reddit's pace ------------------------------------------------------------
+
+
+class _Clock:
+    """A clock that moves only when slept on, or by hand."""
+
+    def __init__(self):
+        self.now = 100.0
+        self.slept: list[float] = []
+
+    async def sleep(self, seconds):
+        self.slept.append(round(seconds, 3))
+        self.now += seconds
+
+    def __call__(self):
+        return self.now
+
+
+#: Held here: one test swaps the module's name for a factory of these.
+_RedditPace = trend_feeds.RedditPace
+
+
+def _paced(clock, gap=3.0):
+    return _RedditPace(gap, sleep=clock.sleep, clock=clock)
+
+
+async def test_subreddits_wait_their_turn_and_json_is_not_asked_after_a_refusal(settings, monkeypatch):
+    from curator.collectors import trend_feeds
+
+    clock = _Clock()
+    monkeypatch.setattr(trend_feeds, "RedditPace", lambda gap: _paced(clock, gap))
+    seen = []
+
+    def handler(request):
+        seen.append(f"{request.url.host}{request.url.path}")
+        clock.now += 0.5  # each answer takes a moment
+        if request.url.host == "old.reddit.com":
+            # How Reddit refuses JSON: off to the login page, which would answer 403.
+            return httpx.Response(302, headers={"location": "https://www.reddit.com/login/?dest=x"})
+        return httpx.Response(200, content=REDDIT_RSS)
+
+    paced = settings.model_copy(update={"trend_sources": "reddit", "reddit_pace_seconds": 3})
+    feeds = trend_feeds.feeds_for(paced, [("austin", "local"), ("news", "news"), ("politics", "politics")])
+    async with mock_client(handler) as client:
+        for feed in feeds:
+            assert await feed.fetch(client)
+            clock.now += 1  # storing the board takes a second
+    assert seen == [
+        "old.reddit.com/r/austin/hot.json", "www.reddit.com/r/austin/hot/.rss",
+        "www.reddit.com/r/news/hot/.rss", "www.reddit.com/r/politics/hot/.rss",
+    ]
+    # Three seconds from the end of one subreddit to the start of the next,
+    # less the time that passed anyway.
+    assert clock.slept == [2.0, 2.0]
+
+
+async def test_a_refused_run_still_says_what_reddit_answered(settings):
+    from curator.collectors.trend_feeds import fetch_subreddit
+
+    clock = _Clock()
+    pace = _paced(clock)
+
+    def handler(request):
+        if request.url.host == "old.reddit.com":
+            return httpx.Response(302, headers={"location": "/login/?dest=x"})
+        return httpx.Response(403)
+
+    async with mock_client(handler) as client:
+        for sub in ("news", "politics"):
+            with pytest.raises(CollectorError) as refused:
+                await fetch_subreddit(client, sub, settings, pace)
+            assert "refusing anonymous requests (json HTTP 302 to the login page, rss HTTP 403)" in str(refused.value)
+
+
+async def test_a_redirect_elsewhere_is_followed(settings):
+    from curator.collectors.trend_feeds import fetch_subreddit
+
+    def handler(request):
+        if request.url.path == "/r/politics/hot.json":
+            return httpx.Response(301, headers={"location": "/r/Politics/hot.json?limit=40"})
+        return httpx.Response(200, json=REDDIT_JSON)
+
+    async with mock_client(handler) as client:
+        (post,) = await fetch_subreddit(client, "politics", settings, _paced(_Clock()))
+    assert post.volume == 9
+
+
+async def test_a_429_is_waited_out_once_then_the_subreddit_waits_for_the_next_run(settings):
+    from curator.collectors.trend_feeds import fetch_subreddit
+
+    clock = _Clock()
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.host)
+        if request.url.host == "old.reddit.com":
+            return httpx.Response(403)
+        return httpx.Response(429, headers={"retry-after": "7"})
+
+    async with mock_client(handler) as client:
+        with pytest.raises(CollectorError) as slowed:
+            await fetch_subreddit(client, "news", settings, _paced(clock))
+    assert "slow down" in str(slowed.value) and "waiting 7s" in str(slowed.value)
+    assert clock.slept == [7.0]
+    assert seen == ["old.reddit.com", "www.reddit.com", "www.reddit.com"]
+
+
+async def test_a_429_that_clears_after_the_wait_is_fine_and_long_waits_are_capped(settings):
+    from curator.collectors.trend_feeds import RETRY_AFTER_CAP, fetch_subreddit
+
+    clock = _Clock()
+    answers = [httpx.Response(429, headers={"retry-after": "600"}), httpx.Response(200, content=REDDIT_RSS)]
+
+    def handler(request):
+        if request.url.host == "old.reddit.com":
+            return httpx.Response(403)
+        return answers.pop(0)
+
+    async with mock_client(handler) as client:
+        (post,) = await fetch_subreddit(client, "politics", settings, _paced(clock))
+    assert post.name == "From the feed"
+    assert clock.slept == [RETRY_AFTER_CAP]
+
+
+def test_retry_after_reads_seconds_or_a_date():
+    from curator.collectors.trend_feeds import RETRY_AFTER_DEFAULT, retry_after
+
+    def answer(value):
+        return httpx.Response(429, headers={"retry-after": value} if value is not None else {})
+
+    assert retry_after(answer("12")) == 12
+    assert retry_after(answer(None)) == RETRY_AFTER_DEFAULT
+    assert retry_after(answer("soon")) == RETRY_AFTER_DEFAULT
+    later = format_datetime(datetime.now(UTC) + timedelta(seconds=20), usegmt=True)
+    assert 15 <= retry_after(answer(later)) <= 20

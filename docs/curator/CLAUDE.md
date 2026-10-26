@@ -26,7 +26,7 @@ missing `curator/.env` is fine.
 1 GB, and Ollama with even a 3B model needs more than twice that; the operator's 4070 Ti is in the
 PC. The curator first ran on the PC itself; it moved to the home server (Ubuntu, `deploy/docker/`)
 so it can collect and post with the PC off, and reaches Ollama over the home network
-(`OLLAMA_URL=http://192.168.1.245:11434`). Hence the scoring window and Catch up (below). It still
+(`OLLAMA_URL=http://192.168.1.77:11434`). Hence the scoring window and Catch up (below). It still
 runs on Windows exactly as before -- every new setting defaults to the old behaviour -- and
 development and the tests stay there.
 

@@ -2,7 +2,7 @@
 
 The curator runs on the home server (Ubuntu, Docker) at
 <http://192.168.1.208:8001>, reachable from the home network and over WireGuard.
-Ollama stays on the PC (`http://192.168.1.245:11434`). The posting app is on the
+Ollama stays on the PC (`http://192.168.1.77:11434`). The posting app is on the
 same server, reached inside Docker at `http://posting-app:8080` on the
 `posting-api` network that its stack creates.
 
@@ -42,7 +42,7 @@ administrator**:
 New-NetFirewallRule -DisplayName "Ollama from the home server" -Direction Inbound -Protocol TCP -LocalPort 11434 -RemoteAddress 192.168.1.208 -Action Allow
 ```
 
-From the server, `curl http://192.168.1.245:11434/api/tags` should list your models.
+From the server, `curl http://192.168.1.77:11434/api/tags` should list your models.
 
 ## 2. The code, the data folder and the settings
 
@@ -73,7 +73,7 @@ CURATOR_SESSION_SECRET=
 CURATOR_ALLOWED_HOSTS=192.168.1.208:8001
 
 # Ollama on the PC, and the hours it is on for scoring.
-OLLAMA_URL=http://192.168.1.245:11434
+OLLAMA_URL=http://192.168.1.77:11434
 OLLAMA_MODEL=llama3.2
 DRAFT_MODEL=
 SCORE_WINDOW=07:00-12:00

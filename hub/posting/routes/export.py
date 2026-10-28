@@ -1,0 +1,190 @@
+"""Read-only export of what was published and how it did, for the metrics app.
+
+The metrics app (DataSpotting/CC-CypherMetrics) pulls from here on a schedule;
+this app never calls it. Everything needs ``METRICS_API_TOKEN`` (not the
+dashboard login, and not the curator's token), and nothing here writes.
+
+Each list is paged by ``after_id`` with a ``next_after_id`` to carry forward.
+Engagement readings and follower snapshots are append-only, so an id cursor
+sees every new one exactly once. A published post is not: it can later turn out
+to be ``removed``. ``/posts`` therefore also takes ``since`` (posted on or
+after), so the caller can re-read a recent window to pick up those changes.
+Times are ISO 8601 in UTC with an explicit ``+00:00``.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import UTC, date, datetime
+from typing import Any
+
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import JSONResponse
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.database import get_db
+from app.models import AccountSnapshot, EngagementSnapshot, PublishedPost
+from app.security import require_metrics_token
+from services import post_kinds
+
+router = APIRouter(
+    prefix="/api/export",
+    tags=["export"],
+    dependencies=[Depends(require_metrics_token)],
+)
+
+DEFAULT_LIMIT = 500
+MAX_LIMIT = 1_000
+NUMBERS = ("likes", "reposts", "replies", "quotes", "views", "saves")
+
+
+def _iso(when: datetime | None) -> str | None:
+    """Stored datetimes are naive UTC; say so on the wire."""
+    return when.replace(tzinfo=UTC).isoformat() if when else None
+
+
+def _page(items: list[dict[str, Any]], after_id: int, limit: int) -> dict[str, Any]:
+    """The answer shape: a page, where to resume, and whether more waits.
+
+    ``items`` was fetched with one row over ``limit``; that extra row only says
+    there is more and is not returned.
+    """
+    more = len(items) > limit
+    items = items[:limit]
+    return {
+        "items": items,
+        "next_after_id": items[-1]["id"] if items else after_id,
+        "more": more,
+    }
+
+
+def _thread_read(extra: dict | None) -> int | None:
+    """How many of a thread's posts were read, from "2 of 3"; None for a post."""
+    text = (extra or {}).get("thread_read")
+    found = re.match(r"\s*(\d+)\s+of\s+\d+", str(text)) if text else None
+    return int(found.group(1)) if found else None
+
+
+def _post(row: PublishedPost) -> dict[str, Any]:
+    extra = row.extra or {}
+    is_thread = post_kinds.thread_in_extra(extra)
+    texts = post_kinds.thread_texts(extra)
+    kind = post_kinds.post_kind(
+        row.content_type, thread=is_thread, images=row.image_count or 0, origin=row.origin
+    )
+    return {
+        "id": row.id,
+        "scheduled_post_id": row.post_id,
+        "platform": row.platform,
+        "external_id": row.external_id,
+        "permalink": row.permalink,
+        "origin": row.origin,
+        "status": row.status,
+        "posted_at": _iso(row.posted_at),
+        "scheduled_time": _iso(row.scheduled_time),
+        "content_type": row.content_type,
+        "kind": kind.key,
+        # The whole thread when it was one, else what this platform received.
+        "text": "\n\n".join(texts) if texts else (row.text_sent or row.quote_text),
+        "hashtags": row.hashtags_sent,
+        "topic": row.topic,
+        "image_count": row.image_count,
+        "attempt_number": row.attempt_number,
+        "prior_failures": row.prior_failures,
+        "card_preset": row.card_preset,
+        "card_theme": row.card_theme,
+        "author_name": row.author_name,
+        "author_field": row.author_field,
+        "thread_posts": len(post_kinds.thread_ids(extra)) if is_thread else None,
+    }
+
+
+def _reading(row: EngagementSnapshot) -> dict[str, Any]:
+    extra = row.extra or {}
+    head = extra.get("head")
+    return {
+        "id": row.id,
+        "published_post_id": row.published_post_id,
+        "platform": row.platform,
+        "checkpoint": row.checkpoint,
+        "fetched_at": _iso(row.fetched_at),
+        # None means the platform does not report it, which is not zero.
+        **{name: getattr(row, name) for name in NUMBERS},
+        "thread_posts": extra.get("thread_posts"),
+        "thread_read": _thread_read(extra),
+        "own_replies": extra.get("own_replies"),
+        # The first post's own numbers when the totals are a whole thread's.
+        "head": {n: head.get(n) for n in NUMBERS} if isinstance(head, dict) else None,
+    }
+
+
+@router.get("/posts")
+async def posts(
+    after_id: int = Query(0, ge=0),
+    since: datetime | None = Query(None, description="Only posts made on or after this UTC time"),
+    limit: int = Query(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
+    db: AsyncSession = Depends(get_db),
+):
+    """Published posts, one row per platform per post, oldest id first."""
+    query = select(PublishedPost).where(PublishedPost.id > after_id)
+    if since is not None:
+        # Naive UTC in the database; an aware time is converted, a naive one is UTC.
+        since = since.astimezone(UTC).replace(tzinfo=None) if since.tzinfo else since
+        query = query.where(PublishedPost.posted_at >= since)
+    rows = (await db.scalars(query.order_by(PublishedPost.id).limit(limit + 1))).all()
+    return _page([_post(r) for r in rows], after_id, limit)
+
+
+@router.get("/engagement")
+async def engagement(
+    after_id: int = Query(0, ge=0),
+    limit: int = Query(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
+    db: AsyncSession = Depends(get_db),
+):
+    """Every reading of a post's numbers, never overwritten, oldest id first."""
+    rows = (
+        await db.scalars(
+            select(EngagementSnapshot)
+            .where(EngagementSnapshot.id > after_id)
+            .order_by(EngagementSnapshot.id)
+            .limit(limit + 1)
+        )
+    ).all()
+    return _page([_reading(r) for r in rows], after_id, limit)
+
+
+@router.get("/followers")
+async def followers(
+    after_id: int = Query(0, ge=0),
+    since: date | None = Query(None, description="Only days on or after this UTC date"),
+    limit: int = Query(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
+    db: AsyncSession = Depends(get_db),
+):
+    """Follower counts, one per platform per UTC day.
+
+    Re-reading a day replaces its row in place (same id), which an id cursor
+    cannot see; the caller re-reads the last few days with ``since``, as it
+    does for posts.
+    """
+    query = select(AccountSnapshot).where(AccountSnapshot.id > after_id)
+    if since is not None:
+        query = query.where(AccountSnapshot.day >= since)
+    rows = (await db.scalars(query.order_by(AccountSnapshot.id).limit(limit + 1))).all()
+    items = [
+        {
+            "id": r.id,
+            "platform": r.platform,
+            "day": r.day.isoformat() if isinstance(r.day, date) else None,
+            "taken_at": _iso(r.taken_at),
+            "followers": r.followers,
+        }
+        for r in rows
+    ]
+    return _page(items, after_id, limit)
+
+
+@router.get("/ping")
+async def ping():
+    """Lets the metrics app check its token and the route before a pull."""
+    return JSONResponse({"ok": True})

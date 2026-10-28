@@ -383,3 +383,10 @@ renewals fail for want of a network. That changes only this copy.
 rt down
 sudo rm -rf "$RESTORE_DIR"
 ```
+
+**The metrics app** (CC-CypherMetrics) joins `posting-api` the same way and
+pulls from `/api/export/*` with `METRICS_API_TOKEN` (set in `app.env`, a
+different value from `CURATOR_API_TOKEN`). It only reads: posts, engagement
+readings and follower counts. This app never calls it. To rotate the token, edit
+`app.env` here and the metrics app's env file, then recreate both containers
+(`docker compose up -d --force-recreate`; `restart` does not re-read env files).

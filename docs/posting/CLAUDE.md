@@ -1504,6 +1504,24 @@ to the opener (the curator's draft) and the window closes, instead of joining a 
 address, so a link cannot name where a picture is sent; with no opener it falls back to
 adding the picture to the post.
 
+## Metrics export
+
+**The metrics app pulls from `/api/export/*`; this app never calls it**
+(`app/routes/export.py`, DataSpotting/CC-CypherMetrics, the operator's choice over a push:
+no outbound client, retry queue or second place to look when a hand-off is lost here).
+`METRICS_API_TOKEN` is its own bearer token (`require_metrics_token`), refused at startup
+if equal to `CURATOR_API_TOKEN`, so neither app's token opens the other's routes; it is
+503 until set, like the curator's. Read-only. `/posts`, `/engagement` and `/followers` page by
+`after_id` and answer `{items, next_after_id, more}`. Engagement readings are append-only,
+so an id cursor sees each once. `published_posts` rows are not (a post later turns
+`removed`) and a follower day is replaced in place under the same id, so `/posts` takes
+`since` (posted on or after) and `/followers` takes `since` (a day) for the caller to re-read
+a recent window. Times are UTC with an explicit `+00:00`. A NULL number means the platform
+does not report it, never zero. A thread is one post with its whole text and the readings'
+`thread_posts`, `thread_read`, `own_replies` and `head` (the first post's own numbers), as
+`engagement_service.take_reading` stores them. `/api/metrics/*` is the dashboard's own
+routes, hence `/api/export`.
+
 ## Adding a platform
 
 One module in `services/platforms/` subclassing `PlatformAdapter`, then one

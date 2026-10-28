@@ -19,6 +19,7 @@ from app.routes import (
     calendar_view,
     credentials,
     curator,
+    export,
     gifs,
     library,
     media,
@@ -139,3 +140,4 @@ app.include_router(library.router)
 app.include_router(metrics.router)
 app.include_router(results.router)
 app.include_router(curator.router)
+app.include_router(export.router)

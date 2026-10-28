@@ -55,6 +55,9 @@ class Settings(BaseSettings):
     # Bearer token the news curator (a separate program on the operator's PC)
     # sends to hand over approved posts. Empty turns that API off entirely.
     curator_api_token: str = ""
+    #: Bearer token for the metrics app (CC-CypherMetrics), which pulls readings
+    #: from /api/export/*. Not the curator's: empty keeps that API switched off.
+    metrics_api_token: str = ""
     #: The news curator page's origin (e.g. http://127.0.0.1:8001). Only when set does
     #: Compose, opened from the curator, send a finished meme or card back to it.
     curator_origin: str = ""
@@ -97,6 +100,12 @@ class Settings(BaseSettings):
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
             value = value[1:-1].strip()
         return value
+
+    @model_validator(mode="after")
+    def _tokens_differ(self) -> Settings:
+        if self.metrics_api_token and self.metrics_api_token == self.curator_api_token:
+            raise ValueError("METRICS_API_TOKEN must differ from CURATOR_API_TOKEN")
+        return self
 
     @model_validator(mode="after")
     def _apply_database_password(self) -> Settings:

@@ -57,6 +57,11 @@ def main() -> int:
     )
     print(f"CURATOR_API_TOKEN={secrets.token_urlsafe(32)}")
     print(
+        "\n# Only if you use the metrics app (CC-CypherMetrics); put the same value\n"
+        "# in its settings. Must differ from CURATOR_API_TOKEN."
+    )
+    print(f"METRICS_API_TOKEN={secrets.token_urlsafe(32)}")
+    print(
         "\n# Keep CREDENTIAL_ENCRYPTION_KEY safe: changing it makes every stored\n"
         "# platform credential unreadable and you would re-enter them in /settings."
     )

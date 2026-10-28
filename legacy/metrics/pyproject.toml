@@ -8,6 +8,7 @@ dynamic = ["dependencies"]
 [project.scripts]
 cypher-metrics-migrate = "cypher_metrics.migrate:main"
 cypher-metrics-pull = "cypher_metrics.pull:main"
+cypher-metrics-run = "cypher_metrics.run:main"
 
 [build-system]
 requires = ["setuptools>=68"]

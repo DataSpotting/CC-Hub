@@ -7,13 +7,30 @@ does not belong here; it will live in the database.
 """
 from __future__ import annotations
 
+import re
+from datetime import time
 from functools import lru_cache
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    #: The operator's time zone is Central (CST/CDT), America/Chicago -- the
+    #: curator already uses it and the posting app is meant to. Not a fixed
+    #: UTC-6, which would be an hour out for half the year. Storage is naive
+    #: UTC; this decides only which local day a reading belongs to and when the
+    #: daily pull runs.
+    app_timezone: str = "America/Chicago"
+    log_level: str = "INFO"
+    #: Local time of the daily pull, "HH:MM". After the posting app's own daily
+    #: pass (03:00 local, which takes the readings that are due).
+    pull_time: str = "05:00"
+    #: After a failed pull, try again this often until one succeeds.
+    pull_retry_minutes: int = 60
 
     # --- Metrics database. The password is its own field, never part of a URL,
     # where an @ or % in it would break the address (the posting app's lesson).
@@ -33,6 +50,31 @@ class Settings(BaseSettings):
     #: post can later turn "removed" and a follower day is replaced in place.
     posting_reread_days: int = 45
     followers_reread_days: int = 7
+
+    @field_validator("app_timezone")
+    @classmethod
+    def _valid_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(f"APP_TIMEZONE {value!r} is not a valid IANA name") from exc
+        return value
+
+    @field_validator("pull_time")
+    @classmethod
+    def _valid_pull_time(cls, value: str) -> str:
+        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", value.strip()):
+            raise ValueError("PULL_TIME must be HH:MM, 24-hour")
+        return value.strip()
+
+    @property
+    def tz(self) -> ZoneInfo:
+        return ZoneInfo(self.app_timezone)
+
+    @property
+    def pull_at(self) -> time:
+        hour, minute = self.pull_time.split(":")
+        return time(int(hour), int(minute))
 
 
 @lru_cache

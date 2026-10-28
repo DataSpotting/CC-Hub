@@ -1,0 +1,87 @@
+# CC-CypherMetrics on the home server
+
+Runs beside the posting stack, in Docker. It pulls the posting app's readings once a
+day and keeps them in its own database on the posting stack's MySQL. It publishes no
+port and reaches nothing outside: it joins two internal networks the posting stack
+creates (`posting-db` for MySQL, `posting-api` for the posting app).
+
+| On the server | What |
+|---|---|
+| `/srv/stacks/metrics/app` | this repository |
+| `/srv/stacks/metrics/metrics.env` | the settings, secrets included (chmod 600) |
+
+The container runs as uid 10002 on a read-only root, with every capability dropped. It
+writes only a heartbeat file to a memory-backed `/tmp`; no host directory is mounted.
+
+Time is **Central** (`APP_TIMEZONE=America/Chicago`, CST in winter and CDT in summer;
+not a fixed UTC-6). The pull runs at `PULL_TIME` (05:00) in that zone, which is after
+the posting app's own 03:00 pass. Set the same zone in the posting app's `app.env`.
+
+## 1. The posting stack first
+
+It must be up, on the version that has `/api/export/*` and the `posting-db` network
+name (`git pull`, then `docker compose up -d` in the posting stack). In its `app.env`:
+
+```
+METRICS_API_TOKEN=<a long random value, different from CURATOR_API_TOKEN>
+```
+
+(`python scripts/gen_secrets.py` prints one.) Recreate the app:
+`docker compose up -d --force-recreate app`.
+
+## 2. The database
+
+The MySQL image makes only the one database from `mysql.env`, on its first start, so this
+one is made by hand, once, in the **posting** stack folder. Choose a password without `'`
+or `\` (and put the same one in `metrics.env`):
+
+```bash
+cd /srv/stacks/posting
+docker compose exec -T mysql sh -c 'exec env MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot' <<'SQL'
+CREATE DATABASE cypher_metrics CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER 'metrics'@'%' IDENTIFIED BY 'CHANGE-ME';
+GRANT ALL PRIVILEGES ON cypher_metrics.* TO 'metrics'@'%';
+SQL
+```
+
+The user can touch only that database. `ALL` is for the migrations, which create tables.
+
+**Backups.** The posting stack's nightly dump covers `social_media_posting` only. Add this
+database to it:
+
+```bash
+docker compose exec -T mysql sh -c 'exec env MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -uroot --single-transaction cypher_metrics' | gzip > metrics-$(date +%F).sql.gz
+```
+
+## 3. The settings and the first start
+
+```bash
+sudo mkdir -p /srv/stacks/metrics && sudo chown "$USER": /srv/stacks/metrics
+git clone https://github.com/DataSpotting/CC-CypherMetrics.git /srv/stacks/metrics/app
+install -m 600 /srv/stacks/metrics/app/deploy/docker/metrics.env.example /srv/stacks/metrics/metrics.env
+nano /srv/stacks/metrics/metrics.env     # METRICS_DB_PASSWORD, POSTING_API_TOKEN
+cd /srv/stacks/metrics/app/deploy/docker
+docker compose up -d --build
+docker compose logs -f metrics
+```
+
+On start it applies any new migrations, then pulls straight away if today's pull is
+missing (a restart after 05:00 catches up; one after a pull does not repeat it), then
+sleeps to the next 05:00. A failed pull is retried hourly until it works.
+
+Look for `Pulled: posts N, readings N, follower days N`. A wrong token shows as
+`Pull failed: /api/export/ping: HTTP 401`; the API switched off shows as `503`.
+
+## Day to day
+
+| | |
+|---|---|
+| Logs | `docker compose logs --tail 100 metrics` |
+| Pull now | `docker compose exec metrics python -m cypher_metrics.pull` |
+| Change a setting or token | edit `metrics.env`, then `docker compose up -d --force-recreate` (`restart` does not re-read it) |
+| Update | `git pull` in `/srv/stacks/metrics/app`, then `docker compose up -d --build` |
+| Is the loop alive | `docker compose ps` (healthy = the heartbeat is under 3 minutes old) |
+| Did the pulls work | `reading_run` in the database: one `posts`, `engagement`, `followers` row per pull, with `status` and `error` |
+
+Rotating the posting token: change it in the posting `app.env` and in `metrics.env`, then
+recreate both containers. Until both match, the pull fails with 401 and retries hourly.

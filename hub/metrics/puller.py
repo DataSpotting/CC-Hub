@@ -32,6 +32,8 @@ from .posting_client import PostingClient, PostingError
 log = logging.getLogger(__name__)
 
 SOURCE = "posting"
+#: pull_cursor stream whose updated_at is when a pull last finished every stream.
+COMPLETE = "complete"
 KIND = {"thread": "thread", "news_link": "article"}
 
 
@@ -121,6 +123,9 @@ class Puller:
             await self._finish_run(run_id, error or report.stopped.get(stream))
             if stream == "posts" and error:
                 break  # readings cannot be stored without their posts
+        if report.ok:
+            async with self.engine.begin() as conn:
+                await self._save_cursor(conn, COMPLETE, 0)
         return report
 
     async def _start_run(self, stream: str) -> int:

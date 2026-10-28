@@ -180,3 +180,19 @@ async def test_a_post_without_a_platform_id_is_kept_under_its_own_id(migrated, f
     fake.posts[0]["external_id"] = None
     await run(migrated, fake)
     assert (await rows(migrated, "SELECT external_id FROM content_item"))[0][0] == "posting-id:7"
+
+
+async def test_a_complete_pull_is_marked_and_a_partial_one_is_not(migrated, fake):
+    from cypher_metrics.run import last_ok_pull
+
+    fake.posts = [post(1)]
+    fake.engagement = [reading(1, 99)]
+    engine = make_engine(migrated)
+    try:
+        await run(migrated, fake)
+        assert await last_ok_pull(engine) is None
+        fake.engagement = [reading(1, 1)]
+        await run(migrated, fake)
+        assert await last_ok_pull(engine) is not None
+    finally:
+        await engine.dispose()

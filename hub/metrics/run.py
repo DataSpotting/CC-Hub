@@ -1,0 +1,104 @@
+"""The long-running process: migrate, then pull once a day.
+
+``cypher-metrics-run`` is what the container runs. The web app will later live
+in this same process; until then it is only the schedule. Failures are logged
+and retried (``PULL_RETRY_MINUTES``) rather than ending the process, and the
+process touches a heartbeat file every minute for the container's health check.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from . import migrate
+from .config import Settings, get_settings
+from .db import connect, make_engine
+from .health import HEARTBEAT_FILE
+from .posting_client import PostingClient, PostingError
+from .puller import COMPLETE, Puller
+from .schedule import is_due, next_run
+
+log = logging.getLogger(__name__)
+HEARTBEAT = Path(HEARTBEAT_FILE)
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+async def last_ok_pull(engine: AsyncEngine) -> datetime | None:
+    """When the last pull that finished every stream completed (see Puller.run)."""
+    async with engine.connect() as conn:
+        row = (await conn.execute(text(
+            "SELECT c.updated_at FROM pull_cursor c JOIN source s ON s.id = c.source_id "
+            "WHERE s.name = 'posting' AND c.stream = :s"
+        ), {"s": COMPLETE})).first()
+    return row[0] if row else None
+
+
+async def pull(engine: AsyncEngine, settings: Settings) -> bool:
+    try:
+        async with PostingClient(settings) as client:
+            await client.ping()
+            report = await Puller(engine, client, settings).run()
+    except PostingError as exc:
+        log.error("Pull failed: %s", exc)
+        return False
+    log.info("Pulled: posts %d, readings %d, follower days %d", report.posts, report.readings, report.follower_days)
+    for stream, why in report.stopped.items():
+        log.error("%s stopped: %s", stream, why)
+    return report.ok
+
+
+async def _sleep_until(target: datetime) -> None:
+    """Sleep to a naive-UTC time, touching the heartbeat each minute."""
+    while (left := (target - utcnow()).total_seconds()) > 0:
+        HEARTBEAT.touch()
+        await asyncio.sleep(min(60, left))
+
+
+async def serve(settings: Settings | None = None) -> None:
+    settings = settings or get_settings()
+    conn = connect(settings=settings)
+    try:
+        applied = migrate.migrate(conn)
+    finally:
+        conn.close()
+    log.info("Migrations: %s", ", ".join(applied) if applied else "up to date")
+    if not settings.posting_api_token:
+        log.warning("POSTING_API_TOKEN is not set: pulling is off until it is.")
+    engine = make_engine(settings)
+    try:
+        while True:
+            now = utcnow()
+            if settings.posting_api_token and is_due(await last_ok_pull(engine), now, settings.pull_at, settings.tz):
+                ok = await pull(engine, settings)
+                if not ok:
+                    log.info("Trying again in %d minutes.", settings.pull_retry_minutes)
+                    await _sleep_until(utcnow() + timedelta(minutes=settings.pull_retry_minutes))
+                    continue
+            target = next_run(utcnow(), settings.pull_at, settings.tz)
+            log.info("Next pull at %s UTC", target.isoformat(timespec="minutes"))
+            await _sleep_until(target)
+    finally:
+        await engine.dispose()
+
+
+def main() -> int:
+    settings = get_settings()
+    logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    try:
+        asyncio.run(serve(settings))
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

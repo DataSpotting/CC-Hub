@@ -5,8 +5,8 @@ database and a dashboard that works from a phone.
 
 ## Status
 
-Build steps 1-2 of 7: metrics database and migrations, and the pull from the
-posting app (`cypher-metrics-pull`). Next: the YouTube backfill, then the
+Build steps 1-2 of 7: metrics database and migrations, the pull from the
+posting app, run daily by a Docker service (`deploy/docker/`). Next: the YouTube backfill, then the
 diagnosis report.
 
 ## Design decisions
@@ -47,10 +47,17 @@ diagnosis report.
     cp .env.example .env     # then export the variables
     cypher-metrics-migrate   # applies migrations/*.sql in order
     cypher-metrics-pull      # one pull from the posting app (needs POSTING_API_TOKEN)
+    cypher-metrics-run       # migrate, then pull daily at PULL_TIME (what the container runs)
     pytest                   # starts a throwaway MariaDB/MySQL, if installed
 
 Migrations are additive: add a new numbered file, never edit an applied one.
 Keep SQL portable between MySQL 8 and MariaDB.
+
+## Time zone
+
+The correct zone for all three apps is Central: `APP_TIMEZONE=America/Chicago` (CST/CDT,
+following the clock change; not a fixed UTC-6). Storage is naive UTC everywhere. The
+posting app's code default is still `America/New_York`, so its `app.env` must set it.
 
 ## Before anything goes public
 

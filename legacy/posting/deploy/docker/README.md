@@ -390,3 +390,8 @@ different value from `CURATOR_API_TOKEN`). It only reads: posts, engagement
 readings and follower counts. This app never calls it. To rotate the token, edit
 `app.env` here and the metrics app's env file, then recreate both containers
 (`docker compose up -d --force-recreate`; `restart` does not re-read env files).
+
+The `db` network is named `posting-db` (no project prefix) so the metrics stack can
+join it as `external`; it is still internal. Changing that name recreates the network:
+run `docker compose up -d` and the containers are attached to the new one. To give the
+metrics app its database, see CC-CypherMetrics `deploy/docker/README.md`.

@@ -31,7 +31,7 @@ droplet files are in `deploy/archive/droplet/`, for the record only.
 
 **Nothing is published on the host, and the tunnel is the only way in.**
 cloudflared dials out to Cloudflare and hands requests to nginx on 8081 over the
-internal `tunnel` network. `db`, `web`, `tunnel` and `posting-api` are internal (no
+internal `tunnel` network. `db` (named `posting-db`, for the metrics stack), `web`, `tunnel` and `posting-api` are internal (no
 route out); the app alone is on `egress`, for the platforms' APIs. cloudflared has
 its own `cloudflared-egress` rather than sharing `egress`: every container on a
 network can reach every other, so sharing it would let cloudflared reach the app's
@@ -108,6 +108,13 @@ login cookie Secure and a browser never sends it back over http -- and `DRY_RUN`
 
 **Images are pinned by tag and digest** (the digest of the multi-arch index, so it
 works on any architecture). Moving one is a deliberate change, like `GRAPH_VERSION`.
+
+**The operator's time zone is Central, `America/Chicago` (CST/CDT).** The curator and the
+metrics app use it; this app's code default is still `America/New_York` (kept so the tests
+and old installs do not change under anyone), so set `APP_TIMEZONE=America/Chicago` in
+`app.env`. Cron and the quote schedules are evaluated in `APP_TIMEZONE` on wall-clock time,
+so changing it moves every "9am" series by the difference (one hour) -- stored one-off times
+are UTC and do not move. Not a fixed UTC-6, which would be wrong for half the year.
 
 ## Decisions that will look odd without the reason
 

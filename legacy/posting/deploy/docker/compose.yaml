@@ -183,7 +183,12 @@ services:
       start_period: 30s
 
 networks:
+  # Named without the project prefix, like posting-api, so the metrics stack
+  # (CC-CypherMetrics) can join it as `external` and reach `mysql` for its own
+  # database. Anything on this network can reach MySQL's port; the metrics user
+  # is granted its one database only.
   db:
+    name: posting-db
     internal: true
   web:
     internal: true

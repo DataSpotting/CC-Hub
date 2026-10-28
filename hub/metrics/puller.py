@@ -1,0 +1,254 @@
+"""Pull the posting app's readings into the metrics database.
+
+Idempotent by construction, so a run that dies half-way or runs twice does no
+harm: posts and follower days are upserts, and an engagement reading carries
+``source_ref`` ('posting:engagement:<id>'), which is unique. Every page is
+stored in one transaction together with its cursor, so the cursor never runs
+ahead of the data.
+
+Mapping decisions:
+- One ``account`` per platform ('posting:<platform>'): the posting app has one
+  account per platform and no id for it.
+- ``content_item.post_ref`` is the posting app's ``published_posts.id``.
+- Engagement is ``basis = 'cumulative'`` with a ``checkpoint``, never a daily
+  figure. replies -> comments, reposts -> reposts (``shares`` stays for
+  platforms that call it that). NULL stays NULL.
+"""
+from __future__ import annotations
+
+import hashlib
+import logging
+import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+
+from .config import Settings
+from .posting_client import PostingClient, PostingError
+
+log = logging.getLogger(__name__)
+
+SOURCE = "posting"
+KIND = {"thread": "thread", "news_link": "article"}
+
+
+@dataclass
+class Report:
+    posts: int = 0
+    readings: int = 0
+    follower_days: int = 0
+    #: Why a stream stopped early, by stream; the cursor stays where it got to.
+    stopped: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def ok(self) -> bool:
+        return not self.stopped
+
+
+def utc(value: str | None) -> datetime | None:
+    """ISO 8601 with an offset -> naive UTC, which is how every table here stores time."""
+    if not value:
+        return None
+    when = datetime.fromisoformat(value)
+    return when.astimezone(UTC).replace(tzinfo=None) if when.tzinfo else when
+
+
+class Puller:
+    def __init__(self, engine: AsyncEngine, client: PostingClient, settings: Settings, *, now: datetime | None = None):
+        self.engine, self.client, self.settings = engine, client, settings
+        self.now = now or datetime.now(UTC).replace(tzinfo=None)
+        self._accounts: dict[str, int] = {}
+        self._source_id = 0
+
+    # ---- bookkeeping ----------------------------------------------------
+
+    async def _source(self, conn: AsyncConnection, name: str, kind: str) -> int:
+        row = (await conn.execute(text("SELECT id FROM source WHERE name = :n"), {"n": name})).first()
+        if row:
+            return row[0]
+        return (await conn.execute(text("INSERT INTO source (name, kind) VALUES (:n, :k)"), {"n": name, "k": kind})).lastrowid
+
+    async def _account(self, conn: AsyncConnection, platform: str) -> int:
+        if platform in self._accounts:
+            return self._accounts[platform]
+        source_id = await self._source(conn, platform, "social")
+        key = {"s": source_id, "e": f"posting:{platform}"}
+        row = (await conn.execute(text("SELECT id FROM account WHERE source_id = :s AND external_id = :e"), key)).first()
+        account_id = row[0] if row else (
+            await conn.execute(text("INSERT INTO account (source_id, external_id) VALUES (:s, :e)"), key)
+        ).lastrowid
+        self._accounts[platform] = account_id
+        return account_id
+
+    async def _cursor(self, conn: AsyncConnection, stream: str) -> int:
+        row = (await conn.execute(
+            text("SELECT after_id FROM pull_cursor WHERE source_id = :s AND stream = :t"),
+            {"s": self._source_id, "t": stream},
+        )).first()
+        return row[0] if row else 0
+
+    async def _save_cursor(self, conn: AsyncConnection, stream: str, after_id: int) -> None:
+        await conn.execute(
+            text(
+                "INSERT INTO pull_cursor (source_id, stream, after_id, updated_at) VALUES (:s, :t, :a, :now) "
+                "ON DUPLICATE KEY UPDATE after_id = GREATEST(after_id, :a), updated_at = :now"
+            ),
+            {"s": self._source_id, "t": stream, "a": after_id, "now": self.now},
+        )
+
+    # ---- one run --------------------------------------------------------
+
+    async def run(self) -> Report:
+        report = Report()
+        async with self.engine.begin() as conn:
+            self._source_id = await self._source(conn, SOURCE, "app")
+        # Posts first: a reading is stored against the post it belongs to.
+        for stream, step in (("posts", self._posts), ("engagement", self._engagement), ("followers", self._followers)):
+            run_id = await self._start_run(stream)
+            error = None
+            try:
+                await step(report)
+            except PostingError as exc:
+                error = str(exc)
+                report.stopped[stream] = error
+                log.warning("Pulling %s stopped: %s", stream, error)
+            except Exception as exc:  # leave a trace in the run row, then let it show
+                await self._finish_run(run_id, f"{exc.__class__.__name__}: {exc}")
+                raise
+            await self._finish_run(run_id, error or report.stopped.get(stream))
+            if stream == "posts" and error:
+                break  # readings cannot be stored without their posts
+        return report
+
+    async def _start_run(self, stream: str) -> int:
+        async with self.engine.begin() as conn:
+            return (await conn.execute(
+                text("INSERT INTO reading_run (source_id, batch_key, started_at) VALUES (:s, :k, :now)"),
+                {"s": self._source_id, "k": f"{stream}:{self.now.isoformat()}:{uuid.uuid4().hex[:8]}", "now": self.now},
+            )).lastrowid
+
+    async def _finish_run(self, run_id: int, error: str | None) -> None:
+        async with self.engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE reading_run SET finished_at = :now, status = :st, error = :err WHERE id = :id"),
+                {"now": datetime.now(UTC).replace(tzinfo=None), "st": "error" if error else "ok", "err": error, "id": run_id},
+            )
+
+    # ---- posts ----------------------------------------------------------
+
+    async def _posts(self, report: Report) -> None:
+        async with self.engine.connect() as conn:
+            after = await self._cursor(conn, "posts")
+        # New posts by cursor, then a recent window again to catch a post that
+        # has since been removed.
+        since = (self.now - timedelta(days=self.settings.posting_reread_days)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+        for after_id, window, remember in ((after, None, True), (0, since, False)):
+            async for page in self.client.pages("posts", after_id=after_id, since=window):
+                async with self.engine.begin() as conn:
+                    for item in page["items"]:
+                        await self._post(conn, item)
+                    if remember and page["items"]:
+                        await self._save_cursor(conn, "posts", page["next_after_id"])
+                report.posts += len(page["items"])
+
+    async def _post(self, conn: AsyncConnection, p: dict[str, Any]) -> None:
+        account_id = await self._account(conn, p["platform"])
+        # The platform's id is the key; one the posting app never got falls back
+        # to its own row id so the post is still kept.
+        external_id = p["external_id"] or f"posting-id:{p['id']}"
+        await conn.execute(
+            text(
+                "INSERT INTO content_item (account_id, kind, external_id, url, published_at, post_ref, availability, origin) "
+                "VALUES (:a, :kind, :ext, :url, :at, :ref, :avail, :origin) "
+                "ON DUPLICATE KEY UPDATE kind = :kind, url = :url, published_at = :at, "
+                "post_ref = :ref, availability = :avail, origin = :origin"
+            ),
+            {
+                "a": account_id, "kind": KIND.get(p.get("kind"), "post"), "ext": external_id, "url": p.get("permalink"),
+                "at": utc(p.get("posted_at")), "ref": str(p["id"]),
+                "avail": "removed" if p.get("status") == "removed" else "public", "origin": p.get("origin") or "system",
+            },
+        )
+        body = p.get("text")
+        if body:
+            item_id = (await conn.execute(
+                text("SELECT id FROM content_item WHERE account_id = :a AND external_id = :e"), {"a": account_id, "e": external_id}
+            )).scalar_one()
+            await conn.execute(
+                text(
+                    "INSERT INTO content_text (content_item_id, kind, body, body_hash, fetched_at) "
+                    "VALUES (:i, 'sent', :b, :h, :now) ON DUPLICATE KEY UPDATE fetched_at = fetched_at"
+                ),
+                {"i": item_id, "b": body, "h": hashlib.sha256(body.encode()).hexdigest(), "now": self.now},
+            )
+
+    # ---- engagement -----------------------------------------------------
+
+    async def _engagement(self, report: Report) -> None:
+        async with self.engine.connect() as conn:
+            after = await self._cursor(conn, "engagement")
+        async for page in self.client.pages("engagement", after_id=after):
+            async with self.engine.begin() as conn:
+                last = after
+                for reading in page["items"]:
+                    if not await self._reading(conn, reading):
+                        # Its post has not arrived; stop here so the cursor
+                        # stays behind it and it is tried again next run.
+                        report.stopped["engagement"] = f"reading {reading['id']} is for post {reading['published_post_id']}, which has not been pulled"
+                        if last > after:
+                            await self._save_cursor(conn, "engagement", last)
+                        return
+                    last = reading["id"]
+                    report.readings += 1
+                if page["items"]:
+                    await self._save_cursor(conn, "engagement", page["next_after_id"])
+                    after = page["next_after_id"]
+
+    async def _reading(self, conn: AsyncConnection, r: dict[str, Any]) -> bool:
+        account_id = await self._account(conn, r["platform"])
+        item = (await conn.execute(
+            text("SELECT id FROM content_item WHERE account_id = :a AND post_ref = :r"),
+            {"a": account_id, "r": str(r["published_post_id"])},
+        )).first()
+        if item is None:
+            return False
+        await conn.execute(
+            text(
+                "INSERT INTO item_snapshot (content_item_id, taken_at, basis, checkpoint, source_ref, views, likes, comments, "
+                "reposts, quotes, saves, thread_posts, thread_read, own_replies) "
+                "VALUES (:i, :at, 'cumulative', :cp, :ref, :views, :likes, :replies, :reposts, :quotes, :saves, :tp, :tr, :own) "
+                "ON DUPLICATE KEY UPDATE id = id"
+            ),
+            {
+                "i": item[0], "at": utc(r["fetched_at"]), "cp": r.get("checkpoint"), "ref": f"posting:engagement:{r['id']}",
+                "views": r.get("views"), "likes": r.get("likes"), "replies": r.get("replies"), "reposts": r.get("reposts"),
+                "quotes": r.get("quotes"), "saves": r.get("saves"), "tp": r.get("thread_posts"),
+                "tr": r.get("thread_read"), "own": r.get("own_replies"),
+            },
+        )
+        return True
+
+    # ---- followers ------------------------------------------------------
+
+    async def _followers(self, report: Report) -> None:
+        async with self.engine.connect() as conn:
+            after = await self._cursor(conn, "followers")
+        since = (self.now - timedelta(days=self.settings.followers_reread_days)).date().isoformat()
+        for after_id, window, remember in ((after, None, True), (0, since, False)):
+            async for page in self.client.pages("followers", after_id=after_id, since=window):
+                async with self.engine.begin() as conn:
+                    for f in page["items"]:
+                        account_id = await self._account(conn, f["platform"])
+                        await conn.execute(
+                            text(
+                                "INSERT INTO account_snapshot (account_id, taken_at, reading_date, followers) "
+                                "VALUES (:a, :at, :d, :n) ON DUPLICATE KEY UPDATE followers = :n, taken_at = :at"
+                            ),
+                            {"a": account_id, "at": utc(f["taken_at"]), "d": f["day"], "n": f["followers"]},
+                        )
+                    if remember and page["items"]:
+                        await self._save_cursor(conn, "followers", page["next_after_id"])
+                report.follower_days += len(page["items"])

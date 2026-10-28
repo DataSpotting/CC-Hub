@@ -5,8 +5,9 @@ database and a dashboard that works from a phone.
 
 ## Status
 
-Build step 1 of 7: metrics database, tables and migration setup. Next: the
-YouTube backfill, then the diagnosis report.
+Build steps 1-2 of 7: metrics database and migrations, and the pull from the
+posting app (`cypher-metrics-pull`). Next: the YouTube backfill, then the
+diagnosis report.
 
 ## Design decisions
 
@@ -45,6 +46,7 @@ YouTube backfill, then the diagnosis report.
     pip install -e '.[dev]'
     cp .env.example .env     # then export the variables
     cypher-metrics-migrate   # applies migrations/*.sql in order
+    cypher-metrics-pull      # one pull from the posting app (needs POSTING_API_TOKEN)
     pytest                   # starts a throwaway MariaDB/MySQL, if installed
 
 Migrations are additive: add a new numbered file, never edit an applied one.

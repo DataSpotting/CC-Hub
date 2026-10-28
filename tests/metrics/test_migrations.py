@@ -1,9 +1,3 @@
-import os
-import shutil
-import subprocess
-import tempfile
-import time
-
 import pymysql
 import pytest
 
@@ -11,49 +5,24 @@ from cypher_metrics import migrate
 
 
 @pytest.fixture(scope="module")
-def conn():
-    """Throwaway MariaDB/MySQL server, so the tests never touch a real database."""
-    exe = shutil.which("mariadbd") or shutil.which("mysqld")
-    if not exe:
-        pytest.skip("no mariadbd/mysqld available")
-    d = tempfile.mkdtemp()
-    sock = os.path.join(d, "s.sock")
-    install = shutil.which("mariadb-install-db") or shutil.which("mysql_install_db")
-    if install:
-        subprocess.run([install, f"--datadir={d}/data", "--auth-root-authentication-method=normal"],
-                       check=True, capture_output=True)
-    else:
-        subprocess.run([exe, "--initialize-insecure", f"--datadir={d}/data"], check=True, capture_output=True)
-    # MySQL refuses to start when its default secure-file-priv directory is
-    # missing (Ubuntu packaging), and mariadbd does not know --mysqlx.
-    extra = ["--secure-file-priv=", "--mysqlx=OFF"] if "mysqld" in os.path.basename(exe) and not shutil.which("mariadbd") else []
-    log = open(f"{d}/server.log", "w")
-    proc = subprocess.Popen([exe, f"--datadir={d}/data", f"--socket={sock}", f"--pid-file={d}/s.pid", "--skip-networking",
-                             "--user=root", *extra], stdout=log, stderr=subprocess.STDOUT)
-    c = None
-    for _ in range(120):
-        try:
-            c = pymysql.connect(unix_socket=sock, user="root", autocommit=True, charset="utf8mb4")
-            break
-        except pymysql.err.OperationalError:
-            time.sleep(0.5)
-    assert c, "server did not start:\n" + open(f"{d}/server.log").read()[-2000:]
-    c.cursor().execute("CREATE DATABASE m CHARACTER SET utf8mb4")
-    c.select_db("m")
+def conn(mysql_server):
+    from cypher_metrics.db import connect
+    from cypher_metrics.config import Settings
+
+    mysql_server["admin"].cursor().execute("CREATE DATABASE mig CHARACTER SET utf8mb4")
+    c = connect(settings=Settings(_env_file=None, metrics_db_port=mysql_server["port"], metrics_db_user="root",
+                                  metrics_db_password="", metrics_db_name="mig"))
     yield c
     c.close()
-    proc.terminate()
-    proc.wait()
-    shutil.rmtree(d, ignore_errors=True)
 
 
 def test_migrate_applies_then_is_idempotent(conn):
     first = migrate.migrate(conn)
-    assert first == ["0001_core", "0002_seed_sources", "0003_posting_backfill_fixes"]
+    assert first == ["0001_core", "0002_seed_sources", "0003_posting_backfill_fixes", "0004_posting_source_and_cursors"]
     assert migrate.migrate(conn) == []
     cur = conn.cursor()
     cur.execute("SELECT COUNT(*) FROM source")
-    assert cur.fetchone()[0] == 8
+    assert cur.fetchone()[0] == 9  # the platforms, plus the posting app itself
 
 
 def _item(cur):

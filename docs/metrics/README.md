@@ -16,6 +16,17 @@ YouTube backfill, then the diagnosis report.
 - One wide `item_snapshot` table for numbers every platform has, plus a typed
   extension table per platform (`youtube_item_snapshot`). No JSON columns, no
   long-form metrics table.
+- `item_snapshot.basis` says what a row's numbers mean: `daily` (that day's
+  increment, `reading_date` set) or `cumulative` (a running total at
+  `taken_at`). Never sum across the two. `source_ref` names the row in the app
+  it came from and is unique, so a repeated pull or backfill is a no-op.
+- Platform ids are case-sensitive (`utf8mb4_bin`). Re-reading a day must use
+  `INSERT ... ON DUPLICATE KEY UPDATE`, not `REPLACE`, which cascades away the
+  day's traffic and search-term rows.
+- `content_item.post_ref` is the posting app's `published_posts.id` (one per
+  platform), not `scheduled_posts.id`.
+- The posting app is read by this app (pull), over the internal network with a
+  token of its own; it does not push.
 - Anything that changes over time is a snapshot tied to a moment; facts that do
   not change sit on `content_item`.
 - YouTube is stored daily per video (`item_snapshot.reading_date`, unique per

@@ -88,7 +88,13 @@ class YouTubeClient:
             raise YouTubeError(f"Could not reach Google to sign in: {exc.__class__.__name__}") from exc
         if response.status_code != 200:
             reason, message = _error_fields(response)
-            if reason in ("invalid_grant", "invalid_client", "unauthorized_client"):
+            if reason == "invalid_client":
+                # The app's own identity, not the permission: signing in again would not help.
+                raise YouTubeAuthError(
+                    f"Google did not accept the client ID or secret ({message}). Check YOUTUBE_CLIENT_ID and "
+                    "YOUTUBE_CLIENT_SECRET in metrics.env are exactly as in Google Cloud, with no quotes or spaces "
+                    "(a placeholder left in by mistake looks like this).")
+            if reason in ("invalid_grant", "unauthorized_client"):
                 raise YouTubeAuthError(f"Google refused the sign-in ({reason}: {message}). {REAUTHORISE}")
             raise YouTubeAuthError(f"Sign-in failed: HTTP {response.status_code} {reason} {message}")
         body = response.json()

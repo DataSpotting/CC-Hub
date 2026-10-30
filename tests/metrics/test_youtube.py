@@ -80,6 +80,18 @@ async def test_a_revoked_grant_says_how_to_authorise_again():
             await yt.data("channels", part="id")
 
 
+async def test_a_wrong_client_secret_is_not_blamed_on_the_token():
+    def handler(request):
+        return httpx.Response(401, json={"error": "invalid_client", "error_description": "The provided client secret is invalid."})
+
+    async with YouTubeClient(settings(), transport=httpx.MockTransport(handler)) as yt:
+        with pytest.raises(YouTubeAuthError) as caught:
+            await yt.data("channels", part="id")
+    assert "YOUTUBE_CLIENT_SECRET" in str(caught.value)
+    assert "youtube_auth.py" not in str(caught.value)  # signing in again would not fix it
+    assert SECRET not in str(caught.value)
+
+
 async def test_blank_settings_are_named_not_guessed():
     with pytest.raises(YouTubeAuthError, match="YOUTUBE_REFRESH_TOKEN"):
         YouTubeClient(settings(youtube_refresh_token=""))

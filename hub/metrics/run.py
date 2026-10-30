@@ -93,6 +93,9 @@ async def serve(settings: Settings | None = None) -> None:
 def main() -> int:
     settings = get_settings()
     logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # httpx logs every request at INFO; a pull is hundreds of pages, and the
+    # "Pulled: ..." line already says what happened.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     try:
         asyncio.run(serve(settings))
     except KeyboardInterrupt:

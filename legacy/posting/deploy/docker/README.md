@@ -392,6 +392,9 @@ readings and follower counts. This app never calls it. To rotate the token, edit
 (`docker compose up -d --force-recreate`; `restart` does not re-read env files).
 
 The `db` network is named `posting-db` (no project prefix) so the metrics stack can
-join it as `external`; it is still internal. Changing that name recreates the network:
-run `docker compose up -d` and the containers are attached to the new one. To give the
-metrics app its database, see CC-CypherMetrics `deploy/docker/README.md`.
+join it as `external`; it is still internal. **Renaming it on a running stack needs
+`docker compose up -d --force-recreate mysql app`**: a plain `up -d` creates the new
+network and removes the old one, but leaves `mysql` and `app` pointing at the old name,
+so they fail to start ("network posting_db not found"). The data is in the host
+directories and is not touched. A fresh install is unaffected. To give the metrics app
+its database, see CC-CypherMetrics `deploy/docker/README.md`.

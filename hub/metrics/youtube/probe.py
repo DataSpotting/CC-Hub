@@ -54,12 +54,13 @@ async def _case(out: list[str], name: str, why: str, call) -> dict[str, Any] | N
     return body
 
 
-async def run_probe(settings: Settings, *, transport: httpx.AsyncBaseTransport | None = None, today: datetime | None = None) -> str:
+async def run_probe(settings: Settings, *, transport: httpx.AsyncBaseTransport | None = None, today: datetime | None = None,
+                    round_no: int = 1) -> str:
     today = today or datetime.now(UTC)
     end = (today - timedelta(days=3)).date()  # the newest days are not final yet
     start, long_start = end - timedelta(days=6), end - timedelta(days=89)
     dates = {"startDate": start.isoformat(), "endDate": end.isoformat()}
-    out = [f"YouTube probe, {today:%Y-%m-%d %H:%M} UTC, report window {start} to {end}"]
+    out = [f"YouTube probe round {round_no}, {today:%Y-%m-%d %H:%M} UTC, report window {start} to {end}"]
 
     async with YouTubeClient(settings, transport=transport) as yt:
         mine = await _case(out, "channels.list (mine)", "who we are signed in as",
@@ -78,6 +79,9 @@ async def run_probe(settings: Settings, *, transport: httpx.AsyncBaseTransport |
         listing = await _case(out, "playlistItems.list (uploads)", "how the channel's videos are listed",
                               yt.data("playlistItems", part="contentDetails,status", playlistId=uploads, maxResults=10))
         ids = [i["contentDetails"]["videoId"] for i in (listing or {}).get("items", []) if i.get("contentDetails")]
+        if round_no == 2:
+            ids = await _all_ids(yt, uploads, limit=200)
+            out.append(f"   (collected {len(ids)} video ids for the batch tests)")
         details = await _case(out, "videos.list", "duration, privacy and whether anything marks a Short",
                               yt.data("videos", part="snippet,contentDetails,status,liveStreamingDetails", id=",".join(ids[:10]))) if ids else None
         for item in (details or {}).get("items", [])[:10]:
@@ -96,6 +100,11 @@ async def run_probe(settings: Settings, *, transport: httpx.AsyncBaseTransport |
 
         def q(**params):
             return yt.analytics(ids="channel==MINE", **{**dates, **params})
+
+        if round_no == 2:
+            await _round_two(out, yt, ids, vid, two, dates, long_start, end)
+            out.append("\nDone. Nothing was written anywhere.")
+            return "\n".join(out)
 
         await _case(out, "A. channel totals by day", "the simplest daily report", q(dimensions="day", metrics=METRICS, sort="day"))
         await _case(out, "B. every video, by day, no filter", "can all videos' daily numbers come in one request?",
@@ -126,13 +135,77 @@ async def run_probe(settings: Settings, *, transport: httpx.AsyncBaseTransport |
     return "\n".join(out)
 
 
+async def _all_ids(yt: YouTubeClient, uploads: str, limit: int) -> list[str]:
+    ids: list[str] = []
+    token = None
+    while len(ids) < limit:
+        params = {"part": "contentDetails", "playlistId": uploads, "maxResults": 50}
+        if token:
+            params["pageToken"] = token
+        try:
+            page = await yt.data("playlistItems", **params)
+        except YouTubeError:
+            break
+        ids += [i["contentDetails"]["videoId"] for i in page.get("items", []) if i.get("contentDetails")]
+        token = page.get("nextPageToken")
+        if not token:
+            break
+    return ids[:limit]
+
+
+async def _round_two(out, yt, ids, vid, two, dates, long_start, end) -> None:
+    """What round one could not settle: batch size, Shorts, retention, referrers over a window, history."""
+    long = {"startDate": long_start.isoformat(), "endDate": end.isoformat()}
+    small = "views,estimatedMinutesWatched,likes"
+
+    def q(window=dates, **params):
+        return yt.analytics(ids="channel==MINE", **{**window, **params})
+
+    for n in (25, 50, 100, 200):
+        batch = ",".join(ids[:n])
+        await _case(out, f"L{n}. {min(n, len(ids))} videos in one request", "the largest batch Google accepts",
+                    q(dimensions="video,day", metrics=small, filters=f"video=={batch}", sort="day"))
+    top = await _case(out, "M. most-viewed of 50 videos over 90 days", "video dimension with a video-list filter, no day",
+                      q(long, dimensions="video", metrics="views", filters="video==" + ",".join(ids[:50]), sort="-views", maxResults=10))
+    best = ((top or {}).get("rows") or [[vid]])[0][0]
+    out.append(f"   (most-viewed video used below: {best})")
+
+    for casing in ("shorts", "SHORTS"):
+        await _case(out, f"N. videos filtered to creatorContentType=={casing}", "list the Shorts directly",
+                    q(long, dimensions="video", metrics="views", filters=f"creatorContentType=={casing}", sort="-views", maxResults=200))
+    await _case(out, "O. content type of one video", "ask about one video at a time",
+                q(long, dimensions="creatorContentType", metrics="views", filters=f"video=={best}"))
+    await _case(out, "P. content type per video, filtered to two", "does the filter make video,creatorContentType legal?",
+                q(long, dimensions="video,creatorContentType", metrics="views", filters=f"video=={two}", sort="-views"))
+    await _case(out, "Q. audience retention of the most-viewed video", "where viewers drop off",
+                q(long, dimensions="elapsedVideoTimeRatio", metrics="audienceWatchRatio,relativeRetentionPerformance",
+                  filters=f"video=={best};audienceType==ORGANIC", sort="elapsedVideoTimeRatio"))
+    await _case(out, "R. traffic source types by day", "does the day dimension combine with source type?",
+                q(dimensions="day,insightTrafficSourceType", metrics="views", filters=f"video=={best}", sort="day"))
+    await _case(out, "S. referring sites, whole channel, 90 days", "attribution without a video filter",
+                q(long, dimensions="insightTrafficSourceDetail", metrics="views,estimatedMinutesWatched",
+                  filters="insightTrafficSourceType==EXT_URL", sort="-views", maxResults=25))
+    await _case(out, "T. referring sites, one video, 90 days", "attribution per video over a window",
+                q(long, dimensions="insightTrafficSourceDetail", metrics="views,estimatedMinutesWatched",
+                  filters=f"video=={best};insightTrafficSourceType==EXT_URL", sort="-views", maxResults=25))
+    await _case(out, "U. search terms, whole channel, 90 days", "what people searched for",
+                q(long, dimensions="insightTrafficSourceDetail", metrics="views",
+                  filters="insightTrafficSourceType==YT_SEARCH", sort="-views", maxResults=25))
+    await _case(out, "V. impressions and click rate", "are thumbnail impressions in this API?",
+                q(dimensions="day", metrics="videoThumbnailImpressions,videoThumbnailImpressionsClickRate", sort="day"))
+    await _case(out, "W. how far back the history goes", "monthly views from 2015",
+                yt.analytics(ids="channel==MINE", startDate="2015-01-01", endDate=end.isoformat(),
+                             dimensions="month", metrics="views", sort="month"))
+
+
 def main() -> int:
     settings = get_settings()
     if settings.youtube_missing:
         print("These settings are blank: " + ", ".join(settings.youtube_missing), file=sys.stderr)
         return 1
+    round_no = 2 if sys.argv[1:] == ["2"] else 1
     try:
-        print(asyncio.run(run_probe(settings)))
+        print(asyncio.run(run_probe(settings, round_no=round_no)))
     except YouTubeError as exc:
         print(f"Probe stopped: {exc}", file=sys.stderr)
         return 1

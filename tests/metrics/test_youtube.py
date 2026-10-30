@@ -150,3 +150,17 @@ def test_the_consent_url_asks_for_read_only_scopes_and_a_refresh_token():
                                      "https://www.googleapis.com/auth/yt-analytics.readonly"]
     assert (q["access_type"], q["prompt"], q["code_challenge_method"]) == (["offline"], ["consent"], ["S256"])
     assert q["redirect_uri"] == ["http://127.0.0.1:5555"] and q["state"] == ["st"]
+
+
+async def test_round_two_asks_each_question_and_never_prints_a_secret():
+    g = FakeGoogle()
+    text = await run_probe(settings(), transport=g.transport(), today=datetime(2026, 10, 30, tzinfo=UTC), round_no=2)
+    for label in ("L25.", "L50.", "L100.", "L200.", "M.", "N. videos filtered to creatorContentType==shorts",
+                  "N. videos filtered to creatorContentType==SHORTS", "O.", "P.", "Q.", "R.", "S.", "T.", "U.", "V.", "W."):
+        assert f"## {label}" in text, label
+    assert "round 2" in text
+    for secret in (SECRET, REFRESH, ACCESS):
+        assert secret not in text
+    filters = [c[1].get("filters", "") for c in g.calls if c[0].endswith("/reports")]
+    assert any(f.startswith("video==vA,vB") for f in filters)  # the batch tests send the ids it listed
+    assert any("audienceType==ORGANIC" in f for f in filters)

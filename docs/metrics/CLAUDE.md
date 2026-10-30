@@ -30,3 +30,12 @@ Read-only analytics app; see README.md for the design decisions.
   Analytics API's rules could not be checked where this was built (developers.google.com is
   not reachable from there), so `youtube/probe.py` asks the real API which report shapes work
   and the pull is to be written from its printout, not from memory.
+- Probe round 1 against the real channel (2026-10-30) found: Data API calls all work; Analytics
+  `video,day` is refused with no filter but accepted with `filters=video==id1,id2` (rows are
+  sparse: days with no activity are simply absent); `creatorContentType` works alone with the
+  values `shorts` / `videoOnDemand` (lowercase camel, not SHORTS) but `video,creatorContentType`
+  is refused; traffic-source *types* work per video, referring-site detail works per video as a
+  window total but is refused with `day` (so attribution cannot be a daily series); 90 days of
+  daily data in one request is fine. Channel: 423 videos, 499 subscribers, most clips are
+  under 3 minutes, so duration alone cannot tell a Short. Round 2 (`probe 2`) tests batch size,
+  Shorts per video, retention, referrer windows and history depth.

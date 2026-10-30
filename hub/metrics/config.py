@@ -40,6 +40,13 @@ class Settings(BaseSettings):
     metrics_db_password: str = ""
     metrics_db_name: str = "cypher_metrics"
 
+    # --- YouTube. Blank turns the YouTube pull off. The refresh token comes from
+    # scripts/youtube_auth.py (run once on your own computer); treat all three
+    # like passwords.
+    youtube_client_id: str = ""
+    youtube_client_secret: str = ""
+    youtube_refresh_token: str = ""
+
     # --- The posting app, pulled from over the internal network.
     posting_url: str = "http://posting-app:8080"
     #: Same value as METRICS_API_TOKEN in the posting app. Blank: pulling is off.
@@ -66,6 +73,13 @@ class Settings(BaseSettings):
         if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", value.strip()):
             raise ValueError("PULL_TIME must be HH:MM, 24-hour")
         return value.strip()
+
+    @property
+    def youtube_missing(self) -> list[str]:
+        """Names of the YouTube settings that are blank."""
+        wanted = {"YOUTUBE_CLIENT_ID": self.youtube_client_id, "YOUTUBE_CLIENT_SECRET": self.youtube_client_secret,
+                  "YOUTUBE_REFRESH_TOKEN": self.youtube_refresh_token}
+        return [name for name, value in wanted.items() if not value.strip()]
 
     @property
     def tz(self) -> ZoneInfo:

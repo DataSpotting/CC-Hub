@@ -72,6 +72,23 @@ sleeps to the next 05:00. A failed pull is retried hourly until it works.
 Look for `Pulled: posts N, readings N, follower days N`. A wrong token shows as
 `Pull failed: /api/export/ping: HTTP 401`; the API switched off shows as `503`.
 
+## YouTube
+
+Needs a Google Cloud project with the **YouTube Data API v3** and **YouTube Analytics API**
+enabled, an **OAuth client of type "Desktop app"**, and the consent screen published to
+*Production* (in *Testing*, Google expires the refresh token after 7 days).
+
+1. **On your own computer** (it opens a browser), with any Python 3:
+   `python youtube_auth.py` (the file is `scripts/youtube_auth.py` in this repo). It asks
+   for the client ID and secret, then prints three lines.
+2. Put those three lines in `/srv/stacks/metrics/metrics.env`.
+3. On the server: `git pull`, then `docker compose up -d --build` (this adds the stack's own
+   `egress` network, which the container needs to reach Google).
+4. **Probe** what Google allows for your channel (read-only; the printout has no secrets):
+   `docker compose run --rm metrics python -m cypher_metrics.youtube.probe`
+
+If Google ever revokes access, the log says so and tells you to repeat steps 1-3.
+
 ## Day to day
 
 | | |

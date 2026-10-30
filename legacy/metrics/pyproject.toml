@@ -9,6 +9,7 @@ dynamic = ["dependencies"]
 cypher-metrics-migrate = "cypher_metrics.migrate:main"
 cypher-metrics-pull = "cypher_metrics.pull:main"
 cypher-metrics-run = "cypher_metrics.run:main"
+cypher-metrics-youtube-probe = "cypher_metrics.youtube.probe:main"
 
 [build-system]
 requires = ["setuptools>=68"]

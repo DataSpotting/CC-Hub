@@ -23,3 +23,10 @@ Read-only analytics app; see README.md for the design decisions.
 - Docker: `python -m cypher_metrics.run` from `/app`, not pip-installed (migrate.py finds
   `migrations/` beside the package). Joins the posting stack's external `posting-db` and
   `posting-api` networks; health is a heartbeat file, not the last pull's result.
+- YouTube: sign-in is a refresh token minted once on the operator's own computer by
+  `scripts/youtube_auth.py` (stdlib only, loopback + PKCE, Desktop client) and kept in
+  `metrics.env`; `youtube/client.py` exchanges it for access tokens and tells a revoked grant
+  (`YouTubeAuthError`, says how to re-authorise) from a spent quota (`QuotaExceeded`). The
+  Analytics API's rules could not be checked where this was built (developers.google.com is
+  not reachable from there), so `youtube/probe.py` asks the real API which report shapes work
+  and the pull is to be written from its printout, not from memory.

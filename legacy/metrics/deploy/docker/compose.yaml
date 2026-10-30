@@ -2,9 +2,10 @@
 #   docker compose up -d --build
 # Setup, the database and day-to-day commands: deploy/docker/README.md.
 #
-# It has no way in and no way out: it reads the posting app over `posting-api`
-# and writes its own database over `posting-db`, and both are internal. The
-# YouTube pull will add an `egress` network of its own.
+# No way in. It reads the posting app over `posting-api` and writes its own
+# database over `posting-db` (both internal), and reaches Google's YouTube APIs
+# over `egress`, a network of this stack's own: containers on a network can reach
+# each other, so it is not shared with the other stacks.
 name: metrics
 
 services:
@@ -38,9 +39,11 @@ services:
       - /tmp:size=16m,mode=1777
     # A pull in progress gets time to finish its page.
     stop_grace_period: 30s
-    networks: [posting-db, posting-api]
+    networks: [posting-db, posting-api, egress]
 
 networks:
+  egress:
+    driver: bridge
   # Both are created by the posting stack, which must be up first.
   posting-db:
     external: true

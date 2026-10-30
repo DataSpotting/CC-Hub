@@ -7,7 +7,7 @@ creates (`posting-db` for MySQL, `posting-api` for the posting app).
 
 | On the server | What |
 |---|---|
-| `/srv/stacks/metrics/app` | this repository |
+| `/srv/src/CC-CypherMetrics` | this repository (next to the posting and curator code) |
 | `/srv/stacks/metrics/metrics.env` | the settings, secrets included (chmod 600) |
 
 The container runs as uid 10002 on a read-only root, with every capability dropped. It
@@ -57,10 +57,10 @@ docker compose exec -T mysql sh -c 'exec env MYSQL_PWD="$MYSQL_ROOT_PASSWORD" my
 
 ```bash
 sudo mkdir -p /srv/stacks/metrics && sudo chown "$USER": /srv/stacks/metrics
-git clone https://github.com/DataSpotting/CC-CypherMetrics.git /srv/stacks/metrics/app
-install -m 600 /srv/stacks/metrics/app/deploy/docker/metrics.env.example /srv/stacks/metrics/metrics.env
+git clone https://github.com/DataSpotting/CC-CypherMetrics.git /srv/src/CC-CypherMetrics
+install -m 600 /srv/src/CC-CypherMetrics/deploy/docker/metrics.env.example /srv/stacks/metrics/metrics.env
 nano /srv/stacks/metrics/metrics.env     # METRICS_DB_PASSWORD, POSTING_API_TOKEN
-cd /srv/stacks/metrics/app/deploy/docker
+cd /srv/src/CC-CypherMetrics/deploy/docker
 docker compose up -d --build
 docker compose logs -f metrics
 ```
@@ -79,7 +79,7 @@ Look for `Pulled: posts N, readings N, follower days N`. A wrong token shows as
 | Logs | `docker compose logs --tail 100 metrics` |
 | Pull now | `docker compose exec metrics python -m cypher_metrics.pull` |
 | Change a setting or token | edit `metrics.env`, then `docker compose up -d --force-recreate` (`restart` does not re-read it) |
-| Update | `git pull` in `/srv/stacks/metrics/app`, then `docker compose up -d --build` |
+| Update | `git pull` in `/srv/src/CC-CypherMetrics`, then `docker compose up -d --build` |
 | Is the loop alive | `docker compose ps` (healthy = the heartbeat is under 3 minutes old) |
 | Did the pulls work | `reading_run` in the database: one `posts`, `engagement`, `followers` row per pull, with `status` and `error` |
 

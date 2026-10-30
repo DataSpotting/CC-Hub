@@ -46,6 +46,15 @@ class Settings(BaseSettings):
     youtube_client_id: str = ""
     youtube_client_secret: str = ""
     youtube_refresh_token: str = ""
+    #: Days re-read on every pull: the Analytics API revises recent days.
+    youtube_reread_days: int = 14
+    #: Videos per Analytics request. Google accepted 200 in the probe; stay under it.
+    youtube_batch_size: int = 100
+    #: Rows asked for per page of an Analytics report.
+    youtube_page_size: int = 200
+    #: Videos whose traffic sources, referrers, search terms and retention are
+    #: fetched per run. Each costs a few requests; the rest wait for the next day.
+    youtube_detail_max: int = 60
 
     # --- The posting app, pulled from over the internal network.
     posting_url: str = "http://posting-app:8080"
@@ -73,6 +82,10 @@ class Settings(BaseSettings):
         if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", value.strip()):
             raise ValueError("PULL_TIME must be HH:MM, 24-hour")
         return value.strip()
+
+    @property
+    def youtube_configured(self) -> bool:
+        return not self.youtube_missing
 
     @property
     def youtube_missing(self) -> list[str]:

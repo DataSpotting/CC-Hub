@@ -87,7 +87,14 @@ enabled, an **OAuth client of type "Desktop app"**, and the consent screen publi
 4. **Probe** what Google allows for your channel (read-only; the printout has no secrets):
    `docker compose run --rm metrics python -m cypher_metrics.youtube.probe`
 
-If Google ever revokes access, the log says so and tells you to repeat steps 1-3.
+5. Once the probe works, the daily pull takes over: the service pulls YouTube along with the
+   posting app at `PULL_TIME`. The first run reads every video, goes back to the channel's
+   creation for the daily numbers, and looks at up to 60 videos' traffic sources and retention;
+   the rest follow over the next days. Pull it now with
+   `docker compose exec metrics python -m cypher_metrics.pull youtube`.
+
+If Google ever revokes access, the log says so and tells you to repeat steps 1-3. A wrong
+client ID or secret is reported separately and needs only the settings file fixed.
 
 ## Day to day
 

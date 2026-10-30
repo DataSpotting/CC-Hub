@@ -22,6 +22,8 @@ from .db import connect, make_engine
 from .health import HEARTBEAT_FILE
 from .posting_client import PostingClient, PostingError
 from .puller import COMPLETE, Puller
+from .youtube.client import YouTubeClient, YouTubeError
+from .youtube.puller import YouTubePuller
 from .schedule import is_due, next_run
 
 log = logging.getLogger(__name__)
@@ -32,13 +34,13 @@ def utcnow() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
-async def last_ok_pull(engine: AsyncEngine) -> datetime | None:
-    """When the last pull that finished every stream completed (see Puller.run)."""
+async def last_ok_pull(engine: AsyncEngine, source: str = "posting") -> datetime | None:
+    """When the last pull of one source that finished every step completed."""
     async with engine.connect() as conn:
         row = (await conn.execute(text(
             "SELECT c.updated_at FROM pull_cursor c JOIN source s ON s.id = c.source_id "
-            "WHERE s.name = 'posting' AND c.stream = :s"
-        ), {"s": COMPLETE})).first()
+            "WHERE s.name = :source AND c.stream = :s"
+        ), {"source": source, "s": COMPLETE})).first()
     return row[0] if row else None
 
 
@@ -53,6 +55,18 @@ async def pull(engine: AsyncEngine, settings: Settings) -> bool:
     log.info("Pulled: posts %d, readings %d, follower days %d", report.posts, report.readings, report.follower_days)
     for stream, why in report.stopped.items():
         log.error("%s stopped: %s", stream, why)
+    return report.ok
+
+
+async def pull_youtube(engine: AsyncEngine, settings: Settings) -> bool:
+    try:
+        async with YouTubeClient(settings) as client:
+            report = await YouTubePuller(engine, client, settings).run()
+    except YouTubeError as exc:
+        log.error("YouTube pull failed: %s", exc)
+        return False
+    log.info("YouTube: %d videos, %d daily rows, %d classified, %d detailed%s", report.videos, report.daily_rows,
+             report.classified, report.detailed, f", {len(report.skipped)} skipped" if report.skipped else "")
     return report.ok
 
 
@@ -72,17 +86,26 @@ async def serve(settings: Settings | None = None) -> None:
         conn.close()
     log.info("Migrations: %s", ", ".join(applied) if applied else "up to date")
     if not settings.posting_api_token:
-        log.warning("POSTING_API_TOKEN is not set: pulling is off until it is.")
+        log.warning("POSTING_API_TOKEN is not set: pulling from the posting app is off until it is.")
+    if not settings.youtube_configured:
+        log.info("YouTube is off (blank: %s).", ", ".join(settings.youtube_missing))
     engine = make_engine(settings)
     try:
         while True:
             now = utcnow()
-            if settings.posting_api_token and is_due(await last_ok_pull(engine), now, settings.pull_at, settings.tz):
-                ok = await pull(engine, settings)
-                if not ok:
-                    log.info("Trying again in %d minutes.", settings.pull_retry_minutes)
-                    await _sleep_until(utcnow() + timedelta(minutes=settings.pull_retry_minutes))
-                    continue
+            failed = False
+            # Each source has its own "done today" marker, so one that fails is retried
+            # without repeating the one that worked.
+            for source, configured, run in (
+                ("posting", bool(settings.posting_api_token), pull),
+                ("youtube", settings.youtube_configured, pull_youtube),
+            ):
+                if configured and is_due(await last_ok_pull(engine, source), now, settings.pull_at, settings.tz):
+                    failed |= not await run(engine, settings)
+            if failed:
+                log.info("Trying again in %d minutes.", settings.pull_retry_minutes)
+                await _sleep_until(utcnow() + timedelta(minutes=settings.pull_retry_minutes))
+                continue
             target = next_run(utcnow(), settings.pull_at, settings.tz)
             log.info("Next pull at %s UTC", target.isoformat(timespec="minutes"))
             await _sleep_until(target)

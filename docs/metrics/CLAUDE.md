@@ -39,3 +39,22 @@ Read-only analytics app; see README.md for the design decisions.
   daily data in one request is fine. Channel: 423 videos, 499 subscribers, most clips are
   under 3 minutes, so duration alone cannot tell a Short. Round 2 (`probe 2`) tests batch size,
   Shorts per video, retention, referrer windows and history depth.
+- Probe round 2 (2026-10-30): 200 video ids in one `video,day` request work (config default 100);
+  `video,creatorContentType` works WITH a video-id filter (rows only for videos that had views);
+  the `creatorContentType` filter value is lower-case `shorts`; retention is `elapsedVideoTimeRatio`
+  with `audienceWatchRatio` and `relativeRetentionPerformance`, filtered `video==X;audienceType==ORGANIC`
+  (100 points); referrers and search terms are period totals only; impressions/CTR are not in the
+  API (Studio only). Month-dimension reports need month-aligned dates.
+- The YouTube pull (`youtube/puller.py`, tests with a fake Google that refuses what Google refused):
+  every run lists all uploads and reads each video's lifetime public counts into a *cumulative*
+  snapshot (`source_ref youtube:stats:<video>:<day>`, the growth series). Daily Analytics rows
+  (`basis daily`, `youtube_item_snapshot`) are read in batches of ids and the last
+  `YOUTUBE_REREAD_DAYS` are re-read and overwritten; the first run goes back to the channel's
+  creation in 180-day windows, resumable (`pull_cursor` `daily_through`). Days Google omits are
+  absent, never stored as zero. Shorts come from `creatorContentType` for new or changed videos;
+  duration cannot tell (Shorts run up to 3 minutes). Traffic sources, referring sites, search terms
+  and retention are lifetime figures hung on that day's cumulative snapshot, only for videos whose
+  views moved plus any never looked at, at most `YOUTUBE_DETAIL_MAX` a run, retention at most
+  weekly. `account.timezone` for YouTube is left NULL: which zone Google's days use has not been
+  checked against Studio. A quota or sign-in failure stops the run and leaves it unmarked; one
+  video's refused detail is skipped. The daily loop gives each source its own "done today" marker.

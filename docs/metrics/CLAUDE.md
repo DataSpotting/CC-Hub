@@ -69,3 +69,10 @@ Read-only analytics app; see README.md for the design decisions.
   (`"<id> (daily)"`) and the cursor stays behind that window so it is read again; numbers are rounded
   to their column's scale before insert (MySQL warns on every extra digit). `probe 3 <video id>` runs each
   detail query several ways to settle which shape Google refuses.
+- Second real run: YouTube reports a day's likes net of removals, and a day in 2021 came back as
+  -1; the unsigned `likes` column refused it (MySQL 1264), the error was not a `YouTubeError`, and it
+  ended the whole process, so Docker restarted it every minute and repeated the Google calls. Fixed
+  three ways: migration 0006 makes the daily-report counts signed; a row, video or detail lookup the
+  database refuses is skipped and named (`report.skipped`, inside a savepoint) instead of stopping the
+  step; and `run.pull`/`pull_youtube` catch any exception so no source can end the loop. Never let
+  one source's failure restart the container.

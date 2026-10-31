@@ -398,3 +398,37 @@ async def test_no_secret_is_ever_stored(migrated):
         dump += [str(r) for r in await rows(migrated, f"SELECT * FROM {table}")]
     for secret in ("secret", "refresh", ACCESS):
         assert secret not in " ".join(dump)
+
+
+async def test_a_negative_daily_count_is_stored_as_it_is(migrated):
+    """The first real pull met -1 likes on a day in 2021: a like taken back that day."""
+    fake = FakeGoogle([video("v1", views=3, daily={"2026-09-05": [0, 0, 0, 0, -1, 0, 0, 0, 0], "2026-10-20": [2, 0, 0, 0, 1, 0, 0, 0, 0]})])
+    report = await run(migrated, fake)
+    assert report.ok and not [k for k in report.skipped if "(daily row)" in k]
+    assert (await rows(migrated, "SELECT likes FROM item_snapshot WHERE reading_date='2026-09-05'")) == [(-1,)]
+
+
+async def test_a_row_the_database_refuses_is_skipped_and_named_and_the_run_goes_on(migrated):
+    fake = FakeGoogle([video("v1", views=3, daily={"2026-10-19": [10 ** 30, 0, 0, 0, 0, 0, 0, 0, 0],
+                                                    "2026-10-20": [2, 0, 0, 0, 1, 0, 0, 0, 0]})])
+    report = await run(migrated, fake)
+    assert report.ok
+    assert [k for k in report.skipped if k == "v1 2026-10-19 (daily row)"]
+    assert (await rows(migrated, "SELECT reading_date, views FROM item_snapshot WHERE basis='daily'")) == [(date(2026, 10, 20), 2)]
+    assert (await rows(migrated, "SELECT COUNT(*) FROM pull_cursor WHERE stream='daily_through'"))[0][0] == 1  # not held back
+
+
+async def test_nothing_a_source_does_can_end_the_process(migrated, monkeypatch):
+    from cypher_metrics import run as run_module
+    from cypher_metrics.youtube import puller as puller_module
+
+    async def boom(self):
+        raise RuntimeError("something nobody expected")
+
+    monkeypatch.setattr(puller_module.YouTubePuller, "run", boom)
+    s = settings(migrated)
+    engine = make_engine(s)
+    try:
+        assert await run_module.pull_youtube(engine, s) is False
+    finally:
+        await engine.dispose()

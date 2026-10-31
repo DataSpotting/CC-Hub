@@ -33,6 +33,7 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from ..config import Settings
@@ -295,7 +296,12 @@ class YouTubePuller:
 
         async with self.engine.begin() as conn:
             for key, v in details.items():
-                await self._video(conn, key, v, is_new=key not in known)
+                try:
+                    async with conn.begin_nested():
+                        await self._video(conn, key, v, is_new=key not in known)
+                except DBAPIError as exc:
+                    report.skipped[f"{key} (video)"] = str(exc.orig)[:150]
+                    log.warning("YouTube video %s not stored: %s", key, exc.orig)
             for key in gone:
                 await conn.execute(text("UPDATE content_item SET availability = 'removed' WHERE account_id = :a AND external_id = :e"),
                                    {"a": self.account_id, "e": key})
@@ -400,8 +406,18 @@ class YouTubePuller:
                     report.skipped[f"{key} (daily)"] = why
                 async with self.engine.begin() as conn:
                     for row in rows:
-                        if await self._daily_row(conn, dict(zip(heads, row, strict=False))):
-                            report.daily_rows += 1
+                        data = dict(zip(heads, row, strict=False))
+                        try:
+                            async with conn.begin_nested():
+                                stored = await self._daily_row(conn, data)
+                        except DBAPIError as exc:
+                            # A value the database refuses is that row's problem, not the run's. It is
+                            # named; it does not hold the cursor back, or the same row would block the
+                            # backfill for ever.
+                            report.skipped[f"{data.get('video')} {data.get('day')} (daily row)"] = str(exc.orig)[:150]
+                            log.warning("YouTube daily row %s %s not stored: %s", data.get("video"), data.get("day"), exc.orig)
+                            continue
+                        report.daily_rows += int(bool(stored))
             contiguous = contiguous and not gap
             if contiguous:
                 async with self.engine.begin() as conn:
@@ -469,7 +485,11 @@ class YouTubePuller:
 
     async def _detail(self, report: YouTubeReport) -> None:
         for video in await self._detail_candidates():
-            await self._detail_one(video, report)
+            try:
+                await self._detail_one(video, report)
+            except DBAPIError as exc:
+                report.skipped[f"{video.key} (detail)"] = str(exc.orig)[:150]
+                log.warning("YouTube detail for %s not stored: %s", video.key, exc.orig)
 
     async def _detail_one(self, video: Video, report: YouTubeReport) -> None:
         start = max(video.published or self.channel_start, self.channel_start)

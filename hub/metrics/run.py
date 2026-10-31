@@ -52,6 +52,11 @@ async def pull(engine: AsyncEngine, settings: Settings) -> bool:
     except PostingError as exc:
         log.error("Pull failed: %s", exc)
         return False
+    except Exception:
+        # Whatever it was, the loop carries on: a crash here restarts the container, which would
+        # repeat the same pull every minute.
+        log.exception("Pull crashed")
+        return False
     log.info("Pulled: posts %d, readings %d, follower days %d", report.posts, report.readings, report.follower_days)
     for stream, why in report.stopped.items():
         log.error("%s stopped: %s", stream, why)
@@ -64,6 +69,9 @@ async def pull_youtube(engine: AsyncEngine, settings: Settings) -> bool:
             report = await YouTubePuller(engine, client, settings).run()
     except YouTubeError as exc:
         log.error("YouTube pull failed: %s", exc)
+        return False
+    except Exception:
+        log.exception("YouTube pull crashed")
         return False
     log.info("YouTube: %d videos, %d daily rows, %d classified, %d detailed%s", report.videos, report.daily_rows,
              report.classified, report.detailed, f", {len(report.skipped)} skipped" if report.skipped else "")

@@ -1,9 +1,14 @@
-"""Pull now: ``python -m cypher_metrics.pull [posting|youtube]`` (both when no name is given)."""
+"""Pull now: ``python -m cypher_metrics.pull [posting|youtube]`` (both when no name is given).
+
+``python -m cypher_metrics.pull youtube --from 2026-07-01`` also re-reads YouTube's daily numbers from
+that day on, for rows an earlier run could not store (the cursor never moves back).
+"""
 from __future__ import annotations
 
 import asyncio
 import logging
 import sys
+from datetime import date
 
 from .config import get_settings
 from .db import make_engine
@@ -31,7 +36,7 @@ async def pull_posting() -> int:
     return 0 if report.ok else 1
 
 
-async def pull_youtube() -> int:
+async def pull_youtube(reread_from: date | None = None) -> int:
     settings = get_settings()
     if settings.youtube_missing:
         print("YouTube is off. These settings are blank: " + ", ".join(settings.youtube_missing), file=sys.stderr)
@@ -39,7 +44,7 @@ async def pull_youtube() -> int:
     engine = make_engine(settings)
     try:
         async with YouTubeClient(settings) as client:
-            report = await YouTubePuller(engine, client, settings).run()
+            report = await YouTubePuller(engine, client, settings, reread_from=reread_from).run()
     except YouTubeError as exc:
         print(f"youtube pull failed: {exc}", file=sys.stderr)
         return 1
@@ -52,22 +57,43 @@ async def pull_youtube() -> int:
     return 0 if report.ok else 1
 
 
-async def pull_once(which: str = "") -> int:
-    steps = {"posting": pull_posting, "youtube": pull_youtube}
-    if which and which not in steps:
-        print("Usage: python -m cypher_metrics.pull [posting|youtube]", file=sys.stderr)
+USAGE = "Usage: python -m cypher_metrics.pull [posting | youtube [--from YYYY-MM-DD]]"
+
+
+async def pull_once(which: str = "", reread_from: date | None = None) -> int:
+    if which not in ("", "posting", "youtube"):
+        print(USAGE, file=sys.stderr)
         return 2
     code = 0
-    for name, step in steps.items():
-        if which in ("", name):
-            code |= await step()
+    if which in ("", "posting"):
+        code |= await pull_posting()
+    if which in ("", "youtube"):
+        code |= await pull_youtube(reread_from)
     return code
+
+
+def parse(args: list[str]) -> tuple[str, date | None] | None:
+    """(source, re-read from) from the command line, or None when it makes no sense."""
+    which, reread_from = (args[0] if args and not args[0].startswith("-") else ""), None
+    rest = args[1:] if which else args
+    if rest:
+        if len(rest) != 2 or rest[0] != "--from" or which != "youtube":
+            return None
+        try:
+            reread_from = date.fromisoformat(rest[1])
+        except ValueError:
+            return None
+    return which, reread_from
 
 
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    return asyncio.run(pull_once(sys.argv[1] if len(sys.argv) > 1 else ""))
+    parsed = parse(sys.argv[1:])
+    if parsed is None:
+        print(USAGE, file=sys.stderr)
+        return 2
+    return asyncio.run(pull_once(*parsed))
 
 
 if __name__ == "__main__":

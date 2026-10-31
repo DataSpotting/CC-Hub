@@ -116,8 +116,12 @@ def count(value: Any) -> int | None:
 
 
 class YouTubePuller:
-    def __init__(self, engine: AsyncEngine, client: YouTubeClient, settings: Settings, *, now: datetime | None = None):
+    def __init__(self, engine: AsyncEngine, client: YouTubeClient, settings: Settings, *, now: datetime | None = None,
+                 reread_from: date | None = None):
         self.engine, self.client, self.settings = engine, client, settings
+        #: Re-read the daily numbers from this day on, this run only (``pull youtube --from``): to
+        #: fetch rows an older run could not store. The cursor never moves back.
+        self.reread_from = reread_from
         self.now = now or datetime.now(UTC).replace(tzinfo=None)
         self.today = self.now.date()
         self.yesterday = self.today - timedelta(days=1)
@@ -390,6 +394,8 @@ class YouTubePuller:
         async with self.engine.connect() as conn:
             through = await self._cursor(conn, DAILY_THROUGH)
         start = (date.fromordinal(through) - timedelta(days=self.settings.youtube_reread_days - 1)) if through else self.channel_start
+        if self.reread_from:
+            start = min(start, self.reread_from)
         start = max(start, self.channel_start)
         if start > self.yesterday:
             return
@@ -416,7 +422,8 @@ class YouTubePuller:
                             # named; it does not hold the cursor back, or the same row would block the
                             # backfill for ever.
                             report.skipped[f"{data.get('video')} {data.get('day')} (daily row)"] = str(exc.orig)[:150]
-                            log.warning("YouTube daily row %s %s not stored: %s", data.get("video"), data.get("day"), exc.orig)
+                            log.warning("YouTube daily row %s %s not stored: %s (Google sent %s)", data.get("video"),
+                                        data.get("day"), exc.orig, data)
                             continue
                         report.daily_rows += int(bool(stored))
             log.info("YouTube daily numbers: %s to %s read (%d rows so far)", window_start, window_end, report.daily_rows)

@@ -18,7 +18,7 @@ def conn(mysql_server):
 
 def test_migrate_applies_then_is_idempotent(conn):
     first = migrate.migrate(conn)
-    assert first == ["0001_core", "0002_seed_sources", "0003_posting_backfill_fixes", "0004_posting_source_and_cursors", "0005_youtube_retention", "0006_signed_counts"]
+    assert first == ["0001_core", "0002_seed_sources", "0003_posting_backfill_fixes", "0004_posting_source_and_cursors", "0005_youtube_retention", "0006_signed_counts", "0007_wider_view_percentage"]
     assert migrate.migrate(conn) == []
     cur = conn.cursor()
     cur.execute("SELECT COUNT(*) FROM source")

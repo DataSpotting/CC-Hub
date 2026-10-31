@@ -76,3 +76,13 @@ Read-only analytics app; see README.md for the design decisions.
   database refuses is skipped and named (`report.skipped`, inside a savepoint) instead of stopping the
   step; and `run.pull`/`pull_youtube` catch any exception so no source can end the loop. Never let
   one source's failure restart the container.
+- Third real run (code 293f565, 2026-10-31) finished every step: 442 videos, 7,977 daily rows,
+  441 classified, 60 of 60 detailed, no detail query refused, no daily batch skipped. So the
+  `FIELD_UNKNOWN_VALUE` 500s were the referrer/search-term reports asked for 200 rows: the only
+  change to those queries was `maxResults` 200 -> 25 (`top=25`), and 58 of 60 failing the same way
+  was not momentary. (Retries were not logged then; they are now, `Google answered HTTP ...; retry`.)
+  One row refused: a day's `averageViewPercentage` at or above 10,000% (a short Short looped;
+  xTFr6KH39G8, 2026-07-07) overflowed DECIMAL(6,2). Migration 0007 widens it; a refused row's warning
+  now shows what Google sent. A refused row does not hold the cursor back, so it is fetched again
+  only by `python -m cypher_metrics.pull youtube --from <day>` (re-reads daily numbers from that day,
+  this run only; the cursor never moves back).

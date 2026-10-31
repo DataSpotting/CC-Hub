@@ -7,6 +7,7 @@ token in it.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from typing import Any
 
@@ -17,6 +18,8 @@ from ..config import Settings
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 DATA_URL = "https://www.googleapis.com/youtube/v3"
 ANALYTICS_URL = "https://youtubeanalytics.googleapis.com/v2/reports"
+log = logging.getLogger(__name__)
+
 SCOPES = (
     "https://www.googleapis.com/auth/youtube.readonly",
     "https://www.googleapis.com/auth/yt-analytics.readonly",
@@ -138,6 +141,10 @@ class YouTubeClient:
             if response.status_code == 200:
                 return response.json()
             if response.status_code in TRANSIENT and attempt < len(RETRY_DELAYS):
+                # Logged, so a run that only went through after retries still shows what Google did.
+                reason, _ = _error_fields(response)
+                log.warning("Google answered HTTP %d %s; retry %d of %d [%s]", response.status_code, reason,
+                            attempt + 1, len(RETRY_DELAYS), where(url, params))
                 await asyncio.sleep(RETRY_DELAYS[attempt])
                 attempt += 1
                 continue

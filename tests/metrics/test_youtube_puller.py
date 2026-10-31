@@ -140,12 +140,12 @@ def settings(db: Settings, **over) -> Settings:
     return Settings(_env_file=None, **data)
 
 
-async def run(db, fake, *, now=NOW, **over):
+async def run(db, fake, *, now=NOW, reread_from=None, **over):
     s = settings(db, **over)
     engine = make_engine(s)
     try:
         async with YouTubeClient(s, transport=fake.transport()) as client:
-            return await YouTubePuller(engine, client, s, now=now).run()
+            return await YouTubePuller(engine, client, s, now=now, reread_from=reread_from).run()
     finally:
         await engine.dispose()
 
@@ -155,6 +155,15 @@ async def rows(db, sql, **params):
     try:
         async with engine.connect() as conn:
             return (await conn.execute(text(sql), params)).all()
+    finally:
+        await engine.dispose()
+
+
+async def rows_exec(db, sql, **params):
+    engine = make_engine(db)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(text(sql), params)
     finally:
         await engine.dispose()
 
@@ -337,6 +346,17 @@ async def test_a_momentary_server_error_is_retried_and_leaves_no_trace(migrated)
     assert report.ok and not report.skipped and report.detailed == 2 and report.daily_rows == 3
 
 
+async def test_each_retry_is_logged_with_the_request_so_a_run_that_went_through_still_shows_it(migrated, caplog):
+    fake = channel()
+    fake.flaky = {"video,day": 1}
+    with caplog.at_level("WARNING", logger="cypher_metrics.youtube.client"):
+        await run(migrated, fake)
+    retries = [r.getMessage() for r in caplog.records if "retry" in r.getMessage()]
+    assert len(retries) == 1
+    assert "HTTP 500 internalError; retry 1 of 2" in retries[0] and "dimensions=video,day" in retries[0]
+    assert ACCESS not in caplog.text
+
+
 async def test_a_server_error_that_will_not_clear_is_reported_with_the_request_that_caused_it(migrated):
     fake = channel()
     fake.fail = {"insightTrafficSourceType": (500, "internalError")}
@@ -432,3 +452,47 @@ async def test_nothing_a_source_does_can_end_the_process(migrated, monkeypatch):
         assert await run_module.pull_youtube(engine, s) is False
     finally:
         await engine.dispose()
+
+
+async def test_a_looped_short_can_average_far_over_100_percent_of_itself(migrated):
+    """The real channel sent a day at or above 10,000%, which the first column width refused."""
+    fake = FakeGoogle([video("v1", views=3, daily={"2026-10-20": [3, 0.5, 40, 12345.67, 0, 0, 0, 0, 0]})])
+    report = await run(migrated, fake)
+    assert report.ok and not report.skipped
+    assert [float(r[0]) for r in await rows(migrated, "SELECT average_view_percentage FROM youtube_item_snapshot")] == [12345.67]
+
+
+async def test_a_refused_row_is_logged_with_what_google_sent(migrated, caplog):
+    fake = FakeGoogle([video("v1", views=3, daily={"2026-10-19": [10 ** 30, 0, 0, 0, 0, 0, 0, 0, 0]})])
+    with caplog.at_level("WARNING", logger="cypher_metrics.youtube.puller"):
+        await run(migrated, fake)
+    assert "v1 2026-10-19 not stored" in caplog.text and str(10 ** 30) in caplog.text
+
+
+async def test_re_reading_from_a_day_fetches_a_row_an_older_run_missed_without_moving_the_cursor_back(migrated):
+    fake = FakeGoogle([video("v1", views=3, published="2026-09-02T00:00:00Z",
+                             daily={"2026-09-05": [2, 0, 0, 0, 0, 0, 0, 0, 0], "2026-10-20": [2, 0, 0, 0, 1, 0, 0, 0, 0]})])
+    await run(migrated, fake)
+    await rows_exec(migrated, "DELETE FROM item_snapshot WHERE reading_date='2026-09-05'")  # as if refused back then
+    cursor = (await rows(migrated, "SELECT after_id FROM pull_cursor WHERE stream='daily_through'"))[0][0]
+
+    await run(migrated, fake)  # a plain run only re-reads the recent days
+    assert not await rows(migrated, "SELECT 1 FROM item_snapshot WHERE reading_date='2026-09-05'")
+
+    fake.analytics_calls.clear()
+    await run(migrated, fake, reread_from=date(2026, 9, 1))
+    assert [c["startDate"] for c in fake.analytics_calls if c["dimensions"] == "video,day"][0] == "2026-09-01"
+    assert (await rows(migrated, "SELECT views FROM item_snapshot WHERE reading_date='2026-09-05'")) == [(2,)]
+    assert (await rows(migrated, "SELECT after_id FROM pull_cursor WHERE stream='daily_through'"))[0][0] == cursor
+
+
+def test_the_pull_command_takes_a_re_read_date_for_youtube_only():
+    from cypher_metrics.pull import parse
+
+    assert parse([]) == ("", None)
+    assert parse(["youtube"]) == ("youtube", None)
+    assert parse(["youtube", "--from", "2026-07-01"]) == ("youtube", date(2026, 7, 1))
+    assert parse(["posting", "--from", "2026-07-01"]) is None
+    assert parse(["youtube", "--from", "July"]) is None
+    assert parse(["youtube", "--from"]) is None
+    assert parse(["--from", "2026-07-01"]) is None

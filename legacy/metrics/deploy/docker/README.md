@@ -102,6 +102,7 @@ client ID or secret is reported separately and needs only the settings file fixe
 |---|---|
 | Logs | `docker compose logs --tail 100 metrics` |
 | Pull now | `docker compose exec metrics python -m cypher_metrics.pull` |
+| Re-read YouTube's daily numbers from a day (rows an older run could not store) | `docker compose exec metrics python -m cypher_metrics.pull youtube --from 2026-07-01` |
 | Change a setting or token | edit `metrics.env`, then `docker compose up -d --force-recreate` (`restart` does not re-read it) |
 | Update | `git pull` in `/srv/src/CC-CypherMetrics`, then `docker compose up -d --build` |
 | Is the loop alive | `docker compose ps` (healthy = the heartbeat is under 3 minutes old) |

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>{% block title %}CypherMetrics{% endblock %}</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+{% if nav != "login" %}
+<header class="top"><div class="bar">
+  <a class="brand" href="/">CypherMetrics</a>
+  <nav class="main" aria-label="Pages">
+    <a href="/" {% if nav == "overview" %}aria-current="page"{% endif %}>Overview</a>
+    <a href="/videos" {% if nav == "videos" %}aria-current="page"{% endif %}>Videos</a>
+    <a href="/posts" {% if nav == "posts" %}aria-current="page"{% endif %}>Posts</a>
+    <a href="/admin" {% if nav == "admin" %}aria-current="page"{% endif %}>Admin</a>
+  </nav>
+  <form method="post" action="/logout"><button class="link" type="submit">Log out</button></form>
+</div></header>
+{% endif %}
+<main>
+{% if msg %}<div class="flash ok" role="status">{{ msg }}</div>{% endif %}
+{% if error %}<div class="flash err" role="alert">{{ error }}</div>{% endif %}
+{% block content %}{% endblock %}
+</main>
+<script src="/static/charts.js" defer></script>
+</body>
+</html>

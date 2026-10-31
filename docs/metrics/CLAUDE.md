@@ -86,3 +86,22 @@ Read-only analytics app; see README.md for the design decisions.
   now shows what Google sent. A refused row does not hold the cursor back, so it is fetched again
   only by `python -m cypher_metrics.pull youtube --from <day>` (re-reads daily numbers from that day,
   this run only; the cursor never moves back).
+- The dashboard (`cypher_metrics/web/`, its own container `web`, 192.168.1.208:8002, home network
+  and WireGuard like the curator's 8001) never runs without a login: `auth.py` is the curator's
+  `curator/auth.py` copied (scrypt hash written `scrypt:n:r:p:salt:hash`, HMAC-signed 30-day cookie
+  over a fingerprint of the hash, throttle 5 per address / 20 in all per 15 min), and
+  `Settings.web_problems` refuses to start without a hash and a 32+ character session secret. The
+  hash and secrets are written into metrics.env by `scripts/dashboard_setup.py`, run with the
+  server's own python3 (standard library only; it never replaces `METRICS_SECRET_KEY`). Host
+  must be local or in `METRICS_ALLOWED_HOSTS`, and a POST's Origin must match it (DNS rebinding,
+  cross-site forms); a CSP allows only same-origin scripts. The web process and the puller talk
+  only through the database: keys saved on the admin page (`vault.py`, table `app_secret`,
+  Fernet with `METRICS_SECRET_KEY`, checked against Google / the posting app before saving,
+  shown only as a 12-hex SHA-256 fingerprint) are read before every pull and used instead of
+  metrics.env's; "Pull now" writes `pull_request`, which the run loop checks every minute while
+  it waits (`run.take_requests`). Charts are server-drawn SVG stretched to their box with HTML
+  labels over it, a hover script (`static/charts.js`, names via textContent) and a table view;
+  colours are the dataviz reference palette's first two slots (Shorts blue, videos orange),
+  validated light and dark. YouTube's period ends on the last day Google reported; a day it left
+  out counts as zero in a total; "subscribers from videos" is the sum of the per-video
+  `subscribersGained - subscribersLost`, not the channel's whole change.

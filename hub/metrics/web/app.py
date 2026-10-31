@@ -1,0 +1,409 @@
+"""The dashboard and admin pages: ``python -m cypher_metrics.web`` (a container of its own).
+
+Reached from the home network and WireGuard, like the curator, so it always asks for a
+password (``auth``; the curator's design) and refuses to start without one
+(``Settings.web_problems``). ``_allowed_host`` refuses a Host it does not know (a DNS-rebinding
+page) and a POST from another site. Reads the metrics database; writes only the admin page's
+own tables (``app_secret`` through ``vault``, ``pull_request``). The puller is another process
+and picks both up from the database.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlencode, urlsplit
+
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from .. import auth, vault
+from ..config import Settings
+from ..db import make_engine
+from ..posting_client import PostingClient, PostingError
+from ..schedule import next_run
+from ..youtube.client import YouTubeClient, YouTubeError
+from . import charts, queries as q
+
+log = logging.getLogger(__name__)
+HERE = Path(__file__).parent
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+#: Reached without logging in: the login itself, its stylesheet, and Docker's health check.
+OPEN_PATHS = {"/login", "/healthz"}
+KIND_NAMES = {"short": "Shorts", "video": "Videos"}
+KIND_SLOTS = {"short": 1, "video": 2}
+SOURCE_NAMES = {
+    "YT_SEARCH": "YouTube search", "SUBSCRIBER": "Subscribers' feeds", "RELATED_VIDEO": "Suggested videos",
+    "EXT_URL": "Other websites", "SHORTS": "Shorts feed", "YT_CHANNEL": "Channel pages", "BROWSE": "Browse features",
+    "PLAYLIST": "Playlists", "NO_LINK_OTHER": "Direct or unknown", "NOTIFICATION": "Notifications", "YT_OTHER_PAGE": "Other YouTube pages",
+    "END_SCREEN": "End screens", "ANNOTATION": "Annotations", "CAMPAIGN_CARD": "Campaign cards", "HASHTAGS": "Hashtag pages",
+    "SOUND_PAGE": "Sound pages", "LIVE_REDIRECT": "Live redirects", "PRODUCT_PAGE": "Product pages", "ADVERTISING": "Ads",
+    "VIDEO_REMIXES": "Remixes", "SHORTS_CONTENT_LINKS": "Links in Shorts", "IMMERSIVE_LIVE": "Live feed",
+}
+
+
+def now_utc() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
+               youtube_transport: httpx.AsyncBaseTransport | None = None,
+               posting_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
+    """The app. Tests pass their own engine and fake Google / posting app."""
+    engine = engine or make_engine(settings)
+    tz = settings.tz
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        yield
+        await engine.dispose()
+
+    app = FastAPI(title="CypherMetrics", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
+    templates = Jinja2Templates(directory=str(HERE / "templates"))
+    throttle = auth.LoginThrottle()
+
+    def local(when: datetime | None, fmt: str = "full") -> str:
+        """A stored (naive UTC) time on the operator's clock. No %-I: it is glibc-only."""
+        if when is None:
+            return "–"
+        t = when.replace(tzinfo=UTC).astimezone(tz)
+        hour = t.hour % 12 or 12
+        clock = f"{hour}:{t.minute:02d} {'am' if t.hour < 12 else 'pm'}"
+        if fmt == "date":
+            return f"{t:%b} {t.day}, {t.year}"
+        return f"{t:%b} {t.day}, {clock} {t.tzname()}"
+
+    def day(d) -> str:
+        return "–" if d is None else f"{d:%b} {d.day}, {d.year}"
+
+    def duration(seconds: int | None) -> str:
+        if seconds is None:
+            return "–"
+        m, s = divmod(int(seconds), 60)
+        h, m = divmod(m, 60)
+        return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+    env = templates.env
+    env.filters.update(compact=charts.compact, full=charts.full, local=local, day=day, duration=duration,
+                       source_name=lambda k: SOURCE_NAMES.get(k, k.replace("_", " ").capitalize()))
+    env.globals.update(KIND_NAMES=KIND_NAMES, KIND_SLOTS=KIND_SLOTS, PERIODS=q.PERIODS)
+
+    # ---- guards --------------------------------------------------------------
+
+    def logged_in(request: Request) -> bool:
+        return auth.session_valid(request.cookies.get(auth.COOKIE_NAME), settings.metrics_session_secret.strip(),
+                                  settings.metrics_password_hash, time.time())
+
+    # Registered first so it runs second: a wrong Host is refused before it is asked to log in.
+    @app.middleware("http")
+    async def _login_required(request: Request, call_next):
+        path = request.url.path
+        if path in OPEN_PATHS or path.startswith("/static/") or logged_in(request):
+            return await call_next(request)
+        if request.method in ("GET", "HEAD"):
+            here = path + (f"?{request.url.query}" if request.url.query else "")
+            return RedirectResponse(f"/login?{urlencode({'next': here})}", status_code=303)
+        return PlainTextResponse("Log in first.", status_code=401)  # a redirected POST would lose its form
+
+    @app.middleware("http")
+    async def _allowed_host(request: Request, call_next):
+        claimed = (request.headers.get("host") or "").strip().lower()
+        try:
+            host = urlsplit(f"//{claimed}").hostname
+        except ValueError:
+            host = None
+        if host not in LOCAL_HOSTS and claimed not in settings.allowed_hosts:
+            return PlainTextResponse("This page only answers on localhost or METRICS_ALLOWED_HOSTS.", status_code=403)
+        if request.method == "POST":
+            origin = request.headers.get("origin") or request.headers.get("referer")
+            if origin is not None:
+                try:
+                    same = urlsplit(origin).netloc.lower() == claimed
+                except ValueError:
+                    same = False
+                if not same:
+                    return PlainTextResponse("Cross-site request refused.", status_code=403)
+        response = await call_next(request)
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Content-Security-Policy",
+                                    "default-src 'self'; img-src 'self' data:; style-src 'self'; style-src-attr 'unsafe-inline'; script-src 'self'; "
+                                    "frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
+        return response
+
+    def safe_next(value: Any) -> str:
+        value = str(value or "/")
+        return value if value.startswith("/") and not value.startswith("//") and "\\" not in value else "/"
+
+    def redirect(where: str, **flash: str) -> RedirectResponse:
+        if flash:
+            where += ("&" if "?" in where else "?") + urlencode({k: v for k, v in flash.items() if v})
+        return RedirectResponse(where, status_code=303)
+
+    def page(request: Request, name: str, http_status: int = 200, **context: Any) -> HTMLResponse:
+        context.setdefault("msg", request.query_params.get("msg"))
+        context.setdefault("error", request.query_params.get("error"))
+        context.setdefault("nav", name.removesuffix(".html"))
+        return templates.TemplateResponse(request, name, context, status_code=http_status)
+
+    # ---- login ----------------------------------------------------------------
+
+    @app.get("/healthz")
+    async def healthz():
+        return PlainTextResponse("ok")
+
+    @app.get("/login", response_class=HTMLResponse)
+    async def login_page(request: Request):
+        back = safe_next(request.query_params.get("next"))
+        if logged_in(request):
+            return redirect(back)
+        return page(request, "login.html", next=back)
+
+    @app.post("/login")
+    async def login(request: Request):
+        form = await request.form()
+        back = safe_next(form.get("next"))
+        address = request.client.host if request.client else "unknown"
+        if wait := throttle.wait_seconds(address):
+            minutes = max(1, round(wait / 60))
+            return redirect(f"/login?{urlencode({'next': back})}",
+                            error=f"Too many wrong passwords. Try again in {minutes} minute{'s' if minutes != 1 else ''}.")
+        password = str(form.get("password") or "")
+        # scrypt is slow on purpose; off the event loop so other pages carry on.
+        if not await asyncio.to_thread(auth.verify_password, password, settings.metrics_password_hash):
+            throttle.failed(address)
+            log.warning("Wrong password for the dashboard from %s", address)
+            return redirect(f"/login?{urlencode({'next': back})}", error="Wrong password.")
+        throttle.succeeded(address)
+        response = redirect(back)
+        response.set_cookie(auth.COOKIE_NAME,
+                            auth.make_session(settings.metrics_session_secret.strip(), settings.metrics_password_hash, time.time()),
+                            max_age=auth.SESSION_DAYS * 86400, httponly=True, samesite="lax",
+                            secure=request.url.scheme == "https", path="/")
+        return response
+
+    @app.post("/logout")
+    async def logout():
+        response = redirect("/login", msg="Logged out.")
+        response.delete_cookie(auth.COOKIE_NAME, path="/")
+        return response
+
+    # ---- dashboard ----------------------------------------------------------------
+
+    def views_chart(w: q.Window, daily: dict, kinds: list[str], chart_id: str) -> charts.LineChart:
+        unit, spans = q.buckets(w)
+        labels = [day(a) if unit == "day" else (f"Week to {day(b)}" if unit == "week" else f"{a:%B %Y}") for a, b in spans]
+        years = w.start.year != w.end.year
+        short = [f"{a:%b %Y}" if unit == "month" else charts.short_day(b, years) for a, b in spans]
+        series = [charts.Series(KIND_NAMES.get(k, k), KIND_SLOTS.get(k, 3), q.bucketed(daily, spans, k)) for k in kinds]
+        return charts.LineChart(f"Views per {unit}", labels, series, unit="views", short_labels=short, id=chart_id)
+
+    @app.get("/", response_class=HTMLResponse)
+    async def overview(request: Request):
+        key = q.period_key(request.query_params.get("period"))
+        async with engine.connect() as conn:
+            yt = await q.youtube_account(conn)
+            w = q.window(key, yt["first_day"], yt["last_day"]) if yt else None
+            totals = await q.youtube_totals(conn, yt["id"], w) if yt else q.Totals()
+            before = await q.youtube_totals(conn, yt["id"], w.previous) if yt and w and w.previous else None
+            chart = None
+            if yt and w:
+                chart = views_chart(w, await q.youtube_daily(conn, yt["id"], w), ["short", "video"], "views")
+            videos = await q.youtube_videos(conn, yt["id"], w) if yt else []
+            top = sorted((v for v in videos if v["views"]), key=lambda v: -v["views"])[:10]
+            accounts = await q.platform_accounts(conn)
+            since = (w.start if w else now_utc().date()) - timedelta(days=1)
+            follow = await q.followers(conn, accounts, since)
+            status = await q.pull_status(conn)
+        social = []
+        for name in q.platform_order(list(accounts)):
+            points = follow.get(name, [])
+            social.append({"platform": name, "now": points[-1][1] if points else None,
+                           "change": points[-1][1] - points[0][1] if len(points) > 1 else None,
+                           "since": points[0][0] if points else None,
+                           "spark": charts.sparkline([p[1] for p in points])})
+        return page(request, "overview.html", period=key, w=w, yt=yt, totals=totals, before=before, chart=chart,
+                    top=top, social=social, status=status)
+
+    @app.get("/videos", response_class=HTMLResponse)
+    async def videos(request: Request):
+        params = request.query_params
+        key = q.period_key(params.get("period"))
+        kind = params.get("kind") if params.get("kind") in KIND_NAMES else ""
+        sort = params.get("sort") if params.get("sort") in ("views", "lifetime", "published") else "views"
+        async with engine.connect() as conn:
+            yt = await q.youtube_account(conn)
+            w = q.window(key, yt["first_day"], yt["last_day"]) if yt else None
+            rows = await q.youtube_videos(conn, yt["id"], w) if yt else []
+        if kind:
+            rows = [r for r in rows if r["kind"] == kind]
+        order = {"views": lambda r: (-r["views"], -(r["lifetime_views"] or 0)),
+                 "lifetime": lambda r: -(r["lifetime_views"] or 0),
+                 "published": lambda r: -(r["published"].timestamp() if r["published"] else 0)}[sort]
+        rows.sort(key=order)
+        detailed = sum(1 for r in rows if r["detail_at"])
+        return page(request, "videos.html", period=key, w=w, rows=rows, kind=kind, sort=sort, detailed=detailed, yt=yt)
+
+    @app.get("/videos/{key}", response_class=HTMLResponse)
+    async def video(request: Request, key: str):
+        period = request.query_params.get("period") or "all"
+        period = q.period_key(period)
+        async with engine.connect() as conn:
+            yt = await q.youtube_account(conn)
+            v = await q.youtube_video(conn, yt["id"], key) if yt else None
+            if v is None:
+                return page(request, "missing.html", 404, nav="videos", what="That video is not in the metrics database.")
+            w = q.window(period, v["first_day"], v["last_day"])
+            totals = await q.youtube_totals(conn, yt["id"], w, item_id=v["id"])
+            chart = views_chart(w, await q.youtube_daily(conn, yt["id"], w, item_id=v["id"]), [v["kind"]], "video") if w else None
+        sources = charts.bars([charts.Bar(SOURCE_NAMES.get(s.source_type, s.source_type), float(s.views or 0)) for s in v["sources"]])
+        sites = charts.bars([charts.Bar(s.referrer, float(s.views or 0)) for s in v["sites"]])
+        terms = charts.bars([charts.Bar(t.term, float(t.views or 0)) for t in v["terms"]])
+        retention = None
+        if v["curve"]:
+            retention = charts.LineChart(
+                "Audience still watching", [f"{float(p.elapsed_ratio) * 100:.0f}% through" for p in v["curve"]],
+                [charts.Series("Still watching (% of starting audience)", 1,
+                               [round(float(p.audience_watch_ratio or 0) * 100, 1) for p in v["curve"]])],
+                unit="%", places=1, id="retention", short_labels=[f"{float(p.elapsed_ratio) * 100:.0f}%" for p in v["curve"]])
+        return page(request, "video.html", nav="videos", v=v, period=period, w=w, totals=totals, chart=chart,
+                    sources=sources, sites=sites, terms=terms, retention=retention)
+
+    @app.get("/posts", response_class=HTMLResponse)
+    async def posts(request: Request):
+        params = request.query_params
+        key = q.period_key(params.get("period"))
+        days = q.PERIODS[key][1]
+        today = now_utc().replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+        async with engine.connect() as conn:
+            accounts = await q.platform_accounts(conn)
+            names = q.platform_order(list(accounts))
+            platform = params.get("platform") if params.get("platform") in accounts else ""
+            start = today - timedelta(days=days) if days else datetime(2000, 1, 1)
+            items = await q.posts(conn, accounts, start, today)
+            follow = await q.followers(conn, accounts, start.date() - timedelta(days=1))
+        summary = q.platform_summary(items, names)
+        shown = [p for p in items if not platform or p["platform"] == platform]
+        best = sorted((p for p in shown if p["engagement"] is not None), key=lambda p: -p["engagement"])[:15]
+        recent = shown[:30]
+        follower_charts = []
+        for slot, name in enumerate(names, start=1):
+            points = follow.get(name, [])
+            if len(points) > 1 and (not platform or platform == name):
+                follower_charts.append(charts.LineChart(
+                    name.capitalize(), [day(d) for d, _ in points], [charts.Series(f"{name.capitalize()} followers", 1, [n for _, n in points])],
+                    unit="followers", id=f"followers-{name}", axis_count=3,
+                    short_labels=[charts.short_day(d, points[0][0].year != points[-1][0].year) for d, _ in points]))
+        return page(request, "posts.html", period=key, platform=platform, names=names, summary=summary, best=best,
+                    recent=recent, follower_charts=follower_charts, total=len(shown))
+
+    # ---- admin ----------------------------------------------------------------
+
+    async def key_status() -> tuple[list[dict[str, Any]], list[str]]:
+        saved = await vault.stored(engine)
+        _, problems = await vault.effective_settings(engine, settings)
+        rows = []
+        for m in vault.MANAGED:
+            from_env = getattr(settings, m.field).strip()
+            s = saved.get(m.name)
+            rows.append({"name": m.name, "label": m.label, "group": m.group,
+                         "in_use": "admin page" if s else ("metrics.env" if from_env else None),
+                         "fingerprint": s.fingerprint if s else (vault.fingerprint(from_env) if from_env else None),
+                         "length": s.length if s else (len(from_env) if from_env else None),
+                         "updated_at": s.updated_at if s else None, "env_too": bool(from_env) and bool(s)})
+        return rows, problems
+
+    @app.get("/admin", response_class=HTMLResponse)
+    async def admin(request: Request):
+        async with engine.connect() as conn:
+            status = await q.pull_status(conn)
+            counts = await q.counts(conn)
+        keys, problems = await key_status()
+        current, _ = await vault.effective_settings(engine, settings)
+        nxt = next_run(now_utc(), settings.pull_at, settings.tz)
+        return page(request, "admin.html", status=status, counts=counts, keys=keys, problems=problems,
+                    can_save=bool(settings.metrics_secret_key.strip()), next_pull=nxt,
+                    configured={"posting": bool(current.posting_api_token), "youtube": current.youtube_configured})
+
+    async def check_youtube(candidate: Settings) -> str:
+        async with YouTubeClient(candidate, transport=youtube_transport) as client:
+            return await client.channel_title()
+
+    async def check_posting(candidate: Settings) -> None:
+        async with PostingClient(candidate, transport=posting_transport) as client:
+            await client.ping()
+
+    @app.post("/admin/keys/{group}")
+    async def save_keys(request: Request, group: str):
+        if group not in ("youtube", "posting"):
+            return redirect("/admin", error="Unknown key group.")
+        form = await request.form()
+        entered = {m.name: str(form.get(m.name) or "").strip() for m in vault.MANAGED if m.group == group}
+        entered = {k: v for k, v in entered.items() if v}
+        if not entered:
+            return redirect("/admin#keys", error="Nothing was entered, so nothing changed.")
+        try:
+            entered = {k: vault.check_value(k, v) for k, v in entered.items()}
+        except vault.VaultError as exc:
+            return redirect("/admin#keys", error=str(exc))
+        current, _ = await vault.effective_settings(engine, settings)
+        candidate = current.model_copy(update={vault.BY_NAME[k].field: v for k, v in entered.items()})
+        checked = ""
+        try:
+            if group == "youtube":
+                checked = f"Google signed in as “{await check_youtube(candidate)}”."
+            else:
+                await check_posting(candidate)
+                checked = "The posting app accepted the token."
+        except (YouTubeError, PostingError, httpx.HTTPError) as exc:
+            if not form.get("save_anyway"):
+                return redirect("/admin#keys", error=f"Not saved: the check failed ({exc}). Nothing changed. "
+                                                     "Tick “Save even if the check fails” only if the other side is down.")
+            checked = f"Saved without a working check ({exc})."
+        try:
+            await vault.save(engine, settings, entered, now_utc())
+        except vault.VaultError as exc:
+            return redirect("/admin#keys", error=str(exc))
+        names = ", ".join(vault.BY_NAME[k].label for k in entered)
+        log.info("Admin page saved: %s", ", ".join(entered))
+        return redirect("/admin#keys", msg=f"Saved {names}. {checked} The next pull uses it.")
+
+    @app.post("/admin/keys/{group}/forget")
+    async def forget_keys(group: str):
+        names = [m.name for m in vault.MANAGED if m.group == group]
+        if not names:
+            return redirect("/admin", error="Unknown key group.")
+        await vault.forget(engine, names)
+        log.info("Admin page removed the saved %s keys", group)
+        return redirect("/admin#keys", msg="Removed the keys saved here; metrics.env's are used again from the next pull.")
+
+    @app.post("/admin/pull")
+    async def pull_now(request: Request):
+        source = str((await request.form()).get("source") or "")
+        if source not in ("posting", "youtube"):
+            return redirect("/admin", error="Unknown source.")
+        async with engine.begin() as conn:
+            waiting = (await conn.execute(text("SELECT 1 FROM pull_request WHERE source = :s AND taken_at IS NULL"),
+                                          {"s": source})).first()
+            if not waiting:
+                await conn.execute(text("INSERT INTO pull_request (source, requested_at) VALUES (:s, :t)"),
+                                   {"s": source, "t": now_utc()})
+        return redirect("/admin#pulls", msg=f"Asked for a {source} pull. The puller starts it within a minute; "
+                                            "reload this page to follow it.")
+
+    @app.exception_handler(404)
+    async def not_found(request: Request, exc) -> Response:
+        return page(request, "missing.html", 404, what="There is no page here.")
+
+    return app

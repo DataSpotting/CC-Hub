@@ -1,9 +1,13 @@
 # CC-CypherMetrics on the home server
 
-Runs beside the posting stack, in Docker. It pulls the posting app's readings once a
-day and keeps them in its own database on the posting stack's MySQL. It publishes no
-port and reaches nothing outside: it joins two internal networks the posting stack
-creates (`posting-db` for MySQL, `posting-api` for the posting app).
+Runs beside the posting stack, in Docker, as two containers from one image:
+
+- `metrics` pulls the posting app's readings and YouTube once a day into its own database on
+  the posting stack's MySQL. It publishes no port. It joins two internal networks the posting
+  stack creates (`posting-db` for MySQL, `posting-api` for the posting app) and its own
+  `egress` to reach Google.
+- `web` is the dashboard and admin page, at <http://192.168.1.208:8002>, reachable from the
+  home network and over WireGuard (like the curator on 8001), always behind a password.
 
 | On the server | What |
 |---|---|
@@ -96,11 +100,49 @@ enabled, an **OAuth client of type "Desktop app"**, and the consent screen publi
 If Google ever revokes access, the log says so and tells you to repeat steps 1-3. A wrong
 client ID or secret is reported separately and needs only the settings file fixed.
 
+## The dashboard
+
+The `web` service. It will not start without a password, so set one first. **On the
+server** (it asks for the password twice, shows nothing as you type, and writes three lines
+into the settings file itself, so no secret is printed):
+
+```bash
+sudo python3 /srv/src/CC-CypherMetrics/scripts/dashboard_setup.py /srv/stacks/metrics/metrics.env
+```
+
+Make sure `metrics.env` also has `METRICS_ALLOWED_HOSTS=192.168.1.208:8002` (the address
+exactly as in the browser's address bar; the page refuses any other, against DNS
+rebinding). Then `docker compose up -d --build` and open <http://192.168.1.208:8002>.
+Running the script again changes the password and logs every browser out; it never
+replaces `METRICS_SECRET_KEY`, which keys saved on the admin page need.
+
+- **Overview**: YouTube views, watch time and subscribers for a period (vs the period
+  before), views per day split Shorts/videos, the top videos, and the posting app's follower
+  counts. YouTube's period ends on the last day Google has reported (usually yesterday).
+- **Videos**: every upload, by views in the period or lifetime; each video's page has its
+  daily views, traffic sources, referring sites, search terms and retention curve (these
+  arrive 60 videos a day at first).
+- **Posts**: the posting app's posts by platform, the typical (median) engagement, the best
+  posts and follower charts.
+- **Admin**: each pull's steps and errors, **Pull now** (the puller starts it within a
+  minute), what is stored, and **Keys**: replace the YouTube sign-in or the posting token
+  without editing files. A key is checked with Google or the posting app before it is saved,
+  stored encrypted with `METRICS_SECRET_KEY`, and used instead of `metrics.env`'s from the
+  next pull. It is never shown again; a fingerprint (first 12 characters of its SHA-256)
+  tells keys apart. "Remove the keys saved here" goes back to `metrics.env`'s.
+
+Login: one password, a cookie that lasts 30 days, 5 wrong tries per address (20 in all) per
+15 minutes. Nothing on these pages is public; do not route it through the Cloudflare tunnel
+without also putting Cloudflare Access in front of it and adding its hostname to
+`METRICS_ALLOWED_HOSTS`.
+
 ## Day to day
 
 | | |
 |---|---|
-| Logs | `docker compose logs --tail 100 metrics` |
+| Logs | `docker compose logs --tail 100 metrics` (the dashboard: `... web`) |
+| Dashboard | <http://192.168.1.208:8002> |
+| Change the dashboard password | `sudo python3 /srv/src/CC-CypherMetrics/scripts/dashboard_setup.py /srv/stacks/metrics/metrics.env`, then `docker compose up -d --force-recreate web` |
 | Pull now | `docker compose exec metrics python -m cypher_metrics.pull` |
 | Re-read YouTube's daily numbers from a day (rows an older run could not store) | `docker compose exec metrics python -m cypher_metrics.pull youtube --from 2026-07-01` |
 | Change a setting or token | edit `metrics.env`, then `docker compose up -d --force-recreate` (`restart` does not re-read it) |

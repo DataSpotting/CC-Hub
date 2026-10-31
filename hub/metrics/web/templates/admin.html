@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% from "_macros.html" import run_status %}
+{% block title %}Admin · CypherMetrics{% endblock %}
+{% block content %}
+<h1>Admin</h1>
+{% for p in problems %}<div class="flash problem" role="alert">{{ p }}</div>{% endfor %}
+
+<div class="card" id="pulls">
+  <div class="head"><h2>Pulls</h2><span class="small muted">Next scheduled pull: {{ next_pull|local }}</span></div>
+  <div class="grid two">
+  {% for source, title in (("youtube", "YouTube"), ("posting", "Posting app")) %}
+    <div>
+      <h3>{{ title }}</h3>
+      <p class="small">Last complete: {{ status.complete.get(source)|local }}
+        {% if not configured[source] %}<br><span class="error-text">Off: its keys are not set (below).</span>{% endif %}</p>
+      <form method="post" action="/admin/pull" class="inline-form">
+        <input type="hidden" name="source" value="{{ source }}">
+        <button type="submit" {% if not configured[source] %}disabled{% endif %}>Pull {{ title }} now</button>
+      </form>
+      <div class="table-wrap"><table class="small">
+        <thead><tr><th>Step</th><th>Status</th><th>Started</th><th>Took</th></tr></thead>
+        <tbody>{% for r in status.runs[source] %}
+          <tr><td>{{ r.step }}</td><td>{{ run_status(r.status) }}</td><td>{{ r.started_at|local }}</td>
+            <td class="num">{% if r.finished_at %}{{ ((r.finished_at - r.started_at).total_seconds())|round|int }} s{% else %}–{% endif %}</td></tr>
+          {% if r.error %}<tr><td colspan="4" class="error-text">{{ r.error[:300] }}</td></tr>{% endif %}
+        {% else %}<tr><td colspan="4" class="muted">No pulls yet.</td></tr>{% endfor %}</tbody>
+      </table></div>
+    </div>
+  {% endfor %}
+  </div>
+  {% if status.requests %}
+  <p class="note">Recent “Pull now” presses: {% for r in status.requests %}{{ r.source }} at {{ r.requested_at|local }} ({{ "started " ~ (r.taken_at|local) if r.taken_at else "waiting for the puller" }}){{ "; " if not loop.last }}{% endfor %}.</p>
+  {% endif %}
+  <p class="note">A step left “running” by a restart is only a label; the next pull carries on from where it stopped.</p>
+</div>
+
+<div class="card" id="keys">
+  <h2>Keys</h2>
+  <p class="note">A key saved here is checked first (with Google or the posting app), stored encrypted, and used instead of the one in metrics.env
+    from the next pull on. Saved keys are never shown again: the fingerprint (first 12 characters of its SHA-256) tells keys apart.
+    To compare one on the server: <code>printf %s "THE-KEY" | sha256sum | cut -c1-12</code>.</p>
+  {% if not can_save %}<div class="flash problem">METRICS_SECRET_KEY is not set in metrics.env, so keys cannot be saved here yet. Run <code>scripts/dashboard_setup.py</code> (see the deploy README).</div>{% endif %}
+  <div class="table-wrap"><table class="small">
+    <thead><tr><th>Key</th><th>In use from</th><th>Fingerprint</th><th class="num">Length</th><th>Saved here</th></tr></thead>
+    <tbody>{% for k in keys %}
+      <tr><td>{{ k.label }}<br><span class="muted mono">{{ k.name }}</span></td>
+        <td>{% if k.in_use %}{{ k.in_use }}{% else %}<span class="error-text">not set</span>{% endif %}</td>
+        <td class="mono">{{ k.fingerprint or "–" }}</td><td class="num">{{ k.length or "–" }}</td>
+        <td>{{ k.updated_at|local if k.updated_at else "–" }}</td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+
+  <div class="grid two">
+    <form method="post" action="/admin/keys/youtube" autocomplete="off">
+      <h3>Replace the YouTube sign-in</h3>
+      <p class="note">Fill in only what changed; blanks keep the current one. A new refresh token comes from running
+        <code>scripts/youtube_auth.py</code> on your own computer.</p>
+      {% for k in keys if k.group == "youtube" %}
+      <label class="field">{{ k.label }}<input type="password" name="{{ k.name }}" autocomplete="new-password" spellcheck="false"></label>
+      {% endfor %}
+      <label class="check"><input type="checkbox" name="save_anyway" value="1"> Save even if the check fails</label>
+      <button class="primary" type="submit" {% if not can_save %}disabled{% endif %}>Check and save</button>
+    </form>
+    <form method="post" action="/admin/keys/posting" autocomplete="off">
+      <h3>Replace the posting app token</h3>
+      <p class="note">The same value as METRICS_API_TOKEN in the posting app's app.env. Change it there first, recreate the posting app, then save it here.</p>
+      {% for k in keys if k.group == "posting" %}
+      <label class="field">{{ k.label }}<input type="password" name="{{ k.name }}" autocomplete="new-password" spellcheck="false"></label>
+      {% endfor %}
+      <label class="check"><input type="checkbox" name="save_anyway" value="1"> Save even if the check fails</label>
+      <button class="primary" type="submit" {% if not can_save %}disabled{% endif %}>Check and save</button>
+    </form>
+  </div>
+  {% if keys|selectattr("updated_at")|list %}
+  <div class="grid two" style="margin-top: 1rem">
+    {% for group, title in (("youtube", "YouTube"), ("posting", "posting app")) %}
+    {% if keys|selectattr("group", "equalto", group)|selectattr("updated_at")|list %}
+    <form method="post" action="/admin/keys/{{ group }}/forget">
+      <button type="submit">Remove the {{ title }} keys saved here (use metrics.env's)</button>
+    </form>
+    {% endif %}
+    {% endfor %}
+  </div>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>What is stored</h2>
+  <div class="table-wrap"><table class="small">
+    <tbody>{% for label, n in counts %}<tr><td>{{ label }}</td><td class="num">{{ n|full }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+</div>
+{% endblock %}

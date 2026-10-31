@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% from "_macros.html" import periods, delta, line_chart, kind %}
+{% block title %}Overview · CypherMetrics{% endblock %}
+{% block content %}
+<div class="head">
+  <div>
+    <h1>Overview</h1>
+    {% if w %}<p class="muted small">YouTube figures for {{ w.start|day }} – {{ w.end|day }}, the latest day Google has reported.</p>{% endif %}
+  </div>
+</div>
+<div class="filters">{{ periods(period) }}</div>
+
+{% if not yt %}
+<div class="card"><p>No YouTube data yet. It appears after the first pull; see the <a href="/admin">admin page</a>.</p></div>
+{% else %}
+{% set label = w.label if w else "" %}
+<div class="tiles">
+  <div class="tile">
+    <div class="label">Views</div>
+    <div class="value">{{ totals.views|compact }}</div>
+    <div class="delta">{{ delta(totals.views, before.views if before else none, label) }}</div>
+  </div>
+  <div class="tile">
+    <div class="label">Watch time (hours)</div>
+    <div class="value">{{ totals.hours|compact }}</div>
+    <div class="delta">{{ delta(totals.hours, before.hours if before else none, label) }}</div>
+  </div>
+  <div class="tile">
+    <div class="label">Subscribers from videos</div>
+    <div class="value">{{ '+' if totals.net_subscribers > 0 else '' }}{{ totals.net_subscribers|compact }}</div>
+    <div class="delta">{{ totals.gained|full }} gained, {{ totals.lost|full }} lost</div>
+  </div>
+  <div class="tile">
+    <div class="label">Subscribers now</div>
+    <div class="value">{{ yt.subscribers|compact }}</div>
+    <div class="delta">as of {{ yt.read_at|local }}</div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="head"><h2>{{ chart.title if chart else "Views" }}, Shorts and videos</h2>
+    {% if totals.views %}<span class="small muted">Shorts {{ (totals.by_kind.get('short', 0) / totals.views * 100)|round|int }}% of views</span>{% endif %}
+  </div>
+  {% if chart %}{{ line_chart(chart, " for " ~ label) }}{% else %}<p class="muted">No daily numbers yet.</p>{% endif %}
+</div>
+
+<div class="grid two">
+  <div class="card">
+    <div class="head"><h2>Top videos, {{ label|lower }}</h2><a class="small" href="/videos?period={{ period }}">All videos</a></div>
+    {% if top %}
+    <div class="table-wrap"><table>
+      <thead><tr><th>Video</th><th class="num">Views</th><th class="num">Hours</th></tr></thead>
+      <tbody>{% for v in top %}
+        <tr><td class="title"><a href="/videos/{{ v.key }}">{{ v.title }}</a><br>{{ kind(v.kind) }}</td>
+            <td class="num">{{ v.views|full }}</td><td class="num">{{ v.hours|full(1) }}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+    {% else %}<p class="muted">No views in this period.</p>{% endif %}
+  </div>
+
+  <div class="card">
+    <div class="head"><h2>Followers on the posting app's platforms</h2><a class="small" href="/posts?period={{ period }}">Posts</a></div>
+    {% if social %}
+    <div class="table-wrap"><table>
+      <thead><tr><th>Platform</th><th class="num">Followers</th><th class="num">Change</th><th>Trend</th></tr></thead>
+      <tbody>{% for s in social %}
+        <tr><td>{{ s.platform|capitalize }}</td><td class="num">{{ s.now|full }}</td>
+            <td class="num">{% if s.change is not none %}{{ '+' if s.change > 0 else '' }}{{ s.change|full }}{% else %}–{% endif %}</td>
+            <td>{% if s.spark %}<svg class="spark" viewBox="0 0 1000 1000" preserveAspectRatio="none" role="img" aria-label="{{ s.platform }} followers trend"><path d="{{ s.spark }}"/></svg>{% endif %}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+    <p class="note">Change since {{ (social|selectattr('since')|map(attribute='since')|first)|day }}, from the posting app's daily follower counts.</p>
+    {% else %}<p class="muted">No follower counts yet.</p>{% endif %}
+  </div>
+</div>
+{% endif %}
+
+<p class="note">Last complete pulls: posting {{ status.complete.get('posting')|local }}, YouTube {{ status.complete.get('youtube')|local }}. <a href="/admin#pulls">Pull details</a></p>
+{% endblock %}

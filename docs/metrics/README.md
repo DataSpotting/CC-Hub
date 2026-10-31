@@ -5,9 +5,10 @@ database and a dashboard that works from a phone.
 
 ## Status
 
-Build steps 1-3 of 7: metrics database and migrations, the pulls from the
-posting app and from YouTube, run daily by a Docker service (`deploy/docker/`). Next: the YouTube backfill, then the
-diagnosis report.
+Metrics database and migrations, the pulls from the posting app and from YouTube (run
+daily by a Docker service), and the dashboard with its admin page (a second service,
+`python -m cypher_metrics.web`), all in `deploy/docker/`. Next: the diagnosis report, eras,
+Substack.
 
 ## Design decisions
 
@@ -49,6 +50,8 @@ diagnosis report.
     cypher-metrics-pull      # one pull from the posting app (needs POSTING_API_TOKEN)
     cypher-metrics-run       # migrate, then pull daily at PULL_TIME (what the container runs)
     python -m cypher_metrics.pull youtube   # pull one source now (posting | youtube)
+    python -m cypher_metrics.web            # the dashboard on 127.0.0.1:8002 (needs METRICS_PASSWORD_HASH
+                                            # and METRICS_SESSION_SECRET: scripts/dashboard_setup.py .env)
     pytest                   # starts a throwaway MariaDB/MySQL, if installed
 
 Migrations are additive: add a new numbered file, never edit an applied one.

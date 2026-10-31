@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% from "_macros.html" import periods, line_chart %}
+{% block title %}Posts · CypherMetrics{% endblock %}
+{% set extra = "&platform=" ~ platform if platform else "" %}
+{% block content %}
+<div class="head">
+  <div>
+    <h1>Posts</h1>
+    <p class="muted small">{{ total }} posts from the posting app{% if platform %} on {{ platform|capitalize }}{% endif %}, {{ PERIODS[period][0]|lower }}.
+      Engagement is each post's latest reading (the posting app reads at 1, 7, 15 and 30 days).</p>
+  </div>
+</div>
+<div class="filters">
+  {{ periods(period, "/posts", extra) }}
+  <div class="seg" role="group" aria-label="Platform">
+    <a href="/posts?period={{ period }}" {% if not platform %}aria-current="true"{% endif %}>All</a>
+    {% for name in names %}<a href="/posts?period={{ period }}&platform={{ name }}" {% if platform == name %}aria-current="true"{% endif %}>{{ name|capitalize }}</a>{% endfor %}
+  </div>
+</div>
+
+<div class="card">
+  <h2>By platform</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Platform</th><th class="num">Posts</th><th class="num">Typical likes</th><th class="num">Typical replies</th>
+      <th class="num">Typical reposts</th><th class="num">All engagement</th></tr></thead>
+    <tbody>{% for s in summary if not platform or s.platform == platform %}
+      <tr><td>{{ s.platform|capitalize }}</td><td class="num">{{ s.posts|full }}</td>
+        <td class="num">{{ s.likes|full(1 if s.likes and s.likes != s.likes|int else 0) }}</td>
+        <td class="num">{{ s.replies|full(1 if s.replies and s.replies != s.replies|int else 0) }}</td>
+        <td class="num">{{ s.reposts|full(1 if s.reposts and s.reposts != s.reposts|int else 0) }}</td>
+        <td class="num">{{ s.total|full }}</td></tr>
+    {% else %}<tr><td colspan="6" class="muted">No posts yet.</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <p class="note">“Typical” is the median post: half did better, half worse. All engagement is likes + replies + reposts.</p>
+</div>
+
+{% if follower_charts %}
+<div class="grid {{ 'two' if follower_charts|length > 1 else '' }}">
+  {% for c in follower_charts %}
+  <div class="card"><h2>{{ c.title }} followers</h2>{{ line_chart(c, ", " ~ PERIODS[period][0]) }}</div>
+  {% endfor %}
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>Most engagement</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Post</th><th>Platform</th><th class="num">Likes</th><th class="num">Replies</th><th class="num">Reposts</th></tr></thead>
+    <tbody>{% for p in best %}
+      <tr><td class="title"><span class="post-text">{{ p.text or "(no text)" }}</span>
+          <span class="small muted">{{ p.published|local }}{% if p.url %} · <a href="{{ p.url }}" rel="noopener noreferrer" target="_blank">Open</a>{% endif %}{% if p.removed %} · removed{% endif %}</span></td>
+        <td>{{ p.platform|capitalize }}</td><td class="num">{{ p.likes|full }}</td><td class="num">{{ p.replies|full }}</td><td class="num">{{ p.reposts|full }}</td></tr>
+    {% else %}<tr><td colspan="5" class="muted">No engagement readings in this period.</td></tr>{% endfor %}</tbody>
+  </table></div>
+</div>
+
+<div class="card">
+  <h2>Latest posts</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Post</th><th>Platform</th><th class="num">Likes</th><th class="num">Replies</th><th class="num">Reposts</th></tr></thead>
+    <tbody>{% for p in recent %}
+      <tr><td class="title"><span class="post-text">{{ p.text or "(no text)" }}</span>
+          <span class="small muted">{{ p.published|local }}{% if p.url %} · <a href="{{ p.url }}" rel="noopener noreferrer" target="_blank">Open</a>{% endif %}{% if p.removed %} · removed{% endif %}
+          {% if p.checkpoint is not none %} · read at day {{ p.checkpoint }}{% endif %}</span></td>
+        <td>{{ p.platform|capitalize }}</td><td class="num">{{ p.likes|full }}</td><td class="num">{{ p.replies|full }}</td><td class="num">{{ p.reposts|full }}</td></tr>
+    {% else %}<tr><td colspan="5" class="muted">No posts in this period.</td></tr>{% endfor %}</tbody>
+  </table></div>
+</div>
+{% endblock %}

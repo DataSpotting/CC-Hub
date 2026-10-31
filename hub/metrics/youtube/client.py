@@ -159,6 +159,13 @@ class YouTubeClient:
         """YouTube Data API v3, e.g. data("channels", part="id", mine="true")."""
         return await self._get(f"{DATA_URL}/{path}", params)
 
+    async def channel_title(self) -> str:
+        """Who these keys sign in as: the admin page's check before it saves them."""
+        items = (await self.data("channels", part="snippet", mine="true")).get("items") or []
+        if not items:
+            raise YouTubeError("Signed in, but this Google account has no YouTube channel.")
+        return items[0].get("snippet", {}).get("title") or items[0].get("id", "")
+
     async def analytics(self, **params: Any) -> dict[str, Any]:
         """YouTube Analytics API v2 reports.query."""
         return await self._get(ANALYTICS_URL, params)

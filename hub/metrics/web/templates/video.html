@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% from "_macros.html" import periods, line_chart, hbars, kind %}
+{% block title %}{{ v.title }} · CypherMetrics{% endblock %}
+{% block content %}
+<p class="small"><a href="/videos">← Videos</a></p>
+<div class="head">
+  <div>
+    <h1>{{ v.title }}</h1>
+    <p class="secondary small">{{ kind(v.kind) }} · published {{ v.published|local("date") }} · {{ v.duration|duration }} long
+      {% if v.availability != "public" %}· {{ v.availability }}{% endif %} · <a href="{{ v.url }}" rel="noopener noreferrer" target="_blank">Open on YouTube</a></p>
+  </div>
+</div>
+{% if w %}<div class="filters">{{ periods(period, "/videos/" ~ v.key) }}</div>{% endif %}
+
+<div class="tiles">
+  <div class="tile"><div class="label">Lifetime views</div><div class="value">{{ (v.lifetime.views if v.lifetime else none)|compact }}</div>
+    <div class="delta">public count, {{ v.lifetime.taken_at|local if v.lifetime else "–" }}</div></div>
+  <div class="tile"><div class="label">Likes</div><div class="value">{{ (v.lifetime.likes if v.lifetime else none)|compact }}</div></div>
+  <div class="tile"><div class="label">Comments</div><div class="value">{{ (v.lifetime.comments if v.lifetime else none)|compact }}</div></div>
+  <div class="tile"><div class="label">Watch time, {{ w.label|lower if w else "" }}</div><div class="value">{{ totals.hours|compact }} h</div>
+    <div class="delta">{{ totals.views|full }} views, {{ '+' if totals.net_subscribers > 0 else '' }}{{ totals.net_subscribers }} subscribers</div></div>
+</div>
+
+<div class="card">
+  <h2>{{ chart.title if chart else "Views" }}</h2>
+  {% if chart %}{{ line_chart(chart, " for this video, " ~ w.label) }}
+  <p class="note">From YouTube Analytics, {{ w.start|day }} – {{ w.end|day }}. Days with no views are not reported and count as none.</p>
+  {% else %}<p class="muted">No daily numbers for this video yet.</p>{% endif %}
+</div>
+
+<div class="grid two">
+  <div class="card">
+    <h2>Where viewers came from</h2>
+    {{ hbars(sources, "Not looked at yet: the detail for each video arrives over the first week of daily pulls.") }}
+    {% if v.read_at.sources %}<p class="note">Lifetime views by traffic source, read {{ v.read_at.sources|local }}.</p>{% endif %}
+  </div>
+  <div class="card">
+    <h2>Audience retention</h2>
+    {% if retention %}{{ line_chart(retention) }}
+      <p class="note">Share of the starting audience still watching at each point (organic views only; over 100% means replays). Read {{ v.read_at.curve|local }}.</p>
+    {% else %}<p class="muted small">No curve yet. YouTube gives one only for videos with enough views; it is read at most weekly.</p>{% endif %}
+  </div>
+</div>
+<div class="grid two">
+  <div class="card">
+    <h2>Other websites</h2>
+    {{ hbars(sites, "None reported (or not looked at yet).") }}
+    {% if sites %}<p class="note">Top 25 referring sites, lifetime, read {{ v.read_at.sites|local }}.</p>{% endif %}
+  </div>
+  <div class="card">
+    <h2>YouTube searches</h2>
+    {{ hbars(terms, "None reported (or not looked at yet).") }}
+    {% if terms %}<p class="note">Top 25 search terms, lifetime, read {{ v.read_at.terms|local }}.</p>{% endif %}
+  </div>
+</div>
+{% endblock %}

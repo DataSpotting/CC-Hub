@@ -67,6 +67,21 @@ class Settings(BaseSettings):
     posting_reread_days: int = 45
     followers_reread_days: int = 7
 
+    # --- The dashboard (``python -m cypher_metrics.web``). Made by
+    # ``scripts/dashboard_setup.py`` (run on the server); the page will not start without the first two.
+    #: scrypt hash of the dashboard password, ``scrypt:n:r:p:salt:hash`` (cypher_metrics.auth).
+    metrics_password_hash: str = ""
+    #: Signs the login cookie. A new one logs every browser out.
+    metrics_session_secret: str = ""
+    #: Encrypts the keys saved on the admin page (a Fernet key). Without it the
+    #: admin page can show them but not save them, and only metrics.env's are used.
+    metrics_secret_key: str = ""
+    #: Host:port the page may be reached as besides localhost, comma-separated,
+    #: matched whole as the browser sends it, e.g. 192.168.1.208:8002.
+    metrics_allowed_hosts: str = ""
+    web_host: str = "127.0.0.1"
+    web_port: int = 8002
+
     @field_validator("app_timezone")
     @classmethod
     def _valid_timezone(cls, value: str) -> str:
@@ -93,6 +108,21 @@ class Settings(BaseSettings):
         wanted = {"YOUTUBE_CLIENT_ID": self.youtube_client_id, "YOUTUBE_CLIENT_SECRET": self.youtube_client_secret,
                   "YOUTUBE_REFRESH_TOKEN": self.youtube_refresh_token}
         return [name for name, value in wanted.items() if not value.strip()]
+
+    @property
+    def allowed_hosts(self) -> set[str]:
+        return {h.strip().lower() for h in self.metrics_allowed_hosts.split(",") if h.strip()}
+
+    def web_problems(self) -> list[str]:
+        """Why the dashboard must not start: it is reachable from the home network, so never without a login."""
+        from .auth import valid_hash
+
+        problems = []
+        if not valid_hash(self.metrics_password_hash):
+            problems.append("METRICS_PASSWORD_HASH is blank or not a hash; set it with `sudo python3 scripts/dashboard_setup.py /srv/stacks/metrics/metrics.env`.")
+        if len(self.metrics_session_secret.strip()) < 32:
+            problems.append("METRICS_SESSION_SECRET is blank or shorter than 32 characters; scripts/dashboard_setup.py makes one.")
+        return problems
 
     @property
     def tz(self) -> ZoneInfo:

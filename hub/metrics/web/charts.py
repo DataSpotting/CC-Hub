@@ -1,0 +1,142 @@
+"""Charts drawn on the server as SVG, with a small script for hover (static/charts.js).
+
+The plot is an SVG stretched to its box (lines keep 2px with ``non-scaling-stroke``); the axis
+labels, end dots and tooltip are HTML laid over it, so text stays readable on a phone. Every
+chart carries its numbers as a table too, so nothing needs a mouse. Colours are roles
+(``--series-1`` ...), defined for light and dark in static/app.css.
+"""
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import dataclass, field
+from typing import Any
+
+from markupsafe import Markup, escape
+
+
+def short_day(d, with_year: bool = False) -> str:
+    """'Oct 3' for an axis ('Oct 3, 2025' when the chart spans years). No %-d: it is glibc-only."""
+    return f"{d:%b} {d.day}" + (f", {d.year}" if with_year else "")
+
+
+def compact(value: float | int | None) -> str:
+    """1,284 / 12.9K / 4.2M: in full under 10,000, compact above."""
+    if value is None:
+        return "–"
+    v = float(value)
+    if abs(v) < 10_000:
+        return f"{v:,.0f}" if v == int(v) or abs(v) >= 100 else f"{v:,.1f}"
+    for size, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
+        if abs(v) >= size:
+            shown = v / size
+            return f"{shown:.1f}".rstrip("0").rstrip(".") + suffix if abs(shown) < 100 else f"{shown:.0f}{suffix}"
+    return f"{v:,.0f}"
+
+
+def full(value: float | int | None, places: int = 0) -> str:
+    if value is None:
+        return "–"
+    return f"{value:,.{places}f}"
+
+
+def nice_ticks(top: float, count: int = 4) -> list[float]:
+    """Round tick values from 0 to at least ``top``: steps of 1, 2 or 5 times a power of ten."""
+    if top <= 0:
+        return [0, 1]
+    raw = top / count
+    power = 10 ** math.floor(math.log10(raw))
+    step = next(m * power for m in (1, 2, 2.5, 5, 10) if m * power >= raw)
+    ticks, v = [0.0], 0.0
+    while v < top:
+        v += step
+        ticks.append(round(v, 10))
+    return ticks
+
+
+@dataclass
+class Series:
+    name: str
+    slot: int  # 1-based categorical slot; follows the entity, never its rank
+    values: list[float]
+
+
+@dataclass
+class LineChart:
+    title: str
+    labels: list[str]  # one per point, shown in the tooltip and table
+    series: list[Series]
+    unit: str = ""  # appended in the tooltip, e.g. "views"
+    places: int = 0
+    short_labels: list[str] | None = None  # for the axis; the tooltip and table keep ``labels``
+    axis_count: int = 5  # labels along the axis (a phone shows only the first and last)
+    axis_labels: list[tuple[float, str]] = field(default_factory=list)
+    ticks: list[float] = field(default_factory=list)
+    id: str = "chart"
+
+    def __post_init__(self) -> None:
+        top = max((v for s in self.series for v in s.values), default=0)
+        self.ticks = nice_ticks(top)
+        n = len(self.labels)
+        if n:
+            wanted = min(n, self.axis_count)
+            picks = sorted({round(i * (n - 1) / max(wanted - 1, 1)) for i in range(wanted)})
+            shown = self.short_labels or self.labels
+            self.axis_labels = [(self.x(i), shown[i]) for i in picks]
+
+    @property
+    def top(self) -> float:
+        return self.ticks[-1] or 1
+
+    def x(self, i: int) -> float:
+        """Position of point i across the plot, 0..100 (%)."""
+        n = len(self.labels)
+        return 50.0 if n <= 1 else i * 100 / (n - 1)
+
+    def y(self, v: float) -> float:
+        """Position of a value down the plot, 0 (top) .. 100 (%)."""
+        return 100 - max(v, 0) / self.top * 100
+
+    def path(self, s: Series) -> str:
+        return " ".join(f"{'M' if i == 0 else 'L'}{self.x(i) * 10:.1f} {self.y(v) * 10:.1f}" for i, v in enumerate(s.values))
+
+    def area(self, s: Series) -> str:
+        return f"{self.path(s)} L{self.x(len(s.values) - 1) * 10:.1f} 1000 L{self.x(0) * 10:.1f} 1000 Z"
+
+    def end_labels(self) -> list[tuple[Series, float, str]]:
+        """Values at the line ends, only where they do not crowd each other (the legend carries identity)."""
+        ends = [(s, self.y(s.values[-1])) for s in self.series if s.values]
+        ends.sort(key=lambda e: e[1])
+        if any(b[1] - a[1] < 12 for a, b in zip(ends, ends[1:], strict=False)):
+            return []
+        return [(s, y, full(s.values[-1], self.places)) for s, y in ends]
+
+    @property
+    def data(self) -> Markup:
+        """What the hover script reads; names go in with textContent there, never as HTML."""
+        return Markup(escape(json.dumps({
+            "labels": self.labels, "unit": self.unit, "places": self.places,
+            "series": [{"name": s.name, "slot": s.slot, "values": s.values} for s in self.series]})))
+
+
+@dataclass
+class Bar:
+    label: str
+    value: float
+    note: str = ""
+
+
+def bars(items: list[Bar]) -> list[dict[str, Any]]:
+    """Horizontal bars as widths (% of the largest), for the template."""
+    top = max((b.value for b in items), default=0) or 1
+    return [{"label": b.label, "value": b.value, "note": b.note, "width": max(b.value, 0) / top * 100} for b in items]
+
+
+def sparkline(values: list[float]) -> str:
+    """An SVG path (0..1000 box) for a small trend line; empty with fewer than two points."""
+    if len(values) < 2:
+        return ""
+    lo, hi = min(values), max(values)
+    span = (hi - lo) or 1
+    n = len(values)
+    return " ".join(f"{'M' if i == 0 else 'L'}{i * 1000 / (n - 1):.1f} {900 - (v - lo) / span * 800:.1f}" for i, v in enumerate(values))

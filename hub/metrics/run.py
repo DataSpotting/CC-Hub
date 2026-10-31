@@ -1,7 +1,10 @@
 """The long-running process: migrate, then pull once a day.
 
-``cypher-metrics-run`` is what the container runs. The web app will later live
-in this same process; until then it is only the schedule. Failures are logged
+``cypher-metrics-run`` is what the container runs. The dashboard is a process of
+its own (``cypher_metrics.web``, a second container), so neither can take the other
+down; it reaches this loop only through the database: keys saved on its admin page
+(``vault``, read before every pull) and "Pull now" (``pull_request``, checked every
+minute while the loop waits). Failures are logged
 and retried (``PULL_RETRY_MINUTES``) rather than ending the process, and the
 process touches a heartbeat file every minute for the container's health check.
 """
@@ -13,10 +16,10 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from . import migrate
+from . import migrate, vault
 from .config import Settings, get_settings
 from .db import connect, make_engine
 from .health import HEARTBEAT_FILE
@@ -89,10 +92,39 @@ async def _beat() -> None:
         await asyncio.sleep(30)
 
 
-async def _sleep_until(target: datetime) -> None:
-    """Sleep to a naive-UTC time."""
+async def _sleep_until(target: datetime, engine: AsyncEngine | None = None) -> None:
+    """Sleep to a naive-UTC time, or until "Pull now" is pressed on the admin page."""
     while (left := (target - utcnow()).total_seconds()) > 0:
         await asyncio.sleep(min(60, left))
+        if engine is not None and await _requested(engine):
+            return
+
+
+async def _requested(engine: AsyncEngine) -> bool:
+    try:
+        async with engine.connect() as conn:
+            return (await conn.execute(text("SELECT 1 FROM pull_request WHERE taken_at IS NULL LIMIT 1"))).first() is not None
+    except Exception:  # the database being away must not end the loop; the next pull will say so
+        return False
+
+
+async def take_requests(engine: AsyncEngine) -> set[str]:
+    """Sources someone pressed "Pull now" for, marked taken so each press pulls once."""
+    async with engine.begin() as conn:
+        rows = (await conn.execute(text("SELECT id, source FROM pull_request WHERE taken_at IS NULL FOR UPDATE"))).all()
+        if rows:
+            await conn.execute(text("UPDATE pull_request SET taken_at = :now WHERE id IN :ids").bindparams(
+                bindparam("ids", expanding=True)), {"now": utcnow(), "ids": [r.id for r in rows]})
+    return {r.source for r in rows}
+
+
+async def current_settings(engine: AsyncEngine, settings: Settings) -> Settings:
+    """metrics.env's settings with any key saved on the admin page in its place."""
+    try:
+        return (await vault.effective_settings(engine, settings))[0]
+    except Exception as exc:  # never let the vault end the loop; metrics.env's keys still work
+        log.error("Could not read the keys saved on the admin page: %s", exc)
+        return settings
 
 
 async def serve(settings: Settings | None = None) -> None:
@@ -103,31 +135,40 @@ async def serve(settings: Settings | None = None) -> None:
     finally:
         conn.close()
     log.info("Migrations: %s", ", ".join(applied) if applied else "up to date")
-    if not settings.posting_api_token:
-        log.warning("POSTING_API_TOKEN is not set: pulling from the posting app is off until it is.")
-    if not settings.youtube_configured:
-        log.info("YouTube is off (blank: %s).", ", ".join(settings.youtube_missing))
     engine = make_engine(settings)
     beat = asyncio.create_task(_beat())
     try:
+        first = await current_settings(engine, settings)
+        if not first.posting_api_token:
+            log.warning("POSTING_API_TOKEN is not set: pulling from the posting app is off until it is.")
+        if not first.youtube_configured:
+            log.info("YouTube is off (blank: %s).", ", ".join(first.youtube_missing))
         while True:
             now = utcnow()
             failed = False
+            current = await current_settings(engine, settings)
+            try:
+                wanted = await take_requests(engine)
+            except Exception as exc:
+                log.error("Could not read the admin page's pull requests: %s", exc)
+                wanted = set()
+            if wanted:
+                log.info("Pull now was pressed for: %s", ", ".join(sorted(wanted)))
             # Each source has its own "done today" marker, so one that fails is retried
             # without repeating the one that worked.
             for source, configured, run in (
-                ("posting", bool(settings.posting_api_token), pull),
-                ("youtube", settings.youtube_configured, pull_youtube),
+                ("posting", bool(current.posting_api_token), pull),
+                ("youtube", current.youtube_configured, pull_youtube),
             ):
-                if configured and is_due(await last_ok_pull(engine, source), now, settings.pull_at, settings.tz):
-                    failed |= not await run(engine, settings)
+                if configured and (source in wanted or is_due(await last_ok_pull(engine, source), now, settings.pull_at, settings.tz)):
+                    failed |= not await run(engine, current)
             if failed:
                 log.info("Trying again in %d minutes.", settings.pull_retry_minutes)
-                await _sleep_until(utcnow() + timedelta(minutes=settings.pull_retry_minutes))
+                await _sleep_until(utcnow() + timedelta(minutes=settings.pull_retry_minutes), engine)
                 continue
             target = next_run(utcnow(), settings.pull_at, settings.tz)
             log.info("Next pull at %s UTC", target.isoformat(timespec="minutes"))
-            await _sleep_until(target)
+            await _sleep_until(target, engine)
     finally:
         beat.cancel()
         await engine.dispose()

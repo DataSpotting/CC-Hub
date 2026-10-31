@@ -10,6 +10,7 @@ import logging
 import sys
 from datetime import date
 
+from . import vault
 from .config import get_settings
 from .db import make_engine
 from .posting_client import PostingClient, PostingError
@@ -19,9 +20,9 @@ from .youtube.puller import YouTubePuller
 
 
 async def pull_posting() -> int:
-    settings = get_settings()
-    engine = make_engine(settings)
+    engine = make_engine(get_settings())
     try:
+        settings, _ = await vault.effective_settings(engine, get_settings())
         async with PostingClient(settings) as client:
             await client.ping()  # a wrong token or an API that is off says so here
             report = await Puller(engine, client, settings).run()
@@ -37,12 +38,12 @@ async def pull_posting() -> int:
 
 
 async def pull_youtube(reread_from: date | None = None) -> int:
-    settings = get_settings()
-    if settings.youtube_missing:
-        print("YouTube is off. These settings are blank: " + ", ".join(settings.youtube_missing), file=sys.stderr)
-        return 1
-    engine = make_engine(settings)
+    engine = make_engine(get_settings())
     try:
+        settings, _ = await vault.effective_settings(engine, get_settings())
+        if settings.youtube_missing:
+            print("YouTube is off. These settings are blank: " + ", ".join(settings.youtube_missing), file=sys.stderr)
+            return 1
         async with YouTubeClient(settings) as client:
             report = await YouTubePuller(engine, client, settings, reread_from=reread_from).run()
     except YouTubeError as exc:

@@ -149,6 +149,7 @@ class YouTubePuller:
                 await self._finish_run(run_id, f"{exc.__class__.__name__}: {exc}")
                 raise
             await self._finish_run(run_id, error)
+            log.info("YouTube %s: %s", name, f"stopped ({error[:120]})" if error else "done")
             if error:
                 report.stopped[name] = error
                 log.error("YouTube %s stopped: %s", name, error)
@@ -418,6 +419,7 @@ class YouTubePuller:
                             log.warning("YouTube daily row %s %s not stored: %s", data.get("video"), data.get("day"), exc.orig)
                             continue
                         report.daily_rows += int(bool(stored))
+            log.info("YouTube daily numbers: %s to %s read (%d rows so far)", window_start, window_end, report.daily_rows)
             contiguous = contiguous and not gap
             if contiguous:
                 async with self.engine.begin() as conn:
@@ -484,7 +486,11 @@ class YouTubePuller:
         return (moved + fresh)[: self.settings.youtube_detail_max]
 
     async def _detail(self, report: YouTubeReport) -> None:
-        for video in await self._detail_candidates():
+        candidates = await self._detail_candidates()
+        log.info("YouTube detail: %d videos to look at", len(candidates))
+        for n, video in enumerate(candidates, 1):
+            if n % 10 == 0:
+                log.info("YouTube detail: %d of %d", n, len(candidates))
             try:
                 await self._detail_one(video, report)
             except DBAPIError as exc:

@@ -78,10 +78,20 @@ async def pull_youtube(engine: AsyncEngine, settings: Settings) -> bool:
     return report.ok
 
 
-async def _sleep_until(target: datetime) -> None:
-    """Sleep to a naive-UTC time, touching the heartbeat each minute."""
-    while (left := (target - utcnow()).total_seconds()) > 0:
+async def _beat() -> None:
+    """Touch the heartbeat every 30 seconds for as long as the event loop runs.
+
+    A task of its own, so a pull that takes many minutes does not make the container look dead;
+    if the loop itself hangs, the beat stops and the health check says so.
+    """
+    while True:
         HEARTBEAT.touch()
+        await asyncio.sleep(30)
+
+
+async def _sleep_until(target: datetime) -> None:
+    """Sleep to a naive-UTC time."""
+    while (left := (target - utcnow()).total_seconds()) > 0:
         await asyncio.sleep(min(60, left))
 
 
@@ -98,6 +108,7 @@ async def serve(settings: Settings | None = None) -> None:
     if not settings.youtube_configured:
         log.info("YouTube is off (blank: %s).", ", ".join(settings.youtube_missing))
     engine = make_engine(settings)
+    beat = asyncio.create_task(_beat())
     try:
         while True:
             now = utcnow()
@@ -118,6 +129,7 @@ async def serve(settings: Settings | None = None) -> None:
             log.info("Next pull at %s UTC", target.isoformat(timespec="minutes"))
             await _sleep_until(target)
     finally:
+        beat.cancel()
         await engine.dispose()
 
 

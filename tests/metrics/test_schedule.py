@@ -50,3 +50,16 @@ def test_heartbeat_health(tmp_path):
     now = os.stat(beat).st_mtime
     assert healthy(str(beat), now + 60)
     assert not healthy(str(beat), now + 600)
+
+
+async def test_the_heartbeat_is_kept_while_a_long_pull_runs(tmp_path, monkeypatch):
+    import asyncio
+
+    from cypher_metrics import run as run_module
+
+    beat = tmp_path / "beat"
+    monkeypatch.setattr(run_module, "HEARTBEAT", beat)
+    task = asyncio.create_task(run_module._beat())
+    await asyncio.sleep(0.05)
+    task.cancel()
+    assert beat.exists()  # written at once, independent of whatever else the loop is doing

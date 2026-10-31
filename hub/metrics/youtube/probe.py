@@ -135,6 +135,62 @@ async def run_probe(settings: Settings, *, transport: httpx.AsyncBaseTransport |
     return "\n".join(out)
 
 
+async def run_diagnosis(settings: Settings, video_id: str = "", *, transport: httpx.AsyncBaseTransport | None = None,
+                        today: datetime | None = None) -> str:
+    """Round 3: run each detail query for ONE video several ways, to see which shape Google refuses.
+
+    Built because the first real pull skipped most videos with HTTP 500 FIELD_UNKNOWN_VALUE and its
+    log did not say which query. Pass a video that was skipped (its id is in the pull's log).
+    """
+    today = today or datetime.now(UTC)
+    end = (today - timedelta(days=1)).date()
+    out = [f"YouTube probe round 3 (diagnosis), {today:%Y-%m-%d %H:%M} UTC"]
+    async with YouTubeClient(settings, transport=transport) as yt:
+        mine = await yt.data("channels", part="snippet,contentDetails", mine="true")
+        channel = ((mine.get("items") or [{}])[0])
+        uploads = ((channel.get("contentDetails") or {}).get("relatedPlaylists") or {}).get("uploads")
+        started = (channel.get("snippet") or {}).get("publishedAt", "2005-04-23")[:10]
+        if not video_id:
+            ids = await _all_ids(yt, uploads, limit=50) if uploads else []
+            video_id = ids[0] if ids else ""
+        if not video_id:
+            return "\n".join(out + ["No video to test."])
+        info = (await yt.data("videos", part="snippet,statistics", id=video_id)).get("items") or [{}]
+        published = ((info[0].get("snippet") or {}).get("publishedAt") or started)[:10]
+        views = (info[0].get("statistics") or {}).get("viewCount")
+        out.append(f"video {video_id} published {published}, views {views}; windows end {end}")
+        life = {"startDate": published, "endDate": end.isoformat()}
+        recent = {"startDate": (end - timedelta(days=89)).isoformat(), "endDate": end.isoformat()}
+        only = f"video=={video_id}"
+
+        def q(window, **params):
+            return yt.analytics(ids="channel==MINE", **{**window, **params})
+
+        for size in (None, 25, 200):
+            extra = {} if size is None else {"maxResults": size}
+            label = "no maxResults" if size is None else f"maxResults={size}"
+            await _case(out, f"1. traffic source types, lifetime, {label}", "the sources query",
+                        q(life, dimensions="insightTrafficSourceType", metrics="views,estimatedMinutesWatched", filters=only, sort="-views", **extra))
+            await _case(out, f"2. referring sites, lifetime, {label}", "the referrers query",
+                        q(life, dimensions="insightTrafficSourceDetail", metrics="views,estimatedMinutesWatched",
+                          filters=f"{only};insightTrafficSourceType==EXT_URL", sort="-views", **extra))
+            await _case(out, f"3. search terms, lifetime, {label}", "the searches query",
+                        q(life, dimensions="insightTrafficSourceDetail", metrics="views",
+                          filters=f"{only};insightTrafficSourceType==YT_SEARCH", sort="-views", **extra))
+        await _case(out, "4a. retention, lifetime", "the retention query as the pull sends it",
+                    q(life, dimensions="elapsedVideoTimeRatio", metrics="audienceWatchRatio,relativeRetentionPerformance",
+                      filters=f"{only};audienceType==ORGANIC", sort="elapsedVideoTimeRatio"))
+        await _case(out, "4b. retention, last 90 days", "the shape that worked in round 2",
+                    q(recent, dimensions="elapsedVideoTimeRatio", metrics="audienceWatchRatio,relativeRetentionPerformance",
+                      filters=f"{only};audienceType==ORGANIC", sort="elapsedVideoTimeRatio"))
+        await _case(out, "5. sources, last 90 days (the shape that worked in round 1)", "does the window length matter?",
+                    q(recent, dimensions="insightTrafficSourceType", metrics="views,estimatedMinutesWatched", filters=only, sort="-views"))
+        await _case(out, "6. daily numbers, lifetime, this one video", "the daily query for a single video",
+                    q(life, dimensions="video,day", metrics=METRICS, filters=only, sort="day"))
+    out.append("\nDone. Nothing was written anywhere.")
+    return "\n".join(out)
+
+
 async def _all_ids(yt: YouTubeClient, uploads: str, limit: int) -> list[str]:
     ids: list[str] = []
     token = None
@@ -203,9 +259,12 @@ def main() -> int:
     if settings.youtube_missing:
         print("These settings are blank: " + ", ".join(settings.youtube_missing), file=sys.stderr)
         return 1
-    round_no = 2 if sys.argv[1:] == ["2"] else 1
+    args = sys.argv[1:]
     try:
-        print(asyncio.run(run_probe(settings, round_no=round_no)))
+        if args[:1] == ["3"]:
+            print(asyncio.run(run_diagnosis(settings, args[1] if len(args) > 1 else "")))
+            return 0
+        print(asyncio.run(run_probe(settings, round_no=2 if args == ["2"] else 1)))
     except YouTubeError as exc:
         print(f"Probe stopped: {exc}", file=sys.stderr)
         return 1

@@ -6,6 +6,7 @@ token in it.
 """
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 
@@ -31,13 +32,33 @@ class YouTubeAuthError(YouTubeError):
 
 
 class YouTubeApiError(YouTubeError):
-    def __init__(self, status: int, reason: str, message: str) -> None:
-        super().__init__(f"HTTP {status} {reason}: {message}".strip())
-        self.status, self.reason, self.message = status, reason, message
+    def __init__(self, status: int, reason: str, message: str, where: str = "") -> None:
+        super().__init__(f"HTTP {status} {reason}: {message}".strip() + (f" [{where}]" if where else ""))
+        self.status, self.reason, self.message, self.where = status, reason, message, where
 
 
 class QuotaExceeded(YouTubeApiError):
     """Today's allowance is spent; nothing more can be read until it resets."""
+
+
+#: Seconds to wait before each retry of a call Google answered with a server error. Google's
+#: 500s are often momentary; a request that still fails after these is a real refusal.
+RETRY_DELAYS = (1.0, 3.0, 8.0)
+TRANSIENT = (500, 502, 503, 504)
+_SHOWN = ("dimensions", "filters", "startDate", "endDate", "maxResults", "startIndex", "part")
+
+
+def where(url: str, params: dict[str, Any]) -> str:
+    """Which request this was, for an error message: what was asked, never any credential."""
+    kind = url.rsplit("/", 1)[-1]
+    shown = []
+    for key in _SHOWN:
+        if key in params:
+            value = str(params[key])
+            if key == "filters" and len(value) > 70:
+                value = f"{value[:60]}... ({value.count(',') + 1} ids)"
+            shown.append(f"{key}={value}")
+    return f"{kind}: " + " ".join(shown)
 
 
 REAUTHORISE = (
@@ -103,19 +124,29 @@ class YouTubeClient:
         return self._token
 
     async def _get(self, url: str, params: dict[str, Any]) -> dict[str, Any]:
-        headers = {"Authorization": f"Bearer {await self._access_token()}"}
-        try:
-            response = await self._http.get(url, params=params, headers=headers)
-        except httpx.HTTPError as exc:
-            raise YouTubeError(f"Could not reach Google: {exc.__class__.__name__}") from exc
-        if response.status_code == 200:
-            return response.json()
-        reason, message = _error_fields(response)
-        if response.status_code == 403 and reason in ("quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded"):
-            raise QuotaExceeded(response.status_code, reason, message)
-        if response.status_code == 401:
-            self._token = None  # a stale token; the next call signs in again
-        raise YouTubeApiError(response.status_code, reason, message)
+        attempt = 0
+        while True:
+            headers = {"Authorization": f"Bearer {await self._access_token()}"}
+            try:
+                response = await self._http.get(url, params=params, headers=headers)
+            except httpx.HTTPError as exc:
+                if attempt < len(RETRY_DELAYS):
+                    await asyncio.sleep(RETRY_DELAYS[attempt])
+                    attempt += 1
+                    continue
+                raise YouTubeError(f"Could not reach Google: {exc.__class__.__name__} [{where(url, params)}]") from exc
+            if response.status_code == 200:
+                return response.json()
+            if response.status_code in TRANSIENT and attempt < len(RETRY_DELAYS):
+                await asyncio.sleep(RETRY_DELAYS[attempt])
+                attempt += 1
+                continue
+            reason, message = _error_fields(response)
+            if response.status_code == 403 and reason in ("quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded"):
+                raise QuotaExceeded(response.status_code, reason, message, where(url, params))
+            if response.status_code == 401:
+                self._token = None  # a stale token; the next call signs in again
+            raise YouTubeApiError(response.status_code, reason, message, where(url, params))
 
     async def data(self, path: str, **params: Any) -> dict[str, Any]:
         """YouTube Data API v3, e.g. data("channels", part="id", mine="true")."""

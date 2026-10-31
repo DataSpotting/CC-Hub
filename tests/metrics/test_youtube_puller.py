@@ -5,6 +5,8 @@ import httpx
 import pytest
 from sqlalchemy import text
 
+from cypher_metrics.youtube import client as client_module
+
 from cypher_metrics.config import Settings
 from cypher_metrics.db import make_engine
 from cypher_metrics.youtube.client import YouTubeClient
@@ -12,6 +14,12 @@ from cypher_metrics.youtube.puller import YouTubePuller, seconds
 
 NOW = datetime(2026, 10, 30, 10, 0)
 ACCESS = "access-token-DO-NOT-LEAK"
+
+
+@pytest.fixture(autouse=True)
+def no_waiting(monkeypatch):
+    """Google's retries wait seconds in production; tests keep the retries and drop the waiting."""
+    monkeypatch.setattr(client_module, "RETRY_DELAYS", (0.0, 0.0))
 
 
 def video(key, *, published="2026-10-19T15:08:42Z", views=10, kind="shorts", privacy="public", duration="PT1M58S",
@@ -30,7 +38,9 @@ class FakeGoogle:
         self.hidden_videos: set[str] = set()  # not in the listing, but videos.list still knows them
         self.subscribers, self.hidden, self.page = subscribers, hidden, 2
         self.analytics_calls: list[dict] = []
-        self.fail = {}  # dimensions -> (status, reason)
+        self.fail = {}  # dimensions -> (status, reason): always refused
+        self.flaky: dict[str, int] = {}  # dimensions -> how many 500s before it answers
+        self.poison: set[str] = set()  # a batch with one of these in a video,day request always gets a 500
 
     def transport(self):
         return httpx.MockTransport(self.handle)
@@ -82,6 +92,16 @@ class FakeGoogle:
         ids = first[len("video=="):].split(",")
         if len(ids) > 200:
             return self.refuse("too many ids")
+        if dims == "insightTrafficSourceDetail" and int(q.get("maxResults", 10000)) > 25:
+            return httpx.Response(500, json={"error": {"code": 500, "message": "Internal error encountered.",
+                                                       "errors": [{"reason": "FIELD_UNKNOWN_VALUE"}]}})
+        if self.flaky.get(dims, 0) > 0:
+            self.flaky[dims] -= 1
+            return httpx.Response(500, json={"error": {"code": 500, "message": "An internal error has occurred.",
+                                                       "errors": [{"reason": "internalError"}]}})
+        if dims == "video,day" and self.poison & set(ids):
+            return httpx.Response(500, json={"error": {"code": 500, "message": "An internal error has occurred.",
+                                                       "errors": [{"reason": "internalError"}]}})
         lo, hi = q["startDate"], q["endDate"]
         rows, heads = [], []
         if dims == "video,day":
@@ -290,13 +310,77 @@ async def test_a_spent_quota_stops_the_run_and_it_is_not_marked_complete(migrate
     assert (await rows(migrated, "SELECT COUNT(*) FROM reading_run WHERE status='error'"))[0][0] == 1
 
 
-async def test_one_videos_refused_detail_is_skipped_and_the_run_carries_on(migrated):
+async def test_one_refused_query_keeps_the_videos_other_data_and_names_what_failed(migrated):
     fake = channel()
     fake.fail = {"elapsedVideoTimeRatio": (400, "badRequest")}
     report = await run(migrated, fake)
     assert report.ok  # retention being refused is not the run's failure
-    assert set(report.skipped) == {"vShort", "vLong"}
-    assert (await rows(migrated, "SELECT COUNT(*) FROM traffic_snapshot"))[0][0] == 0  # the whole video's detail waits for another day
+    assert report.skipped["vShort"] == "retention: HTTP 400 badRequest"
+    assert report.detailed == 2
+    assert (await rows(migrated, "SELECT COUNT(*) FROM traffic_snapshot"))[0][0] > 0  # the sources and referrers were kept
+    assert (await rows(migrated, "SELECT COUNT(*) FROM youtube_retention_point"))[0][0] == 0
+
+
+async def test_a_video_where_every_query_is_refused_is_skipped_whole(migrated):
+    fake = channel()
+    fake.fail = {"insightTrafficSourceType": (400, "badRequest"), "insightTrafficSourceDetail": (400, "badRequest"),
+                 "elapsedVideoTimeRatio": (400, "badRequest")}
+    report = await run(migrated, fake)
+    assert report.ok and report.detailed == 0
+    assert "sources" in report.skipped["vShort"] and "referrers" in report.skipped["vShort"] and "retention" in report.skipped["vShort"]
+
+
+async def test_a_momentary_server_error_is_retried_and_leaves_no_trace(migrated):
+    fake = channel()
+    fake.flaky = {"insightTrafficSourceType": 2, "video,day": 1}
+    report = await run(migrated, fake)
+    assert report.ok and not report.skipped and report.detailed == 2 and report.daily_rows == 3
+
+
+async def test_a_server_error_that_will_not_clear_is_reported_with_the_request_that_caused_it(migrated):
+    fake = channel()
+    fake.fail = {"insightTrafficSourceType": (500, "internalError")}
+    report = await run(migrated, fake)
+    assert report.ok and report.detailed == 2  # the other queries still stored their data
+    assert report.skipped["vShort"] == "sources: HTTP 500 internalError"
+    calls = [c for c in fake.analytics_calls if c["dimensions"] == "insightTrafficSourceType" and "vShort" in c["filters"]]
+    assert len(calls) == 3  # the first try and both retries
+
+
+async def test_the_referrer_and_search_reports_ask_for_the_top_25_only(migrated):
+    fake = channel()
+    await run(migrated, fake)
+    for call in fake.analytics_calls:
+        if call["dimensions"] == "insightTrafficSourceDetail":
+            assert call["maxResults"] == "25" and "startIndex" not in call  # Google's limit for those reports; never paged
+
+
+async def test_one_bad_video_in_a_batch_is_found_and_left_out_not_the_whole_run_stopped(migrated):
+    fake = FakeGoogle([video(f"v{i}", views=5, daily={"2026-10-20": [i + 1, 0, 0, 0, 0, 0, 0, 0, 0]}) for i in range(6)])
+    fake.poison = {"v3"}
+    report = await run(migrated, fake, youtube_batch_size=6)
+    assert report.ok
+    assert set(report.skipped) >= {"v3 (daily)"}
+    stored = {r[0] for r in await rows(migrated, "SELECT c.external_id FROM item_snapshot s JOIN content_item c ON c.id=s.content_item_id WHERE s.basis='daily'")}
+    assert stored == {"v0", "v1", "v2", "v4", "v5"}
+    # The window had a gap, so it will be read again rather than marked done.
+    assert (await rows(migrated, "SELECT COUNT(*) FROM pull_cursor WHERE stream='daily_through'"))[0][0] == 0
+
+    fake.poison = set()  # Google recovers
+    again = await run(migrated, fake, now=NOW + timedelta(days=1), youtube_batch_size=6)
+    assert not [k for k in again.skipped if k.endswith("(daily)")]
+    stored = {r[0] for r in await rows(migrated, "SELECT c.external_id FROM item_snapshot s JOIN content_item c ON c.id=s.content_item_id WHERE s.basis='daily'")}
+    assert "v3" in stored
+
+
+async def test_numbers_are_stored_at_the_precision_of_their_columns(migrated):
+    fake = FakeGoogle([video("v1", views=3, daily={"2026-10-20": [3, 4.123456, 10.6, 8.749999, 0, 0, 0, 0, 0]},
+                             curve=[(0.01, 1.193912345, 0.677812345)])])
+    await run(migrated, fake)
+    pct, watch = (await rows(migrated, "SELECT y.average_view_percentage, y.watch_time_minutes FROM youtube_item_snapshot y"))[0]
+    assert (float(pct), float(watch)) == (8.75, 4.12)
+    point = (await rows(migrated, "SELECT audience_watch_ratio, relative_retention_performance FROM youtube_retention_point"))[0]
+    assert (float(point[0]), float(point[1])) == (1.19391, 0.67781)
 
 
 async def test_paging_follows_pages_smaller_than_the_page_size_wants(migrated):

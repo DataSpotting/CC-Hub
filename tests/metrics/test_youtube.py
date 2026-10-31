@@ -10,7 +10,7 @@ from cypher_metrics.config import Settings
 from cypher_metrics.youtube.client import (
     QuotaExceeded, YouTubeApiError, YouTubeAuthError, YouTubeClient,
 )
-from cypher_metrics.youtube.probe import run_probe
+from cypher_metrics.youtube.probe import run_diagnosis, run_probe
 
 SECRET = "client-secret-DO-NOT-LEAK"
 REFRESH = "refresh-token-DO-NOT-LEAK"
@@ -164,3 +164,56 @@ async def test_round_two_asks_each_question_and_never_prints_a_secret():
     filters = [c[1].get("filters", "") for c in g.calls if c[0].endswith("/reports")]
     assert any(f.startswith("video==vA,vB") for f in filters)  # the batch tests send the ids it listed
     assert any("audienceType==ORGANIC" in f for f in filters)
+
+
+async def test_a_server_error_is_retried_then_told_with_what_was_asked(monkeypatch):
+    from cypher_metrics.youtube import client as client_module
+
+    monkeypatch.setattr(client_module, "RETRY_DELAYS", (0.0, 0.0))
+    g = FakeGoogle()
+    calls = {"n": 0}
+    original = g.handle
+
+    def handler(request):
+        if str(request.url).startswith("https://youtubeanalytics"):
+            calls["n"] += 1
+            return httpx.Response(500, json={"error": {"code": 500, "message": "An internal error has occurred.",
+                                                       "errors": [{"reason": "internalError"}]}})
+        return original(request)
+
+    async with YouTubeClient(settings(), transport=httpx.MockTransport(handler)) as yt:
+        with pytest.raises(YouTubeApiError) as caught:
+            await yt.analytics(dimensions="video,day", filters="video==" + ",".join(f"id{i:09d}" for i in range(100)),
+                               startDate="2026-01-01", endDate="2026-10-29")
+    assert calls["n"] == 3  # the call and both retries
+    text = str(caught.value)
+    assert "HTTP 500 internalError" in text and "dimensions=video,day" in text and "(100 ids)" in text
+    assert "id000000042" not in text  # a long id list is summarised, not dumped
+    for secret in (SECRET, REFRESH, ACCESS):
+        assert secret not in text
+
+
+async def test_a_refusal_is_not_retried(monkeypatch):
+    from cypher_metrics.youtube import client as client_module
+
+    monkeypatch.setattr(client_module, "RETRY_DELAYS", (0.0, 0.0))
+    g = FakeGoogle()
+    g.analytics_fail = {"day": (400, "badRequest", "unsupported")}
+    async with YouTubeClient(settings(), transport=g.transport()) as yt:
+        with pytest.raises(YouTubeApiError):
+            await yt.analytics(dimensions="day")
+    assert len([c for c in g.calls if c[0].endswith("/reports")]) == 1
+
+
+async def test_the_diagnosis_runs_each_detail_query_several_ways_and_names_the_video():
+    g = FakeGoogle()
+    text = await run_diagnosis(settings(), "vA", transport=g.transport(), today=datetime(2026, 10, 30, tzinfo=UTC))
+    assert "video vA published 2026-01-01" in text
+    for label in ("1. traffic source types, lifetime, no maxResults", "2. referring sites, lifetime, maxResults=25",
+                  "3. search terms, lifetime, maxResults=200", "4a. retention, lifetime", "4b. retention, last 90 days", "6. daily numbers"):
+        assert f"## {label}" in text, label
+    for secret in (SECRET, REFRESH, ACCESS):
+        assert secret not in text
+    reports = [c[1] for c in g.calls if c[0].endswith("/reports")]
+    assert all(r["filters"].startswith("video==vA") for r in reports)
+    assert {r.get("maxResults") for r in reports} == {None, "25", "200"}

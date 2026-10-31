@@ -58,3 +58,14 @@ Read-only analytics app; see README.md for the design decisions.
   weekly. `account.timezone` for YouTube is left NULL: which zone Google's days use has not been
   checked against Studio. A quota or sign-in failure stops the run and leaves it unmarked; one
   video's refused detail is skipped. The daily loop gives each source its own "done today" marker.
+- First real pull (2026-10-30/31): 442 videos stored and classified, but 58 of 60 detail lookups
+  failed `HTTP 500 FIELD_UNKNOWN_VALUE` and one daily request `HTTP 500 internalError`, and the log did
+  not say which query. Cause not yet proven; the likely one is `maxResults=200` on the referrer and
+  search-term reports (the probe used 25; they are top-25 reports), so those now send `top=25`
+  and are never paged. Hardening since: the client retries 500/502/503/504 (`RETRY_DELAYS`) and
+  every `YouTubeApiError` carries the request that caused it; each detail query is isolated so a
+  refused one keeps the video's other data (`report.skipped[video] = "referrers: HTTP ..."`); a
+  daily batch that keeps failing is halved to find the one video Google cannot do, which is left out
+  (`"<id> (daily)"`) and the cursor stays behind that window so it is read again; numbers are rounded
+  to their column's scale before insert (MySQL warns on every extra digit). `probe 3 <video id>` runs each
+  detail query several ways to settle which shape Google refuses.

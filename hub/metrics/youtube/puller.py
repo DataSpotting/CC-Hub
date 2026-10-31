@@ -45,6 +45,7 @@ SOURCE = "youtube"
 COMPLETE = "complete"
 #: pull_cursor stream: ordinal of the last day whose daily numbers are stored.
 DAILY_THROUGH = "daily_through"
+FAILED = object()  # one detail query refused; distinct from "no rows"
 RETENTION_EVERY_DAYS = 7
 WINDOW_DAYS = 180  # one Analytics request never spans more than this
 DAILY_METRICS = ("views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,"
@@ -98,6 +99,11 @@ def stamp(value: str | None) -> datetime | None:
     if not value:
         return None
     return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(UTC).replace(tzinfo=None)
+
+
+def rounded(value: Any, places: int) -> float | None:
+    """A number at the precision of the column it goes in (MySQL warns on every extra digit)."""
+    return None if value is None else round(float(value), places)
 
 
 def count(value: Any) -> int | None:
@@ -192,13 +198,19 @@ class YouTubePuller:
             {"s": self._source_id, "t": stream, "a": after_id, "now": self.now},
         )
 
-    async def _report(self, **params: Any) -> tuple[list[str], list[list[Any]]]:
-        """Every row of an Analytics report, page by page.
+    async def _report(self, *, top: int | None = None, **params: Any) -> tuple[list[str], list[list[Any]]]:
+        """Every row of an Analytics report, page by page; or, with ``top``, just its first rows.
+
+        ``top`` is for the referring-site and search-term reports, which Google limits to
+        their top 25 and does not page (the probe asked for 25; asking for 200 got a 500).
 
         Pages end when one comes back short of the page size. If Google ever capped a page
         below what was asked for, rows past the cap would be missed, so the cap is asked
         for explicitly and the size is one Google already accepted.
         """
+        if top is not None:
+            body = await self.client.analytics(maxResults=top, ids="channel==MINE", **params)
+            return [h["name"] for h in body.get("columnHeaders", [])], body.get("rows") or []
         size = self.settings.youtube_page_size
         heads: list[str] = []
         rows: list[list[Any]] = []
@@ -363,6 +375,10 @@ class YouTubePuller:
 
     # ---- daily numbers ----------------------------------------------------
 
+    async def _rows(self, **params: Any) -> list[list[Any]]:
+        """Just the rows of a report (the detail queries do not need the column names)."""
+        return (await self._report(**params))[1]
+
     async def _daily(self, report: YouTubeReport) -> None:
         async with self.engine.connect() as conn:
             through = await self._cursor(conn, DAILY_THROUGH)
@@ -373,19 +389,42 @@ class YouTubePuller:
         ids = [v.key for v in self.videos.values()]
         size = self.settings.youtube_batch_size
         window_start = start
+        contiguous = True  # the cursor only moves over windows with no gaps
         while window_start <= self.yesterday:
             window_end = min(window_start + timedelta(days=WINDOW_DAYS - 1), self.yesterday)
+            gap = False
             for i in range(0, len(ids), size):
-                heads, rows = await self._report(
-                    startDate=window_start.isoformat(), endDate=window_end.isoformat(), dimensions="video,day",
-                    metrics=DAILY_METRICS, sort="day", filters="video==" + ",".join(ids[i:i + size]))
+                heads, rows, skipped = await self._daily_batch(ids[i:i + size], window_start, window_end)
+                gap = gap or bool(skipped)
+                for key, why in skipped.items():
+                    report.skipped[f"{key} (daily)"] = why
                 async with self.engine.begin() as conn:
                     for row in rows:
                         if await self._daily_row(conn, dict(zip(heads, row, strict=False))):
                             report.daily_rows += 1
-            async with self.engine.begin() as conn:
-                await self._save_cursor(conn, DAILY_THROUGH, window_end.toordinal())
+            contiguous = contiguous and not gap
+            if contiguous:
+                async with self.engine.begin() as conn:
+                    await self._save_cursor(conn, DAILY_THROUGH, window_end.toordinal())
             window_start = window_end + timedelta(days=1)
+
+    async def _daily_batch(self, ids: list[str], start: date, end: date) -> tuple[list[str], list[list[Any]], dict[str, str]]:
+        """One batch's daily rows. If Google keeps answering a server error, halve the batch until
+        the video it cannot do is alone, and leave only that video out (named, so it is visible)."""
+        try:
+            heads, rows = await self._report(startDate=start.isoformat(), endDate=end.isoformat(), dimensions="video,day",
+                                             metrics=DAILY_METRICS, sort="day", filters="video==" + ",".join(ids))
+            return heads, rows, {}
+        except YouTubeApiError as exc:
+            if isinstance(exc, QuotaExceeded) or exc.status < 500:
+                raise
+            if len(ids) == 1:
+                log.warning("YouTube daily numbers for %s skipped: %s", ids[0], exc)
+                return [], [], {ids[0]: f"{start}..{end}: HTTP {exc.status} {exc.reason}"}
+            mid = len(ids) // 2
+            h1, r1, s1 = await self._daily_batch(ids[:mid], start, end)
+            h2, r2, s2 = await self._daily_batch(ids[mid:], start, end)
+            return (h1 or h2), r1 + r2, {**s1, **s2}
 
     async def _daily_row(self, conn: AsyncConnection, r: dict[str, Any]) -> bool:
         video = self.videos.get(str(r.get("video")))
@@ -410,8 +449,8 @@ class YouTubePuller:
             "subscribers_gained, subscribers_lost) VALUES (:s, :w, :dur, :pct, :g, :l) "
             "ON DUPLICATE KEY UPDATE watch_time_minutes = :w, average_view_duration = :dur, average_view_percentage = :pct, "
             "subscribers_gained = :g, subscribers_lost = :l"
-        ), {"s": snapshot_id, "w": r.get("estimatedMinutesWatched"), "dur": num("averageViewDuration"),
-            "pct": r.get("averageViewPercentage"), "g": num("subscribersGained"), "l": num("subscribersLost")})
+        ), {"s": snapshot_id, "w": rounded(r.get("estimatedMinutesWatched"), 2), "dur": num("averageViewDuration"),
+            "pct": rounded(r.get("averageViewPercentage"), 2), "g": num("subscribersGained"), "l": num("subscribersLost")})
         return True
 
     # ---- where views came from, search terms, retention --------------------
@@ -430,14 +469,7 @@ class YouTubePuller:
 
     async def _detail(self, report: YouTubeReport) -> None:
         for video in await self._detail_candidates():
-            try:
-                await self._detail_one(video, report)
-            except QuotaExceeded:
-                raise
-            except YouTubeApiError as exc:
-                # One video's report refused (too little data, say) is not the run's failure.
-                report.skipped[video.key] = f"HTTP {exc.status} {exc.reason}"
-                log.warning("YouTube detail for %s skipped: %s", video.key, exc)
+            await self._detail_one(video, report)
 
     async def _detail_one(self, video: Video, report: YouTubeReport) -> None:
         start = max(video.published or self.channel_start, self.channel_start)
@@ -445,39 +477,64 @@ class YouTubePuller:
             return  # published today: nothing is reported yet
         window = {"startDate": start.isoformat(), "endDate": self.yesterday.isoformat()}
         only = f"video=={video.key}"
+        failures: list[str] = []
 
-        _, types = await self._report(**window, dimensions="insightTrafficSourceType", metrics="views,estimatedMinutesWatched",
-                                          filters=only, sort="-views")
-        _, sites = await self._report(**window, dimensions="insightTrafficSourceDetail", metrics="views,estimatedMinutesWatched",
-                                      filters=f"{only};insightTrafficSourceType==EXT_URL", sort="-views")
-        _, terms = await self._report(**window, dimensions="insightTrafficSourceDetail", metrics="views",
-                                      filters=f"{only};insightTrafficSourceType==YT_SEARCH", sort="-views")
-        curve = await self._retention_if_due(video, window, only)
+        async def attempt(name: str, call):
+            """One query's rows, or FAILED: a refused query must not cost the video its other data."""
+            try:
+                return await call
+            except QuotaExceeded:
+                raise
+            except YouTubeApiError as exc:
+                failures.append(f"{name}: HTTP {exc.status} {exc.reason}")
+                log.warning("YouTube %s for %s skipped: %s", name, video.key, exc)
+                return FAILED
+
+        types = await attempt("sources", self._rows(**window, dimensions="insightTrafficSourceType",
+                                                      metrics="views,estimatedMinutesWatched", filters=only, sort="-views"))
+        sites = await attempt("referrers", self._rows(**window, dimensions="insightTrafficSourceDetail", top=25,
+                                                        metrics="views,estimatedMinutesWatched",
+                                                        filters=f"{only};insightTrafficSourceType==EXT_URL", sort="-views"))
+        terms = await attempt("searches", self._rows(**window, dimensions="insightTrafficSourceDetail", top=25, metrics="views",
+                                                       filters=f"{only};insightTrafficSourceType==YT_SEARCH", sort="-views"))
+        curve = await attempt("retention", self._retention_if_due(video, window, only))
+        results = [types, sites, terms, curve]
+        if all(r is FAILED for r in results):
+            report.skipped[video.key] = "; ".join(failures)
+            return
 
         async with self.engine.begin() as conn:
             sid = (await conn.execute(text("SELECT id FROM item_snapshot WHERE content_item_id = :i AND source_ref = :r"),
                                       {"i": video.id, "r": self._stats_ref(video.key)})).scalar_one()
-            await conn.execute(text("DELETE FROM traffic_snapshot WHERE item_snapshot_id = :s"), {"s": sid})
-            await conn.execute(text("DELETE FROM search_term_snapshot WHERE item_snapshot_id = :s"), {"s": sid})
-            for kind, referrer, views, minutes in (
-                [(t[0], "", t[1], t[2]) for t in types] + [("EXT_URL", str(s[0])[:255], s[1], s[2]) for s in sites]
-            ):
+            traffic: list[tuple[str, str, Any, Any]] = []
+            # Only what was read this time is replaced; what failed keeps its last good rows.
+            if types is not FAILED:
+                await conn.execute(text("DELETE FROM traffic_snapshot WHERE item_snapshot_id = :s AND referrer = ''"), {"s": sid})
+                traffic += [(str(t[0]), "", t[1], t[2]) for t in types]
+            if sites is not FAILED:
+                await conn.execute(text("DELETE FROM traffic_snapshot WHERE item_snapshot_id = :s AND source_type = 'EXT_URL'"), {"s": sid})
+                traffic += [("EXT_URL", str(s[0])[:255], s[1], s[2]) for s in sites]
+            for kind, referrer, views, minutes in traffic:
                 await conn.execute(text(
                     "INSERT INTO traffic_snapshot (item_snapshot_id, source_type, referrer, views, watch_time_minutes) "
                     "VALUES (:s, :k, :r, :v, :m) ON DUPLICATE KEY UPDATE views = views + :v, watch_time_minutes = watch_time_minutes + :m"
-                ), {"s": sid, "k": str(kind)[:50], "r": referrer, "v": views, "m": minutes})
-            for term, views in terms:
-                await conn.execute(text(
-                    "INSERT INTO search_term_snapshot (item_snapshot_id, term, views) VALUES (:s, :t, :v) "
-                    "ON DUPLICATE KEY UPDATE views = views + :v"), {"s": sid, "t": str(term)[:255], "v": views})
-            if curve is not None:
+                ), {"s": sid, "k": kind[:50], "r": referrer, "v": views, "m": rounded(minutes, 2)})
+            if terms is not FAILED:
+                await conn.execute(text("DELETE FROM search_term_snapshot WHERE item_snapshot_id = :s"), {"s": sid})
+                for term, views in terms:
+                    await conn.execute(text(
+                        "INSERT INTO search_term_snapshot (item_snapshot_id, term, views) VALUES (:s, :t, :v) "
+                        "ON DUPLICATE KEY UPDATE views = views + :v"), {"s": sid, "t": str(term)[:255], "v": views})
+            if curve is not FAILED and curve is not None:
                 await conn.execute(text("DELETE FROM youtube_retention_point WHERE item_snapshot_id = :s"), {"s": sid})
                 for ratio, watch, relative in curve:
                     await conn.execute(text(
                         "INSERT INTO youtube_retention_point (item_snapshot_id, elapsed_ratio, audience_watch_ratio, "
                         "relative_retention_performance) VALUES (:s, :e, :w, :r) ON DUPLICATE KEY UPDATE "
                         "audience_watch_ratio = :w, relative_retention_performance = :r"
-                    ), {"s": sid, "e": Decimal(str(round(float(ratio), 2))), "w": watch, "r": relative})
+                    ), {"s": sid, "e": Decimal(str(round(float(ratio), 2))), "w": rounded(watch, 5), "r": rounded(relative, 5)})
+        if failures:
+            report.skipped[video.key] = "; ".join(failures)
         report.detailed += 1
 
     async def _retention_if_due(self, video: Video, window: dict[str, str], only: str) -> list[list[Any]] | None:

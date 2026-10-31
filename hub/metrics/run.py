@@ -118,6 +118,26 @@ async def take_requests(engine: AsyncEngine) -> set[str]:
     return {r.source for r in rows}
 
 
+async def mark_interrupted(engine: AsyncEngine) -> int:
+    """Steps a killed process left "running" are marked interrupted, once, as this one starts.
+
+    Only this process pulls on schedule, and a pull run by hand with `docker compose exec` dies
+    with the container, so at start nothing can really still be running. The cursors were saved
+    as the work went, so the next pull carries on from where the interrupted one stopped.
+    """
+    try:
+        async with engine.begin() as conn:
+            n = (await conn.execute(text(
+                "UPDATE reading_run SET status = 'interrupted', finished_at = :now WHERE status = 'running'"),
+                {"now": utcnow()})).rowcount
+    except Exception as exc:  # cosmetic; never a reason to stop
+        log.error("Could not mark interrupted pulls: %s", exc)
+        return 0
+    if n:
+        log.info("Marked %d step(s) left running by the last process as interrupted.", n)
+    return n
+
+
 async def current_settings(engine: AsyncEngine, settings: Settings) -> Settings:
     """metrics.env's settings with any key saved on the admin page in its place."""
     try:
@@ -138,6 +158,7 @@ async def serve(settings: Settings | None = None) -> None:
     engine = make_engine(settings)
     beat = asyncio.create_task(_beat())
     try:
+        await mark_interrupted(engine)
         first = await current_settings(engine, settings)
         if not first.posting_api_token:
             log.warning("POSTING_API_TOKEN is not set: pulling from the posting app is off until it is.")

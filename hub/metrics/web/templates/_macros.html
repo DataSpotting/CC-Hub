@@ -1,9 +1,19 @@
-{% macro periods(current, base="", extra="") -%}
+{% macro periods(current, base="", extra="", eras=none, era=none) -%}
 <div class="seg" role="group" aria-label="Period">
 {%- for key, (label, _) in PERIODS.items() %}
   <a href="{{ base }}?period={{ key }}{{ extra }}" {% if key == current %}aria-current="true"{% endif %}>{{ label }}</a>
 {%- endfor %}
 </div>
+{%- if eras %}
+<details class="era-pick{% if era %} chosen{% endif %}">
+  <summary>{{ (ERA_KINDS[era.kind] ~ ": " ~ era.name) if era else "Era or break" }}</summary>
+  <ul>
+    {% for e in eras %}<li><a href="{{ base }}?era={{ e.id }}{{ extra }}" {% if era and era.id == e.id %}aria-current="true"{% endif %}>
+      <span class="era-swatch {{ e.kind }}"></span>{{ e.name }} <span class="muted small">{{ e.start|day }} – {{ e.end|day if e.end else "now" }}</span></a></li>{% endfor %}
+    <li><a class="small" href="/eras">Add or change eras…</a></li>
+  </ul>
+</details>
+{%- endif %}
 {%- endmacro %}
 
 {% macro delta(now, before, label) -%}
@@ -29,17 +39,30 @@
     </div>
     <div class="plot" tabindex="0" role="img" aria-label="{{ c.title }}{{ describe }}. Use the arrow keys for each point, or open the table below.">
       <svg viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
+        {% for b in c.bands %}<rect class="break-band" x="{{ b.x1 * 10 }}" y="0" width="{{ (b.x2 - b.x1) * 10 }}" height="1000"/>{% endfor %}
         {% for t in c.ticks %}<line class="{{ 'baseline' if t == 0 else 'gridline' }}" x1="0" x2="1000" y1="{{ c.y(t) * 10 }}" y2="{{ c.y(t) * 10 }}" vector-effect="non-scaling-stroke"/>{% endfor %}
         {% if c.series|length == 1 and c.series[0].values|length > 1 %}<path class="wash" d="{{ c.area(c.series[0]) }}"/>{% endif %}
         {% for s in c.series %}<path class="line slot-{{ s.slot }}" d="{{ c.path(s) }}" vector-effect="non-scaling-stroke"/>{% endfor %}
       </svg>
       {% for s in c.series %}{% if s.values %}<span class="dot slot-{{ s.slot }}" style="left: {{ c.x(s.values|length - 1) }}%; top: {{ c.y(s.values[-1]) }}%"></span>{% endif %}{% endfor %}
       {% for s, y, text in ends %}<span class="end-label" style="top: {{ y }}%">{{ text }}{% if c.unit == "%" %}%{% endif %}</span>{% endfor %}
+      {% for b in c.bands %}{% if b.x2 - b.x1 >= 10 %}<span class="band-label" style="left: {{ b.x1 }}%">{{ b.name }}</span>{% endif %}{% endfor %}
     </div>
   </div>
   <div class="x-axis" aria-hidden="true">
     {% for x, label in c.axis_labels %}<span class="{{ 'first' if loop.first and c.axis_labels|length > 1 else ('last' if loop.last and c.axis_labels|length > 1 else '') }}" style="left: {{ x }}%">{{ label }}</span>{% endfor %}
   </div>
+  {% if c.strip %}
+  <div class="era-strip" aria-hidden="true">
+    {% for e in c.strip %}<span class="era-seg {{ loop.cycle('a', 'b') }}" style="left: {{ e.x1 }}%; width: {{ e.x2 - e.x1 }}%" title="{{ e.name }}: {{ e.dates }}">{% if e.x2 - e.x1 >= 22 %}<span class="era-name">{{ e.name }}</span>{% endif %}</span>{% endfor %}
+  </div>
+  {% endif %}
+  {% if c.strip or c.bands %}
+  <ul class="era-legend">
+    {% for e in c.strip %}<li><span class="era-swatch era {{ loop.cycle('a', 'b') }}"></span>{{ e.name }} <span class="muted">{{ e.dates }}</span></li>{% endfor %}
+    {% for b in c.bands %}<li><span class="era-swatch break"></span>Break: {{ b.name }} <span class="muted">{{ b.dates }}</span></li>{% endfor %}
+  </ul>
+  {% endif %}
   <details class="as-table">
     <summary>Show as a table</summary>
     <div class="table-wrap"><table>
@@ -63,5 +86,5 @@
 {%- endmacro %}
 
 {% macro run_status(status) -%}
-<span class="status {{ 'ok' if status == 'ok' else ('running' if status == 'running' else 'bad') }}">{{ status }}</span>
+<span class="status {{ {'ok': 'ok', 'running': 'running', 'interrupted': ''}.get(status, 'bad') }}">{{ status }}</span>
 {%- endmacro %}

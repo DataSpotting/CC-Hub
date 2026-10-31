@@ -13,7 +13,7 @@ import asyncio
 import logging
 import time
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urlsplit
@@ -26,7 +26,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from .. import auth, vault
+from .. import auth, eras as era_rules, vault
 from ..config import Settings
 from ..db import make_engine
 from ..posting_client import PostingClient, PostingError
@@ -96,7 +96,17 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
     env = templates.env
     env.filters.update(compact=charts.compact, full=charts.full, local=local, day=day, duration=duration,
                        source_name=lambda k: SOURCE_NAMES.get(k, k.replace("_", " ").capitalize()))
-    env.globals.update(KIND_NAMES=KIND_NAMES, KIND_SLOTS=KIND_SLOTS, PERIODS=q.PERIODS)
+    def static_url(name: str) -> str:
+        """/static/<name>?v=<file's mtime>: a pull that changes a file changes its address, so a
+        browser never keeps the old stylesheet after an update (the curator's lesson)."""
+        try:
+            version = int((HERE / "static" / name).stat().st_mtime)
+        except OSError:
+            version = 0
+        return f"/static/{name}?v={version}"
+
+    env.globals.update(KIND_NAMES=KIND_NAMES, KIND_SLOTS=KIND_SLOTS, PERIODS=q.PERIODS, static_url=static_url,
+                       ERA_KINDS=era_rules.KINDS)
 
     # ---- guards --------------------------------------------------------------
 
@@ -201,25 +211,62 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
 
     # ---- dashboard ----------------------------------------------------------------
 
-    def views_chart(w: q.Window, daily: dict, kinds: list[str], chart_id: str) -> charts.LineChart:
+    def era_dates(e: era_rules.Era) -> str:
+        return f"{day(e.start)} – {day(e.end) if e.end else 'still going'}"
+
+    def views_chart(w: q.Window, daily: dict, kinds: list[str], chart_id: str,
+                    eras: list[era_rules.Era] = ()) -> charts.LineChart:
         unit, spans = q.buckets(w)
         labels = [day(a) if unit == "day" else (f"Week to {day(b)}" if unit == "week" else f"{a:%B %Y}") for a, b in spans]
         years = w.start.year != w.end.year
         short = [f"{a:%b %Y}" if unit == "month" else charts.short_day(b, years) for a, b in spans]
         series = [charts.Series(KIND_NAMES.get(k, k), KIND_SLOTS.get(k, 3), q.bucketed(daily, spans, k)) for k in kinds]
-        return charts.LineChart(f"Views per {unit}", labels, series, unit="views", short_labels=short, id=chart_id)
+        chart = charts.LineChart(f"Views per {unit}", labels, series, unit="views", short_labels=short, id=chart_id)
+        annotate(chart, spans, eras)
+        return chart
+
+    def annotate(chart: charts.LineChart, spans: list, eras: list[era_rules.Era]) -> None:
+        """Breaks as shaded bands, eras as a strip under the axis, both on the chart's own points."""
+        if not eras or not spans:
+            return
+        first, last = spans[0][0], spans[-1][1]
+
+        def index(d) -> int:
+            return next((i for i, (_, b) in enumerate(spans) if b >= d), len(spans) - 1)
+
+        for e in eras:
+            if not e.overlaps(first, last):
+                continue
+            x1, x2 = chart.span(index(max(e.start, first)), index(min(e.end or last, last)))
+            mark = {"x1": x1, "x2": x2, "name": e.name, "dates": era_dates(e)}
+            (chart.bands if e.kind == "break" else chart.strip).append(mark)
+        notes = []
+        for a, b in spans:
+            here = [e for e in eras if e.overlaps(a, b)]
+            names = [e.name for e in here if e.kind == "era"] + [f"Break: {e.name}" for e in here if e.kind == "break"]
+            notes.append(" · ".join(names))
+        chart.notes = notes if any(notes) else []
+
+    async def chosen_window(params, eras: list[era_rules.Era], first, last) -> tuple[str, q.Window | None, era_rules.Era | None]:
+        """The page's window: an era (?era=<id>) if one is chosen and known, else the period."""
+        era = next((e for e in eras if str(e.id) == params.get("era", "")), None)
+        if era is not None:
+            return "era", q.era_window(era, first, last), era
+        key = q.period_key(params.get("period"))
+        return key, q.window(key, first, last), None
 
     @app.get("/", response_class=HTMLResponse)
     async def overview(request: Request):
-        key = q.period_key(request.query_params.get("period"))
         async with engine.connect() as conn:
             yt = await q.youtube_account(conn)
-            w = q.window(key, yt["first_day"], yt["last_day"]) if yt else None
+            eras = await era_rules.all_eras(conn)
+            key, w, era = await chosen_window(request.query_params, eras, yt["first_day"] if yt else None,
+                                              yt["last_day"] if yt else None)
             totals = await q.youtube_totals(conn, yt["id"], w) if yt else q.Totals()
             before = await q.youtube_totals(conn, yt["id"], w.previous) if yt and w and w.previous else None
             chart = None
             if yt and w:
-                chart = views_chart(w, await q.youtube_daily(conn, yt["id"], w), ["short", "video"], "views")
+                chart = views_chart(w, await q.youtube_daily(conn, yt["id"], w), ["short", "video"], "views", eras)
             videos = await q.youtube_videos(conn, yt["id"], w) if yt else []
             top = sorted((v for v in videos if v["views"]), key=lambda v: -v["views"])[:10]
             accounts = await q.platform_accounts(conn)
@@ -234,17 +281,17 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
                            "since": points[0][0] if points else None,
                            "spark": charts.sparkline([p[1] for p in points])})
         return page(request, "overview.html", period=key, w=w, yt=yt, totals=totals, before=before, chart=chart,
-                    top=top, social=social, status=status)
+                    top=top, social=social, status=status, eras=eras, era=era)
 
     @app.get("/videos", response_class=HTMLResponse)
     async def videos(request: Request):
         params = request.query_params
-        key = q.period_key(params.get("period"))
         kind = params.get("kind") if params.get("kind") in KIND_NAMES else ""
         sort = params.get("sort") if params.get("sort") in ("views", "lifetime", "published") else "views"
         async with engine.connect() as conn:
             yt = await q.youtube_account(conn)
-            w = q.window(key, yt["first_day"], yt["last_day"]) if yt else None
+            eras = await era_rules.all_eras(conn)
+            key, w, era = await chosen_window(params, eras, yt["first_day"] if yt else None, yt["last_day"] if yt else None)
             rows = await q.youtube_videos(conn, yt["id"], w) if yt else []
         if kind:
             rows = [r for r in rows if r["kind"] == kind]
@@ -253,7 +300,8 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
                  "published": lambda r: -(r["published"].timestamp() if r["published"] else 0)}[sort]
         rows.sort(key=order)
         detailed = sum(1 for r in rows if r["detail_at"])
-        return page(request, "videos.html", period=key, w=w, rows=rows, kind=kind, sort=sort, detailed=detailed, yt=yt)
+        return page(request, "videos.html", period=key, w=w, rows=rows, kind=kind, sort=sort, detailed=detailed, yt=yt,
+                    eras=eras, era=era)
 
     @app.get("/videos/{key}", response_class=HTMLResponse)
     async def video(request: Request, key: str):
@@ -264,9 +312,10 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
             v = await q.youtube_video(conn, yt["id"], key) if yt else None
             if v is None:
                 return page(request, "missing.html", 404, nav="videos", what="That video is not in the metrics database.")
+            eras = await era_rules.all_eras(conn)
             w = q.window(period, v["first_day"], v["last_day"])
             totals = await q.youtube_totals(conn, yt["id"], w, item_id=v["id"])
-            chart = views_chart(w, await q.youtube_daily(conn, yt["id"], w, item_id=v["id"]), [v["kind"]], "video") if w else None
+            chart = views_chart(w, await q.youtube_daily(conn, yt["id"], w, item_id=v["id"]), [v["kind"]], "video", eras) if w else None
         sources = charts.bars([charts.Bar(SOURCE_NAMES.get(s.source_type, s.source_type), float(s.views or 0)) for s in v["sources"]])
         sites = charts.bars([charts.Bar(s.referrer, float(s.views or 0)) for s in v["sites"]])
         terms = charts.bars([charts.Bar(t.term, float(t.views or 0)) for t in v["terms"]])
@@ -307,6 +356,66 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
                     short_labels=[charts.short_day(d, points[0][0].year != points[-1][0].year) for d, _ in points]))
         return page(request, "posts.html", period=key, platform=platform, names=names, summary=summary, best=best,
                     recent=recent, follower_charts=follower_charts, total=len(shown))
+
+    # ---- eras -----------------------------------------------------------------
+
+    async def era_page(request: Request, form: dict | None = None, problems: list[str] | None = None, http_status: int = 200):
+        async with engine.connect() as conn:
+            eras = await era_rules.all_eras(conn)
+            yt = await q.youtube_account(conn)
+            rows = []
+            for e in eras:
+                w = q.era_window(e, yt["first_day"], yt["last_day"]) if yt else None
+                t = await q.youtube_totals(conn, yt["id"], w) if yt and w else q.Totals()
+                uploads = (await conn.execute(text(
+                    "SELECT COUNT(*) FROM content_item WHERE account_id = :a AND published_at >= :s AND published_at < :e"),
+                    {"a": yt["id"], "s": e.start, "e": (e.end or date.max - timedelta(days=1)) + timedelta(days=1)})).scalar() if yt else 0
+                rows.append({"era": e, "w": w, "t": t, "uploads": uploads, "dates": era_dates(e),
+                             "per_day": t.views / w.days if w else None,
+                             "shorts": t.by_kind.get("short", 0) / t.views * 100 if t.views else None})
+        editing = None
+        if form is None and request.query_params.get("edit"):
+            editing = next((e for e in eras if str(e.id) == request.query_params["edit"]), None)
+            if editing:
+                form = {"id": editing.id, "kind": editing.kind, "name": editing.name, "start": editing.start.isoformat(),
+                        "end": editing.end.isoformat() if editing.end else "", "note": editing.note}
+        return page(request, "eras.html", http_status, rows=rows, form=form or {"kind": request.query_params.get("kind", "era")},
+                    problems=problems or [], yt=yt)
+
+    @app.get("/eras", response_class=HTMLResponse)
+    async def eras_page(request: Request):
+        return await era_page(request)
+
+    async def era_form(request: Request, editing: int | None):
+        form = {k: str(v) for k, v in (await request.form()).items()}
+        form["id"] = editing
+        kind, name, note = form.get("kind", ""), form.get("name", ""), form.get("note", "")
+        try:
+            start, end = era_rules.parse_day(form.get("start")), era_rules.parse_day(form.get("end"))
+        except ValueError as exc:
+            return await era_page(request, form, [str(exc)], 400)
+        async with engine.begin() as conn:
+            if editing is not None and not (await conn.execute(text("SELECT 1 FROM era WHERE id = :id"), {"id": editing})).first():
+                return redirect("/eras", error="That era no longer exists.")
+            others = await era_rules.all_eras(conn)
+            if problems := era_rules.problems(kind, name, start, end, note, others, editing):
+                return await era_page(request, form, problems, 400)
+            await era_rules.save(conn, kind, name, start, end, note, now_utc(), editing)
+        return redirect("/eras", msg=f"Saved the {era_rules.KINDS[kind].lower()} “{name.strip()}”.")
+
+    @app.post("/eras")
+    async def add_era(request: Request):
+        return await era_form(request, None)
+
+    @app.post("/eras/{era_id}")
+    async def edit_era(request: Request, era_id: int):
+        return await era_form(request, era_id)
+
+    @app.post("/eras/{era_id}/delete")
+    async def delete_era(era_id: int):
+        async with engine.begin() as conn:
+            await era_rules.delete(conn, era_id)
+        return redirect("/eras", msg="Deleted. No readings were touched: eras are only labels.")
 
     # ---- admin ----------------------------------------------------------------
 

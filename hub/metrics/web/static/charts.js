@@ -30,6 +30,12 @@
       when.className = "when";
       when.textContent = data.labels[current];
       tip.appendChild(when);
+      if (data.notes && data.notes[current]) {
+        var note = document.createElement("div");
+        note.className = "when";
+        note.textContent = data.notes[current];
+        tip.appendChild(note);
+      }
       data.series.forEach(function (s) {
         var row = document.createElement("div");
         row.className = "row";

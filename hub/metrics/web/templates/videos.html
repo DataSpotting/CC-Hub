@@ -2,25 +2,26 @@
 {% from "_macros.html" import periods, kind as kind_tag %}
 {% block title %}Videos · CypherMetrics{% endblock %}
 {% set extra = ("&kind=" ~ kind if kind else "") ~ "&sort=" ~ sort %}
+{% set when = ("era=" ~ era.id) if era else ("period=" ~ period) %}
 {% block content %}
 <div class="head">
   <div>
     <h1>Videos</h1>
     <p class="muted small">{{ rows|length }} {{ "Shorts" if kind == "short" else ("videos" if kind == "video" else "uploads") }}.
-      {% if w %}"In period" is {{ w.start|day }} – {{ w.end|day }}.{% endif %}
+      {% if w %}"In period" is {% if era %}“{{ era.name }}”, {% endif %}{{ w.start|day }} – {{ w.end|day }}.{% endif %}
       Traffic detail so far for {{ detailed }}; the rest arrive 60 a day.</p>
   </div>
 </div>
 <div class="filters">
-  {{ periods(period, "/videos", extra) }}
+  {{ periods(period, "/videos", extra, eras, era) }}
   <div class="seg" role="group" aria-label="Kind">
-    <a href="/videos?period={{ period }}&sort={{ sort }}" {% if not kind %}aria-current="true"{% endif %}>All</a>
-    <a href="/videos?period={{ period }}&kind=short&sort={{ sort }}" {% if kind == "short" %}aria-current="true"{% endif %}>Shorts</a>
-    <a href="/videos?period={{ period }}&kind=video&sort={{ sort }}" {% if kind == "video" %}aria-current="true"{% endif %}>Videos</a>
+    <a href="/videos?{{ when }}&sort={{ sort }}" {% if not kind %}aria-current="true"{% endif %}>All</a>
+    <a href="/videos?{{ when }}&kind=short&sort={{ sort }}" {% if kind == "short" %}aria-current="true"{% endif %}>Shorts</a>
+    <a href="/videos?{{ when }}&kind=video&sort={{ sort }}" {% if kind == "video" %}aria-current="true"{% endif %}>Videos</a>
   </div>
   <div class="seg" role="group" aria-label="Order">
     {% for key, label in (("views", "Views in period"), ("lifetime", "Lifetime views"), ("published", "Newest")) %}
-    <a href="/videos?period={{ period }}{{ '&kind=' ~ kind if kind else '' }}&sort={{ key }}" {% if sort == key %}aria-current="true"{% endif %}>{{ label }}</a>
+    <a href="/videos?{{ when }}{{ '&kind=' ~ kind if kind else '' }}&sort={{ key }}" {% if sort == key %}aria-current="true"{% endif %}>{{ label }}</a>
     {% endfor %}
   </div>
 </div>

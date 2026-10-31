@@ -7,8 +7,7 @@ database and a dashboard that works from a phone.
 
 Metrics database and migrations, the pulls from the posting app and from YouTube (run
 daily by a Docker service), and the dashboard with its admin page (a second service,
-`python -m cypher_metrics.web`), all in `deploy/docker/`. Next: the diagnosis report, eras,
-Substack.
+`python -m cypher_metrics.web`), all in `deploy/docker/`. Next: the diagnosis report, Substack.
 
 ## Design decisions
 
@@ -38,7 +37,8 @@ Substack.
   hangs off the text version it scored.
 - Deleted or private items stay (`content_item.availability`).
 - Shorts are marked from the start with `content_item.kind = 'short'`.
-- Eras are labels applied at query time and come later.
+- Eras (and breaks) are labels applied at query time, set on the dashboard's Eras page
+  (table `era`), never hard-coded.
 - Attribution is per platform, from YouTube's traffic report by referring site
   (`traffic_snapshot.referrer`).
 

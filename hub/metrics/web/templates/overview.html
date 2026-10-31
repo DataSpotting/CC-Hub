@@ -5,15 +5,16 @@
 <div class="head">
   <div>
     <h1>Overview</h1>
-    {% if w %}<p class="muted small">YouTube figures for {{ w.start|day }} – {{ w.end|day }}, the latest day Google has reported.</p>{% endif %}
+    {% if w %}<p class="muted small">YouTube figures for {% if era %}the {{ ERA_KINDS[era.kind]|lower }} “{{ era.name }}”, {% endif %}{{ w.start|day }} – {{ w.end|day }}{% if not era or not era.end %}, the latest day Google has reported{% endif %}.</p>
+    {% elif era %}<p class="muted small">No YouTube numbers fall inside “{{ era.name }}”.</p>{% endif %}
   </div>
 </div>
-<div class="filters">{{ periods(period) }}</div>
+<div class="filters">{{ periods(period, "/", "", eras, era) }}</div>
 
 {% if not yt %}
 <div class="card"><p>No YouTube data yet. It appears after the first pull; see the <a href="/admin">admin page</a>.</p></div>
 {% else %}
-{% set label = w.label if w else "" %}
+{% set label = w.length_label if w else "" %}
 <div class="tiles">
   <div class="tile">
     <div class="label">Views</div>
@@ -41,12 +42,12 @@
   <div class="head"><h2>{{ chart.title if chart else "Views" }}, Shorts and videos</h2>
     {% if totals.views %}<span class="small muted">Shorts {{ (totals.by_kind.get('short', 0) / totals.views * 100)|round|int }}% of views</span>{% endif %}
   </div>
-  {% if chart %}{{ line_chart(chart, " for " ~ label) }}{% else %}<p class="muted">No daily numbers yet.</p>{% endif %}
+  {% if chart %}{{ line_chart(chart, " for " ~ (w.label if w else "")) }}{% else %}<p class="muted">No daily numbers yet.</p>{% endif %}
 </div>
 
 <div class="grid two">
   <div class="card">
-    <div class="head"><h2>Top videos, {{ label|lower }}</h2><a class="small" href="/videos?period={{ period }}">All videos</a></div>
+    <div class="head"><h2>Top videos, {{ w.label if era else (w.label|lower if w else "") }}</h2><a class="small" href="/videos?{{ 'era=' ~ era.id if era else 'period=' ~ period }}">All videos</a></div>
     {% if top %}
     <div class="table-wrap"><table>
       <thead><tr><th>Video</th><th class="num">Views</th><th class="num">Hours</th></tr></thead>

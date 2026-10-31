@@ -30,10 +30,14 @@ def period_key(value: str | None) -> str:
 
 @dataclass
 class Window:
-    """The days a page covers: ``start``..``end`` inclusive, and the same length just before."""
+    """The days a page covers: ``start``..``end`` inclusive, and the same length just before.
+
+    ``key`` is a period ("28", "all") or "era", whose ``name`` is then the era's.
+    """
     key: str
     start: date
     end: date
+    name: str = ""
 
     @property
     def days(self) -> int:
@@ -41,13 +45,19 @@ class Window:
 
     @property
     def label(self) -> str:
-        return PERIODS[self.key][0]
+        """What the window is called: "28 days", or the era's name."""
+        return self.name if self.key == "era" else PERIODS[self.key][0]
+
+    @property
+    def length_label(self) -> str:
+        """How long it is, for "vs the ... before"."""
+        return f"{self.days} days" if self.key == "era" else PERIODS[self.key][0]
 
     @property
     def previous(self) -> Window | None:
         if self.key == "all":
             return None
-        return Window(self.key, self.start - timedelta(days=self.days), self.start - timedelta(days=1))
+        return Window(self.key, self.start - timedelta(days=self.days), self.start - timedelta(days=1), self.name)
 
 
 def window(key: str, first: date | None, last: date | None) -> Window | None:
@@ -57,6 +67,16 @@ def window(key: str, first: date | None, last: date | None) -> Window | None:
     days = PERIODS[key][1]
     start = (first or last) if days is None else last - timedelta(days=days - 1)
     return Window(key, start, last)
+
+
+def era_window(era, first: date | None, last: date | None) -> Window | None:
+    """An era as a window, cut to the days there are numbers for; None when it has none."""
+    if last is None:
+        return None
+    start, end = max(era.start, first or era.start), min(era.end or last, last)
+    if end < start:
+        return None
+    return Window("era", start, end, era.name)
 
 
 # ---- YouTube ------------------------------------------------------------------

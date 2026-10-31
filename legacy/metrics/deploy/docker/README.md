@@ -131,10 +131,14 @@ replaces `METRICS_SECRET_KEY`, which keys saved on the admin page need.
   next pull. It is never shown again; a fingerprint (first 12 characters of its SHA-256)
   tells keys apart. "Remove the keys saved here" goes back to `metrics.env`'s.
 
+- **Eras**: name the stretches of the channel's life (eras, e.g. "Launch", "Dormant",
+  "Revival") and the quiet gaps (breaks). They shade the Overview chart, can be picked instead
+  of a period on Overview and Videos, and are compared side by side (views a day, uploads,
+  watch hours, subscribers, Shorts' share). Labels only: changing one changes no data.
+
 Login: one password, a cookie that lasts 30 days, 5 wrong tries per address (20 in all) per
-15 minutes. Nothing on these pages is public; do not route it through the Cloudflare tunnel
-without also putting Cloudflare Access in front of it and adding its hostname to
-`METRICS_ALLOWED_HOSTS`.
+15 minutes. **It stays on the home network and WireGuard** (the operator's decision: it is for
+one person who always has their phone). It is never routed through the Cloudflare tunnel.
 
 ## Day to day
 

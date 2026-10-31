@@ -73,6 +73,12 @@ class LineChart:
     axis_labels: list[tuple[float, str]] = field(default_factory=list)
     ticks: list[float] = field(default_factory=list)
     id: str = "chart"
+    #: Shaded stretches behind the lines (breaks): {"x1", "x2", "name", "dates"} in % across.
+    bands: list[dict[str, Any]] = field(default_factory=list)
+    #: The era strip under the axis, same shape; neighbours touch.
+    strip: list[dict[str, Any]] = field(default_factory=list)
+    #: Per point, what era or break it falls in, for the tooltip ("" for none).
+    notes: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         top = max((v for s in self.series for v in s.values), default=0)
@@ -111,11 +117,18 @@ class LineChart:
             return []
         return [(s, y, full(s.values[-1], self.places)) for s, y in ends]
 
+    def span(self, first: int, last: int) -> tuple[float, float]:
+        """Left and right (%) of points first..last, reaching half a step past each end so that
+        neighbouring stretches meet and a one-point stretch still has width."""
+        n = len(self.labels)
+        half = 50.0 if n <= 1 else 50 / (n - 1)
+        return max(self.x(first) - half, 0.0), min(self.x(last) + half, 100.0)
+
     @property
     def data(self) -> Markup:
         """What the hover script reads; names go in with textContent there, never as HTML."""
         return Markup(escape(json.dumps({
-            "labels": self.labels, "unit": self.unit, "places": self.places,
+            "labels": self.labels, "unit": self.unit, "places": self.places, "notes": self.notes,
             "series": [{"name": s.name, "slot": s.slot, "values": s.values} for s in self.series]})))
 
 

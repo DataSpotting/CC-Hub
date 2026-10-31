@@ -31,7 +31,7 @@
   {% if status.requests %}
   <p class="note">Recent “Pull now” presses: {% for r in status.requests %}{{ r.source }} at {{ r.requested_at|local }} ({{ "started " ~ (r.taken_at|local) if r.taken_at else "waiting for the puller" }}){{ "; " if not loop.last }}{% endfor %}.</p>
   {% endif %}
-  <p class="note">A step left “running” by a restart is only a label; the next pull carries on from where it stopped.</p>
+  <p class="note">“interrupted” means a restart stopped that step; nothing is lost, the next pull carries on from where it stopped.</p>
 </div>
 
 <div class="card" id="keys">

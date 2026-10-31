@@ -87,7 +87,8 @@ Read-only analytics app; see README.md for the design decisions.
   only by `python -m cypher_metrics.pull youtube --from <day>` (re-reads daily numbers from that day,
   this run only; the cursor never moves back).
 - The dashboard (`cypher_metrics/web/`, its own container `web`, 192.168.1.208:8002, home network
-  and WireGuard like the curator's 8001) never runs without a login: `auth.py` is the curator's
+  and WireGuard like the curator's 8001; the operator's decision: never through the Cloudflare tunnel,
+  it is for one person who always has their phone) never runs without a login: `auth.py` is the curator's
   `curator/auth.py` copied (scrypt hash written `scrypt:n:r:p:salt:hash`, HMAC-signed 30-day cookie
   over a fingerprint of the hash, throttle 5 per address / 20 in all per 15 min), and
   `Settings.web_problems` refuses to start without a hash and a 32+ character session secret. The
@@ -105,3 +106,14 @@ Read-only analytics app; see README.md for the design decisions.
   validated light and dark. YouTube's period ends on the last day Google reported; a day it left
   out counts as zero in a total; "subscribers from videos" is the sum of the per-video
   `subscribersGained - subscribersLost`, not the channel's whole change.
+- Eras and breaks (`eras.py`, table `era`, the Eras page) are set by the operator, never hard-coded,
+  and are labels applied when a page is drawn: no reading refers to one. Eras may not overlap
+  eras, nor breaks breaks (so "which era was this day in" has one answer); a break may sit inside
+  an era; no end date means still going. `?era=<id>` makes an era the window on Overview and Videos
+  (`queries.era_window`, cut to the days that have numbers; its "before" is the same number of days
+  just ahead of it). The chart draws breaks as a grey wash and eras as a neutral strip under the
+  axis on the chart's own points (`LineChart.span` reaches half a step past each end so
+  neighbours meet), never in a series colour, with a legend list that is the phone's only label.
+- Static files are linked through `static_url()` (`?v=<mtime>`), as in the curator, so an update
+  never leaves the browser on an old stylesheet. A pull step a killed process left `running` is
+  marked `interrupted` when the puller next starts (`run.mark_interrupted`).

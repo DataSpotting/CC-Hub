@@ -22,6 +22,9 @@ templates.env.filters["relative"] = humanize_delta
 
 templates.env.globals["app_timezone"] = settings.app_timezone
 templates.env.globals["dry_run"] = settings.dry_run
+# The other two apps, linked from the header; blank hides a link.
+templates.env.globals["metrics_url"] = settings.metrics_url.rstrip("/")
+templates.env.globals["curator_url"] = settings.curator_origin.rstrip("/")
 
 
 STATIC_ROOT = PROJECT_ROOT / "static"

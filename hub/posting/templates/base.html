@@ -30,6 +30,8 @@
         <a href="/metrics" class="{{ 'active' if current.startswith('/metrics') }}">Analytics</a>
         <a href="/results" class="{{ 'active' if current.startswith('/results') }}">Results</a>
         <a href="/settings" class="{{ 'active' if current.startswith('/settings') }}">Settings</a>
+        {% if metrics_url %}<a href="{{ metrics_url }}/" class="other-app" rel="noopener">Metrics ↗</a>{% endif %}
+        {% if curator_url %}<a href="{{ curator_url }}/" class="other-app" rel="noopener">Curator ↗</a>{% endif %}
       </nav>
       <form class="logout" method="post" action="/logout">
         <button type="submit" class="btn btn-ghost btn-sm">Log out</button>

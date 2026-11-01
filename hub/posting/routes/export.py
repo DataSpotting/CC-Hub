@@ -10,6 +10,9 @@ sees every new one exactly once. A published post is not: it can later turn out
 to be ``removed``. ``/posts`` therefore also takes ``since`` (posted on or
 after), so the caller can re-read a recent window to pick up those changes.
 Times are ISO 8601 in UTC with an explicit ``+00:00``.
+
+**This is a contract the metrics app's dashboard relies on**: add fields freely, but never rename
+or remove one without changing the metrics app in the same change.
 """
 
 from __future__ import annotations
@@ -59,6 +62,12 @@ def _page(items: list[dict[str, Any]], after_id: int, limit: int) -> dict[str, A
     }
 
 
+def _reach(extra: dict | None) -> int | None:
+    """Facebook's and Instagram's reach, kept in the reading's extra; None where not reported."""
+    value = (extra or {}).get("reach")
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 def _thread_read(extra: dict | None) -> int | None:
     """How many of a thread's posts were read, from "2 of 3"; None for a post."""
     text = (extra or {}).get("thread_read")
@@ -85,6 +94,7 @@ def _post(row: PublishedPost) -> dict[str, Any]:
         "scheduled_time": _iso(row.scheduled_time),
         "content_type": row.content_type,
         "kind": kind.key,
+        "kind_label": kind.label,
         # The whole thread when it was one, else what this platform received.
         "text": "\n\n".join(texts) if texts else (row.text_sent or row.quote_text),
         "hashtags": row.hashtags_sent,
@@ -111,6 +121,7 @@ def _reading(row: EngagementSnapshot) -> dict[str, Any]:
         "fetched_at": _iso(row.fetched_at),
         # None means the platform does not report it, which is not zero.
         **{name: getattr(row, name) for name in NUMBERS},
+        "reach": _reach(extra),
         "thread_posts": extra.get("thread_posts"),
         "thread_read": _thread_read(extra),
         "own_replies": extra.get("own_replies"),

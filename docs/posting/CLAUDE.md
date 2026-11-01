@@ -1513,6 +1513,14 @@ adding the picture to the post.
 
 ## Metrics export
 
+**The export is a contract the metrics app's dashboard relies on: add fields freely, never rename
+or remove one without changing the metrics app in the same change.** Since the analysis moved there
+(the operator's decision, 2026-11-01: each app one job -- this one posts, reads each post's numbers
+and reports posting problems; the metrics app analyses), it reads `kind_label` and each reading's
+`reach` from here too. This app's own Analytics page, weekly digest and emotion word list are to be
+removed once the metrics app's versions are proven; the header links to the metrics app
+(`METRICS_URL`) and the curator (`CURATOR_ORIGIN`).
+
 **The metrics app pulls from `/api/export/*`; this app never calls it**
 (`app/routes/export.py`, DataSpotting/CC-CypherMetrics, the operator's choice over a push:
 no outbound client, retry queue or second place to look when a hand-off is lost here).

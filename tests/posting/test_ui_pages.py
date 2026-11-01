@@ -317,3 +317,13 @@ async def test_the_meme_maker_offers_pictures_and_text_boxes_up_front(client):
     assert page.index('id="mm-add-text"') < page.index('id="mm-canvas"')
     edit_free = (await client.get("/compose")).text.count('id="mm-add-text"')
     assert edit_free == 1, "ids must stay unique"
+
+
+async def test_the_header_links_to_the_metrics_app_and_the_curator_only_when_set(client, monkeypatch):
+    from app.templating import templates
+
+    assert "Metrics ↗" not in (await client.get("/settings")).text
+    monkeypatch.setitem(templates.env.globals, "metrics_url", "http://192.168.1.208:8002")
+    monkeypatch.setitem(templates.env.globals, "curator_url", "http://192.168.1.208:8001")
+    html = (await client.get("/settings")).text
+    assert 'href="http://192.168.1.208:8002/"' in html and 'href="http://192.168.1.208:8001/"' in html

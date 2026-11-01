@@ -50,7 +50,7 @@ async def _seed(session):
         EngagementSnapshot(
             published_post_id=thread.id, platform="bluesky", checkpoint=7,
             fetched_at=datetime(2026, 9, 8, 10, 0), likes=5, reposts=1, replies=2, quotes=0, views=None,
-            extra={"thread_posts": 2, "thread_read": "2 of 2", "own_replies": 1,
+            extra={"thread_posts": 2, "thread_read": "2 of 2", "own_replies": 1, "reach": 120,
                    "head": {"likes": 3, "reposts": 1, "replies": 0, "quotes": 0, "views": None, "saves": None}},
         ),
         EngagementSnapshot(published_post_id=plain.id, platform="mastodon", checkpoint=0,
@@ -88,7 +88,8 @@ async def test_posts_show_threads_whole_and_removed_posts(client, session):
     await _seed(session)
     body = (await client.get("/api/export/posts", headers=AUTH)).json()
     first, second = body["items"]
-    assert first["kind"] == "thread" and first["thread_posts"] == 2
+    assert first["kind"] == "thread" and first["kind_label"] == "Thread" and first["thread_posts"] == 2
+    assert second["kind_label"] == "Quote (text)"
     assert first["text"] == "first\n\nsecond"
     assert first["posted_at"] == "2026-09-01T10:00:00+00:00"
     assert second["status"] == "removed" and second["thread_posts"] is None
@@ -110,7 +111,8 @@ async def test_engagement_keeps_null_distinct_from_zero_and_reports_thread_facts
     first, second = (await client.get("/api/export/engagement", headers=AUTH)).json()["items"]
     assert first["views"] is None and first["likes"] == 5 and first["checkpoint"] == 7
     assert (first["thread_posts"], first["thread_read"], first["own_replies"]) == (2, 2, 1)
-    assert first["head"]["likes"] == 3
+    assert first["head"]["likes"] == 3 and first["reach"] == 120
+    assert second["reach"] is None  # not reported is not zero
     assert second["likes"] == 0 and second["views"] is None and second["head"] is None
     assert second["checkpoint"] == 0 and second["fetched_at"] == "2026-09-21T10:00:00+00:00"
 

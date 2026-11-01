@@ -141,6 +141,8 @@ html { scroll-padding-top: 7rem; scroll-behavior: smooth; }
 .nav a:hover,
 .subnav a:hover { background: rgba(127, 127, 127, .12); color: var(--text); }
 .nav a.active { background: var(--accent); color: #fff; }
+/* The metrics app and the curator: other apps, so quieter than this one's pages. */
+.nav a.other-app { font-weight: 400; font-size: .9em; }
 
 .logout { margin: 0; }
 

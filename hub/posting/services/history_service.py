@@ -34,7 +34,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import database
 from app.models import EngagementSnapshot, PublishedPost
 from app.timeutils import utcnow
-from services import engagement_service as es, settings_service
+from services import engagement_service as es
+from services import settings_service
 from services.platforms import registry
 from services.platforms.base import PlatformError
 

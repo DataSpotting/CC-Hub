@@ -1,12 +1,13 @@
 """The accounts' full history: every old post listed, added once, and read once, a batch at a time."""
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import select
 
 from app.models import EngagementSnapshot, PublishedPost
 from app.timeutils import utcnow
-from services import engagement_service as eng, history_service as hist
+from services import engagement_service as eng
+from services import history_service as hist
 from services.platforms.base import PlatformError, RemotePost
 from tests.test_engagement import FakeAdapter, client  # noqa: F401  (client is a fixture)
 
@@ -101,6 +102,6 @@ async def test_one_platform_that_cannot_list_does_not_stop_the_load(session, fak
     assert status["bluesky"]["error"] == "token expired"
 
 
-async def test_the_results_page_offers_the_history_load(client):
+async def test_the_results_page_offers_the_history_load(client):  # noqa: F811
     page = (await client.get("/results")).text
     assert "Load full history" in page and 'action="/results/history"' in page

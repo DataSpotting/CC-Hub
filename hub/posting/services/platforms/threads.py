@@ -574,13 +574,13 @@ class ThreadsAdapter(PlatformAdapter):
             missing=missing,
         )
 
-    async def list_recent(self, since: datetime) -> list[RemotePost]:
+    async def list_recent(self, since: datetime, max_pages: int = MAX_PAGES) -> list[RemotePost]:
         user = (self.credentials.get("user_id") or "").strip() or "me"
         params = {"access_token": self._token(), "fields": "id,text,timestamp,permalink,media_type,is_reply",
                   "since": int(since.replace(tzinfo=UTC).timestamp()), "limit": 100}
         found: list[RemotePost] = []
         async with build_client() as client:
-            for _ in range(MAX_PAGES):
+            for _ in range(max_pages):
                 data = await self._call(client, "GET", f"/v1.0/{user}/threads", action="listing posts", params=params)
                 for row in data.get("data") or []:
                     if row.get("media_type") == "REPOST_FACADE" or row.get("is_reply"):

@@ -396,12 +396,12 @@ class RedditAdapter(PlatformAdapter):
         finally:
             await reddit.close()
 
-    async def list_recent(self, since: datetime) -> list[RemotePost]:
+    async def list_recent(self, since: datetime, max_pages: int = 5) -> list[RemotePost]:
         reddit = self._reddit()
         found: list[RemotePost] = []
         try:
             me = await reddit.user.me()
-            async for submission in me.submissions.new(limit=100):
+            async for submission in me.submissions.new(limit=100 if max_pages <= 5 else 1000):  # Reddit lists 1,000 at most
                 when = parse_time(getattr(submission, "created_utc", None))
                 if when is not None and when < since:
                     break

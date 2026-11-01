@@ -550,13 +550,13 @@ class InstagramAdapter(PlatformAdapter):
             missing=missing,
         )
 
-    async def list_recent(self, since: datetime) -> list[RemotePost]:
+    async def list_recent(self, since: datetime, max_pages: int = MAX_PAGES) -> list[RemotePost]:
         auth = self._auth()
         params = {**auth, "fields": "id,caption,timestamp,permalink,media_product_type", "limit": 50}
         found: list[RemotePost] = []
         async with self._client() as client:
             path = f"/{self._user()}/media"
-            for _ in range(MAX_PAGES):
+            for _ in range(max_pages):
                 data = await self._call(client, "GET", path, action="listing posts", params=params)
                 older = False
                 for row in data.get("data") or []:

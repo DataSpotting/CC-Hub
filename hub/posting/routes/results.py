@@ -23,7 +23,7 @@ from app.routes.calendar_view import TYPE_NAMES
 from app.security import require_login
 from app.templating import templates
 from app.timeutils import utcnow
-from services import engagement_service
+from services import engagement_service, history_service
 from services.platforms import registry
 from services.scheduler_service import scheduler_service
 
@@ -211,6 +211,15 @@ async def results_page(
             }
         )
 
+    history = await history_service.history_status(db)
+    waiting = await history_service.pending(db, now)
+    history_rows = [
+        {"name": s["name"], "entry": history.get(s["key"]), "pending": waiting.get(s["key"], 0),
+         "oldest": _when((history.get(s["key"]) or {}).get("oldest")),
+         "loaded": _when((history.get(s["key"]) or {}).get("finished_at"))}
+        for s in status_rows if s["configured"]
+    ]
+
     schedules = list((await db.execute(select(QuoteSchedule).order_by(QuoteSchedule.id))).scalars())
     return templates.TemplateResponse(
         request,
@@ -232,9 +241,31 @@ async def results_page(
                 "schedule": schedule, "period": period, "sort": sort,
             },
             "checkpoints": engagement_service.CHECKPOINTS,
+            "history_rows": history_rows,
             "message": message,
             "error": error,
         },
+    )
+
+
+@router.post("/results/history")
+async def load_history(_user: str = Depends(require_login)):
+    """List every account back to its first post and start reading the old ones, in the background."""
+    from apscheduler.triggers.date import DateTrigger
+
+    from app.timeutils import aware_utcnow
+
+    scheduler_service.scheduler.add_job(
+        history_service.load_in_background,
+        DateTrigger(run_date=aware_utcnow()),
+        id="history-load",
+        replace_existing=True,
+        misfire_grace_time=600,
+    )
+    return see_other(
+        "/results",
+        message="Loading every account's full history. Listing takes a few minutes; the old posts are then read "
+        "300 a day until all are done. The Accounts section shows how far it has got.",
     )
 
 

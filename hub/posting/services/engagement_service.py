@@ -383,6 +383,27 @@ async def match_account(
         and since <= row.posted_at <= now - LISTING_LAG
     ]
 
+    await import_remote(session, platform, remote, known, report, now=now)
+
+    for row_id, external_id in to_confirm:
+        try:
+            await adapter.fetch_metrics(external_id)
+        except PostGone:
+            report.gone += 1
+            row = await session.get(PublishedPost, row_id)
+            if row is not None and await seen_gone(session, row, now=now):
+                report.removed += 1
+        except Exception as exc:
+            logger.info("Could not confirm %s post %s: %s", platform, row_id, exc)
+
+
+async def import_remote(
+    session: AsyncSession, platform: str, remote: list, known: set[str], report: RunReport, *, now: datetime
+) -> None:
+    """Add each listed post this app does not know as ``origin = "manual"``.
+
+    ``known`` holds the external ids already stored and grows as posts are added.
+    """
     for post in remote:
         if not post.external_id or post.external_id in known:
             continue
@@ -405,17 +426,6 @@ async def match_account(
             report.imported += 1
         except IntegrityError:
             await session.rollback()  # another pass got there first
-
-    for row_id, external_id in to_confirm:
-        try:
-            await adapter.fetch_metrics(external_id)
-        except PostGone:
-            report.gone += 1
-            row = await session.get(PublishedPost, row_id)
-            if row is not None and await seen_gone(session, row, now=now):
-                report.removed += 1
-        except Exception as exc:
-            logger.info("Could not confirm %s post %s: %s", platform, row_id, exc)
 
 
 # --- The passes -----------------------------------------------------------------------
@@ -459,6 +469,15 @@ async def daily(now: datetime | None = None) -> tuple[RunReport, list[tuple[int,
                 await session.rollback()
                 report.errors.setdefault(platform, f"Unexpected error: {exc}")
         await record_followers(session, adapters, report, now=now)
+        # Old posts the history load found (or that were never read) are read a
+        # batch a day with what is left of the budget, until none remain.
+        from services import history_service
+
+        try:
+            await history_service.read_old(session, adapters, report, now=now, limit=max(0, MAX_PER_RUN - report.taken))
+        except Exception:
+            logger.exception("Reading old posts failed")
+            await session.rollback()
         await _record(session, report, now, matched=True)
         _due, later = await plan(session, now)
     logger.info("Engagement pass: %s", report.summary())

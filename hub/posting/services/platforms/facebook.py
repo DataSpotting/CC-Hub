@@ -386,14 +386,14 @@ class FacebookAdapter(PlatformAdapter):
             missing=missing,
         )
 
-    async def list_recent(self, since: datetime) -> list[RemotePost]:
+    async def list_recent(self, since: datetime, max_pages: int = MAX_PAGES) -> list[RemotePost]:
         auth = self._auth()
         params = {**auth, "fields": "id,message,created_time,permalink_url",
                   "since": int(since.replace(tzinfo=UTC).timestamp()), "limit": 100}
         found: list[RemotePost] = []
         async with build_client() as client:
             path = f"/{self._page()}/posts"
-            for _ in range(MAX_PAGES):
+            for _ in range(max_pages):
                 data = await self._call(client, "GET", path, action="listing posts", params=params)
                 for row in data.get("data") or []:
                     found.append(RemotePost(

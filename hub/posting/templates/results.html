@@ -178,5 +178,22 @@
       </tbody>
     </table>
   </div>
+
+  <h3 id="history">Full history</h3>
+  <p class="subtitle small">The daily match only looks back 30 days. <strong>Load full history</strong> lists each account back to its first post,
+    adds every post this app has not seen (as “by hand”), and reads each old post once, up to 300 a day, so the metrics app can analyse all of them.
+    It is safe to run again: nothing is added twice. Follower counts have no history to load: the platforms give only today's number, so follower graphs start on the day this app first recorded one.</p>
+  <form method="post" action="/results/history"><button type="submit" class="btn">Load full history</button></form>
+  {% if history_rows %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Platform</th><th>Last loaded</th><th>Posts listed</th><th>Added</th><th>Oldest post</th><th>Old posts still to read</th></tr></thead>
+    <tbody>{% for h in history_rows %}<tr><td>{{ h.name }}</td>
+      {% if h.entry %}<td class="small">{{ h.loaded|localtime if h.loaded else "running" }}</td>
+        {% if h.entry.error %}<td colspan="3" class="small">{{ h.entry.error }}</td>
+        {% else %}<td>{{ num(h.entry.listed) }}</td><td>{{ num(h.entry.added) }}</td><td class="small">{{ h.oldest|localtime if h.oldest else "—" }}</td>{% endif %}
+      {% else %}<td colspan="4" class="muted small">Not loaded yet.</td>{% endif %}
+      <td>{{ num(h.pending) }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% endif %}
 </div>
 {% endblock %}

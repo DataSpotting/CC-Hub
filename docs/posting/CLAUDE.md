@@ -705,6 +705,18 @@ fakes: this environment reaches none of the six platforms, Bluesky's public API
 included. The curator is handed every reading for its posts in `GET /api/curator/posts`
 (`platforms.<name>.engagement`, plus `live`).
 
+**The accounts' full history is loaded on request** (`services/history_service.py`, Results →
+Accounts → "Load full history", the operator's choice: the metrics app's all-time analysis needs
+every post, not just the last 30 days). It pages each platform's `list_recent(EPOCH, max_pages=
+HISTORY_MAX_PAGES)` back to the account's first post and adds unseen posts as `manual` through the
+same `engagement_service.import_remote` the daily match uses, so re-running adds nothing twice.
+Posts older than `BACKFILL_DAYS` with no reading get one, labelled by `due_checkpoint` (30), at most
+`READS_PER_RUN` a run with a pause between calls; a platform failing `GIVE_UP_AFTER` times in a row
+waits for the next run, and the daily pass keeps reading them with what is left of `MAX_PER_RUN`.
+Follower counts have no history (platforms give today's number only), so they start when this app
+first recorded one. `/api/export/*` is unchanged: the rows reach the metrics app by its ordinary pull.
+Only run against fakes here.
+
 **The Quotes "Posted" filters read `published_posts`, not `quotes.last_posted`.**
 `last_posted`/`times_posted` are rotation state and the Reset cooldown button
 clears `last_posted`, so a filter on them would forget a quote the moment it was

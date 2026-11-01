@@ -756,14 +756,14 @@ class BlueskyAdapter(PlatformAdapter):
             data = await _appview(client, "app.bsky.actor.getProfile", {"actor": handle}, "reading the profile")
         return as_int(data.get("followersCount"))
 
-    async def list_recent(self, since: datetime) -> list[RemotePost]:
+    async def list_recent(self, since: datetime, max_pages: int = MAX_PAGES) -> list[RemotePost]:
         handle = (self.credentials.get("handle") or "").strip().lstrip("@")
         if not handle:
             raise CredentialsMissing(self.display_name)
         found: list[RemotePost] = []
         cursor = None
         async with build_appview_client() as client:
-            for _ in range(MAX_PAGES):
+            for _ in range(max_pages):
                 params = {"actor": handle, "filter": "posts_no_replies", "limit": 100}
                 if cursor:
                     params["cursor"] = cursor

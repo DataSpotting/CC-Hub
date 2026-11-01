@@ -328,9 +328,11 @@ class PlatformAdapter(ABC):
         not say. Raises PlatformError when it could not be read."""
         return None
 
-    async def list_recent(self, since: datetime) -> list[RemotePost]:
+    async def list_recent(self, since: datetime, max_pages: int = 5) -> list[RemotePost]:
         """The account's own posts since ``since`` (naive UTC), newest first --
-        top-level posts only: no replies, no reposts of others' posts."""
+        top-level posts only: no replies, no reposts of others' posts. At most
+        ``max_pages`` pages of the platform's listing (``metrics_http.MAX_PAGES``
+        for the daily match; the history load asks for many more)."""
         raise NotImplementedError(f"{self.display_name} cannot list its posts")
 
     async def refresh_credentials(self) -> dict[str, Any] | None:

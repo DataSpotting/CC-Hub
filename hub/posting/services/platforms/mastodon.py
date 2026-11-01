@@ -550,7 +550,7 @@ class MastodonAdapter(PlatformAdapter):
             raise http_error("Mastodon", response, "reading the account")
         return as_int(response.json().get("followers_count"))
 
-    async def list_recent(self, since: datetime) -> list[RemotePost]:
+    async def list_recent(self, since: datetime, max_pages: int = MAX_PAGES) -> list[RemotePost]:
         found: list[RemotePost] = []
         async with self._client() as client:
             try:
@@ -559,7 +559,7 @@ class MastodonAdapter(PlatformAdapter):
                     raise http_error("Mastodon", me, "finding the account")
                 account_id = me.json().get("id")
                 max_id = None
-                for _ in range(MAX_PAGES):
+                for _ in range(max_pages):
                     params = {"exclude_replies": "true", "exclude_reblogs": "true", "limit": 40}
                     if max_id:
                         params["max_id"] = max_id

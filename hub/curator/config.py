@@ -125,6 +125,9 @@ class CuratorSettings(BaseSettings):
     droplet_public_url: str = ""
     #: Same value as CURATOR_API_TOKEN in the posting app's .env.
     curator_api_token: str = ""
+    #: The metrics app's dashboard (CC-CypherMetrics, e.g. http://192.168.1.208:8002), linked from
+    #: the header beside the posting app (``droplet_public_url``). Blank hides the link.
+    metrics_url: str = ""
     #: Ping the droplet, wait this long, then post. The droplet never sleeps,
     #: but after a long idle spell its first request is the slow one --
     #: database connections and TLS re-established -- and the ping also
@@ -165,7 +168,7 @@ class CuratorSettings(BaseSettings):
             self.curator_data_dir = self.curator_db_path.parent
         return self
 
-    @field_validator("ollama_url", "droplet_url", "droplet_public_url")
+    @field_validator("ollama_url", "droplet_url", "droplet_public_url", "metrics_url")
     @classmethod
     def _strip_trailing_slash(cls, value: str) -> str:
         return value.strip().rstrip("/")

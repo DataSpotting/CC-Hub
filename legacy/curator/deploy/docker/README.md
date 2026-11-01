@@ -82,6 +82,8 @@ SCORE_WINDOW=07:00-12:00
 DROPLET_URL=http://posting-app:8080
 DROPLET_PUBLIC_URL=https://post.cypherreport.com
 CURATOR_API_TOKEN=<the same value as in the posting app's settings>
+# The metrics dashboard, linked from the header with the posting app (blank hides it)
+METRICS_URL=http://192.168.1.208:8002
 ```
 
 ## 3. Build, and make the password

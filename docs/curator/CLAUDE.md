@@ -50,6 +50,12 @@ never meet; `droplet_post_id` is the link.
 with no MySQL driver, Pillow or platform SDKs. Anything both need to agree on
 -- the Phase 2 request shape -- is a small HTTP contract, not an import.
 
+**The three apps link to each other from their headers** (the operator's decision, 2026-11-01:
+each app one job -- the posting app posts and reads numbers, this one finds and drafts news, the
+metrics app, DataSpotting/CC-CypherMetrics at http://192.168.1.208:8002, does all the analysis).
+Here: `METRICS_URL`, and the posting app's `DROPLET_PUBLIC_URL` (never `DROPLET_URL`, which can be a
+Docker-internal address a browser cannot open). Blank hides a link.
+
 ## Working practice
 
 **Approved changes go straight to `main`** (operator's standing instruction):

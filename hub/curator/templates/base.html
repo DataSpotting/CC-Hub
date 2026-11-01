@@ -21,6 +21,7 @@
       <a href="/posts" class="{{ 'active' if current.startswith('/posts') }}">Posts</a>
       <a href="/ratings" class="{{ 'active' if current.startswith('/ratings') }}">Ratings</a>
       <a href="/sources" class="{{ 'active' if current.startswith('/sources') }}">Sources &amp; topics</a>
+      {% for name, url in other_apps() %}<a href="{{ url }}/" class="other-app" rel="noopener">{{ name }} ↗</a>{% endfor %}
     </nav>
     {% if login_enabled() %}
     <form method="post" action="/logout" class="logout"><button type="submit" class="btn btn-ghost btn-sm">Log out</button></form>

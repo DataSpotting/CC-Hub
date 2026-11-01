@@ -166,6 +166,11 @@ templates.env.globals["latest_reading"] = posting.latest_reading
 templates.env.globals["droplet_origin"] = lambda: droplet_origin(get_settings())
 templates.env.globals["compose_url"] = lambda tool, **kw: compose_url(get_settings(), tool, **kw)
 templates.env.globals["login_enabled"] = lambda: get_settings().login_enabled
+# The other two apps, linked from the header. Only the posting app's *public* address is a link
+# a browser can open (DROPLET_URL may be Docker-internal); blank hides a link.
+templates.env.globals["other_apps"] = lambda: [
+    (name, url) for name, url in (("Posting", get_settings().droplet_public_url), ("Metrics", get_settings().metrics_url)) if url
+]
 
 
 def _score_class(score: float | None) -> str:

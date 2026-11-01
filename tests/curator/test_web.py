@@ -337,3 +337,14 @@ async def test_seed_upgrades_untouched_descriptions_only(session, settings):
     assert by_name["Texas News"].description == "My own words about Texas."
     assert added["descriptions"] == 1
     assert "speedrun" in by_name["Gaming"].keywords
+
+
+async def test_the_header_links_to_the_posting_and_metrics_apps_only_when_set(web, monkeypatch):
+    from curator.config import get_settings
+
+    page = (await web.get("/sources")).text
+    assert "Metrics ↗" not in page
+    monkeypatch.setattr(get_settings(), "metrics_url", "http://192.168.1.208:8002")
+    monkeypatch.setattr(get_settings(), "droplet_public_url", "https://post.cypherreport.com")
+    page = (await web.get("/sources")).text
+    assert 'href="http://192.168.1.208:8002/"' in page and 'href="https://post.cypherreport.com/"' in page

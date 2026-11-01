@@ -259,3 +259,5 @@ h2.section { margin: 1.4rem 0 .6rem; font-size: 1.1rem; }
 .lift.up { color: var(--good-text); font-weight: 600; } .lift.down { color: var(--bad-text); }
 table.titles tr.group-head th { background: var(--surface-2); font-size: .8rem; color: var(--text-secondary); text-align: left; padding: .2rem .5rem; }
 tr.thin td { color: var(--text-muted); } tfoot td { color: var(--text-secondary); border-top: 1px solid var(--axis); vertical-align: top; }
+tbody.platform tr.sub td { border-top: 0; padding-top: 0; }
+tbody.platform tr:first-child td { padding-bottom: .1rem; }

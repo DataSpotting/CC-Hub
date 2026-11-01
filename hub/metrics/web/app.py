@@ -285,6 +285,8 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
             _, pw, _ = posts_window(request.query_params, eras)
             follow = await q.followers(conn, accounts, pw.start - timedelta(days=1))
             posted = await ps.load_posts(conn, ps.local_day_start(pw.start, tz), ps.local_day_start(pw.end + timedelta(days=1), tz), tz)
+            earlier = (await ps.load_posts(conn, ps.local_day_start(pw.previous.start, tz), ps.local_day_start(pw.start, tz), tz)
+                       if pw.previous else [])
             status = await q.pull_status(conn)
         # Small trends: by day for a month or less, else by week (or the unit chosen above the chart).
         unit, spans = q.buckets(pw, by or ("day" if pw.days <= 31 else "week" if pw.days <= 730 else "month"))
@@ -300,6 +302,9 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
                            "since": points[0][0] if points else None, "spark": charts.sparkline(held),
                            "posts": len(mine), "read": sum(1 for r in mine if r.read),
                            "interactions": ps.total(r.interactions for r in mine),
+                           # Same shape as the follower change: now against the same number of days before.
+                           "interaction_change": (ps.total(r.interactions for r in mine) or 0) - (ps.total(
+                               r.interactions for r in earlier if r.platform == name) or 0) if pw.previous else None,
                            "interaction_spark": charts.sparkline(interactions) if any(interactions) else ""})
         return page(request, "overview.html", period=key, w=w, yt=yt, totals=totals, before=before, chart=chart,
                     top=top, social=social, status=status, eras=eras, era=era, by=by, unit=unit, pw=pw,

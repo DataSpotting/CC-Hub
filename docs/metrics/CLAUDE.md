@@ -151,3 +151,12 @@ Read-only analytics app; see README.md for the design decisions.
   reading in the bucket, never a sum). Retention overall, length and title analyses (`insights/youtube.py`, pages `/retention`
   and `/titles`) are always per kind; YouTube `liveStream` views make a video kind `live` (existing live streams are
   reclassified when their views next change).
+- Full history (2026-11-01): the posting app now loads each account back to its first post on request
+  (Results → "Load full history", `history_service.py` there) and reads each old post once (its 30-day
+  reading); they arrive here by the ordinary pull. "All time" on Posts starts at the first post stored
+  (`queries.first_post_day`), not a fixed ten years. **Timing** (`posts.load_timing`) scores each post on
+  its latest reading at 7+ days against its platform's usual *at the same checkpoint* over every post
+  (`checkpoint_baselines`), so a backfilled 30-day count is never set against a new post's day-7 one and
+  the 7/28-day windows still work; slots, days and bands are the *median* post (one viral post cannot
+  win a slot). Known gap, said on the pages: follower counts exist only from when the posting app began
+  recording them; platforms keep no follower history.

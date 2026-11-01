@@ -15,9 +15,12 @@ where the posts come from changed (the daily copy here, not the posting database
   the posting app's scheduled post is the link (``posting_item.scheduled_post_id``), see
   ``merge_cross_posts``. Counts go by posts, interactions add up, and the score is the average of
   the platform scores (each is against its own platform's usual, so they can be averaged).
-- **Best times use a long window and a fair reading**: ``load_timing`` takes the posts of the last
-  ``TIMING_DAYS`` and scores each on its day-7 reading, so a post a day old is not marked down for
-  having had no time, and a cell of the heatmap needs ``CELL_MIN`` different *posts*.
+- **Best times compare like with like**: ``load_timing`` scores each post on its latest reading
+  taken at least ``MIN_CHECKPOINT`` days in (7, 15 or 30), against the usual for its platform *at
+  that same checkpoint* over every post stored. So a post a day old is not judged at all, and an old
+  post the history load read once (its 30-day number) is never compared with a new post's day-7
+  count. A slot's figure is its *median* post, so one viral post cannot make a slot "best", and a
+  cell of the heatmap needs ``CELL_MIN`` different posts.
 """
 from __future__ import annotations
 
@@ -44,8 +47,8 @@ CELL_MIN = 3
 TIMING = {"7": ("Last 7 days", 7), "28": ("Last 28 days", 28), "90": ("Last 90 days", 90), "365": ("Last 12 months", 365),
           "all": ("All time", None)}
 DEFAULT_TIMING = "90"
-#: The reading every post is compared at for timing (the posting app takes one 7 days after posting).
-TIMING_CHECKPOINT = 7
+#: The youngest reading timing uses: 7 days after posting (the posting app reads at 1, 7, 15 and 30).
+MIN_CHECKPOINT = 7
 EXAMPLES_PER_EMOTION = 3
 EXAMPLE_CHARS = 220
 TRIGGERS_SHOWN = 6
@@ -148,7 +151,7 @@ class PostRow:
     platforms: tuple[str, ...] = ()
     #: The posting app's scheduled post: posts that share it were one post sent to several platforms.
     sched: int | None = None
-    #: Interactions at the day-7 reading, for timing (None until that reading is in).
+    #: Interactions at the reading timing uses (see ``load_timing``; None until one is in).
     early: int | None = None
 
     def __post_init__(self) -> None:
@@ -275,32 +278,57 @@ def merge_cross_posts(rows: list[PostRow]) -> list[PostRow]:
     return out
 
 
-async def early_readings(conn: AsyncConnection, ids: list[int]) -> dict[int, int]:
-    """Each post's interactions at its day-7 reading (a post without one is not in the result)."""
-    if not ids:
-        return {}
-    from sqlalchemy import bindparam
-
+async def checkpoint_readings(conn: AsyncConnection) -> dict[int, tuple[str, dict[int, int]]]:
+    """Every posting-app post's interactions at each checkpoint of ``MIN_CHECKPOINT`` days or more:
+    {content_item id: (platform, {checkpoint: interactions})}, the latest reading at a checkpoint winning."""
     result = await conn.execute(sql(
-        "SELECT content_item_id, likes, reposts, comments, quotes FROM item_snapshot "
-        "WHERE content_item_id IN :ids AND basis = 'cumulative' AND checkpoint = :cp ORDER BY taken_at"
-    ).bindparams(bindparam("ids", expanding=True)), {"ids": ids, "cp": TIMING_CHECKPOINT})
-    return {r.content_item_id: sum(v or 0 for v in (r.likes, r.reposts, r.comments, r.quotes)) for r in result}
+        "SELECT s.content_item_id, src.name platform, s.checkpoint, s.likes, s.reposts, s.comments, s.quotes "
+        "FROM item_snapshot s JOIN content_item c ON c.id = s.content_item_id JOIN account a ON a.id = c.account_id "
+        "JOIN source src ON src.id = a.source_id "
+        "WHERE a.external_id LIKE 'posting:%' AND s.basis = 'cumulative' AND s.checkpoint >= :cp ORDER BY s.taken_at, s.id"),
+        {"cp": MIN_CHECKPOINT})
+    out: dict[int, tuple[str, dict[int, int]]] = {}
+    for r in result:
+        out.setdefault(r.content_item_id, (r.platform, {}))[1][r.checkpoint] = sum(
+            v or 0 for v in (r.likes, r.reposts, r.comments, r.quotes))
+    return out
+
+
+def checkpoint_baselines(readings: dict[int, tuple[str, dict[int, int]]]) -> dict[tuple[str, int], float]:
+    """What is usual on each platform at each checkpoint: the median (the mean where that is 0)."""
+    values: dict[tuple[str, int], list[int]] = defaultdict(list)
+    for platform, by_cp in readings.values():
+        for cp, n in by_cp.items():
+            values[(platform, cp)].append(n)
+    out = {}
+    for key, vs in values.items():
+        usual = statistics.median(vs)
+        out[key] = usual if usual > 0 else (sum(vs) / len(vs) or 1)
+    return out
 
 
 async def load_timing(conn: AsyncConnection, until: datetime, tz: ZoneInfo, days: int | None,
                       platform: str = "") -> tuple[list[PostRow], int]:
-    """The posts that say when to post: the last ``days`` before ``until`` (None: all of them), each
-    scored on its day-7 reading, one row per post. The second number is how many posts were left out
-    for having no day-7 reading yet (too young, or not read)."""
+    """The posts that say when to post: the last ``days`` before ``until`` (None: all of them), one
+    row per post. Each is scored on its latest reading at ``MIN_CHECKPOINT`` days or more against
+    the usual for its platform at that checkpoint. The second number is how many posts were left
+    out for having no such reading yet (under a week old, or never read)."""
     since = until - timedelta(days=days) if days else datetime(2000, 1, 1)
     rows = await load_posts(conn, since, until, tz, platform)
-    early = await early_readings(conn, [r.id for r in rows])
+    readings = await checkpoint_readings(conn)
+    usual = checkpoint_baselines(readings)
+    kept = []
     for r in rows:
-        r.early = early.get(r.id)
-    kept = [r for r in rows if r.early is not None]
-    score_posts(kept, early=True)
-    return (kept if platform else merge_cross_posts(kept)), len(rows) - len(kept)
+        if r.id not in readings:
+            continue
+        cp = max(readings[r.id][1])
+        r.early = readings[r.id][1][cp]
+        kept.append((r, cp))
+    score_posts([r for r, _ in kept], early=True)  # features; the score is set just below
+    for r, cp in kept:
+        r.score = r.early / usual[(r.platform, cp)]
+    posts = [r for r, _ in kept]
+    return (posts if platform else merge_cross_posts(posts)), len(rows) - len(posts)
 
 
 def narrow(rows: list[PostRow], f: Filters) -> list[PostRow]:
@@ -382,7 +410,8 @@ def detect_spikes(rows: list[PostRow], metric: str) -> list[dict]:
 
 
 def best_times(rows: list[PostRow]) -> dict:
-    """Weekday x hour, local: posts and their average score. ``top``: the three best cells with at
+    """Weekday x hour, local: posts and their median score (one viral post cannot carry a slot).
+    ``top``: the three best cells with at
     least ``CELL_MIN`` scored posts; thinner cells are shown faint and never called best. ``days``
     and ``bands`` say the same by weekday and by part of the day, which have more posts behind each
     figure than a single hour does."""
@@ -397,7 +426,7 @@ def best_times(rows: list[PostRow]) -> dict:
     for key, n in counts.items():
         s = scores.get(key, [])
         cells[key] = {"weekday": key[0], "hour": key[1], "posts": n,
-                      "score": round(sum(s) / len(s), 2) if s else None, "thin": len(s) < CELL_MIN}
+                      "score": round(statistics.median(s), 2) if s else None, "thin": len(s) < CELL_MIN}
     ranked = sorted((c for c in cells.values() if not c["thin"]), key=lambda c: (-c["score"], c["weekday"], c["hour"]))
 
     def marginal(key_of, labels: list[str]) -> list[dict]:
@@ -407,7 +436,7 @@ def best_times(rows: list[PostRow]) -> dict:
             n[key_of(r)] += 1
             if r.score is not None:
                 by[key_of(r)].append(r.score)
-        out = [{"label": label, "posts": n[label], "score": round(sum(by[label]) / len(by[label]), 2) if by[label] else None,
+        out = [{"label": label, "posts": n[label], "score": round(statistics.median(by[label]), 2) if by[label] else None,
                 "thin": len(by[label]) < CELL_MIN} for label in labels]
         best = max((o for o in out if not o["thin"]), key=lambda o: o["score"], default=None)
         for o in out:

@@ -55,6 +55,7 @@
   {{ line_chart(follower_chart, ", " ~ w.label) }}
   <p class="note">{% if platform %}{{ platform|capitalize }}'s{% else %}Every platform's{% endif %} followers{% if not platform %} added together{% endif %}: each point is the count at the end of the {{ unit }}, not a sum over it.
     A platform counts from its first daily reading. Pick a platform above to see it alone.</p>
+  {% if follow_first %}<p class="note"><strong>Known gap:</strong> follower counts start {{ follow_first|day }}. The platforms report only today's count, so there is no follower history from before the posting app began recording one; follower change can only be measured from then. Posts and interactions go back to each account's first post once the posting app's “Load full history” has run.</p>{% endif %}
 </div>
 {% endif %}
 
@@ -95,8 +96,9 @@
   </div>
   <p class="small muted">{% if times.posts %}Over {{ TIMING[timing][0]|lower }}: {{ times.posts }} post{{ 's' if times.posts != 1 }} from {{ times.first|day }} to {{ times.last|day }}{% else %}No posts with a day-7 reading in {{ TIMING[timing][0]|lower }}{% endif %}.
     This does not follow the days chosen at the top: when to post is judged over a long stretch, so one slow week does not move it.
-    Each post is scored on its 7-day count against its platform's usual{% if not platform %}, and a post sent to several platforms counts once{% endif %}.
-    {% if timing_young %}{{ timing_young }} newer or unread post{{ 's' if timing_young != 1 }} left out until the 7-day reading is in.{% endif %}
+    Each post is scored on its latest reading taken 7, 15 or 30 days in, against what is usual on its platform at that same age, so an old post's 30-day count is never set against a new post's 7-day one{% if not platform %}; a post sent to several platforms counts once{% endif %}.
+    A slot's figure is its median post, so one viral post cannot make it “best”.
+    {% if timing_young %}{{ timing_young }} post{{ 's' if timing_young != 1 }} under a week old or not yet read left out.{% endif %}
     Central time · darker = better · faint = fewer than 3 scored posts.</p>
   {% if times.top %}<p>Your best slots: {% for c in times.top %}<a href="{{ link(weekday=c.weekday, hour=c.hour) }}">{{ WEEKDAYS[c.weekday] }} {{ hour_label(c.hour) }}</a> ({{ c.score }}× usual, {{ c.posts }} posts){{ "; " if not loop.last }}{% endfor %}.</p>
   {% elif times.posts %}<p class="muted small">No slot has 3 scored posts yet, so none is called best. The by-day and by-time-of-day lists below have more posts behind each figure.</p>{% endif %}

@@ -406,6 +406,17 @@ def platform_order(names: list[str] | set[str]) -> list[str]:
     return known + sorted(set(names) - set(known))
 
 
+async def first_post_day(conn: AsyncConnection, tz) -> date | None:
+    """The local day of the first posting-app post stored: where "All time" starts on the Posts page."""
+    first = (await conn.execute(text(
+        "SELECT MIN(c.published_at) FROM content_item c JOIN account a ON a.id = c.account_id "
+        "WHERE a.external_id LIKE 'posting:%' AND c.published_at IS NOT NULL"))).scalar()
+    if first is None:
+        return None
+    from datetime import UTC
+    return first.replace(tzinfo=UTC).astimezone(tz).date()
+
+
 async def followers(conn: AsyncConnection, account_ids: dict[str, int], since: date) -> dict[str, list[tuple[date, int]]]:
     """Each platform's follower count by day from ``since`` (oldest first)."""
     out: dict[str, list[tuple[date, int]]] = {}

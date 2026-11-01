@@ -227,3 +227,37 @@ async def test_followers_are_one_line_the_platforms_added_together_or_the_one_ch
     # the seed: bluesky 820, mastodon 310, facebook 1500, threads 240 on the last day
     assert "2,870" in allp  # the tile and the line's end label are the same sum
     assert [k for k in ps.TIMING] == ["7", "28", "90", "365", "all"] and ps.DEFAULT_TIMING == "90"
+
+
+def test_a_slot_is_its_median_post_so_one_viral_post_cannot_make_it_best():
+    rows = [row(i, likes=likes, hour=hour) for i, (likes, hour) in enumerate(
+        [(500, 9), (1, 9), (1, 9), (3, 14), (3, 14), (3, 14)], start=1)]
+    ps.score_posts(rows)
+    t = ps.best_times(rows)
+    assert [(c["weekday"], c["hour"]) for c in t["top"]][0] == (1, 14)
+
+
+async def test_timing_compares_each_post_with_its_platform_at_the_same_checkpoint(site):  # noqa: F811
+    _, _, engine, _ = site
+    async with engine.begin() as conn:
+        # An old post the history load read once, at 30 days, with a big 30-day number.
+        await conn.execute(sql("UPDATE item_snapshot s JOIN content_item c ON c.id = s.content_item_id "
+                               "SET s.checkpoint = 30, s.likes = s.likes * 10 WHERE c.external_id = 'bluesky-11' AND s.checkpoint = 7"))
+    async with engine.connect() as conn:
+        readings = await ps.checkpoint_readings(conn)
+        usual = ps.checkpoint_baselines(readings)
+        rows, _ = await ps.load_timing(conn, datetime(2027, 1, 1), TZ, None, "bluesky")
+    assert ("bluesky", 30) in usual and ("bluesky", 7) in usual
+    old = next(r for r in rows if r.permalink == "https://bluesky.example/p/11")
+    assert old.score == old.early / usual[("bluesky", 30)]  # against other 30-day readings, the only one here: 1.0
+    assert old.score == 1.0
+
+
+async def test_all_time_on_the_posts_page_starts_at_the_first_post_and_the_follower_gap_is_said(site):  # noqa: F811
+    client, *_ = site
+    await login(client)
+    page = (await client.get("/posts?period=all")).text
+    assert "Known gap:" in page and "follower counts start" in page
+    first = min(datetime(2026, 10, 31, 3) - timedelta(days=n * 3, hours=4 + (n % 4) * 3) for n in range(12))
+    assert ps.to_local(first, TZ).strftime("%b") in page  # the window opens on the first post's day, not ten years back
+    assert "Known gap" in (await client.get("/?period=28")).text

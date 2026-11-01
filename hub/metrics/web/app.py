@@ -282,7 +282,7 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
             top = sorted((v for v in videos if v["views"]), key=lambda v: -v["views"])[:10]
             accounts = await q.platform_accounts(conn)
             # The posting platforms run to today, not to the last day YouTube reported.
-            _, pw, _ = posts_window(request.query_params, eras)
+            _, pw, _ = posts_window(request.query_params, eras, await q.first_post_day(conn, tz))
             follow = await q.followers(conn, accounts, pw.start - timedelta(days=1))
             posted = await ps.load_posts(conn, ps.local_day_start(pw.start, tz), ps.local_day_start(pw.end + timedelta(days=1), tz), tz)
             earlier = (await ps.load_posts(conn, ps.local_day_start(pw.previous.start, tz), ps.local_day_start(pw.start, tz), tz)
@@ -372,7 +372,7 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
             accounts = await q.platform_accounts(conn)
             names = q.platform_order(list(accounts))
             platform = filters.platform if filters.platform in accounts else ""
-            key, w, era = posts_window(params, eras)
+            key, w, era = posts_window(params, eras, await q.first_post_day(conn, tz))
             since, until = ps.local_day_start(w.start, tz), ps.local_day_start(w.end + timedelta(days=1), tz)
 
             async def scored(a, b) -> tuple[list[ps.PostRow], list[ps.PostRow]]:
@@ -436,6 +436,7 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
                 [charts.Series(f"{platform.capitalize()} followers" if platform else "Followers", 1, [v for _, v in totals_by_span])],
                 unit="followers", id="followers", short_labels=f_short)
 
+        follow_first = min((p[0][0] for p in follow.values() if p), default=None)
         link = make_link("/posts", params)
         extra = ("&platform=" + platform if platform else "") + ("&metric=" + metric if metric != "interactions" else "") \
             + ("&by=" + by if by else "") + ("&timing=" + timing if timing != ps.DEFAULT_TIMING else "")
@@ -453,7 +454,7 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
                     listed=listed, growth=growth, reasons={r.id: ps.reasons_for(r, table) for r in listed},
                     list_open="sort" in params,
                     counts={"posts": len(shown), "read": sum(1 for r in shown if r.read), "unscored": sum(1 for r in shown if r.score is None)},
-                    follower_chart=follower_chart, FEATURES=insight_text.FEATURE_TITLES,
+                    follower_chart=follower_chart, follow_first=follow_first, FEATURES=insight_text.FEATURE_TITLES,
                     WEEKDAYS=brief.WEEKDAYS, hour_label=brief.hour_label, METRIC_NAMES=ps.METRIC_NAMES)
 
     # ---- video insights: retention overall, length, titles --------------------------------
@@ -500,16 +501,18 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
                     counts=counts, KINDS=yti.KINDS, KIND_LONG=yti.KIND_NAMES, METRICS=yti.METRICS, SHORT=yti.SHORT_METRICS,
                     MIN_VIEWS=yti.MIN_VIEWS, MIN_VIDEOS=yti.MIN_VIDEOS, MIN_GROUP=yti.MIN_GROUP)
 
-    def posts_window(params, eras: list[era_rules.Era]) -> tuple[str, q.Window, era_rules.Era | None]:
+    def posts_window(params, eras: list[era_rules.Era], first: date | None = None) -> tuple[str, q.Window, era_rules.Era | None]:
         """The Posts page's days: an era (?era=), or a period ending today (posts are not bound
-        to the last day YouTube reported)."""
+        to the last day YouTube reported). "All time" starts at ``first``, the first post stored."""
         today = ps.to_local(now_utc(), tz).date()
         era = next((e for e in eras if str(e.id) == params.get("era", "")), None)
         if era is not None:
             return "era", q.Window("era", era.start, min(era.end or today, today), era.name), era
         key = q.period_key(params.get("period"))
         days = q.PERIODS[key][1]
-        return key, q.Window(key, today - timedelta(days=(days or 3650) - 1), today), None
+        if days is None:
+            return key, q.Window(key, min(first or today, today), today), None
+        return key, q.Window(key, today - timedelta(days=days - 1), today), None
 
     @app.get("/brief", response_class=HTMLResponse)
     async def brief_list(request: Request):

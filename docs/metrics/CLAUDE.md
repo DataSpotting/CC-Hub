@@ -117,3 +117,28 @@ Read-only analytics app; see README.md for the design decisions.
 - Static files are linked through `static_url()` (`?v=<mtime>`), as in the curator, so an update
   never leaves the browser on an old stylesheet. A pull step a killed process left `running` is
   marked `interrupted` when the puller next starts (`run.mark_interrupted`).
+- **Each app has one job** (the operator's decision, 2026-11-01): the posting app posts and reads
+  each post's numbers (it holds the keys) and reports posting problems on its Results page; the
+  curator finds and drafts news; this app does all the "how am I doing, what should I change"
+  analysis, on daily data, with no alerting yet. The three link to each other (`POSTING_APP_URL`,
+  `CURATOR_APP_URL` here; blank hides a link).
+- The posting app's Analytics page, its weekly digest and its emotion word list moved here
+  (`insights/`): `text.py` and `emotions.py` are its `post_insights.py` and `emotions.py`
+  unchanged, `posts.py` is its `metrics_service.py` reading this database's copy instead
+  (latest reading per post, score = interactions over the platform's median in the window,
+  NULL is not zero, threads count whole, removed / dry-run / id-less posts left out), and the
+  page is server-rendered with cross-filters as links (each widget leaves out its own filter).
+  One heatmap only, here. The weekly brief (`brief.py`, `/brief`) was rebuilt from scratch, not
+  carried over: it is worked out when opened, never stored (a week settles once its posts are 30
+  days old), and has no posting-failure parts (those are the posting app's). Not built yet, on
+  purpose: a "worth a look" box for posts far below usual (throttling), and any alerting.
+- What the analysis needs beyond the shared columns is kept per post in `posting_item` (kind of
+  post with its label, content type, Threads topic, subject, photo count, the posting app's
+  scheduled post id for the curator's links) and reach on `item_snapshot.reach` (Facebook,
+  Instagram). Migration 0010 reset the posting cursors so the next pull reads everything once
+  more (both are upserts; a reading's reach is the one column a repeat read fills in). If the
+  posting app started sending reach after that pull, `pull posting --reread` does it again.
+- **The posting app's `/api/export/*` is a contract both apps rely on**: add fields freely; never
+  rename or remove one without changing this app in the same change.
+- The NRC emotion lexicon (`insights/data/`, licence and citation beside it) is free for personal,
+  non-commercial research only: this app stays private and single-user.

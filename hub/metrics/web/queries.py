@@ -8,8 +8,7 @@ did not report had no activity, so in a channel total it counts as nothing; it i
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
-from statistics import median
+from datetime import date, timedelta
 from typing import Any
 
 from sqlalchemy import bindparam, text
@@ -306,47 +305,6 @@ async def followers(conn: AsyncConnection, account_ids: dict[str, int], since: d
             "SELECT reading_date, followers FROM account_snapshot WHERE account_id = :a AND reading_date >= :d "
             "AND followers IS NOT NULL ORDER BY reading_date"), {"a": account_id, "d": since})
         out[name] = [(r.reading_date, int(r.followers)) for r in rows]
-    return out
-
-
-async def posts(conn: AsyncConnection, account_ids: dict[str, int], start: datetime, end: datetime) -> list[dict[str, Any]]:
-    """Posts published in [start, end), with their latest engagement and the text that was sent."""
-    if not account_ids:
-        return []
-    by_id = {v: k for k, v in account_ids.items()}
-    rows = (await conn.execute(text(
-        "SELECT c.id, c.account_id, c.kind, c.url, c.published_at, c.availability, "
-        "  (SELECT t.body FROM content_text t WHERE t.content_item_id = c.id ORDER BY t.fetched_at DESC LIMIT 1) body "
-        "FROM content_item c WHERE c.account_id IN :accts AND c.published_at >= :s AND c.published_at < :e "
-        "ORDER BY c.published_at DESC").bindparams(bindparam("accts", expanding=True)),
-        {"accts": list(account_ids.values()), "s": start, "e": end})).all()
-    latest = await latest_cumulative(conn, list(account_ids.values()))
-    out = []
-    for r in rows:
-        e = latest.get(r.id)
-        likes, replies, reposts = (e.likes, e.comments, e.reposts) if e else (None, None, None)
-        out.append({"id": r.id, "platform": by_id[r.account_id], "kind": r.kind, "url": r.url, "published": r.published_at,
-                    "removed": r.availability == "removed", "text": r.body or "",
-                    "likes": likes, "replies": replies, "reposts": reposts, "views": e.views if e else None,
-                    "checkpoint": e.checkpoint if e else None,
-                    "engagement": sum(v or 0 for v in (likes, replies, reposts)) if e else None})
-    return out
-
-
-def platform_summary(items: list[dict[str, Any]], names: list[str]) -> list[dict[str, Any]]:
-    """Per platform: posts, and the typical (median) likes, replies and reposts a post ends up with."""
-    out = []
-    for name in names:
-        mine = [p for p in items if p["platform"] == name]
-        read = [p for p in mine if p["engagement"] is not None]
-
-        def mid(key: str) -> float | None:
-            values = [p[key] for p in read if p[key] is not None]
-            return median(values) if values else None
-
-        out.append({"platform": name, "posts": len(mine), "read": len(read), "likes": mid("likes"),
-                    "replies": mid("replies"), "reposts": mid("reposts"), "engagement": mid("engagement"),
-                    "total": sum(p["engagement"] or 0 for p in read)})
     return out
 
 

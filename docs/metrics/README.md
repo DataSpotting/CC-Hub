@@ -7,7 +7,9 @@ database and a dashboard that works from a phone.
 
 Metrics database and migrations, the pulls from the posting app and from YouTube (run
 daily by a Docker service), and the dashboard with its admin page (a second service,
-`python -m cypher_metrics.web`), all in `deploy/docker/`. Next: the diagnosis report, Substack.
+`python -m cypher_metrics.web`), all in `deploy/docker/`. The dashboard also has the analysis
+of the posting app's posts (moved from that app) and a weekly brief. Next: Substack; later a
+"worth a look" box for posts far below usual.
 
 ## Design decisions
 
@@ -41,6 +43,8 @@ daily by a Docker service), and the dashboard with its admin page (a second serv
   (table `era`), never hard-coded.
 - Attribution is per platform, from YouTube's traffic report by referring site
   (`traffic_snapshot.referrer`).
+- Each app has one job: the posting app posts and reads numbers, the curator drafts news, this
+  app analyses. Analysis runs on the daily copy; nothing here is live and nothing alerts yet.
 
 ## Development
 

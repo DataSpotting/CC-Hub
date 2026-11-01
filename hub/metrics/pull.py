@@ -2,6 +2,8 @@
 
 ``python -m cypher_metrics.pull youtube --from 2026-07-01`` also re-reads YouTube's daily numbers from
 that day on, for rows an earlier run could not store (the cursor never moves back).
+``python -m cypher_metrics.pull posting --reread`` reads every post and reading from the posting app
+again, for fields an earlier pull did not keep.
 """
 from __future__ import annotations
 
@@ -19,9 +21,21 @@ from .youtube.client import YouTubeClient, YouTubeError
 from .youtube.puller import YouTubePuller
 
 
-async def pull_posting() -> int:
+async def reread_posting(engine) -> None:
+    """Forget how far the posts and readings were read, so this pull reads them all again
+    (both are upserts): fills fields an older pull did not keep."""
+    from sqlalchemy import text
+
+    async with engine.begin() as conn:
+        await conn.execute(text("DELETE c FROM pull_cursor c JOIN source s ON s.id = c.source_id "
+                                "WHERE s.name = 'posting' AND c.stream IN ('posts', 'engagement')"))
+
+
+async def pull_posting(reread: bool = False) -> int:
     engine = make_engine(get_settings())
     try:
+        if reread:
+            await reread_posting(engine)
         settings, _ = await vault.effective_settings(engine, get_settings())
         async with PostingClient(settings) as client:
             await client.ping()  # a wrong token or an API that is off says so here
@@ -58,25 +72,27 @@ async def pull_youtube(reread_from: date | None = None) -> int:
     return 0 if report.ok else 1
 
 
-USAGE = "Usage: python -m cypher_metrics.pull [posting | youtube [--from YYYY-MM-DD]]"
+USAGE = "Usage: python -m cypher_metrics.pull [posting [--reread] | youtube [--from YYYY-MM-DD]]"
 
 
-async def pull_once(which: str = "", reread_from: date | None = None) -> int:
+async def pull_once(which: str = "", reread_from: date | None = None, reread: bool = False) -> int:
     if which not in ("", "posting", "youtube"):
         print(USAGE, file=sys.stderr)
         return 2
     code = 0
     if which in ("", "posting"):
-        code |= await pull_posting()
+        code |= await pull_posting(reread)
     if which in ("", "youtube"):
         code |= await pull_youtube(reread_from)
     return code
 
 
-def parse(args: list[str]) -> tuple[str, date | None] | None:
-    """(source, re-read from) from the command line, or None when it makes no sense."""
+def parse(args: list[str]) -> tuple[str, date | None, bool] | None:
+    """(source, re-read YouTube from, re-read posting) from the command line, or None when it makes no sense."""
     which, reread_from = (args[0] if args and not args[0].startswith("-") else ""), None
     rest = args[1:] if which else args
+    if rest == ["--reread"] and which == "posting":
+        return which, None, True
     if rest:
         if len(rest) != 2 or rest[0] != "--from" or which != "youtube":
             return None
@@ -84,7 +100,7 @@ def parse(args: list[str]) -> tuple[str, date | None] | None:
             reread_from = date.fromisoformat(rest[1])
         except ValueError:
             return None
-    return which, reread_from
+    return which, reread_from, False
 
 
 def main() -> int:

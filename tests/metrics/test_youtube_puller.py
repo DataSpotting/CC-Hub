@@ -489,9 +489,11 @@ async def test_re_reading_from_a_day_fetches_a_row_an_older_run_missed_without_m
 def test_the_pull_command_takes_a_re_read_date_for_youtube_only():
     from cypher_metrics.pull import parse
 
-    assert parse([]) == ("", None)
-    assert parse(["youtube"]) == ("youtube", None)
-    assert parse(["youtube", "--from", "2026-07-01"]) == ("youtube", date(2026, 7, 1))
+    assert parse([]) == ("", None, False)
+    assert parse(["youtube"]) == ("youtube", None, False)
+    assert parse(["youtube", "--from", "2026-07-01"]) == ("youtube", date(2026, 7, 1), False)
+    assert parse(["posting", "--reread"]) == ("posting", None, True)
+    assert parse(["youtube", "--reread"]) is None
     assert parse(["posting", "--from", "2026-07-01"]) is None
     assert parse(["youtube", "--from", "July"]) is None
     assert parse(["youtube", "--from"]) is None

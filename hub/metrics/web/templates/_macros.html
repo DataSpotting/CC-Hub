@@ -88,3 +88,32 @@
 {% macro run_status(status) -%}
 <span class="status {{ {'ok': 'ok', 'running': 'running', 'interrupted': ''}.get(status, 'bad') }}">{{ status }}</span>
 {%- endmacro %}
+
+{% macro scorebars(rows, link, param, chosen="", names={}) -%}
+{# Bars by average score (x usual); each label links to the page narrowed to it. #}
+{% set scored = rows|selectattr("score")|map(attribute="score")|list %}{% set top = scored|max if scored else 0 %}
+<ul class="hbars scored">
+  {% for b in rows %}<li class="{{ 'chosen' if chosen == b.key }}"><a class="label" href="{{ link(**{param: b.key}) }}">{{ names.get(b.key, b.label)|capitalize }}</a>
+    <span class="value">{{ (b.score ~ "× usual") if b.score is not none else "not read yet" }} <span class="muted">· {{ b.posts }} post{{ "s" if b.posts != 1 }}</span></span>
+    <span class="track">{% if b.score is not none %}<span class="fill" style="width: {{ (b.score / top * 100) if top else 0 }}%"></span>{% endif %}</span></li>
+  {% else %}<li class="muted small">No posts in this view.</li>{% endfor %}
+</ul>
+{%- endmacro %}
+
+{% macro heatmap(times, link, WEEKDAYS, hour_label, chosen_day=none, chosen_hour=none) -%}
+{# Weekday x hour in local time, by average score; a cell links to its posts. Thin cells are faint. #}
+<p class="heat-hint small muted">Swipe sideways for the later hours.</p>
+<div class="heat-wrap"><table class="heat">
+  <thead><tr><th></th>{% for h in range(24) %}<th scope="col">{{ hour_label(h)|replace(" ", "") if h % 3 == 0 else "" }}</th>{% endfor %}</tr></thead>
+  <tbody>
+  {% for d in range(7) %}<tr><th scope="row">{{ WEEKDAYS[d][:3] }}</th>
+    {% for h in range(24) %}{% set c = times.cells.get((d, h)) %}
+      {% if c %}{% set step = ((c.score / times.max * 4)|round(0, 'ceil')|int) if c.score and times.max else 0 %}
+      <td class="s{{ step }}{{ ' thin' if c.thin }}{{ ' chosen' if chosen_day == d and chosen_hour == h }}"><a href="{{ link(weekday=d, hour=h) }}"
+        title="{{ WEEKDAYS[d] }} {{ hour_label(h) }}: {{ c.posts }} post{{ 's' if c.posts != 1 }}{{ (', ' ~ c.score ~ '× usual') if c.score is not none }}"
+        aria-label="{{ WEEKDAYS[d] }} {{ hour_label(h) }}: {{ c.posts }} posts{{ (', ' ~ c.score ~ ' times usual') if c.score is not none }}"></a></td>
+      {% else %}<td class="none"></td>{% endif %}
+    {% endfor %}</tr>{% endfor %}
+  </tbody>
+</table></div>
+{%- endmacro %}

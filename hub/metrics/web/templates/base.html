@@ -15,8 +15,13 @@
     <a href="/" {% if nav == "overview" %}aria-current="page"{% endif %}>Overview</a>
     <a href="/videos" {% if nav == "videos" %}aria-current="page"{% endif %}>Videos</a>
     <a href="/posts" {% if nav == "posts" %}aria-current="page"{% endif %}>Posts</a>
+    <a href="/brief" {% if nav == "brief" %}aria-current="page"{% endif %}>Weekly brief</a>
     <a href="/eras" {% if nav == "eras" %}aria-current="page"{% endif %}>Eras</a>
     <a href="/admin" {% if nav == "admin" %}aria-current="page"{% endif %}>Admin</a>
+  </nav>
+  <nav class="apps" aria-label="The other apps">
+    {% if POSTING_URL %}<a href="{{ POSTING_URL }}/" rel="noopener">Posting ↗</a>{% endif %}
+    {% if CURATOR_URL %}<a href="{{ CURATOR_URL }}/" rel="noopener">Curator ↗</a>{% endif %}
   </nav>
   <form method="post" action="/logout"><button class="link" type="submit">Log out</button></form>
 </div></header>

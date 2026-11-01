@@ -1,69 +1,174 @@
 {% extends "base.html" %}
-{% from "_macros.html" import periods, line_chart %}
+{% from "_macros.html" import periods, delta, line_chart, scorebars, heatmap %}
 {% block title %}Posts · CypherMetrics{% endblock %}
-{% set extra = "&platform=" ~ platform if platform else "" %}
+{% set extra = ("&platform=" ~ platform if platform else "") ~ ("&metric=" ~ metric if metric != "interactions" else "") %}
 {% block content %}
 <div class="head">
   <div>
     <h1>Posts</h1>
-    <p class="muted small">{{ total }} posts from the posting app{% if platform %} on {{ platform|capitalize }}{% endif %}, {{ PERIODS[period][0]|lower }}.
-      Engagement is each post's latest reading (the posting app reads at 1, 7, 15 and 30 days).</p>
+    <p class="muted small">The posting app's posts{% if platform %} on {{ platform|capitalize }}{% endif %},
+      {% if era %}the {{ ERA_KINDS[era.kind]|lower }} “{{ era.name }}”, {% endif %}{{ w.start|day }} – {{ w.end|day }}.
+      Each post counts at its latest reading (taken 1, 7, 15 and 30 days after it went out), from this morning's copy.
+      {% if POSTING_URL %}Problems with posting (failures, removed posts, tokens) are on the <a href="{{ POSTING_URL }}/results" rel="noopener">posting app's Results page ↗</a>.{% endif %}</p>
   </div>
 </div>
 <div class="filters">
-  {{ periods(period, "/posts", extra) }}
+  {{ periods(period, "/posts", extra, eras, era) }}
   <div class="seg" role="group" aria-label="Platform">
-    <a href="/posts?period={{ period }}" {% if not platform %}aria-current="true"{% endif %}>All</a>
-    {% for name in names %}<a href="/posts?period={{ period }}&platform={{ name }}" {% if platform == name %}aria-current="true"{% endif %}>{{ name|capitalize }}</a>{% endfor %}
+    <a href="{{ link(platform=none) }}" {% if not platform %}aria-current="true"{% endif %}>All</a>
+    {% for name in names %}<a href="{{ link(platform=name) }}" {% if platform == name %}aria-current="true"{% endif %}>{{ name|capitalize }}</a>{% endfor %}
+  </div>
+</div>
+{% if filters.active %}
+<div class="chips" aria-label="Narrowed to">
+  <span class="small muted">Narrowed to:</span>
+  {% for name, value in filters.active.items() %}
+    {% set shown = {"weekday": WEEKDAYS[value] if name == "weekday" else value, "hour": hour_label(value) if name == "hour" else value,
+                    "emotion": ADJ.get(value, value), "sentiment": value ~ " tone", "word": "“" ~ value ~ "”"}.get(name, value) %}
+    <a class="chip" href="{{ link(**{('tone' if name == 'sentiment' else name): none}) }}" title="Remove">{{ shown }} ✕</a>
+  {% endfor %}
+  <a class="small" href="{{ link(tone=none, word=none, weekday=none, hour=none, format=none, topic=none, emotion=none) }}">Clear all</a>
+</div>
+{% endif %}
+
+{% set label = w.length_label %}
+<div class="tiles">
+  <div class="tile"><div class="label">Posts</div><div class="value">{{ current.posts|compact }}</div>
+    <div class="delta">{{ delta(current.posts, before.posts if before else none, label) }}</div></div>
+  <div class="tile"><div class="label">Interactions</div><div class="value">{{ current.interactions|compact }}</div>
+    <div class="delta">{{ delta(current.interactions or 0, before.interactions if before else none, label) }}</div></div>
+  <div class="tile"><div class="label">Views</div><div class="value">{{ current.views|compact }}</div>
+    <div class="delta">{% if current.views is none %}not reported by these platforms{% else %}{{ delta(current.views, before.views if before else none, label) }}{% endif %}</div></div>
+  <div class="tile"><div class="label">Reach</div><div class="value">{{ current.reach|compact }}</div>
+    <div class="delta">{% if current.reach is none %}Facebook and Instagram only{% else %}{{ delta(current.reach, before.reach if before else none, label) }}{% endif %}</div></div>
+  <div class="tile"><div class="label">Engagement rate</div><div class="value">{{ ('%.1f'|format(current.engagement_rate * 100) ~ '%') if current.engagement_rate is not none else '–' }}</div>
+    <div class="delta">interactions per view, where views are reported</div></div>
+  <div class="tile"><div class="label">Followers</div><div class="value">{{ follow_now|compact }}</div>
+    <div class="delta">{% if follow_change is not none %}{{ '+' if follow_change > 0 }}{{ follow_change|full }} over these days{% else %}–{% endif %}</div></div>
+</div>
+<p class="note">{{ counts.read }} of {{ counts.posts }} posts read so far{% if counts.unscored %}; {{ counts.unscored }} not scored yet{% endif %}.
+  A score compares a post with what is usual on its platform over these days: 2× is twice your usual. A thread counts its whole thread.</p>
+
+<div class="card">
+  <div class="head"><h2>{{ chart.title }}</h2>
+    <div class="seg small-seg" role="group" aria-label="Number">
+      {% for m in ("interactions", "views", "reach", "likes", "reposts", "replies") %}<a href="{{ link(metric=(m if m != 'interactions' else none)) }}" {% if metric == m %}aria-current="true"{% endif %}>{{ METRIC_NAMES[m] }}</a>{% endfor %}
+    </div>
+  </div>
+  {{ line_chart(chart, " " ~ w.label) }}
+  {% if spikes %}<p class="note">Stand-out days: {% for s in spikes %}{{ s.date|day }} ({{ s.value|full }}, usual {{ s.typical|full }}){{ "; " if not loop.last }}{% endfor %}.</p>{% endif %}
+</div>
+
+<div class="grid two">
+  <div class="card">
+    <h2>Platforms</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Platform</th><th class="num">Posts</th><th class="num">Interactions a post</th><th class="num">Score</th></tr></thead>
+      <tbody>{% for b in platforms %}<tr><td><a href="{{ link(platform=b.key) }}">{{ b.label }}</a></td><td class="num">{{ b.posts }}</td>
+        <td class="num">{{ b.per_post|full(1) if b.per_post is not none else "–" }}</td><td class="num">{{ (b.score ~ "×") if b.score is not none else "–" }}</td></tr>
+      {% else %}<tr><td colspan="4" class="muted">No posts in this view.</td></tr>{% endfor %}</tbody>
+    </table></div>
+    <p class="note">Platforms count different things (a Bluesky like, a Facebook reaction), so compare them by score, not raw numbers.</p>
+  </div>
+  <div class="card">
+    <h2>Post types</h2>
+    {{ scorebars(formats, link, "format", filters.format) }}
   </div>
 </div>
 
 <div class="card">
-  <h2>By platform</h2>
-  <div class="table-wrap"><table>
-    <thead><tr><th>Platform</th><th class="num">Posts</th><th class="num">Typical likes</th><th class="num">Typical replies</th>
-      <th class="num">Typical reposts</th><th class="num">All engagement</th></tr></thead>
-    <tbody>{% for s in summary if not platform or s.platform == platform %}
-      <tr><td>{{ s.platform|capitalize }}</td><td class="num">{{ s.posts|full }}</td>
-        <td class="num">{{ s.likes|full(1 if s.likes and s.likes != s.likes|int else 0) }}</td>
-        <td class="num">{{ s.replies|full(1 if s.replies and s.replies != s.replies|int else 0) }}</td>
-        <td class="num">{{ s.reposts|full(1 if s.reposts and s.reposts != s.reposts|int else 0) }}</td>
-        <td class="num">{{ s.total|full }}</td></tr>
-    {% else %}<tr><td colspan="6" class="muted">No posts yet.</td></tr>{% endfor %}</tbody>
-  </table></div>
-  <p class="note">“Typical” is the median post: half did better, half worse. All engagement is likes + replies + reposts.</p>
+  <div class="head"><h2>Best times to post</h2><span class="small muted">Central time · darker = better score · faint = fewer than 2 scored posts</span></div>
+  {% if times.top %}<p class="small">Your best slots: {% for c in times.top %}<a href="{{ link(weekday=c.weekday, hour=c.hour) }}">{{ WEEKDAYS[c.weekday] }} {{ hour_label(c.hour) }}</a> ({{ c.score }}× usual, {{ c.posts }} posts){{ "; " if not loop.last }}{% endfor %}.</p>{% endif %}
+  {{ heatmap(times, link, WEEKDAYS, hour_label, filters.weekday, filters.hour) }}
+</div>
+
+<div class="grid two">
+  <div class="card">
+    <h2>Emotions</h2>
+    {% if emotions_on %}
+    {{ scorebars(emotion_rows, link, "emotion", filters.emotion) }}
+    <details class="as-table"><summary>What each label covers</summary>
+      {% for b in emotion_rows %}{% set ex = examples.get(b.key, []) %}{% if ex %}
+        <h3 class="ex-head">{{ b.label|capitalize }}</h3>
+        {% for e in ex %}<p class="small ex"><span class="post-text">{{ e.text }}</span>
+          <span class="muted">{{ e.row.platform|capitalize }} · {{ e.row.interactions|full }} interactions{% if e.words %} · because of: {{ e.words|join(", ") }}{% endif %}</span></p>{% endfor %}
+      {% endif %}{% endfor %}
+    </details>
+    <p class="note">A word-list read (NRC lexicon): it counts feeling words and cannot hear sarcasm. A lens across many posts, not a verdict on one.</p>
+    {% else %}<p class="muted small">The emotion word list could not be read, so this is off.</p>{% endif %}
+  </div>
+  <div class="card">
+    <h2>Tone</h2>
+    <div class="tone-row">{% for t in ("positive", "neutral", "negative") %}
+      <a class="tone {{ 'chosen' if filters.sentiment == t }}" href="{{ link(tone=t) }}"><strong>{{ tones[t] }}</strong><span>{{ t }}</span></a>{% endfor %}
+    </div>
+    <h2 class="spaced">Words in your best posts</h2>
+    {% if words %}<p class="words">{% for wd in words %}<a href="{{ link(word=wd.word) }}" class="word {{ 'chosen' if filters.word == wd.word }}">{{ wd.word }} <span class="muted">{{ wd.count }}</span></a>{% endfor %}</p>
+      <p class="note">Words shared by your top quarter of posts by score.</p>
+    {% else %}<p class="muted small">Not enough scored posts yet.</p>{% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <h2>What works</h2>
+  <p class="note">Each line compares one kind of post with your average score (1.0× = average). Groups of fewer than 3 posts are greyed and never ranked.</p>
+  <div class="grid three works">
+  {% for feature, title in FEATURES.items() %}{% if works.get(feature) %}
+    <div><h3>{{ title }}</h3><table class="small"><tbody>
+      {% for g in works[feature] %}<tr class="{{ 'thin' if g.thin }}"><td>{{ ADJ.get(g.label, g.label) if feature == "emotion" else g.label }}</td>
+        <td class="num">{{ '%.2f'|format(g.lift) }}×</td><td class="num muted">{{ g.n }}</td></tr>{% endfor %}
+    </tbody></table></div>
+  {% endif %}{% endfor %}
+  </div>
+</div>
+
+<div class="grid two">
+  <div class="card">
+    <h2>Hashtags</h2>
+    {% set hb = boards.hashtags %}
+    {% if hb.ranked %}<div class="table-wrap"><table class="small">
+      <thead><tr><th>Hashtag</th><th class="num">Posts</th><th class="num">Score</th><th class="num">vs average</th></tr></thead>
+      <tbody>{% for r in hb.ranked[:15] %}<tr><td><a href="{{ link(word=r.label.lstrip('#')) }}">{{ r.label }}</a></td><td class="num">{{ r.posts }}</td>
+        <td class="num">{{ r.score }}×</td><td class="num">{{ (r.lift ~ "×") if r.lift is not none else "–" }}</td></tr>{% endfor %}</tbody>
+    </table></div>{% else %}<p class="muted small">No hashtag on 3 or more scored posts yet.</p>{% endif %}
+    {% if hb.thin %}<p class="note">Used too little to rank: {% for r in hb.thin[:12] %}{{ r.label }}{{ ", " if not loop.last }}{% endfor %}.</p>{% endif %}
+  </div>
+  <div class="card">
+    <h2>Threads topics</h2>
+    {% set tb = boards.topics %}
+    {% if tb.ranked %}<div class="table-wrap"><table class="small">
+      <thead><tr><th>Topic</th><th class="num">Posts</th><th class="num">Score</th></tr></thead>
+      <tbody>{% for r in tb.ranked[:15] %}<tr><td><a href="{{ link(topic=r.label|lower) }}">{{ r.label }}</a></td><td class="num">{{ r.posts }}</td><td class="num">{{ r.score }}×</td></tr>{% endfor %}</tbody>
+    </table></div>{% elif platform and platform != "threads" %}<p class="muted small">Threads is filtered out.</p>
+    {% else %}<p class="muted small">No topic on 3 or more scored Threads posts yet.</p>{% endif %}
+  </div>
+</div>
+
+<div class="card" id="list">
+  <div class="head"><h2>The posts</h2>
+    <div class="seg small-seg" role="group" aria-label="Order">
+      {% for k, l in (("score", "Best first"), ("interactions", "Most interactions"), ("newest", "Newest")) %}<a href="{{ link(sort=(k if k != 'score' else none)) }}#list" {% if sort == k %}aria-current="true"{% endif %}>{{ l }}</a>{% endfor %}
+    </div>
+  </div>
+  {% for r in listed %}
+  <div class="post-card">
+    <p class="post-text">{{ r.text or "(no text)" }}</p>
+    <p class="small muted">{{ r.platform|capitalize }} · {{ r.kind.label }}{% if r.parts > 1 %} ({{ r.parts }} posts){% endif %} · {{ r.posted_at|local }}
+      {% if r.permalink %} · <a href="{{ r.permalink }}" rel="noopener noreferrer" target="_blank">Open</a>{% endif %}</p>
+    <p class="small">{% if r.read %}<strong>{{ r.interactions|full }}</strong> interactions{% if r.score is not none %} · <strong>{{ '%.1f'|format(r.score) }}×</strong> usual{% endif %}
+      {% if r.views is not none %} · {{ r.views|full }} views{% endif %}{% if r.reach is not none %} · {{ r.reach|full }} reached{% endif %}
+      {% set g = growth.get(r.id, []) %}{% if g|length > 1 %} · grew {% for cp, n in g %}day {{ cp }}: {{ n }}{{ " → " if not loop.last }}{% endfor %}{% endif %}
+      {% else %}<span class="muted">not read yet</span>{% endif %}
+      {% if r.features and r.features.emotion != "neutral" %} · reads as {{ ADJ[r.features.emotion] }}{% set why = r.features.triggers.get(r.features.emotion, [])[:4] %}{% if why %} ({{ why|join(", ") }}){% endif %}{% endif %}</p>
+    {% if reasons[r.id] %}<ul class="reasons small">{% for why in reasons[r.id] %}<li>{{ why }}</li>{% endfor %}</ul>{% endif %}
+  </div>
+  {% else %}<p class="muted">No posts in this view.</p>{% endfor %}
+  {% if counts.posts > listed|length %}<p class="note">The first {{ listed|length }} of {{ counts.posts }}; narrow the view to see others.</p>{% endif %}
 </div>
 
 {% if follower_charts %}
 <div class="grid {{ 'two' if follower_charts|length > 1 else '' }}">
-  {% for c in follower_charts %}
-  <div class="card"><h2>{{ c.title }} followers</h2>{{ line_chart(c, ", " ~ PERIODS[period][0]) }}</div>
-  {% endfor %}
+  {% for c in follower_charts %}<div class="card"><h2>{{ c.title }} followers</h2>{{ line_chart(c, ", " ~ w.label) }}</div>{% endfor %}
 </div>
 {% endif %}
-
-<div class="card">
-  <h2>Most engagement</h2>
-  <div class="table-wrap"><table>
-    <thead><tr><th>Post</th><th>Platform</th><th class="num">Likes</th><th class="num">Replies</th><th class="num">Reposts</th></tr></thead>
-    <tbody>{% for p in best %}
-      <tr><td class="title"><span class="post-text">{{ p.text or "(no text)" }}</span>
-          <span class="small muted">{{ p.published|local }}{% if p.url %} · <a href="{{ p.url }}" rel="noopener noreferrer" target="_blank">Open</a>{% endif %}{% if p.removed %} · removed{% endif %}</span></td>
-        <td>{{ p.platform|capitalize }}</td><td class="num">{{ p.likes|full }}</td><td class="num">{{ p.replies|full }}</td><td class="num">{{ p.reposts|full }}</td></tr>
-    {% else %}<tr><td colspan="5" class="muted">No engagement readings in this period.</td></tr>{% endfor %}</tbody>
-  </table></div>
-</div>
-
-<div class="card">
-  <h2>Latest posts</h2>
-  <div class="table-wrap"><table>
-    <thead><tr><th>Post</th><th>Platform</th><th class="num">Likes</th><th class="num">Replies</th><th class="num">Reposts</th></tr></thead>
-    <tbody>{% for p in recent %}
-      <tr><td class="title"><span class="post-text">{{ p.text or "(no text)" }}</span>
-          <span class="small muted">{{ p.published|local }}{% if p.url %} · <a href="{{ p.url }}" rel="noopener noreferrer" target="_blank">Open</a>{% endif %}{% if p.removed %} · removed{% endif %}
-          {% if p.checkpoint is not none %} · read at day {{ p.checkpoint }}{% endif %}</span></td>
-        <td>{{ p.platform|capitalize }}</td><td class="num">{{ p.likes|full }}</td><td class="num">{{ p.replies|full }}</td><td class="num">{{ p.reposts|full }}</td></tr>
-    {% else %}<tr><td colspan="5" class="muted">No posts in this period.</td></tr>{% endfor %}</tbody>
-  </table></div>
-</div>
 {% endblock %}

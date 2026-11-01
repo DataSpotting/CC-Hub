@@ -81,6 +81,10 @@ class Settings(BaseSettings):
     metrics_allowed_hosts: str = ""
     web_host: str = "127.0.0.1"
     web_port: int = 8002
+    #: The other two apps, linked from the header (blank hides the link). The posting app is
+    #: reached anywhere through Cloudflare; the curator, like this page, on the home network.
+    posting_app_url: str = "https://post.cypherreport.com"
+    curator_app_url: str = "http://192.168.1.208:8001"
 
     @field_validator("app_timezone")
     @classmethod

@@ -70,7 +70,8 @@
             <td>{% if s.spark %}<svg class="spark" viewBox="0 0 1000 1000" preserveAspectRatio="none" role="img" aria-label="{{ s.platform }} followers trend"><path d="{{ s.spark }}"/></svg>{% endif %}</td></tr>
       {% endfor %}</tbody>
     </table></div>
-    <p class="note">Change since {{ (social|selectattr('since')|map(attribute='since')|first)|day }}, from the posting app's daily follower counts.</p>
+    {% set since = social|selectattr('since')|map(attribute='since')|list %}
+    <p class="note">{% if since %}Change since {{ since|first|day }}, from{% else %}From{% endif %} the posting app's daily follower counts.</p>
     {% else %}<p class="muted">No follower counts yet.</p>{% endif %}
   </div>
 </div>

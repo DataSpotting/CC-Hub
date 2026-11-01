@@ -13,6 +13,8 @@ Mapping decisions:
 - Engagement is ``basis = 'cumulative'`` with a ``checkpoint``, never a daily
   figure. replies -> comments, reposts -> reposts (``shares`` stays for
   platforms that call it that). NULL stays NULL.
+- What only the analysis pages need (kind of post, Threads topic, subject, photos,
+  the scheduled post id) goes in ``posting_item``, one row per post.
 """
 from __future__ import annotations
 
@@ -177,11 +179,30 @@ class Puller:
                 "avail": "removed" if p.get("status") == "removed" else "public", "origin": p.get("origin") or "system",
             },
         )
+        item_id = (await conn.execute(
+            text("SELECT id FROM content_item WHERE account_id = :a AND external_id = :e"), {"a": account_id, "e": external_id}
+        )).scalar_one()
+        # What the analysis pages need beyond the shared columns. Fields an older posting app
+        # does not send stay NULL.
+        detail = {
+            "i": item_id, "ct": (p.get("content_type") or None) and p["content_type"][:30],
+            "kk": (p.get("kind") or None) and str(p["kind"])[:30],
+            "kl": (p.get("kind_label") or None) and str(p["kind_label"])[:60],
+            "tp": (p.get("topic") or None) and str(p["topic"])[:100],
+            "af": (p.get("author_field") or None) and str(p["author_field"])[:40],
+            "ic": p.get("image_count"), "sp": p.get("scheduled_post_id"),
+        }
+        await conn.execute(
+            text(
+                "INSERT INTO posting_item (content_item_id, content_type, kind_key, kind_label, topic, author_field, "
+                "image_count, scheduled_post_id) VALUES (:i, :ct, :kk, :kl, :tp, :af, :ic, :sp) "
+                "ON DUPLICATE KEY UPDATE content_type = :ct, kind_key = :kk, kind_label = :kl, topic = :tp, "
+                "author_field = :af, image_count = :ic, scheduled_post_id = :sp"
+            ),
+            detail,
+        )
         body = p.get("text")
         if body:
-            item_id = (await conn.execute(
-                text("SELECT id FROM content_item WHERE account_id = :a AND external_id = :e"), {"a": account_id, "e": external_id}
-            )).scalar_one()
             await conn.execute(
                 text(
                     "INSERT INTO content_text (content_item_id, kind, body, body_hash, fetched_at) "
@@ -223,14 +244,16 @@ class Puller:
         await conn.execute(
             text(
                 "INSERT INTO item_snapshot (content_item_id, taken_at, basis, checkpoint, source_ref, views, likes, comments, "
-                "reposts, quotes, saves, thread_posts, thread_read, own_replies) "
-                "VALUES (:i, :at, 'cumulative', :cp, :ref, :views, :likes, :replies, :reposts, :quotes, :saves, :tp, :tr, :own) "
-                "ON DUPLICATE KEY UPDATE id = id"
+                "reposts, quotes, saves, reach, thread_posts, thread_read, own_replies) "
+                "VALUES (:i, :at, 'cumulative', :cp, :ref, :views, :likes, :replies, :reposts, :quotes, :saves, :reach, :tp, :tr, :own) "
+                # A reading never changes once taken; only reach, which older pulls did not keep,
+                # is filled in when it is read again.
+                "ON DUPLICATE KEY UPDATE reach = COALESCE(:reach, reach)"
             ),
             {
                 "i": item[0], "at": utc(r["fetched_at"]), "cp": r.get("checkpoint"), "ref": f"posting:engagement:{r['id']}",
                 "views": r.get("views"), "likes": r.get("likes"), "replies": r.get("replies"), "reposts": r.get("reposts"),
-                "quotes": r.get("quotes"), "saves": r.get("saves"), "tp": r.get("thread_posts"),
+                "quotes": r.get("quotes"), "saves": r.get("saves"), "reach": r.get("reach"), "tp": r.get("thread_posts"),
                 "tr": r.get("thread_read"), "own": r.get("own_replies"),
             },
         )

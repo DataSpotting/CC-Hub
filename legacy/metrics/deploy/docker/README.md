@@ -122,8 +122,14 @@ replaces `METRICS_SECRET_KEY`, which keys saved on the admin page need.
 - **Videos**: every upload, by views in the period or lifetime; each video's page has its
   daily views, traffic sources, referring sites, search terms and retention curve (these
   arrive 60 videos a day at first).
-- **Posts**: the posting app's posts by platform, the typical (median) engagement, the best
-  posts and follower charts.
+- **Posts**: everything the posting app's Analytics page did, moved here: totals against the
+  period before, interactions (or views, reach...) by the day posts went out, platforms and post
+  types by score (a post's interactions against what is usual on its platform), the best-times
+  heatmap, emotions and tone, "what works", hashtags and Threads topics, the words in your best
+  posts, and the posts themselves with why each did well. Click a bar, a heatmap cell, a word
+  or a tone to narrow the whole page to it; the chips at the top undo it.
+- **Weekly brief**: each Monday-to-Sunday week, worked out when you open it: the headline,
+  what to try, the best posts and why, and what stood out.
 - **Admin**: each pull's steps and errors, **Pull now** (the puller starts it within a
   minute), what is stored, and **Keys**: replace the YouTube sign-in or the posting token
   without editing files. A key is checked with Google or the posting app before it is saved,
@@ -139,6 +145,16 @@ replaces `METRICS_SECRET_KEY`, which keys saved on the admin page need.
 Login: one password, a cookie that lasts 30 days, 5 wrong tries per address (20 in all) per
 15 minutes. **It stays on the home network and WireGuard** (the operator's decision: it is for
 one person who always has their phone). It is never routed through the Cloudflare tunnel.
+
+## Updating to the analysis move (posting app first)
+
+The Posts page needs a little more of each post than the metrics app used to keep, and Facebook
+and Instagram reach, which only a newer posting app sends. So update the **posting app first**,
+then this one. The update's migration (0010) makes the next pull read every post and reading
+once more to fill the new columns; press **Pull now** for the posting app on the Admin page
+rather than waiting for 05:00. If this app was updated first, run
+`docker compose exec metrics python -m cypher_metrics.pull posting --reread` once the posting
+app is updated.
 
 ## Day to day
 

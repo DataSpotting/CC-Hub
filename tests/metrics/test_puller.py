@@ -196,3 +196,25 @@ async def test_a_complete_pull_is_marked_and_a_partial_one_is_not(migrated, fake
         assert await last_ok_pull(engine) is not None
     finally:
         await engine.dispose()
+
+
+async def test_the_analysis_details_and_reach_are_kept_and_filled_in_on_a_reread(migrated, fake):
+    fake.posts = [post(1, "facebook", kind="text_photo", kind_label="Text + photo", content_type="custom_text",
+                       topic=None, author_field="Labor", image_count=1, scheduled_post_id=77)]
+    fake.engagement = [reading(1, 1, "facebook")]  # an older posting app: no reach yet
+    await run(migrated, fake)
+    assert (await rows(migrated, "SELECT content_type, kind_key, kind_label, author_field, image_count, scheduled_post_id "
+                                 "FROM posting_item")) == [("custom_text", "text_photo", "Text + photo", "Labor", 1, 77)]
+    assert (await rows(migrated, "SELECT reach FROM item_snapshot")) == [(None,)]
+
+    fake.engagement = [reading(1, 1, "facebook", reach=340)]  # the posting app now sends reach
+    from cypher_metrics.pull import reread_posting
+
+    engine = make_engine(migrated)
+    try:
+        await reread_posting(engine)
+    finally:
+        await engine.dispose()
+    await run(migrated, fake)
+    assert (await rows(migrated, "SELECT reach, likes FROM item_snapshot")) == [(340, 5)]  # filled in, nothing doubled
+    assert (await rows(migrated, "SELECT COUNT(*) FROM posting_item")) == [(1,)]

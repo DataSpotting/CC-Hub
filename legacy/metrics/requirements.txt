@@ -12,6 +12,8 @@ fastapi>=0.115,<1
 uvicorn>=0.34,<1
 jinja2>=3.1.5,<4
 python-multipart>=0.0.20
+# Tone of a post for the Posts page (a word list, as in the posting app, from which it moved).
+vaderSentiment>=3.3.2,<4
 # Encrypts keys saved on the admin page (Fernet).
 cryptography>=44,<47
 # Dev

@@ -63,18 +63,24 @@
   <div class="card">
     <div class="head"><h2>Followers and interactions, by platform</h2><a class="small" href="/posts?period={{ period }}">Posts</a></div>
     {% if social %}
+    <h3>Followers</h3>
     <div class="table-wrap"><table>
-      <thead><tr><th>Platform</th><th class="num">Total</th><th class="num">Change</th><th>Trend</th></tr></thead>
-      {% for s in social %}<tbody class="platform">
-        <tr><td>{{ s.platform|capitalize }} <span class="muted small">followers</span></td><td class="num">{{ s.now|full }}</td>
+      <thead><tr><th>Platform</th><th class="num">Followers</th><th class="num">Change</th><th>Trend</th></tr></thead>
+      <tbody>{% for s in social %}
+        <tr><td>{{ s.platform|capitalize }}</td><td class="num">{{ s.now|full }}</td>
             <td class="num">{% if s.change is not none %}{{ '+' if s.change > 0 else '' }}{{ s.change|full }}{% else %}–{% endif %}</td>
-            <td>{% if s.spark %}<svg class="spark" viewBox="0 0 1000 1000" preserveAspectRatio="none" role="img" aria-label="{{ s.platform }} followers trend"><path d="{{ s.spark }}"/></svg>{% endif %}</td>
-        </tr>
-        <tr class="sub"><td class="muted small">interactions</td>
+            <td>{% if s.spark %}<svg class="spark" viewBox="0 0 1000 1000" preserveAspectRatio="none" role="img" aria-label="{{ s.platform }} followers trend"><path d="{{ s.spark }}"/></svg>{% endif %}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+    <h3 class="spaced">Interactions</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Platform</th><th class="num">Interactions</th><th class="num">Change</th><th>Trend</th></tr></thead>
+      <tbody>{% for s in social %}
+        <tr><td>{{ s.platform|capitalize }}</td>
             <td class="num" title="{{ s.posts }} post{{ 's' if s.posts != 1 }}, {{ s.read }} read">{{ s.interactions|full if s.interactions is not none else '–' }}</td>
             <td class="num">{% if s.interaction_change is not none %}{{ '+' if s.interaction_change > 0 }}{{ s.interaction_change|full }}{% else %}–{% endif %}</td>
             <td>{% if s.interaction_spark %}<svg class="spark alt" viewBox="0 0 1000 1000" preserveAspectRatio="none" role="img" aria-label="{{ s.platform }} interactions trend"><path d="{{ s.interaction_spark }}"/></svg>{% endif %}</td></tr>
-      </tbody>{% endfor %}
+      {% endfor %}</tbody>
     </table></div>
     {% set since = social|selectattr('since')|map(attribute='since')|list %}
     <p class="note">{% if since %}Change since {{ since|first|day }}, from{% else %}From{% endif %} the posting app's daily follower counts. Interactions are likes, reposts, replies and quotes on posts that went out {{ pw.start|day }} – {{ pw.end|day }}, each at its latest reading; their change is against the same number of days before. Drawn {{ 'by ' ~ unit if by else 'by the ' ~ unit }}.</p>

@@ -117,7 +117,10 @@ async def test_the_server_refuses_to_start_without_a_password(migrated):
 @pytest.mark.parametrize("path", ["/", "/?period=7", "/?period=90", "/?period=365", "/?period=all", "/?period=bogus",
                                   "/videos", "/videos?kind=short&sort=lifetime&period=all", "/videos?sort=published",
                                   "/videos/vShort1", "/videos/vShort1?period=28", "/videos/vLong1", "/posts",
-                                  "/posts?platform=mastodon&period=7", "/posts?period=all", "/admin"])
+                                  "/posts?platform=mastodon&period=7", "/posts?period=all", "/admin", "/retention", "/retention?period=90",
+                                  "/titles", "/titles?period=365", "/?by=quarter&period=all", "/?by=year&period=all",
+                                  "/posts?by=day&period=365", "/posts?by=week&timing=all", "/posts?timing=180&platform=threads",
+                                  "/videos?kind=live"])
 async def test_every_page_renders(site, path):
     client, *_ = site
     await login(client)

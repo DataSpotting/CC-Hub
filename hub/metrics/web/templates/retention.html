@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% from "_macros.html" import periods, line_chart, kind %}
+{% block title %}Retention and length · CypherMetrics{% endblock %}
+{% block content %}
+<div class="head">
+  <div>
+    <h1>Retention and length</h1>
+    <p class="muted small">How much of a video people watch, across all your videos, and how length goes with views, watching and reactions.
+      Shorts, videos and live streams are always kept apart: a looped Short would otherwise decide every figure.
+      {% if period != "all" %}Videos published in the last {{ PERIODS[period][0]|lower }}.{% else %}Every video.{% endif %}</p>
+  </div>
+</div>
+<div class="filters"><div class="seg" role="group" aria-label="Published in">
+  {%- for key, (label, _) in PERIODS.items() %}<a href="/retention?period={{ key }}" {% if key == period %}aria-current="true"{% endif %}>{{ label if key != "all" else "All videos" }}</a>{% endfor %}
+</div></div>
+
+{% if not yt %}
+<div class="card"><p>No YouTube data yet. It appears after the first pull; see the <a href="/admin">admin page</a>.</p></div>
+{% else %}
+
+<h2 class="section">Audience retention, overall</h2>
+{% for k in KINDS %}{% if overall.get(k) %}{% set o = overall[k] %}
+<div class="card">
+  <div class="head"><h2>{{ KIND_LONG[k] }}</h2><span class="small muted">{{ o.videos }} of {{ o.of }} have a retention curve</span></div>
+  {{ line_chart(curve_charts[k], " for " ~ KIND_LONG[k]|lower) }}
+  <p class="small">
+    {% for p in (0.25, 0.5, 0.75, 1.0) %}{% set at = o.at[p] %}{% if at %}<strong>{{ at.audience|round|int }}%</strong> still watching at {{ (p * 100)|int }}% through{{ " · " if not loop.last }}{% endif %}{% endfor %}
+  </p>
+  <p class="note">Position is how far through the video, not seconds, so short and long are comparable. “The audience” counts each video by its views, so it is what a typical viewer
+    got; “the typical video” is the median video, so one hit does not set it. Organic views only, from each video's latest curve; over 100% means replays.</p>
+</div>
+{% endif %}{% endfor %}
+{% if not overall %}<div class="card"><p class="muted">No retention curves yet. YouTube gives one only for videos with enough views, and they are read at most weekly over the first week of daily pulls.</p></div>{% endif %}
+
+<h2 class="section">How length goes with results</h2>
+{% for k in KINDS %}{% if lengths.get(k) %}{% set l = lengths[k] %}
+<div class="card">
+  <div class="head"><h2>{{ KIND_LONG[k] }}</h2><span class="small muted">{{ l.videos }} videos, {{ l.shortest|duration }} to {{ l.longest|duration }} long</span></div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Length</th><th class="num">Videos</th>{% for key, label in METRICS.items() %}<th class="num" title="{{ label }}, the median video of the group">{{ SHORT[key] }}</th>{% endfor %}</tr></thead>
+    <tbody>
+    {% for r in l.rows %}<tr class="{{ 'thin' if r.thin }}"><td>{{ r.label }}</td><td class="num">{{ r.videos }}</td>
+      {% for key in METRICS %}{% set m = r.median[key] %}<td class="num">{% if m is none %}–{% elif key == "avp" %}{{ m|full(0) }}%{% elif key == "views_28" %}{{ m|compact }}{% else %}{{ m|full(1) }}{% endif %}</td>{% endfor %}</tr>
+    {% endfor %}
+    </tbody>
+    <tfoot><tr><td colspan="2">Longer versus…</td>{% for key in METRICS %}<td class="num small" title="{{ l.links[key].n }} videos{% if l.links[key].rho is not none %}, rank correlation {{ '%.2f'|format(l.links[key].rho) }}{% endif %}">{{ l.links[key].words }}</td>{% endfor %}</tr></tfoot>
+  </table></div>
+  <p class="note">The median video in each length band. Views are the first 28 days of a video's life (videos younger than that are left out of that column); watched, likes, comments,
+    shares and net subscribers are per 1,000 views, and need {{ MIN_VIEWS }} views. Greyed rows have fewer than {{ MIN_GROUP }} videos. The last row is how length and each number move
+    together across every video (rank correlation; it needs {{ MIN_VIDEOS }}). A link is not a cause: longer videos are also about different things.</p>
+</div>
+{% endif %}{% endfor %}
+{% if not lengths %}<div class="card"><p class="muted">Not enough videos yet: each kind needs {{ MIN_VIDEOS }} with a known length. Counts here: {% for k in KINDS %}{{ KIND_LONG[k]|lower }} {{ counts[k] }}{{ ", " if not loop.last }}{% endfor %}.</p></div>{% endif %}
+{% endif %}
+{% endblock %}

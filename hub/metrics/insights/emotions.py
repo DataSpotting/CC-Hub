@@ -45,6 +45,19 @@ ADJECTIVES = {
     NEUTRAL: "no clear emotion",
 }
 
+#: The channel's own subject words. NRC lists many of them under a feeling (strike, rail and picket
+#: under anger, vote under six) because in everyday English they carry one, but here they are what
+#: the posts are *about*, so a neutral news link reading "rail strike vote" came out angry. They are
+#: left out of the read; the feeling words around them still count. Edit this list to suit the
+#: subject; a word may be given in any form (strike covers striking, strikes).
+TOPIC_WORDS = frozenset(
+    """strike strikes striking striker strikers picket pickets picketing rail railway railroad union unions
+    vote votes voting voted ballot labor labour board mill plant worker workers contract bargaining
+    negotiate negotiation negotiations walkout lockout protest protests protesting rally rallies demand
+    demands government police court judge law legal company management election president congress
+    senate""".split()
+)
+
 #: The strongest emotion must reach this before a post is given one, or it is neutral.
 MIN_STRENGTH = 0.25
 #: A negation this close before a word cancels it ("not happy", "never really afraid").
@@ -77,7 +90,9 @@ def _load() -> tuple[dict[str, tuple[str, ...]], dict[str, float]] | None:
         return None
     if not words:
         return None
+    # Weights come from the whole lexicon, so leaving the subject words out does not shift them.
     counts = {e: sum(1 for labels in words.values() if e in labels) or 1 for e in EMOTIONS}
+    words = {w: e for w, e in words.items() if w not in TOPIC_WORDS}
     mean = sum(counts.values()) / len(counts)
     # A word listed under several feelings spreads its weight over them, and the
     # rarer feelings count for a little more, so "happy" (joy, trust, anticipation

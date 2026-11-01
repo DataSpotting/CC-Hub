@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import periods, line_chart, hbars, kind %}
+{% from "_macros.html" import periods, line_chart, hbars, kind, units %}
 {% block title %}{{ v.title }} · CypherMetrics{% endblock %}
 {% block content %}
 <p class="small"><a href="/videos">← Videos</a></p>
@@ -10,7 +10,7 @@
       {% if v.availability != "public" %}· {{ v.availability }}{% endif %} · <a href="{{ v.url }}" rel="noopener noreferrer" target="_blank">Open on YouTube</a></p>
   </div>
 </div>
-{% if w %}<div class="filters">{{ periods(period, "/videos/" ~ v.key) }}</div>{% endif %}
+{% if w %}<div class="filters">{{ periods(period, "/videos/" ~ v.key, extra) }}{{ units(by, link) }}</div>{% endif %}
 
 <div class="tiles">
   <div class="tile"><div class="label">Lifetime views</div><div class="value">{{ (v.lifetime.views if v.lifetime else none)|compact }}</div>

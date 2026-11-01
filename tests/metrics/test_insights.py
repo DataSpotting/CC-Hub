@@ -35,11 +35,13 @@ def test_a_platform_whose_usual_is_zero_falls_back_to_its_mean():
 
 
 def test_a_heatmap_cell_with_one_scored_post_is_never_called_best():
-    rows = [row(1, likes=50, hour=9), row(2, likes=2, hour=14), row(3, likes=3, hour=14), row(4, likes=1, hour=20)]
+    rows = [row(1, likes=50, hour=9), row(2, likes=2, hour=14), row(3, likes=3, hour=14), row(5, likes=4, hour=14),
+            row(4, likes=1, hour=20)]
     ps.score_posts(rows)
     times = ps.best_times(rows)
     tuesday = 1  # Oct 20, 2026
     assert times["cells"][(tuesday, 9)]["thin"] and [(c["weekday"], c["hour"]) for c in times["top"]] == [(tuesday, 14)]
+    assert times["cells"][(tuesday, 20)]["thin"] and times["posts"] == 5
 
 
 def test_the_emotional_read_hears_negation_and_reasons_need_three_posts():

@@ -142,3 +142,12 @@ Read-only analytics app; see README.md for the design decisions.
   rename or remove one without changing this app in the same change.
 - The NRC emotion lexicon (`insights/data/`, licence and citation beside it) is free for personal,
   non-commercial research only: this app stays private and single-user.
+- Analysis update (2026-11-01): **a post sent to several platforms is one post** wherever platforms are not told apart
+  (`posts.merge_cross_posts`, linked by `posting_item.scheduled_post_id`; a post made outside the app has none and stays
+  alone). **Best times** are judged over a long window (`?timing=` 3/6/12 months or all, default 3), each post on its
+  day-7 reading, a cell needs 3 posts, and the weekly brief uses the same (`load_timing`). Threads has no hashtag
+  feature or ranking (it has one topic). The emotion read ignores the channel's own subject words (`emotions.TOPIC_WORDS`:
+  NRC lists strike/rail/vote as anger). Charts add up by `?by=` day/week/month/quarter/year (follower counts take the last
+  reading in the bucket, never a sum). Retention overall, length and title analyses (`insights/youtube.py`, pages `/retention`
+  and `/titles`) are always per kind; YouTube `liveStream` views make a video kind `live` (existing live streams are
+  reclassified when their views next change).

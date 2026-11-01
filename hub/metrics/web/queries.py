@@ -157,31 +157,83 @@ async def youtube_daily(conn: AsyncConnection, account_id: int, w: Window, item_
     return out
 
 
-def buckets(w: Window) -> tuple[str, list[tuple[date, date]]]:
-    """How a period is drawn: by day up to 120 days, by week up to two years, else by month."""
-    if w.days <= 120:
-        unit, step = "day", None
-    elif w.days <= 730:
-        unit, step = "week", 7
-    else:
-        unit, step = "month", None
+#: How a chart can be summed: query value -> label. "" (auto) picks by the length of the period.
+UNITS = {"day": "Day", "week": "Week", "month": "Month", "quarter": "Quarter", "year": "Year"}
+
+
+def unit_key(value: str | None) -> str:
+    return value if value in UNITS else ""
+
+
+def auto_unit(w: Window) -> str:
+    """By day up to 120 days, by week up to two years, else by month."""
+    return "day" if w.days <= 120 else ("week" if w.days <= 730 else "month")
+
+
+def _calendar(unit: str, first: date) -> tuple[date, date]:
+    """The whole month, quarter or year that contains ``first``."""
+    if unit == "year":
+        return date(first.year, 1, 1), date(first.year, 12, 31)
+    size = 3 if unit == "quarter" else 1
+    month = first.month - (first.month - 1) % size
+    start = date(first.year, month, 1)
+    after = month + size
+    nxt = date(first.year + (after > 12), (after - 1) % 12 + 1, 1)
+    return start, nxt - timedelta(days=1)
+
+
+def buckets(w: Window, unit: str = "") -> tuple[str, list[tuple[date, date]]]:
+    """How a period is drawn, as (unit, [(first day, last day)]). ``unit`` is a choice from UNITS,
+    or "" for ``auto_unit``. Weeks end on the last day, so the latest point is a whole week; a
+    month, quarter or year is the calendar one, cut to the period at either end."""
+    unit = unit if unit in UNITS else auto_unit(w)
     out: list[tuple[date, date]] = []
     if unit == "day":
         out = [(w.start + timedelta(days=n),) * 2 for n in range(w.days)]
     elif unit == "week":
-        # Weeks that end on the last day, so the latest point is a whole week.
         end = w.end
         while end >= w.start:
-            out.append((max(end - timedelta(days=step - 1), w.start), end))
-            end -= timedelta(days=step)
+            out.append((max(end - timedelta(days=6), w.start), end))
+            end -= timedelta(days=7)
         out.reverse()
     else:
-        first = date(w.start.year, w.start.month, 1)
+        first = w.start
         while first <= w.end:
-            nxt = date(first.year + (first.month == 12), first.month % 12 + 1, 1)
-            out.append((max(first, w.start), min(nxt - timedelta(days=1), w.end)))
-            first = nxt
+            _, last = _calendar(unit, first)
+            out.append((first, min(last, w.end)))
+            first = last + timedelta(days=1)
     return unit, out
+
+
+def bucket_labels(unit: str, spans: list[tuple[date, date]]) -> tuple[list[str], list[str]]:
+    """(full labels for the tooltip and table, short ones for the axis). A calendar bucket the
+    period cuts short says so, since its total is for part of a month, quarter or year."""
+    def day(d: date, year: bool = True) -> str:
+        return f"{d:%b} {d.day}" + (f", {d.year}" if year else "")
+
+    years = spans[0][0].year != spans[-1][1].year if spans else False
+    full, short = [], []
+    for a, b in spans:
+        if unit == "day":
+            full.append(day(a))
+            short.append(day(b, years))
+        elif unit == "week":
+            full.append(f"Week to {day(b)}")
+            short.append(day(b, years))
+        else:
+            whole = _calendar(unit, a)
+            part = " (part)" if (a, b) != whole else ""
+            if unit == "month":
+                full.append(f"{a:%B %Y}{part}")
+                short.append(f"{a:%b %Y}")
+            elif unit == "quarter":
+                name = f"Q{(a.month - 1) // 3 + 1} {a.year}"
+                full.append(name + part)
+                short.append(name)
+            else:
+                full.append(f"{a.year}{part}")
+                short.append(str(a.year))
+    return full, short
 
 
 def bucketed(daily: dict[date, dict[str, float]], spans: list[tuple[date, date]], key: str) -> list[float]:
@@ -193,6 +245,21 @@ def bucketed(daily: dict[date, dict[str, float]], spans: list[tuple[date, date]]
             total += daily.get(day, {}).get(key, 0)
             day += timedelta(days=1)
         values.append(total)
+    return values
+
+
+def bucket_last(points: list[tuple[date, int]], spans: list[tuple[date, date]]) -> list[float | None]:
+    """A running count (followers) at the end of each span: its last reading on or before the span's
+    last day. These are not summed, since a count of followers added up over a week means nothing.
+    None where nothing had been read by then."""
+    values: list[float | None] = []
+    i, last = 0, None
+    pts = sorted(points)
+    for _, end in spans:
+        while i < len(pts) and pts[i][0] <= end:
+            last = pts[i][1]
+            i += 1
+        values.append(float(last) if last is not None else None)
     return values
 
 
@@ -280,6 +347,48 @@ async def youtube_video(conn: AsyncConnection, account_id: int, key: str) -> dic
             "url": c.url or f"https://www.youtube.com/watch?v={c.external_id}",
             "lifetime": life, "first_day": span[0], "last_day": span[1],
             "sources": sources, "sites": sites, "terms": terms, "curve": curve, "read_at": read_at}
+
+
+async def video_metrics(conn: AsyncConnection, account_id: int) -> list[dict[str, Any]]:
+    """Every video with all its daily numbers added up: what the length and title analyses compare.
+
+    ``avp`` is the average percentage viewed, weighted by each day's views; ``views_28`` the views in
+    the first 28 days after publishing (the same stretch of life for every video, so an old video
+    does not beat a new one just by being old). A day Google left out is nothing, as everywhere."""
+    rows = await conn.execute(text(
+        "SELECT c.id, c.external_id, c.title, c.kind, c.published_at, c.duration_seconds, "
+        "  SUM(i.views) views, SUM(i.likes) likes, SUM(i.comments) comments, SUM(i.shares) shares, "
+        "  SUM(y.watch_time_minutes) minutes, SUM(y.subscribers_gained) gained, SUM(y.subscribers_lost) lost, "
+        "  SUM(CASE WHEN y.average_view_percentage IS NOT NULL THEN y.average_view_percentage * i.views END) "
+        "    / NULLIF(SUM(CASE WHEN y.average_view_percentage IS NOT NULL THEN i.views END), 0) avp, "
+        "  SUM(CASE WHEN i.reading_date < DATE_ADD(DATE(c.published_at), INTERVAL 28 DAY) THEN i.views END) views_28 "
+        "FROM content_item c LEFT JOIN item_snapshot i ON i.content_item_id = c.id AND i.basis = 'daily' "
+        "LEFT JOIN youtube_item_snapshot y ON y.item_snapshot_id = i.id "
+        "WHERE c.account_id = :a AND c.published_at IS NOT NULL GROUP BY c.id"), {"a": account_id})
+    return [{
+        "id": r.id, "key": r.external_id, "title": r.title or r.external_id, "kind": r.kind, "published": r.published_at,
+        "duration": r.duration_seconds, "views": int(r.views or 0), "likes": int(r.likes or 0), "comments": int(r.comments or 0),
+        "shares": int(r.shares or 0), "minutes": float(r.minutes or 0), "subs": int(r.gained or 0) - int(r.lost or 0),
+        "avp": float(r.avp) if r.avp is not None else None, "views_28": int(r.views_28 or 0),
+    } for r in rows]
+
+
+async def retention_curves(conn: AsyncConnection, account_id: int) -> dict[int, list[tuple[float, float]]]:
+    """Each video's latest audience-retention curve: [(share of the video elapsed, share of the
+    starting audience still watching)], by content_item id."""
+    rows = await conn.execute(text(
+        "SELECT s.content_item_id, r.elapsed_ratio, r.audience_watch_ratio FROM youtube_retention_point r "
+        "JOIN item_snapshot s ON s.id = r.item_snapshot_id "
+        "JOIN content_item c ON c.id = s.content_item_id "
+        "JOIN (SELECT s2.content_item_id, MAX(s2.taken_at) t FROM item_snapshot s2 "
+        "      JOIN youtube_retention_point r2 ON r2.item_snapshot_id = s2.id GROUP BY s2.content_item_id) m "
+        "  ON m.content_item_id = s.content_item_id AND m.t = s.taken_at "
+        "WHERE c.account_id = :a AND r.audience_watch_ratio IS NOT NULL ORDER BY s.content_item_id, r.elapsed_ratio"),
+        {"a": account_id})
+    out: dict[int, list[tuple[float, float]]] = {}
+    for r in rows:
+        out.setdefault(r.content_item_id, []).append((float(r.elapsed_ratio), float(r.audience_watch_ratio)))
+    return out
 
 
 # ---- The posting app ------------------------------------------------------------

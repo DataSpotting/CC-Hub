@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% from "_macros.html" import lift %}
+{% block title %}Titles · CypherMetrics{% endblock %}
+{% block content %}
+<div class="head">
+  <div>
+    <h1>Titles</h1>
+    <p class="muted small">What the wording of a title goes with: views, likes, comments, shares, subscribers and how much is watched.
+      Shorts, videos and live streams are compared only with their own kind.
+      {% if period != "all" %}Videos published in the last {{ PERIODS[period][0]|lower }}.{% else %}Every video.{% endif %}</p>
+  </div>
+</div>
+<div class="filters"><div class="seg" role="group" aria-label="Published in">
+  {%- for key, (label, _) in PERIODS.items() %}<a href="/titles?period={{ key }}" {% if key == period %}aria-current="true"{% endif %}>{{ label if key != "all" else "All videos" }}</a>{% endfor %}
+</div></div>
+
+<div class="card">
+  <p class="small">Each figure is a <strong>lift</strong>: the median video with that wording, against the usual video of its kind (1.00× is usual, 1.50× is half as much again).
+    Views are the first 28 days; the rest are per 1,000 views, or the average percentage watched, and need {{ MIN_VIEWS }} views.
+    Wording is not the only difference between two titles: a title about a big story and its own wording cannot be told apart here, so read these as hints to test, not rules.
+    Groups of fewer than {{ MIN_GROUP }} videos are greyed.</p>
+</div>
+
+{% if not yt %}<div class="card"><p>No YouTube data yet. It appears after the first pull; see the <a href="/admin">admin page</a>.</p></div>{% endif %}
+{% for k in KINDS %}{% if results.get(k) %}{% set r = results[k] %}
+<div class="card">
+  <div class="head"><h2>{{ KIND_LONG[k] }}</h2><span class="small muted">{{ r.videos }} titles</span></div>
+  <div class="table-wrap"><table class="titles">
+    <thead><tr><th>Wording</th><th class="num">Videos</th>{% for key, label in METRICS.items() %}<th class="num" title="{{ label }}">{{ SHORT[key] }}</th>{% endfor %}</tr></thead>
+    <tbody>
+    {% for f in r.features %}
+      <tr class="group-head"><th colspan="{{ 2 + METRICS|length }}">{{ f.name }}</th></tr>
+      {% for row in f.rows %}<tr class="{{ 'thin' if row.thin }}"><td>{{ row.label|capitalize if f.key in ("tone",) else row.label }}</td><td class="num">{{ row.videos }}</td>
+        {% for key in METRICS %}<td class="num">{{ lift(row.lifts[key]) }}</td>{% endfor %}</tr>{% endfor %}
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% if r.best_words or r.worst_words %}
+  <div class="grid two">
+    <div><h3>Words in your better-doing titles</h3>
+      <table class="small"><thead><tr><th>Word</th><th class="num">Titles</th><th class="num">Overall</th></tr></thead><tbody>
+      {% for w in r.best_words %}<tr><td>{{ w.word }}</td><td class="num">{{ w.videos }}</td><td class="num">{{ lift(w.overall) }}</td></tr>{% endfor %}</tbody></table></div>
+    <div><h3>Words in your weaker titles</h3>
+      <table class="small"><thead><tr><th>Word</th><th class="num">Titles</th><th class="num">Overall</th></tr></thead><tbody>
+      {% for w in r.worst_words %}<tr><td>{{ w.word }}</td><td class="num">{{ w.videos }}</td><td class="num">{{ lift(w.overall) }}</td></tr>{% endfor %}</tbody></table></div>
+  </div>
+  <p class="note">Words used in at least {{ MIN_GROUP }} titles of this kind ({{ r.words_found }} such words); “overall” is the average of the six lifts. A word is usually a topic, so this says what you covered as much as how you worded it.</p>
+  {% else %}<p class="note">No word is used in {{ MIN_GROUP }} or more titles of this kind yet.</p>{% endif %}
+</div>
+{% endif %}{% endfor %}
+{% if not results and yt %}<div class="card"><p class="muted">Not enough titles yet: each kind needs {{ MIN_VIDEOS }}. Counts here: {% for k in KINDS %}{{ KIND_LONG[k]|lower }} {{ counts[k] }}{{ ", " if not loop.last }}{% endfor %}.</p></div>{% endif %}
+{% endblock %}

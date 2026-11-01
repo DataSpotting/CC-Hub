@@ -32,7 +32,7 @@ from ..db import make_engine
 from ..posting_client import PostingClient, PostingError
 from ..schedule import next_run
 from ..youtube.client import YouTubeClient, YouTubeError
-from ..insights import brief, emotions as insight_emotions, posts as ps, text as insight_text
+from ..insights import brief, emotions as insight_emotions, posts as ps, text as insight_text, youtube as yti
 from . import charts, queries as q
 
 log = logging.getLogger(__name__)
@@ -40,8 +40,9 @@ HERE = Path(__file__).parent
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 #: Reached without logging in: the login itself, its stylesheet, and Docker's health check.
 OPEN_PATHS = {"/login", "/healthz"}
-KIND_NAMES = {"short": "Shorts", "video": "Videos"}
-KIND_SLOTS = {"short": 1, "video": 2}
+KIND_NAMES = {"short": "Shorts", "video": "Videos", "live": "Live streams"}
+KIND_ONE = {"short": "Short", "video": "Video", "live": "Live stream"}
+KIND_SLOTS = {"short": 1, "video": 2, "live": 3}
 SOURCE_NAMES = {
     "YT_SEARCH": "YouTube search", "SUBSCRIBER": "Subscribers' feeds", "RELATED_VIDEO": "Suggested videos",
     "EXT_URL": "Other websites", "SHORTS": "Shorts feed", "YT_CHANNEL": "Channel pages", "BROWSE": "Browse features",
@@ -106,7 +107,7 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
             version = 0
         return f"/static/{name}?v={version}"
 
-    env.globals.update(KIND_NAMES=KIND_NAMES, KIND_SLOTS=KIND_SLOTS, PERIODS=q.PERIODS, static_url=static_url,
+    env.globals.update(KIND_NAMES=KIND_NAMES, KIND_ONE=KIND_ONE, KIND_SLOTS=KIND_SLOTS, UNITS=q.UNITS, PERIODS=q.PERIODS, static_url=static_url,
                        ERA_KINDS=era_rules.KINDS, POSTING_URL=settings.posting_app_url.rstrip("/"),
                        CURATOR_URL=settings.curator_app_url.rstrip("/"), ADJ=insight_emotions.ADJECTIVES)
 
@@ -217,15 +218,21 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
         return f"{day(e.start)} – {day(e.end) if e.end else 'still going'}"
 
     def views_chart(w: q.Window, daily: dict, kinds: list[str], chart_id: str,
-                    eras: list[era_rules.Era] = ()) -> charts.LineChart:
-        unit, spans = q.buckets(w)
-        labels = [day(a) if unit == "day" else (f"Week to {day(b)}" if unit == "week" else f"{a:%B %Y}") for a, b in spans]
-        years = w.start.year != w.end.year
-        short = [f"{a:%b %Y}" if unit == "month" else charts.short_day(b, years) for a, b in spans]
+                    eras: list[era_rules.Era] = (), by: str = "") -> charts.LineChart:
+        unit, spans = q.buckets(w, by)
+        labels, short = q.bucket_labels(unit, spans)
         series = [charts.Series(KIND_NAMES.get(k, k), KIND_SLOTS.get(k, 3), q.bucketed(daily, spans, k)) for k in kinds]
         chart = charts.LineChart(f"Views per {unit}", labels, series, unit="views", short_labels=short, id=chart_id)
         annotate(chart, spans, eras)
         return chart
+
+    def make_link(path: str, params):
+        def link(**changes) -> str:
+            """This page's address with some values changed (None removes one)."""
+            merged = {k: v for k, v in params.items() if k not in changes}
+            merged.update({k: v for k, v in changes.items() if v not in (None, "")})
+            return path + ("?" + urlencode(merged) if merged else "")
+        return link
 
     def annotate(chart: charts.LineChart, spans: list, eras: list[era_rules.Era]) -> None:
         """Breaks as shaded bands, eras as a strip under the axis, both on the chart's own points."""
@@ -259,6 +266,7 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
 
     @app.get("/", response_class=HTMLResponse)
     async def overview(request: Request):
+        by = q.unit_key(request.query_params.get("by"))
         async with engine.connect() as conn:
             yt = await q.youtube_account(conn)
             eras = await era_rules.all_eras(conn)
@@ -268,22 +276,34 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
             before = await q.youtube_totals(conn, yt["id"], w.previous) if yt and w and w.previous else None
             chart = None
             if yt and w:
-                chart = views_chart(w, await q.youtube_daily(conn, yt["id"], w), ["short", "video"], "views", eras)
+                kinds = [k for k in KIND_NAMES if k != "live" or totals.by_kind.get("live")]
+                chart = views_chart(w, await q.youtube_daily(conn, yt["id"], w), kinds, "views", eras, by)
             videos = await q.youtube_videos(conn, yt["id"], w) if yt else []
             top = sorted((v for v in videos if v["views"]), key=lambda v: -v["views"])[:10]
             accounts = await q.platform_accounts(conn)
-            since = (w.start if w else now_utc().date()) - timedelta(days=1)
-            follow = await q.followers(conn, accounts, since)
+            # The posting platforms run to today, not to the last day YouTube reported.
+            _, pw, _ = posts_window(request.query_params, eras)
+            follow = await q.followers(conn, accounts, pw.start - timedelta(days=1))
+            posted = await ps.load_posts(conn, ps.local_day_start(pw.start, tz), ps.local_day_start(pw.end + timedelta(days=1), tz), tz)
             status = await q.pull_status(conn)
+        # Small trends: by day for a month or less, else by week (or the unit chosen above the chart).
+        unit, spans = q.buckets(pw, by or ("day" if pw.days <= 31 else "week" if pw.days <= 730 else "month"))
         social = []
         for name in q.platform_order(list(accounts)):
             points = follow.get(name, [])
+            mine = [r for r in posted if r.platform == name]
+            daily = {d: {"v": v} for d, v in ps.by_day(mine, "interactions").items()}
+            interactions = q.bucketed(daily, spans, "v")
+            held = [v for v in q.bucket_last(points, spans) if v is not None]
             social.append({"platform": name, "now": points[-1][1] if points else None,
                            "change": points[-1][1] - points[0][1] if len(points) > 1 else None,
-                           "since": points[0][0] if points else None,
-                           "spark": charts.sparkline([p[1] for p in points])})
+                           "since": points[0][0] if points else None, "spark": charts.sparkline(held),
+                           "posts": len(mine), "read": sum(1 for r in mine if r.read),
+                           "interactions": ps.total(r.interactions for r in mine),
+                           "interaction_spark": charts.sparkline(interactions) if any(interactions) else ""})
         return page(request, "overview.html", period=key, w=w, yt=yt, totals=totals, before=before, chart=chart,
-                    top=top, social=social, status=status, eras=eras, era=era)
+                    top=top, social=social, status=status, eras=eras, era=era, by=by, unit=unit, pw=pw,
+                    link=make_link("/", request.query_params), extra=("&by=" + by) if by else "")
 
     @app.get("/videos", response_class=HTMLResponse)
     async def videos(request: Request):
@@ -309,6 +329,7 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
     async def video(request: Request, key: str):
         period = request.query_params.get("period") or "all"
         period = q.period_key(period)
+        by = q.unit_key(request.query_params.get("by"))
         async with engine.connect() as conn:
             yt = await q.youtube_account(conn)
             v = await q.youtube_video(conn, yt["id"], key) if yt else None
@@ -317,7 +338,7 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
             eras = await era_rules.all_eras(conn)
             w = q.window(period, v["first_day"], v["last_day"])
             totals = await q.youtube_totals(conn, yt["id"], w, item_id=v["id"])
-            chart = views_chart(w, await q.youtube_daily(conn, yt["id"], w, item_id=v["id"]), [v["kind"]], "video", eras) if w else None
+            chart = views_chart(w, await q.youtube_daily(conn, yt["id"], w, item_id=v["id"]), [v["kind"]], "video", eras, by) if w else None
         sources = charts.bars([charts.Bar(SOURCE_NAMES.get(s.source_type, s.source_type), float(s.views or 0)) for s in v["sources"]])
         sites = charts.bars([charts.Bar(s.referrer, float(s.views or 0)) for s in v["sites"]])
         terms = charts.bars([charts.Bar(t.term, float(t.views or 0)) for t in v["terms"]])
@@ -329,7 +350,8 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
                                [round(float(p.audience_watch_ratio or 0) * 100, 1) for p in v["curve"]])],
                 unit="%", places=1, id="retention", short_labels=[f"{float(p.elapsed_ratio) * 100:.0f}%" for p in v["curve"]])
         return page(request, "video.html", nav="videos", v=v, period=period, w=w, totals=totals, chart=chart,
-                    sources=sources, sites=sites, terms=terms, retention=retention)
+                    sources=sources, sites=sites, terms=terms, retention=retention, by=by,
+                    link=make_link("/videos/" + v["key"], request.query_params), extra=("&by=" + by) if by else "")
 
     @app.get("/posts", response_class=HTMLResponse)
     async def posts(request: Request):
@@ -338,6 +360,8 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
         filters = ps.parse_filters(params)
         metric = params.get("metric") if params.get("metric") in ps.METRICS else "interactions"
         sort = params.get("sort") if params.get("sort") in ("score", "newest", "interactions") else "score"
+        by = q.unit_key(params.get("by"))
+        timing = params.get("timing") if params.get("timing") in ps.TIMING else ps.DEFAULT_TIMING
         async with engine.connect() as conn:
             eras = await era_rules.all_eras(conn)
             accounts = await q.platform_accounts(conn)
@@ -345,15 +369,24 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
             platform = filters.platform if filters.platform in accounts else ""
             key, w, era = posts_window(params, eras)
             since, until = ps.local_day_start(w.start, tz), ps.local_day_start(w.end + timedelta(days=1), tz)
-            rows = await ps.load_posts(conn, since, until, tz, platform)
-            ps.score_posts(rows)
+
+            async def scored(a, b) -> tuple[list[ps.PostRow], list[ps.PostRow]]:
+                """(every platform's row, the posts): with no platform chosen, a post sent to five
+                platforms is one post in the second list and five rows in the first."""
+                raw = await ps.load_posts(conn, a, b, tz, platform)
+                ps.score_posts(raw)
+                return raw, (raw if platform else ps.merge_cross_posts(raw))
+
+            raw, rows = await scored(since, until)
             before = None
             if w.previous:
-                prior = await ps.load_posts(conn, ps.local_day_start(w.previous.start, tz), since, tz, platform)
-                ps.score_posts(prior)
+                _, prior = await scored(ps.local_day_start(w.previous.start, tz), since)
                 before = ps.totals(ps.narrow(prior, filters))
             follow = await q.followers(conn, {n: a for n, a in accounts.items() if not platform or n == platform},
                                        w.start - timedelta(days=1))
+            # When to post is read over a long stretch up to now, not over the days chosen above.
+            timing_rows, too_young = await ps.load_timing(conn, ps.local_day_start(ps.to_local(now_utc(), tz).date() + timedelta(days=1), tz),
+                                                           tz, ps.TIMING[timing][1], platform)
 
             def view(*skip: str) -> list[ps.PostRow]:
                 # Each widget leaves out its own filter, so clicking a bar does not collapse its own chart.
@@ -372,14 +405,13 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
         follow_now = sum(p[-1][1] for p in follow.values() if p) if any(follow.values()) else None
 
         chart_rows = view()
-        unit, spans = q.buckets(w)
+        unit, spans = q.buckets(w, by)
+        labels, short = q.bucket_labels(unit, spans)
         daily = {d: {"v": v} for d, v in ps.by_day(chart_rows, metric).items()}
-        labels = [day(a) if unit == "day" else (f"Week to {day(b)}" if unit == "week" else f"{a:%B %Y}") for a, b in spans]
-        years = w.start.year != w.end.year
         chart = charts.LineChart(
             f"{ps.METRIC_NAMES[metric]} per {unit}, by the day posts went out", labels,
             [charts.Series(ps.METRIC_NAMES[metric], 1, q.bucketed(daily, spans, "v"))], unit=metric.lower(),
-            short_labels=[f"{a:%b %Y}" if unit == "month" else charts.short_day(b, years) for a, b in spans], id="posts")
+            short_labels=short, id="posts")
         annotate(chart, spans, eras)
         ranked = sorted((r for r in shown if r.score is not None), key=lambda r: -r.score)
         best_quarter = ranked[: max(1, -(-len(ranked) // 4))] if ranked else []
@@ -387,31 +419,78 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
         tones = {t: sum(1 for r in sentiment_rows if r.features.sentiment_label == t) for t in ("positive", "neutral", "negative")}
         follower_charts = []
         for name in names:
-            points = follow.get(name, [])
-            if len(points) > 1:
+            # A follower count is a level, not an amount: each point is the count at the end of the
+            # day / week / month ..., never a sum.
+            kept = [(span, v) for span, v in zip(spans, q.bucket_last(follow.get(name, []), spans), strict=True) if v is not None]
+            if len(kept) > 1:
+                f_labels, f_short = q.bucket_labels(unit, [sp for sp, _ in kept])
                 follower_charts.append(charts.LineChart(
-                    name.capitalize(), [day(d) for d, _ in points], [charts.Series(f"{name.capitalize()} followers", 1, [n for _, n in points])],
-                    unit="followers", id=f"followers-{name}", axis_count=3,
-                    short_labels=[charts.short_day(d, points[0][0].year != points[-1][0].year) for d, _ in points]))
+                    name.capitalize(), f_labels, [charts.Series(f"{name.capitalize()} followers", 1, [v for _, v in kept])],
+                    unit="followers", id=f"followers-{name}", axis_count=3, short_labels=f_short))
 
-        def link(**changes) -> str:
-            """This page's address with some values changed (None removes one)."""
-            merged = {k: v for k, v in params.items() if k not in changes}
-            merged.update({k: v for k, v in changes.items() if v not in (None, "")})
-            return "/posts?" + urlencode(merged)
+        link = make_link("/posts", params)
+        extra = ("&platform=" + platform if platform else "") + ("&metric=" + metric if metric != "interactions" else "") \
+            + ("&by=" + by if by else "") + ("&timing=" + timing if timing != ps.DEFAULT_TIMING else "")
+        times = ps.best_times(ps.narrow(timing_rows, filters.without("weekday", "hour")))
 
         return page(request, "posts.html", period=key, w=w, era=era, eras=eras, names=names, platform=platform,
-                    filters=filters, metric=metric, sort=sort, link=link, current=current, before=before, changes=changes,
+                    filters=filters, metric=metric, sort=sort, link=link, extra=extra, by=by, unit=unit,
+                    current=current, before=before, changes=changes,
                     follow_now=follow_now, follow_change=follow_change, chart=chart, spikes=ps.detect_spikes(chart_rows, metric),
-                    platforms=ps.platform_bars(view()), formats=ps.format_bars(view("format")),
+                    platforms=ps.platform_bars(ps.narrow(raw, filters)), formats=ps.format_bars(view("format")),
                     emotion_rows=ps.emotion_bars(view("emotion")), examples=ps.emotion_examples(view("emotion")),
-                    emotions_on=insight_emotions.available(), tones=tones, times=ps.best_times(view("weekday", "hour")),
-                    works=table, boards=ps.leaderboards(view("word", "topic")),
+                    emotions_on=insight_emotions.available(), tones=tones, times=times, timing=timing, timing_young=too_young,
+                    TIMING=ps.TIMING, works=table, boards=ps.leaderboards(view("word", "topic")),
                     words=insight_text.word_cloud([(r.text, r.sentiment) for r in ps.narrow(best_quarter, filters.without("word"))], limit=30),
                     listed=listed, growth=growth, reasons={r.id: ps.reasons_for(r, table) for r in listed},
+                    list_open="sort" in params,
                     counts={"posts": len(shown), "read": sum(1 for r in shown if r.read), "unscored": sum(1 for r in shown if r.score is None)},
                     follower_charts=follower_charts, FEATURES=insight_text.FEATURE_TITLES,
                     WEEKDAYS=brief.WEEKDAYS, hour_label=brief.hour_label, METRIC_NAMES=ps.METRIC_NAMES)
+
+    # ---- video insights: retention overall, length, titles --------------------------------
+
+    async def video_rows(params) -> tuple[str, date, list[dict[str, Any]], dict[int, list], dict | None]:
+        """The videos published in the chosen period (all time unless chosen), their curves, the account.
+        These pages open on all time: a few weeks of videos is too few to say anything about."""
+        key = q.period_key(params.get("period")) if params.get("period") else "all"
+        today = ps.to_local(now_utc(), tz).date()
+        days = q.PERIODS[key][1]
+        async with engine.connect() as conn:
+            yt = await q.youtube_account(conn)
+            videos = await q.video_metrics(conn, yt["id"]) if yt else []
+            curves = await q.retention_curves(conn, yt["id"]) if yt else {}
+        if days:
+            videos = [v for v in videos if v["published"] and v["published"].date() >= today - timedelta(days=days)]
+        return key, today, [v for v in videos if v["kind"] in yti.KINDS], curves, yt
+
+    @app.get("/retention", response_class=HTMLResponse)
+    async def retention_page(request: Request):
+        key, today, videos, curves, yt = await video_rows(request.query_params)
+        overall = yti.aggregate_retention(curves, videos)
+        curve_charts = {}
+        for kind, agg in overall.items():
+            pts = agg["points"]
+            curve_charts[kind] = charts.LineChart(
+                f"{yti.KIND_NAMES[kind]}: audience still watching", [f"{p['ratio'] * 100:.0f}% through" for p in pts],
+                [charts.Series("The audience (weighted by views)", KIND_SLOTS[kind], [round(p["audience"], 1) for p in pts]),
+                 charts.Series("The typical video", 4, [round(p["typical"], 1) for p in pts])],
+                unit="%", places=1, id=f"retention-{kind}", short_labels=[f"{p['ratio'] * 100:.0f}%" for p in pts])
+        lengths = {k: yti.length_effects(videos, k, today) for k in yti.KINDS}
+        counts = {k: sum(1 for v in videos if v["kind"] == k) for k in yti.KINDS}
+        return page(request, "retention.html", nav="retention", period=key, yt=yt, overall=overall, curve_charts=curve_charts,
+                    lengths={k: v for k, v in lengths.items() if v}, counts=counts, KINDS=yti.KINDS, KIND_LONG=yti.KIND_NAMES,
+                    METRICS=yti.METRICS, SHORT=yti.SHORT_METRICS, MIN_VIEWS=yti.MIN_VIEWS, MIN_VIDEOS=yti.MIN_VIDEOS,
+                    MIN_GROUP=yti.MIN_GROUP, duration=duration)
+
+    @app.get("/titles", response_class=HTMLResponse)
+    async def titles_page(request: Request):
+        key, today, videos, _, yt = await video_rows(request.query_params)
+        results = {k: yti.analyse_titles(videos, k, today) for k in yti.KINDS}
+        counts = {k: sum(1 for v in videos if v["kind"] == k) for k in yti.KINDS}
+        return page(request, "titles.html", nav="titles", period=key, yt=yt, results={k: v for k, v in results.items() if v},
+                    counts=counts, KINDS=yti.KINDS, KIND_LONG=yti.KIND_NAMES, METRICS=yti.METRICS, SHORT=yti.SHORT_METRICS,
+                    MIN_VIEWS=yti.MIN_VIEWS, MIN_VIDEOS=yti.MIN_VIDEOS, MIN_GROUP=yti.MIN_GROUP)
 
     def posts_window(params, eras: list[era_rules.Era]) -> tuple[str, q.Window, era_rules.Era | None]:
         """The Posts page's days: an era (?era=), or a period ending today (posts are not bound

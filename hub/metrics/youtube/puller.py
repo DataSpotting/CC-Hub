@@ -11,7 +11,7 @@ of the docs; see CLAUDE.md. In short:
   activity, so a missing row means nothing happened, and it is never stored as zero.
   The last ``YOUTUBE_REREAD_DAYS`` are re-read and overwritten because Google revises
   them. The first run goes back to the channel's creation, in resumable chunks.
-- Shorts are told apart with ``video,creatorContentType`` (lower-case ``shorts`` /
+- Shorts (and live streams, ``liveStream``: any views of that type make a video "live") are told apart with ``video,creatorContentType`` (lower-case ``shorts`` /
   ``videoOnDemand`` values), for videos that are new or whose views changed.
 - Where views came from, referring sites, search terms and audience retention are
   lifetime figures (Google cannot split them by day), so they are kept with that day's
@@ -376,9 +376,15 @@ class YouTubePuller:
                     video = self.videos.get(key)
                     if video is None:
                         continue
-                    # One type per video; if Google ever splits it, the one with the views wins.
+                    # One type per video; if Google ever splits it, the one with the views wins. Any
+                    # live-stream views make it a live stream: an archived stream still has replay
+                    # views as video on demand, and those must not hide that it was live.
+                    lowered = {str(t).lower(): n for t, n in types.items()}
                     best = max(types, key=lambda t: types[t])
-                    kind = "short" if best == "shorts" else "video"
+                    if lowered.get("livestream", 0) > 0:
+                        kind = "live"
+                    else:
+                        kind = "short" if best == "shorts" else "video"
                     if kind != video.kind:
                         await conn.execute(text("UPDATE content_item SET kind = :k WHERE id = :i"), {"k": kind, "i": video.id})
                         video.kind = kind

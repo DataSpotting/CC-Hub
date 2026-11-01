@@ -498,3 +498,13 @@ def test_the_pull_command_takes_a_re_read_date_for_youtube_only():
     assert parse(["youtube", "--from", "July"]) is None
     assert parse(["youtube", "--from"]) is None
     assert parse(["--from", "2026-07-01"]) is None
+
+
+async def test_a_video_with_live_stream_views_is_stored_as_live_and_the_rest_are_unchanged(migrated):
+    fake = FakeGoogle([video("vLive", views=90, kind="liveStream", duration="PT1H2M3S", published="2026-09-10T00:00:00Z"),
+                       video("vLong", views=14, kind="videoOnDemand", duration="PT9M5S", published="2026-09-10T00:00:00Z"),
+                       video("vShort", views=151)])
+    report = await run(migrated, fake)
+    assert report.ok
+    kinds = await rows(migrated, "SELECT external_id, kind FROM content_item ORDER BY external_id")
+    assert kinds == [("vLive", "live"), ("vLong", "video"), ("vShort", "short")]

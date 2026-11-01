@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import periods, delta, line_chart, kind %}
+{% from "_macros.html" import periods, delta, line_chart, kind, units %}
 {% block title %}Overview · CypherMetrics{% endblock %}
 {% block content %}
 <div class="head">
@@ -9,7 +9,7 @@
     {% elif era %}<p class="muted small">No YouTube numbers fall inside “{{ era.name }}”.</p>{% endif %}
   </div>
 </div>
-<div class="filters">{{ periods(period, "/", "", eras, era) }}</div>
+<div class="filters">{{ periods(period, "/", extra, eras, era) }}</div>
 
 {% if not yt %}
 <div class="card"><p>No YouTube data yet. It appears after the first pull; see the <a href="/admin">admin page</a>.</p></div>
@@ -39,9 +39,10 @@
 </div>
 
 <div class="card">
-  <div class="head"><h2>{{ chart.title if chart else "Views" }}, Shorts and videos</h2>
-    {% if totals.views %}<span class="small muted">Shorts {{ (totals.by_kind.get('short', 0) / totals.views * 100)|round|int }}% of views</span>{% endif %}
+  <div class="head"><h2>{{ chart.title if chart else "Views" }}, {{ "Shorts, videos and live streams" if totals.by_kind.get('live') else "Shorts and videos" }}</h2>
+    {{ units(by, link) }}
   </div>
+  {% if totals.views %}<p class="small muted">Shorts {{ (totals.by_kind.get('short', 0) / totals.views * 100)|round|int }}% of views.</p>{% endif %}
   {% if chart %}{{ line_chart(chart, " for " ~ (w.label if w else "")) }}{% else %}<p class="muted">No daily numbers yet.</p>{% endif %}
 </div>
 
@@ -60,18 +61,20 @@
   </div>
 
   <div class="card">
-    <div class="head"><h2>Followers on the posting app's platforms</h2><a class="small" href="/posts?period={{ period }}">Posts</a></div>
+    <div class="head"><h2>Followers and interactions, by platform</h2><a class="small" href="/posts?period={{ period }}">Posts</a></div>
     {% if social %}
     <div class="table-wrap"><table>
-      <thead><tr><th>Platform</th><th class="num">Followers</th><th class="num">Change</th><th>Trend</th></tr></thead>
+      <thead><tr><th>Platform</th><th class="num">Followers</th><th class="num">Change</th><th>Trend</th><th class="num">Interactions</th><th>Trend</th></tr></thead>
       <tbody>{% for s in social %}
         <tr><td>{{ s.platform|capitalize }}</td><td class="num">{{ s.now|full }}</td>
             <td class="num">{% if s.change is not none %}{{ '+' if s.change > 0 else '' }}{{ s.change|full }}{% else %}–{% endif %}</td>
-            <td>{% if s.spark %}<svg class="spark" viewBox="0 0 1000 1000" preserveAspectRatio="none" role="img" aria-label="{{ s.platform }} followers trend"><path d="{{ s.spark }}"/></svg>{% endif %}</td></tr>
+            <td>{% if s.spark %}<svg class="spark" viewBox="0 0 1000 1000" preserveAspectRatio="none" role="img" aria-label="{{ s.platform }} followers trend"><path d="{{ s.spark }}"/></svg>{% endif %}</td>
+            <td class="num" title="{{ s.posts }} post{{ 's' if s.posts != 1 }}, {{ s.read }} read">{{ s.interactions|full if s.interactions is not none else '–' }}</td>
+            <td>{% if s.interaction_spark %}<svg class="spark alt" viewBox="0 0 1000 1000" preserveAspectRatio="none" role="img" aria-label="{{ s.platform }} interactions trend"><path d="{{ s.interaction_spark }}"/></svg>{% endif %}</td></tr>
       {% endfor %}</tbody>
     </table></div>
     {% set since = social|selectattr('since')|map(attribute='since')|list %}
-    <p class="note">{% if since %}Change since {{ since|first|day }}, from{% else %}From{% endif %} the posting app's daily follower counts.</p>
+    <p class="note">{% if since %}Change since {{ since|first|day }}, from{% else %}From{% endif %} the posting app's daily follower counts. Interactions are likes, reposts, replies and quotes on posts that went out {{ pw.start|day }} – {{ pw.end|day }}, each at its latest reading, drawn {{ 'by ' ~ unit if by else 'by the ' ~ unit }}.</p>
     {% else %}<p class="muted">No follower counts yet.</p>{% endif %}
   </div>
 </div>

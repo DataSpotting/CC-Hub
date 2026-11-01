@@ -1,7 +1,6 @@
 {% extends "base.html" %}
-{% from "_macros.html" import periods, delta, line_chart, scorebars, heatmap %}
+{% from "_macros.html" import periods, delta, line_chart, scorebars, heatmap, units %}
 {% block title %}Posts · CypherMetrics{% endblock %}
-{% set extra = ("&platform=" ~ platform if platform else "") ~ ("&metric=" ~ metric if metric != "interactions" else "") %}
 {% block content %}
 <div class="head">
   <div>
@@ -9,6 +8,7 @@
     <p class="muted small">The posting app's posts{% if platform %} on {{ platform|capitalize }}{% endif %},
       {% if era %}the {{ ERA_KINDS[era.kind]|lower }} “{{ era.name }}”, {% endif %}{{ w.start|day }} – {{ w.end|day }}.
       Each post counts at its latest reading (taken 1, 7, 15 and 30 days after it went out), from this morning's copy.
+      {% if not platform %}A post sent to several platforms counts once here; the Platforms table below still counts each platform.{% endif %}
       {% if POSTING_URL %}Problems with posting (failures, removed posts, tokens) are on the <a href="{{ POSTING_URL }}/results" rel="noopener">posting app's Results page ↗</a>.{% endif %}</p>
   </div>
 </div>
@@ -49,13 +49,22 @@
 <p class="note">{{ counts.read }} of {{ counts.posts }} posts read so far{% if counts.unscored %}; {{ counts.unscored }} not scored yet{% endif %}.
   A score compares a post with what is usual on its platform over these days: 2× is twice your usual. A thread counts its whole thread.</p>
 
+{% if follower_charts %}
+<div class="grid {{ 'two' if follower_charts|length > 1 else '' }}">
+  {% for c in follower_charts %}<div class="card"><div class="head"><h2>{{ c.title }} followers</h2>{% if loop.first %}{{ units(by, link) }}{% endif %}</div>{{ line_chart(c, ", " ~ w.label) }}
+    {% if loop.last %}<p class="note">Followers are a count, so each point is the count at the end of the {{ unit }}, not a sum.</p>{% endif %}</div>{% endfor %}
+</div>
+{% endif %}
+
 <div class="card">
   <div class="head"><h2>{{ chart.title }}</h2>
+    {% if not follower_charts %}{{ units(by, link) }}{% endif %}
     <div class="seg small-seg" role="group" aria-label="Number">
       {% for m in ("interactions", "views", "reach", "likes", "reposts", "replies") %}<a href="{{ link(metric=(m if m != 'interactions' else none)) }}" {% if metric == m %}aria-current="true"{% endif %}>{{ METRIC_NAMES[m] }}</a>{% endfor %}
     </div>
   </div>
   {{ line_chart(chart, " " ~ w.label) }}
+  <p class="note">Summed by the {{ unit }} the posts went out in.</p>
   {% if spikes %}<p class="note">Stand-out days: {% for s in spikes %}{{ s.date|day }} ({{ s.value|full }}, usual {{ s.typical|full }}){{ "; " if not loop.last }}{% endfor %}.</p>{% endif %}
 </div>
 
@@ -77,8 +86,27 @@
 </div>
 
 <div class="card">
-  <div class="head"><h2>Best times to post</h2><span class="small muted">Central time · darker = better score · faint = fewer than 2 scored posts</span></div>
-  {% if times.top %}<p class="small">Your best slots: {% for c in times.top %}<a href="{{ link(weekday=c.weekday, hour=c.hour) }}">{{ WEEKDAYS[c.weekday] }} {{ hour_label(c.hour) }}</a> ({{ c.score }}× usual, {{ c.posts }} posts){{ "; " if not loop.last }}{% endfor %}.</p>{% endif %}
+  <div class="head"><h2>Best times to post</h2>
+    <div class="seg small-seg" role="group" aria-label="Posts to learn from">
+      {% for key, (label, _) in TIMING.items() %}<a href="{{ link(timing=(key if key != '90' else none)) }}" {% if timing == key %}aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}
+    </div>
+  </div>
+  <p class="small muted">{% if times.posts %}Over {{ TIMING[timing][0]|lower }}: {{ times.posts }} post{{ 's' if times.posts != 1 }} from {{ times.first|day }} to {{ times.last|day }}{% else %}No posts with a day-7 reading in {{ TIMING[timing][0]|lower }}{% endif %}.
+    This does not follow the days chosen at the top: when to post is judged over a long stretch, so one slow week does not move it.
+    Each post is scored on its 7-day count against its platform's usual{% if not platform %}, and a post sent to several platforms counts once{% endif %}.
+    {% if timing_young %}{{ timing_young }} newer or unread post{{ 's' if timing_young != 1 }} left out until the 7-day reading is in.{% endif %}
+    Central time · darker = better · faint = fewer than 3 scored posts.</p>
+  {% if times.top %}<p>Your best slots: {% for c in times.top %}<a href="{{ link(weekday=c.weekday, hour=c.hour) }}">{{ WEEKDAYS[c.weekday] }} {{ hour_label(c.hour) }}</a> ({{ c.score }}× usual, {{ c.posts }} posts){{ "; " if not loop.last }}{% endfor %}.</p>
+  {% elif times.posts %}<p class="muted small">No slot has 3 scored posts yet, so none is called best. The by-day and by-time-of-day lists below have more posts behind each figure.</p>{% endif %}
+  <div class="grid two">
+    <div><h3>By day</h3>
+      <table class="small"><tbody>{% for d in times.days %}<tr class="{{ 'thin' if d.thin }}"><td>{{ d.label }}{% if d.best %} <strong>· best</strong>{% endif %}</td>
+        <td class="num">{{ (d.score ~ "×") if d.score is not none else "–" }}</td><td class="num muted">{{ d.posts }} post{{ 's' if d.posts != 1 }}</td></tr>{% endfor %}</tbody></table></div>
+    <div><h3>By time of day</h3>
+      <table class="small"><tbody>{% for d in times.bands %}<tr class="{{ 'thin' if d.thin }}"><td>{{ d.label|capitalize }}{% if d.best %} <strong>· best</strong>{% endif %}</td>
+        <td class="num">{{ (d.score ~ "×") if d.score is not none else "–" }}</td><td class="num muted">{{ d.posts }} post{{ 's' if d.posts != 1 }}</td></tr>{% endfor %}</tbody></table>
+      <p class="note">Morning 5 am–noon, afternoon noon–5 pm, evening 5–10 pm, night 10 pm–5 am. Greyed: fewer than 3 scored posts.</p></div>
+  </div>
   {{ heatmap(times, link, WEEKDAYS, hour_label, filters.weekday, filters.hour) }}
 </div>
 
@@ -132,6 +160,7 @@
         <td class="num">{{ r.score }}×</td><td class="num">{{ (r.lift ~ "×") if r.lift is not none else "–" }}</td></tr>{% endfor %}</tbody>
     </table></div>{% else %}<p class="muted small">No hashtag on 3 or more scored posts yet.</p>{% endif %}
     {% if hb.thin %}<p class="note">Used too little to rank: {% for r in hb.thin[:12] %}{{ r.label }}{{ ", " if not loop.last }}{% endfor %}.</p>{% endif %}
+    <p class="note">Threads posts are not counted here: Threads tags a post with one topic (the next card), not hashtags.</p>
   </div>
   <div class="card">
     <h2>Threads topics</h2>
@@ -144,16 +173,17 @@
   </div>
 </div>
 
-<div class="card" id="list">
-  <div class="head"><h2>The posts</h2>
+<details class="card fold" id="list" {% if list_open %}open{% endif %}>
+  <summary><h2>The posts</h2><span class="small muted">{{ counts.posts }} in this view · show</span></summary>
+  <div class="head">
     <div class="seg small-seg" role="group" aria-label="Order">
-      {% for k, l in (("score", "Best first"), ("interactions", "Most interactions"), ("newest", "Newest")) %}<a href="{{ link(sort=(k if k != 'score' else none)) }}#list" {% if sort == k %}aria-current="true"{% endif %}>{{ l }}</a>{% endfor %}
+      {% for k, l in (("score", "Best first"), ("interactions", "Most interactions"), ("newest", "Newest")) %}<a href="{{ link(sort=k) }}#list" {% if sort == k and list_open %}aria-current="true"{% endif %}>{{ l }}</a>{% endfor %}
     </div>
   </div>
   {% for r in listed %}
   <div class="post-card">
     <p class="post-text">{{ r.text or "(no text)" }}</p>
-    <p class="small muted">{{ r.platform|capitalize }} · {{ r.kind.label }}{% if r.parts > 1 %} ({{ r.parts }} posts){% endif %} · {{ r.posted_at|local }}
+    <p class="small muted">{{ r.platforms|map('capitalize')|join(', ') }} · {{ r.kind.label }}{% if r.parts > 1 %} ({{ r.parts }} posts){% endif %} · {{ r.posted_at|local }}
       {% if r.permalink %} · <a href="{{ r.permalink }}" rel="noopener noreferrer" target="_blank">Open</a>{% endif %}</p>
     <p class="small">{% if r.read %}<strong>{{ r.interactions|full }}</strong> interactions{% if r.score is not none %} · <strong>{{ '%.1f'|format(r.score) }}×</strong> usual{% endif %}
       {% if r.views is not none %} · {{ r.views|full }} views{% endif %}{% if r.reach is not none %} · {{ r.reach|full }} reached{% endif %}
@@ -164,11 +194,5 @@
   </div>
   {% else %}<p class="muted">No posts in this view.</p>{% endfor %}
   {% if counts.posts > listed|length %}<p class="note">The first {{ listed|length }} of {{ counts.posts }}; narrow the view to see others.</p>{% endif %}
-</div>
-
-{% if follower_charts %}
-<div class="grid {{ 'two' if follower_charts|length > 1 else '' }}">
-  {% for c in follower_charts %}<div class="card"><h2>{{ c.title }} followers</h2>{{ line_chart(c, ", " ~ w.label) }}</div>{% endfor %}
-</div>
-{% endif %}
+</details>
 {% endblock %}

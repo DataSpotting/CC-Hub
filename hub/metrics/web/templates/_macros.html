@@ -16,6 +16,20 @@
 {%- endif %}
 {%- endmacro %}
 
+{% macro units(current, link) -%}
+<div class="seg small-seg" role="group" aria-label="Add up by">
+  <span class="seg-label">By</span>
+  <a href="{{ link(by=none) }}" {% if not current %}aria-current="true"{% endif %} title="Day, week or month, whichever fits the period">Auto</a>
+  {%- for key, label in UNITS.items() %}
+  <a href="{{ link(by=key) }}" {% if current == key %}aria-current="true"{% endif %}>{{ label }}</a>
+  {%- endfor %}
+</div>
+{%- endmacro %}
+
+{% macro lift(x) -%}
+{%- if x is none %}<span class="muted">–</span>{% else %}<span class="lift {{ 'up' if x >= 1.15 else ('down' if x <= 0.87 else '') }}">{{ '%.2f'|format(x) }}×</span>{% endif -%}
+{%- endmacro %}
+
 {% macro delta(now, before, label) -%}
 {%- if before is not none and before > 0 -%}
   {%- set change = (now - before) / before * 100 -%}
@@ -82,7 +96,7 @@
 {%- endmacro %}
 
 {% macro kind(k) -%}
-<span class="kind"><i class="key slot-{{ KIND_SLOTS.get(k, 3) }}"></i>{{ "Short" if k == "short" else "Video" }}</span>
+<span class="kind"><i class="key slot-{{ KIND_SLOTS.get(k, 3) }}"></i>{{ KIND_ONE.get(k, "Video") }}</span>
 {%- endmacro %}
 
 {% macro run_status(status) -%}

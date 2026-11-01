@@ -160,16 +160,20 @@ def features_of(
     image_count: int | None,
     hour: int,
     weekday: int,
+    uses_hashtags: bool = True,
 ) -> Features:
+    """``uses_hashtags`` False for a platform where hashtags are not how a post is tagged (Threads
+    has one topic per post): "no hashtags" would then be a finding about nothing."""
     score = sentiment(text)
     values = {
         "length": length_bucket(len(text or "")),
-        "hashtags": hashtag_bucket(len(hashtags(text))),
         "has_image": "with a photo" if (image_count or 0) > 0 else "text only",
         "time_band": time_band(hour),
         "weekday": WEEKDAYS[weekday],
         "sentiment": sentiment_label(score),
     }
+    if uses_hashtags:
+        values["hashtags"] = hashtag_bucket(len(hashtags(text)))
     if format_label:
         values["format"] = format_label
     if author_field:

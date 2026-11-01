@@ -119,7 +119,7 @@ details.as-table .table-wrap { max-height: 320px; overflow: auto; margin-top: .4
 .hbars .value { font-variant-numeric: tabular-nums; color: var(--text-primary); font-size: .82rem; white-space: nowrap; }
 
 /* Sparkline */
-.spark { width: 96px; height: 24px; display: block; }
+.spark { width: 68px; height: 24px; display: block; }
 .spark path { fill: none; stroke: var(--series-1); stroke-width: 2; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
 
 /* Status: icon + label, never colour alone */
@@ -243,3 +243,19 @@ table.heat td a:hover, table.heat td a:focus-visible { box-shadow: inset 0 0 0 2
 .week-list { columns: 2; margin: 0; padding-left: 1.1rem; font-size: .9rem; }
 .heat-hint { display: none; margin: 0 0 .3rem; }
 @media (max-width: 560px) { nav.apps { order: 2; } .week-list { columns: 1; } .heat-hint { display: block; } }
+
+/* Day / week / month / quarter / year, the fourth series (a neutral "typical"), and folded sections */
+:root { --series-4: #85837b; }
+@media (prefers-color-scheme: dark) { :root { --series-4: #9a988f; } }
+.slot-4 { background: var(--series-4); }
+.plot .line.slot-4 { stroke: var(--series-4); background: none; stroke-dasharray: 6 4; }
+.seg .seg-label { padding: .25rem .4rem .25rem .5rem; color: var(--text-muted); font-size: .8rem; align-self: center; }
+.spark.alt path { stroke: var(--series-2); }
+details.fold > summary { cursor: pointer; display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; list-style: none; }
+details.fold > summary::-webkit-details-marker { display: none; }
+details.fold > summary h2 { margin: 0; }
+details.fold[open] > summary { margin-bottom: .6rem; }
+h2.section { margin: 1.4rem 0 .6rem; font-size: 1.1rem; }
+.lift.up { color: var(--good-text); font-weight: 600; } .lift.down { color: var(--bad-text); }
+table.titles tr.group-head th { background: var(--surface-2); font-size: .8rem; color: var(--text-secondary); text-align: left; padding: .2rem .5rem; }
+tr.thin td { color: var(--text-muted); } tfoot td { color: var(--text-secondary); border-top: 1px solid var(--axis); vertical-align: top; }

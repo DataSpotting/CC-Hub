@@ -11,13 +11,20 @@ where the posts come from changed (the daily copy here, not the posting database
   reaction are on different scales. A thread's numbers are the whole thread's, as the posting app
   stores them, so threads score higher by design.
 - Removed posts, dry runs and posts the platform never gave an id are left out, as there.
+- **A post sent to several platforms is one post** where platforms are not told apart ("All"):
+  the posting app's scheduled post is the link (``posting_item.scheduled_post_id``), see
+  ``merge_cross_posts``. Counts go by posts, interactions add up, and the score is the average of
+  the platform scores (each is against its own platform's usual, so they can be averaged).
+- **Best times use a long window and a fair reading**: ``load_timing`` takes the posts of the last
+  ``TIMING_DAYS`` and scores each on its day-7 reading, so a post a day old is not marked down for
+  having had no time, and a cell of the heatmap needs ``CELL_MIN`` different *posts*.
 """
 from __future__ import annotations
 
 import statistics
 from collections import defaultdict
 from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import text as sql
@@ -32,7 +39,12 @@ METRIC_NAMES = {"interactions": "Interactions", "views": "Views", "reach": "Reac
 SPIKE_MIN_DAYS = 7
 SPIKE_Z = 3.5
 #: A heatmap cell with fewer scored posts than this is drawn faint and never called "best".
-CELL_MIN = 2
+CELL_MIN = 3
+#: "Best times" windows the page offers: query value -> (label, days; None = everything).
+TIMING = {"90": ("Last 3 months", 90), "180": ("Last 6 months", 180), "365": ("Last 12 months", 365), "all": ("All time", None)}
+DEFAULT_TIMING = "90"
+#: The reading every post is compared at for timing (the posting app takes one 7 days after posting).
+TIMING_CHECKPOINT = 7
 EXAMPLES_PER_EMOTION = 3
 EXAMPLE_CHARS = 220
 TRIGGERS_SHOWN = 6
@@ -131,6 +143,16 @@ class PostRow:
     tags: tuple[str, ...] = ()
     features: text.Features | None = None
     score: float | None = None
+    #: The platforms this post went to (one, unless several are merged into one post).
+    platforms: tuple[str, ...] = ()
+    #: The posting app's scheduled post: posts that share it were one post sent to several platforms.
+    sched: int | None = None
+    #: Interactions at the day-7 reading, for timing (None until that reading is in).
+    early: int | None = None
+
+    def __post_init__(self) -> None:
+        if not self.platforms:
+            self.platforms = (self.platform,)
 
     @property
     def interactions(self) -> int | None:
@@ -152,7 +174,7 @@ async def load_posts(conn: AsyncConnection, since: datetime, until: datetime, tz
     """Posts that went out in [since, until), each with its latest reading."""
     rows = (await conn.execute(sql(
         "SELECT c.id, c.url, c.published_at, c.kind ckind, c.origin, s.name platform, "
-        "  p.content_type, p.kind_key, p.kind_label, p.topic, p.author_field, p.image_count, "
+        "  p.content_type, p.kind_key, p.kind_label, p.topic, p.author_field, p.image_count, p.scheduled_post_id, "
         "  (SELECT t.body FROM content_text t WHERE t.content_item_id = c.id ORDER BY t.fetched_at DESC, t.id DESC LIMIT 1) body "
         "FROM content_item c JOIN account a ON a.id = c.account_id JOIN source s ON s.id = a.source_id "
         "LEFT JOIN posting_item p ON p.content_item_id = c.id "
@@ -182,17 +204,25 @@ async def load_posts(conn: AsyncConnection, since: datetime, until: datetime, tz
             likes=snap.likes if snap else None, reposts=snap.reposts if snap else None,
             replies=snap.comments if snap else None, quotes=snap.quotes if snap else None,
             views=snap.views if snap else None, saves=snap.saves if snap else None, reach=snap.reach if snap else None,
-            parts=(snap.thread_posts or 1) if snap else 1, tags=tuple(dict.fromkeys(text.hashtags(body))),
+            parts=(snap.thread_posts or 1) if snap else 1,
+            # Threads tags a post with one topic, not hashtags, so its hashtags are not measured.
+            tags=() if r.platform == "threads" else tuple(dict.fromkeys(text.hashtags(body))),
+            platforms=(r.platform,), sched=r.scheduled_post_id,
         ))
     return out
 
 
-def score_posts(rows: list[PostRow]) -> None:
-    """Each post's features and its score against its platform's usual, in place."""
+def score_posts(rows: list[PostRow], early: bool = False) -> None:
+    """Each post's features and its score against its platform's usual, in place.
+
+    ``early`` scores the day-7 reading (``PostRow.early``) instead of the latest one, for timing."""
+    def value(row: PostRow) -> int | None:
+        return row.early if early else row.interactions
+
     by_platform: dict[str, list[int]] = defaultdict(list)
     for row in rows:
-        if row.interactions is not None:
-            by_platform[row.platform].append(row.interactions)
+        if value(row) is not None:
+            by_platform[row.platform].append(value(row))
     baseline = {}
     for platform, values in by_platform.items():
         usual = statistics.median(values)
@@ -200,9 +230,76 @@ def score_posts(rows: list[PostRow]) -> None:
     for row in rows:
         row.features = text.features_of(
             text=row.text, format_label=None if row.kind.key == OUTSIDE else row.kind.label,
-            author_field=row.author_field, image_count=row.image_count, hour=row.local.hour, weekday=row.local.weekday())
-        if row.interactions is not None and row.platform in baseline:
-            row.score = row.interactions / baseline[row.platform]
+            author_field=row.author_field, image_count=row.image_count, hour=row.local.hour, weekday=row.local.weekday(),
+            uses_hashtags=row.platform != "threads")
+        row.score = value(row) / baseline[row.platform] if value(row) is not None and row.platform in baseline else None
+
+
+def merge_cross_posts(rows: list[PostRow]) -> list[PostRow]:
+    """One post sent to Bluesky, Mastodon, Threads, Facebook and Instagram is one post, not five.
+
+    Rows that share the posting app's scheduled post are merged into one (the earliest time; the
+    text of the platform that is not Threads, the longest if several, because Threads' own text can
+    be shorter; interactions, views, reach and saves summed, a number nobody reported staying
+    unknown). Its score is the average of the platforms' scores, as each is already against its own
+    platform's usual. Call after ``score_posts``. A post made outside the app has no scheduled post
+    and stays as it is.
+    """
+    groups: dict[int, list[PostRow]] = defaultdict(list)
+    for r in rows:
+        if r.sched is not None:
+            groups[r.sched].append(r)
+    out: list[PostRow] = []
+    done: set[int] = set()
+    for r in rows:
+        group = groups.get(r.sched, []) if r.sched is not None else []
+        if len(group) < 2:
+            out.append(r)
+            continue
+        if r.sched in done:
+            continue
+        done.add(r.sched)
+        rep = max(group, key=lambda m: (m.platform != "threads", len(m.text), -m.id))
+        scores = [m.score for m in group if m.score is not None]
+        early = [m.early for m in group if m.early is not None]
+        threads = next((m.topic for m in group if m.topic), None)
+        out.append(replace(
+            rep, platforms=tuple(sorted({p for m in group for p in m.platforms})), topic=threads or rep.topic,
+            posted_at=min(m.posted_at for m in group), local=min(m.local for m in group),
+            read=any(m.read for m in group), likes=total(m.likes for m in group), reposts=total(m.reposts for m in group),
+            replies=total(m.replies for m in group), quotes=total(m.quotes for m in group), views=total(m.views for m in group),
+            saves=total(m.saves for m in group), reach=total(m.reach for m in group), parts=max(m.parts for m in group),
+            tags=tuple(dict.fromkeys(t for m in group for t in m.tags)),
+            score=sum(scores) / len(scores) if scores else None, early=sum(early) if early else None))
+    return out
+
+
+async def early_readings(conn: AsyncConnection, ids: list[int]) -> dict[int, int]:
+    """Each post's interactions at its day-7 reading (a post without one is not in the result)."""
+    if not ids:
+        return {}
+    from sqlalchemy import bindparam
+
+    result = await conn.execute(sql(
+        "SELECT content_item_id, likes, reposts, comments, quotes FROM item_snapshot "
+        "WHERE content_item_id IN :ids AND basis = 'cumulative' AND checkpoint = :cp ORDER BY taken_at"
+    ).bindparams(bindparam("ids", expanding=True)), {"ids": ids, "cp": TIMING_CHECKPOINT})
+    return {r.content_item_id: sum(v or 0 for v in (r.likes, r.reposts, r.comments, r.quotes)) for r in result}
+
+
+async def load_timing(conn: AsyncConnection, until: datetime, tz: ZoneInfo, days: int | None,
+                      platform: str = "") -> tuple[list[PostRow], int]:
+    """The posts that say when to post: the last ``days`` before ``until`` (None: all of them), each
+    scored on its day-7 reading, one row per post. The second number is how many posts were left out
+    for having no day-7 reading yet (too young, or not read)."""
+    since = until - timedelta(days=days) if days else datetime(2000, 1, 1)
+    rows = await load_posts(conn, since, until, tz, platform)
+    early = await early_readings(conn, [r.id for r in rows])
+    for r in rows:
+        r.early = early.get(r.id)
+    kept = [r for r in rows if r.early is not None]
+    score_posts(kept, early=True)
+    return (kept if platform else merge_cross_posts(kept)), len(rows) - len(kept)
 
 
 def narrow(rows: list[PostRow], f: Filters) -> list[PostRow]:
@@ -211,7 +308,7 @@ def narrow(rows: list[PostRow], f: Filters) -> list[PostRow]:
     if f.sentiment:
         out = [r for r in out if r.features and r.features.sentiment_label == f.sentiment]
     if f.word:
-        out = [r for r in out if f.word in text.words(r.text) or f"#{f.word.lstrip('#')}" in text.hashtags(r.text)]
+        out = [r for r in out if f.word in text.words(r.text) or f"#{f.word.lstrip('#')}" in r.tags]
     if f.weekday is not None:
         out = [r for r in out if r.local.weekday() == f.weekday]
     if f.hour is not None:
@@ -285,7 +382,9 @@ def detect_spikes(rows: list[PostRow], metric: str) -> list[dict]:
 
 def best_times(rows: list[PostRow]) -> dict:
     """Weekday x hour, local: posts and their average score. ``top``: the three best cells with at
-    least ``CELL_MIN`` scored posts; thinner cells are shown faint and never called best."""
+    least ``CELL_MIN`` scored posts; thinner cells are shown faint and never called best. ``days``
+    and ``bands`` say the same by weekday and by part of the day, which have more posts behind each
+    figure than a single hour does."""
     scores: dict[tuple[int, int], list[float]] = defaultdict(list)
     counts: dict[tuple[int, int], int] = defaultdict(int)
     for r in rows:
@@ -299,7 +398,27 @@ def best_times(rows: list[PostRow]) -> dict:
         cells[key] = {"weekday": key[0], "hour": key[1], "posts": n,
                       "score": round(sum(s) / len(s), 2) if s else None, "thin": len(s) < CELL_MIN}
     ranked = sorted((c for c in cells.values() if not c["thin"]), key=lambda c: (-c["score"], c["weekday"], c["hour"]))
-    return {"cells": cells, "top": ranked[:3], "max": max((c["score"] for c in cells.values() if c["score"] is not None), default=0)}
+
+    def marginal(key_of, labels: list[str]) -> list[dict]:
+        by: dict[str, list[float]] = defaultdict(list)
+        n: dict[str, int] = defaultdict(int)
+        for r in rows:
+            n[key_of(r)] += 1
+            if r.score is not None:
+                by[key_of(r)].append(r.score)
+        out = [{"label": label, "posts": n[label], "score": round(sum(by[label]) / len(by[label]), 2) if by[label] else None,
+                "thin": len(by[label]) < CELL_MIN} for label in labels]
+        best = max((o for o in out if not o["thin"]), key=lambda o: o["score"], default=None)
+        for o in out:
+            o["best"] = o is best
+        return out
+
+    bands = [label for _, _, label in text.TIME_BANDS] + ["night"]
+    return {"cells": cells, "top": ranked[:3], "max": max((c["score"] for c in cells.values() if c["score"] is not None), default=0),
+            "days": marginal(lambda r: text.WEEKDAYS[r.local.weekday()], list(text.WEEKDAYS)),
+            "bands": marginal(lambda r: text.time_band(r.local.hour), bands),
+            "posts": len(rows), "first": min((r.local.date() for r in rows), default=None),
+            "last": max((r.local.date() for r in rows), default=None)}
 
 
 def _bars(rows: list[PostRow], key_of, label_of) -> list[dict]:
@@ -351,13 +470,13 @@ def emotion_examples(rows: list[PostRow], per: int = EXAMPLES_PER_EMOTION) -> di
 
 
 def leaderboards(rows: list[PostRow]) -> dict:
-    """Hashtags across every platform, and Threads' one topic per post on its own board."""
+    """Hashtags across the platforms that use them (not Threads), and Threads' one topic per post on its own board."""
     def entry(r: PostRow, labels: list[str]) -> text.Entry:
         return text.Entry(labels, r.id, r.platform, r.score, r.interactions, r.posted_at.isoformat())
 
     return {
         "hashtags": text.leaderboard(entry(r, [f"#{t.lstrip('#')}" for t in r.tags]) for r in rows if r.tags),
-        "topics": text.leaderboard(entry(r, [r.topic]) for r in rows if r.platform == "threads" and r.topic),
+        "topics": text.leaderboard(entry(r, [r.topic]) for r in rows if "threads" in r.platforms and r.topic),
     }
 
 

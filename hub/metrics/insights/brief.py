@@ -80,6 +80,7 @@ async def build(conn: AsyncConnection, week_start: date, tz: ZoneInfo, now: date
     before = ps.local_day_start(week_start - WEEK, tz)
     history = await ps.load_posts(conn, until - timedelta(days=HISTORY_DAYS), until, tz)
     ps.score_posts(history)
+    history = ps.merge_cross_posts(history)  # a post sent to five platforms is one post
     week = [r for r in history if since <= r.posted_at < until]
     last_week = [r for r in history if before <= r.posted_at < since]
     table = ps.reasons_table(history)
@@ -92,7 +93,9 @@ async def build(conn: AsyncConnection, week_start: date, tz: ZoneInfo, now: date
     formats = [f for f in ps.format_bars(week) if f["score"] is not None and f["read"] >= FORMAT_NEEDS]
     best_format, worst_format = (formats[0] if formats else None), (formats[-1] if len(formats) > 1 else None)
     feelings = [f for f in ps.emotion_bars(week) if f["key"] != emotions.NEUTRAL and f["score"] is not None and f["read"] >= FORMAT_NEEDS]
-    times = ps.best_times(history)
+    # When to post comes from the same long, day-7 reading the Posts page uses, not from this week.
+    timing, _ = await ps.load_timing(conn, until, tz, HISTORY_DAYS)
+    times = ps.best_times(timing)
     best_slot = times["top"][0] if times["top"] else None
     boards = ps.leaderboards(history)
     top_tag = boards["hashtags"]["ranked"][0] if boards["hashtags"]["ranked"] else None

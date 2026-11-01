@@ -41,7 +41,8 @@ SPIKE_Z = 3.5
 #: A heatmap cell with fewer scored posts than this is drawn faint and never called "best".
 CELL_MIN = 3
 #: "Best times" windows the page offers: query value -> (label, days; None = everything).
-TIMING = {"90": ("Last 3 months", 90), "180": ("Last 6 months", 180), "365": ("Last 12 months", 365), "all": ("All time", None)}
+TIMING = {"7": ("Last 7 days", 7), "28": ("Last 28 days", 28), "90": ("Last 90 days", 90), "365": ("Last 12 months", 365),
+          "all": ("All time", None)}
 DEFAULT_TIMING = "90"
 #: The reading every post is compared at for timing (the posting app takes one 7 days after posting).
 TIMING_CHECKPOINT = 7

@@ -422,16 +422,19 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
         best_quarter = ranked[: max(1, -(-len(ranked) // 4))] if ranked else []
         sentiment_rows = view("sentiment")
         tones = {t: sum(1 for r in sentiment_rows if r.features.sentiment_label == t) for t in ("positive", "neutral", "negative")}
-        follower_charts = []
-        for name in names:
-            # A follower count is a level, not an amount: each point is the count at the end of the
-            # day / week / month ..., never a sum.
-            kept = [(span, v) for span, v in zip(spans, q.bucket_last(follow.get(name, []), spans), strict=True) if v is not None]
-            if len(kept) > 1:
-                f_labels, f_short = q.bucket_labels(unit, [sp for sp, _ in kept])
-                follower_charts.append(charts.LineChart(
-                    name.capitalize(), f_labels, [charts.Series(f"{name.capitalize()} followers", 1, [v for _, v in kept])],
-                    unit="followers", id=f"followers-{name}", axis_count=3, short_labels=f_short))
+        # One line: the followers of every platform added together (or of the one chosen). A count is
+        # a level, not an amount, so each platform contributes its count at the end of the day / week /
+        # month ..., and a platform counts from its first reading.
+        ends = [q.bucket_last(follow.get(name, []), spans) for name in names]
+        totals_by_span = [(span, sum(v for v in at if v is not None)) for span, *at in zip(spans, *ends, strict=True)
+                          if any(v is not None for v in at)] if ends else []
+        follower_chart = None
+        if len(totals_by_span) > 1:
+            f_labels, f_short = q.bucket_labels(unit, [sp for sp, _ in totals_by_span])
+            follower_chart = charts.LineChart(
+                f"{platform.capitalize()} followers" if platform else "Followers, all platforms", f_labels,
+                [charts.Series(f"{platform.capitalize()} followers" if platform else "Followers", 1, [v for _, v in totals_by_span])],
+                unit="followers", id="followers", short_labels=f_short)
 
         link = make_link("/posts", params)
         extra = ("&platform=" + platform if platform else "") + ("&metric=" + metric if metric != "interactions" else "") \
@@ -450,7 +453,7 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
                     listed=listed, growth=growth, reasons={r.id: ps.reasons_for(r, table) for r in listed},
                     list_open="sort" in params,
                     counts={"posts": len(shown), "read": sum(1 for r in shown if r.read), "unscored": sum(1 for r in shown if r.score is None)},
-                    follower_charts=follower_charts, FEATURES=insight_text.FEATURE_TITLES,
+                    follower_chart=follower_chart, FEATURES=insight_text.FEATURE_TITLES,
                     WEEKDAYS=brief.WEEKDAYS, hour_label=brief.hour_label, METRIC_NAMES=ps.METRIC_NAMES)
 
     # ---- video insights: retention overall, length, titles --------------------------------

@@ -49,16 +49,18 @@
 <p class="note">{{ counts.read }} of {{ counts.posts }} posts read so far{% if counts.unscored %}; {{ counts.unscored }} not scored yet{% endif %}.
   A score compares a post with what is usual on its platform over these days: 2× is twice your usual. A thread counts its whole thread.</p>
 
-{% if follower_charts %}
-<div class="grid {{ 'two' if follower_charts|length > 1 else '' }}">
-  {% for c in follower_charts %}<div class="card"><div class="head"><h2>{{ c.title }} followers</h2>{% if loop.first %}{{ units(by, link) }}{% endif %}</div>{{ line_chart(c, ", " ~ w.label) }}
-    {% if loop.last %}<p class="note">Followers are a count, so each point is the count at the end of the {{ unit }}, not a sum.</p>{% endif %}</div>{% endfor %}
+{% if follower_chart %}
+<div class="card">
+  <div class="head"><h2>{{ follower_chart.title }}</h2>{{ units(by, link) }}</div>
+  {{ line_chart(follower_chart, ", " ~ w.label) }}
+  <p class="note">{% if platform %}{{ platform|capitalize }}'s{% else %}Every platform's{% endif %} followers{% if not platform %} added together{% endif %}: each point is the count at the end of the {{ unit }}, not a sum over it.
+    A platform counts from its first daily reading. Pick a platform above to see it alone.</p>
 </div>
 {% endif %}
 
 <div class="card">
   <div class="head"><h2>{{ chart.title }}</h2>
-    {% if not follower_charts %}{{ units(by, link) }}{% endif %}
+    {% if not follower_chart %}{{ units(by, link) }}{% endif %}
     <div class="seg small-seg" role="group" aria-label="Number">
       {% for m in ("interactions", "views", "reach", "likes", "reposts", "replies") %}<a href="{{ link(metric=(m if m != 'interactions' else none)) }}" {% if metric == m %}aria-current="true"{% endif %}>{{ METRIC_NAMES[m] }}</a>{% endfor %}
     </div>

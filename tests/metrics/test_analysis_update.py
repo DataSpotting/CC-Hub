@@ -144,7 +144,7 @@ async def test_the_pages_hide_the_post_list_put_followers_first_and_add_up_by_th
     await login(client)
     page = (await client.get("/posts?period=90")).text
     assert 'id="list"' in page and 'id="list" open' not in page  # there, but folded away
-    assert page.index("Bluesky followers") < page.index("by the day posts went out")
+    assert page.index("Followers, all platforms") < page.index("by the day posts went out")
     assert 'id="list" open' in (await client.get("/posts?period=90&sort=newest")).text
     quarterly = (await client.get("/posts?period=all&by=quarter")).text
     assert "per quarter" in quarterly
@@ -215,3 +215,15 @@ def test_title_wording_is_compared_with_the_usual_video_of_its_own_kind():
     f = yti.title_features("WOW: 5 Ways You Lost!")
     assert f["caps"] == "has an ALL-CAPS word" and f["number"] == "has a number" and f["you"] == "speaks to “you”"
     assert f["separator"] == "has a colon, dash or pipe" and f["exclaim"] == "has an exclamation mark"
+
+
+async def test_followers_are_one_line_the_platforms_added_together_or_the_one_chosen(site):  # noqa: F811
+    client, *_ = site
+    await login(client)
+    allp = (await client.get("/posts?period=28")).text
+    assert allp.count("Followers, all platforms") >= 1 and "Bluesky followers" not in allp
+    one = (await client.get("/posts?period=28&platform=bluesky")).text
+    assert "Bluesky followers" in one and "Followers, all platforms" not in one
+    # the seed: bluesky 820, mastodon 310, facebook 1500, threads 240 on the last day
+    assert "2,870" in allp  # the tile and the line's end label are the same sum
+    assert [k for k in ps.TIMING] == ["7", "28", "90", "365", "all"] and ps.DEFAULT_TIMING == "90"

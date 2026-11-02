@@ -82,7 +82,18 @@ class LineChart:
 
     def __post_init__(self) -> None:
         top = max((v for s in self.series for v in s.values), default=0)
-        self.ticks = nice_ticks(top)
+        low = min((v for s in self.series for v in s.values), default=0)
+        if low < 0:
+            # A change can be a loss: ticks below zero in the same steps as above it.
+            up = nice_ticks(max(top, 0))
+            step = up[1] - up[0] if len(up) > 1 else 1
+            down = nice_ticks(-low)
+            step = max(step, down[1] - down[0] if len(down) > 1 else 1)
+            below = [-step * k for k in range(math.ceil(-low / step), 0, -1)]
+            above = [step * k for k in range(0, max(math.ceil(top / step), 0) + 1)] if top > 0 else [0.0]
+            self.ticks = [round(t, 10) for t in below + above]
+        else:
+            self.ticks = nice_ticks(top)
         n = len(self.labels)
         if n:
             wanted = min(n, self.axis_count)
@@ -94,6 +105,10 @@ class LineChart:
     def top(self) -> float:
         return self.ticks[-1] or 1
 
+    @property
+    def bottom(self) -> float:
+        return min(self.ticks[0], 0)
+
     def x(self, i: int) -> float:
         """Position of point i across the plot, 0..100 (%)."""
         n = len(self.labels)
@@ -101,13 +116,15 @@ class LineChart:
 
     def y(self, v: float) -> float:
         """Position of a value down the plot, 0 (top) .. 100 (%)."""
-        return 100 - max(v, 0) / self.top * 100
+        span = (self.top - self.bottom) or 1
+        return 100 - (min(max(v, self.bottom), self.top) - self.bottom) / span * 100
 
     def path(self, s: Series) -> str:
         return " ".join(f"{'M' if i == 0 else 'L'}{self.x(i) * 10:.1f} {self.y(v) * 10:.1f}" for i, v in enumerate(s.values))
 
     def area(self, s: Series) -> str:
-        return f"{self.path(s)} L{self.x(len(s.values) - 1) * 10:.1f} 1000 L{self.x(0) * 10:.1f} 1000 Z"
+        zero = self.y(0) * 10
+        return f"{self.path(s)} L{self.x(len(s.values) - 1) * 10:.1f} {zero:.1f} L{self.x(0) * 10:.1f} {zero:.1f} Z"
 
     def end_labels(self) -> list[tuple[Series, float, str]]:
         """Values at the line ends, only where they do not crowd each other (the legend carries identity)."""

@@ -367,6 +367,7 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
         sort = params.get("sort") if params.get("sort") in ("score", "newest", "interactions") else "score"
         by = q.unit_key(params.get("by"))
         timing = params.get("timing") if params.get("timing") in ps.TIMING else ps.DEFAULT_TIMING
+        fview = "total" if params.get("followers") == "total" else "change"
         async with engine.connect() as conn:
             eras = await era_rules.all_eras(conn)
             accounts = await q.platform_accounts(conn)
@@ -424,18 +425,24 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
         tones = {t: sum(1 for r in sentiment_rows if r.features.sentiment_label == t) for t in ("positive", "neutral", "negative")}
         # One line: the followers of every platform added together (or of the one chosen). A count is
         # a level, not an amount, so each platform contributes its count at the end of the day / week /
-        # month ..., and a platform counts from its first reading.
+        # month ..., and a platform counts from its first reading. "Change" is each bucket's net gain:
+        # worked out per platform and then added, and only where a platform has a reading in both that
+        # bucket and the one before -- so a platform whose counts start later is not a sudden "+188".
         ends = [q.bucket_last(follow.get(name, []), spans) for name in names]
-        totals_by_span = [(span, sum(v for v in at if v is not None)) for span, *at in zip(spans, *ends, strict=True)
-                          if any(v is not None for v in at)] if ends else []
+        if fview == "change":
+            points = [(spans[i], sum(e[i] - e[i - 1] for e in ends if e[i] is not None and e[i - 1] is not None))
+                      for i in range(1, len(spans)) if any(e[i] is not None and e[i - 1] is not None for e in ends)]
+        else:
+            points = [(span, sum(v for v in at if v is not None)) for span, *at in zip(spans, *ends, strict=True)
+                      if any(v is not None for v in at)] if ends else []
         follower_chart = None
-        if len(totals_by_span) > 1:
-            f_labels, f_short = q.bucket_labels(unit, [sp for sp, _ in totals_by_span])
+        if len(points) > (0 if fview == "change" else 1):
+            f_labels, f_short = q.bucket_labels(unit, [sp for sp, _ in points])
+            who = f"{platform.capitalize()} followers" if platform else "Followers, all platforms"
             follower_chart = charts.LineChart(
-                f"{platform.capitalize()} followers" if platform else "Followers, all platforms", f_labels,
-                [charts.Series(f"{platform.capitalize()} followers" if platform else "Followers", 1, [v for _, v in totals_by_span])],
-                unit="followers", id="followers", short_labels=f_short)
-
+                who + (f", gained per {unit}" if fview == "change" else ""), f_labels,
+                [charts.Series("Net new followers" if fview == "change" else who, 1, [v for _, v in points])],
+                unit="new followers" if fview == "change" else "followers", id="followers", short_labels=f_short)
         follow_first = min((p[0][0] for p in follow.values() if p), default=None)
         link = make_link("/posts", params)
         extra = ("&platform=" + platform if platform else "") + ("&metric=" + metric if metric != "interactions" else "") \
@@ -454,7 +461,7 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
                     listed=listed, growth=growth, reasons={r.id: ps.reasons_for(r, table) for r in listed},
                     list_open="sort" in params,
                     counts={"posts": len(shown), "read": sum(1 for r in shown if r.read), "unscored": sum(1 for r in shown if r.score is None)},
-                    follower_chart=follower_chart, follow_first=follow_first, FEATURES=insight_text.FEATURE_TITLES,
+                    follower_chart=follower_chart, follow_first=follow_first, fview=fview, FEATURES=insight_text.FEATURE_TITLES,
                     WEEKDAYS=brief.WEEKDAYS, hour_label=brief.hour_label, METRIC_NAMES=ps.METRIC_NAMES)
 
     # ---- video insights: retention overall, length, titles --------------------------------
@@ -495,9 +502,11 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
     @app.get("/titles", response_class=HTMLResponse)
     async def titles_page(request: Request):
         key, today, videos, _, yt = await video_rows(request.query_params)
-        results = {k: yti.analyse_titles(videos, k, today) for k in yti.KINDS}
+        # One kind at a time (videos unless chosen): the kinds are never compared with each other.
+        kind = request.query_params.get("kind") if request.query_params.get("kind") in yti.KINDS else "video"
+        result = yti.analyse_titles(videos, kind, today)
         counts = {k: sum(1 for v in videos if v["kind"] == k) for k in yti.KINDS}
-        return page(request, "titles.html", nav="titles", period=key, yt=yt, results={k: v for k, v in results.items() if v},
+        return page(request, "titles.html", nav="titles", period=key, yt=yt, result=result, kind=kind,
                     counts=counts, KINDS=yti.KINDS, KIND_LONG=yti.KIND_NAMES, METRICS=yti.METRICS, SHORT=yti.SHORT_METRICS,
                     MIN_VIEWS=yti.MIN_VIEWS, MIN_VIDEOS=yti.MIN_VIDEOS, MIN_GROUP=yti.MIN_GROUP)
 

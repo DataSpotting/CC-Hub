@@ -163,7 +163,9 @@ async def test_retention_and_titles_pages_render_and_keep_the_kinds_apart(site):
     assert "<h2>Shorts</h2>" in page and "<h2>Live streams</h2>" not in page  # only the Shorts have a curve in the sample
     assert "Not enough videos yet" in page  # the small sample channel has fewer than 10 of any kind
     titles = (await client.get("/titles?period=365")).text
-    assert "Not enough titles yet" in titles
+    assert "Not enough videos here yet" in titles and "How to read this" in titles
+    assert 'href="/titles?kind=video&amp;period=365" aria-current="true"' in titles or 'kind=video&period=365" aria-current' in titles
+    assert "Not enough shorts here yet" in (await client.get("/titles?kind=short")).text
     assert (await client.get("/retention?period=7")).status_code == 200 and (await client.get("/titles?period=bogus")).status_code == 200
 
 
@@ -261,3 +263,20 @@ async def test_all_time_on_the_posts_page_starts_at_the_first_post_and_the_follo
     first = min(datetime(2026, 10, 31, 3) - timedelta(days=n * 3, hours=4 + (n % 4) * 3) for n in range(12))
     assert ps.to_local(first, TZ).strftime("%b") in page  # the window opens on the first post's day, not ten years back
     assert "Known gap" in (await client.get("/?period=28")).text
+
+
+async def test_the_follower_chart_shows_change_by_default_and_the_total_on_request(site):  # noqa: F811
+    client, *_ = site
+    await login(client)
+    change = (await client.get("/posts?period=28&by=week")).text
+    assert "Followers, all platforms, gained per week" in change and "Net new followers" in change
+    total = (await client.get("/posts?period=28&followers=total")).text
+    assert "Followers, all platforms</h2>" in total and "gained per" not in total
+
+
+def test_a_chart_with_a_loss_draws_below_zero():
+    from cypher_metrics.web.charts import LineChart, Series
+
+    c = LineChart("t", ["a", "b", "c"], [Series("x", 1, [5, -3, 12])])
+    assert c.ticks[0] < 0 < c.ticks[-1] and 0 in c.ticks
+    assert c.y(-3) > c.y(0) > c.y(12)

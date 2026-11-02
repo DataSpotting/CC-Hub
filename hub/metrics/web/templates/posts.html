@@ -49,19 +49,25 @@
 <p class="note">{{ counts.read }} of {{ counts.posts }} posts read so far{% if counts.unscored %}; {{ counts.unscored }} not scored yet{% endif %}.
   A score compares a post with what is usual on its platform over these days: 2× is twice your usual. A thread counts its whole thread.</p>
 
-{% if follower_chart %}
+{% if follower_chart or follow_first %}
 <div class="card">
-  <div class="head"><h2>{{ follower_chart.title }}</h2>{{ units(by, link) }}</div>
-  {{ line_chart(follower_chart, ", " ~ w.label) }}
-  <p class="note">{% if platform %}{{ platform|capitalize }}'s{% else %}Every platform's{% endif %} followers{% if not platform %} added together{% endif %}: each point is the count at the end of the {{ unit }}, not a sum over it.
-    A platform counts from its first daily reading. Pick a platform above to see it alone.</p>
+  <div class="head"><h2>{{ follower_chart.title if follower_chart else "Followers" }}</h2>
+    <div class="seg small-seg" role="group" aria-label="Followers as">
+      <a href="{{ link(followers=none) }}" {% if fview == "change" %}aria-current="true"{% endif %}>Change</a>
+      <a href="{{ link(followers='total') }}" {% if fview == "total" %}aria-current="true"{% endif %}>Total</a>
+    </div>
+    {{ units(by, link) }}</div>
+  {% if follower_chart %}{{ line_chart(follower_chart, ", " ~ w.label) }}{% else %}<p class="muted small">Not enough follower readings in these days for a change yet.</p>{% endif %}
+  <p class="note">{% if fview == "change" %}Net followers gained in each {{ unit }}{% if not platform %}, every platform's gain added together{% endif %} (below zero is a loss). Each platform counts only once it has a reading in both that {{ unit }} and the one before, so a platform whose counts start later never shows as a sudden jump; the first {{ unit }} has nothing before it and is left out.
+    {% else %}{% if platform %}{{ platform|capitalize }}'s{% else %}Every platform's{% endif %} followers{% if not platform %} added together{% endif %}: each point is the count at the end of the {{ unit }}, not a sum over it. A platform counts from its first daily reading.{% endif %}
+    Pick a platform above to see it alone.</p>
   {% if follow_first %}<p class="note"><strong>Known gap:</strong> follower counts start {{ follow_first|day }}. The platforms report only today's count, so there is no follower history from before the posting app began recording one; follower change can only be measured from then. Posts and interactions go back to each account's first post once the posting app's “Load full history” has run.</p>{% endif %}
 </div>
 {% endif %}
 
 <div class="card">
   <div class="head"><h2>{{ chart.title }}</h2>
-    {% if not follower_chart %}{{ units(by, link) }}{% endif %}
+    {% if not (follower_chart or follow_first) %}{{ units(by, link) }}{% endif %}
     <div class="seg small-seg" role="group" aria-label="Number">
       {% for m in ("interactions", "views", "reach", "likes", "reposts", "replies") %}<a href="{{ link(metric=(m if m != 'interactions' else none)) }}" {% if metric == m %}aria-current="true"{% endif %}>{{ METRIC_NAMES[m] }}</a>{% endfor %}
     </div>

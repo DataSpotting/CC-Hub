@@ -6,25 +6,38 @@
   <div>
     <h1>Titles</h1>
     <p class="muted small">What the wording of a title goes with: views, likes, comments, shares, subscribers and how much is watched.
-      Shorts, videos and live streams are compared only with their own kind.
       {% if period != "all" %}Videos published in the last {{ PERIODS[period][0]|lower }}.{% else %}Every video.{% endif %}</p>
   </div>
 </div>
-<div class="filters"><div class="seg" role="group" aria-label="Published in">
-  {%- for key, (label, _) in PERIODS.items() %}<a href="/titles?period={{ key }}" {% if key == period %}aria-current="true"{% endif %}>{{ label if key != "all" else "All videos" }}</a>{% endfor %}
-</div></div>
-
-<div class="card">
-  <p class="small">Each figure is a <strong>lift</strong>: the median video with that wording, against the usual video of its kind (1.00× is usual, 1.50× is half as much again).
-    Views are the first 28 days; the rest are per 1,000 views, or the average percentage watched, and need {{ MIN_VIEWS }} views.
-    Wording is not the only difference between two titles: a title about a big story and its own wording cannot be told apart here, so read these as hints to test, not rules.
-    Groups of fewer than {{ MIN_GROUP }} videos are greyed.</p>
+<div class="filters">
+  <div class="seg" role="group" aria-label="Kind">
+    {% for k in KINDS %}<a href="/titles?kind={{ k }}{{ '&period=' ~ period if period != 'all' }}" {% if k == kind %}aria-current="true"{% endif %}>{{ KIND_LONG[k] }} <span class="muted">{{ counts[k] }}</span></a>{% endfor %}
+  </div>
+  <div class="seg" role="group" aria-label="Published in">
+    {%- for key, (label, _) in PERIODS.items() %}<a href="/titles?kind={{ kind }}&period={{ key }}" {% if key == period %}aria-current="true"{% endif %}>{{ label if key != "all" else "All videos" }}</a>{% endfor %}
+  </div>
 </div>
 
-{% if not yt %}<div class="card"><p>No YouTube data yet. It appears after the first pull; see the <a href="/admin">admin page</a>.</p></div>{% endif %}
-{% for k in KINDS %}{% if results.get(k) %}{% set r = results[k] %}
+<details class="card fold" {% if not result %}open{% endif %}>
+  <summary><h2>How to read this</h2><span class="small muted">show</span></summary>
+  <ol class="small how">
+    <li><strong>Every {{ KIND_ONE[kind]|lower }} is given six numbers:</strong> views in its first 28 days (so old and new videos are compared over the same stretch of life),
+      the average % watched, and likes, comments, shares and net subscribers per 1,000 views. A video needs {{ MIN_VIEWS }} views for the last five, or a handful of views would decide them.</li>
+    <li><strong>“Usual” is the median {{ KIND_ONE[kind]|lower }}</strong> on each number. Only {{ KIND_LONG[kind]|lower }} are compared, never against the other kinds.</li>
+    <li><strong>Each title is described</strong> by things anyone can see: its length, whether it asks a question, has a number, a colon or dash, an ALL-CAPS word, “!”, an emoji, a hashtag, says “you”, and its tone and emotion (the same word lists as the Posts page).</li>
+    <li><strong>A lift</strong> is the median video with that wording divided by usual. <span class="lift up">1.50×</span> means the typical video worded that way got half as much again;
+      <span class="lift down">0.70×</span> means 30% less; around 1.00× (no colour) means no difference. Green and red start at 15% either way.</li>
+    <li><strong>Read across a row</strong> for one kind of wording, or down a column for one number. A pattern is worth trying when the same row is green on several columns and both its groups have plenty of videos; greyed rows have fewer than {{ MIN_GROUP }} and are noise.</li>
+    <li><strong>Words</strong> work the same way, for words in at least {{ MIN_GROUP }} titles; “overall” is the average of the word's six lifts. A word is usually a topic, so this says as much about what you covered as how you worded it.</li>
+  </ol>
+  <p class="note">This finds what goes together, not what causes what: a title about a big story and its wording cannot be told apart. Treat a strong lift as something to test on the next few videos.</p>
+</details>
+
+{% if not yt %}<div class="card"><p>No YouTube data yet. It appears after the first pull; see the <a href="/admin">admin page</a>.</p></div>
+{% elif not result %}<div class="card"><p class="muted">Not enough {{ KIND_LONG[kind]|lower }} here yet: this needs {{ MIN_VIDEOS }} ({{ counts[kind] }} in this view).</p></div>
+{% else %}{% set r = result %}
 <div class="card">
-  <div class="head"><h2>{{ KIND_LONG[k] }}</h2><span class="small muted">{{ r.videos }} titles</span></div>
+  <div class="head"><h2>{{ KIND_LONG[kind] }}: wording</h2><span class="small muted">{{ r.videos }} titles</span></div>
   <div class="table-wrap"><table class="titles">
     <thead><tr><th>Wording</th><th class="num">Videos</th>{% for key, label in METRICS.items() %}<th class="num" title="{{ label }}">{{ SHORT[key] }}</th>{% endfor %}</tr></thead>
     <tbody>
@@ -35,18 +48,21 @@
     {% endfor %}
     </tbody>
   </table></div>
+  <p class="note">Columns: Views (first 28 days), Watched (average %), then likes, comments, shares and net subscribers per 1,000 views.</p>
+</div>
+<div class="card">
+  <h2>{{ KIND_LONG[kind] }}: words</h2>
   {% if r.best_words or r.worst_words %}
   <div class="grid two">
-    <div><h3>Words in your better-doing titles</h3>
+    <div><h3>In your better-doing titles</h3>
       <table class="small"><thead><tr><th>Word</th><th class="num">Titles</th><th class="num">Overall</th></tr></thead><tbody>
       {% for w in r.best_words %}<tr><td>{{ w.word }}</td><td class="num">{{ w.videos }}</td><td class="num">{{ lift(w.overall) }}</td></tr>{% endfor %}</tbody></table></div>
-    <div><h3>Words in your weaker titles</h3>
+    <div><h3>In your weaker titles</h3>
       <table class="small"><thead><tr><th>Word</th><th class="num">Titles</th><th class="num">Overall</th></tr></thead><tbody>
       {% for w in r.worst_words %}<tr><td>{{ w.word }}</td><td class="num">{{ w.videos }}</td><td class="num">{{ lift(w.overall) }}</td></tr>{% endfor %}</tbody></table></div>
   </div>
-  <p class="note">Words used in at least {{ MIN_GROUP }} titles of this kind ({{ r.words_found }} such words); “overall” is the average of the six lifts. A word is usually a topic, so this says what you covered as much as how you worded it.</p>
-  {% else %}<p class="note">No word is used in {{ MIN_GROUP }} or more titles of this kind yet.</p>{% endif %}
+  <p class="note">Words used in at least {{ MIN_GROUP }} titles ({{ r.words_found }} such words).</p>
+  {% else %}<p class="muted small">No word is used in {{ MIN_GROUP }} or more titles yet.</p>{% endif %}
 </div>
-{% endif %}{% endfor %}
-{% if not results and yt %}<div class="card"><p class="muted">Not enough titles yet: each kind needs {{ MIN_VIDEOS }}. Counts here: {% for k in KINDS %}{{ KIND_LONG[k]|lower }} {{ counts[k] }}{{ ", " if not loop.last }}{% endfor %}.</p></div>{% endif %}
+{% endif %}
 {% endblock %}

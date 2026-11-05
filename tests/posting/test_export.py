@@ -157,3 +157,6 @@ async def test_posts_carry_links_recorded_or_worked_out(client, session):
     assert (items["r2"]["link_count"], items["r2"]["link_placement"]) == (0, None)
     assert (items["o1"]["link_count"], items["o1"]["link_placement"]) == (1, None)
     assert (items["m1"]["link_count"], items["m1"]["link_placement"], items["m1"]["card_layout"]) == (2, None, None)
+    assert items["o1"]["link_urls"] == ["https://news.test/a"]  # in a comment, so only the options know it
+    assert items["m1"]["link_urls"] == ["https://a.test/x", "http://b.test"]
+    assert items["r2"]["link_urls"] == []

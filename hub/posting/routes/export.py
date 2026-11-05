@@ -92,6 +92,14 @@ def _links(row: PublishedPost, options: dict | None) -> tuple[int | None, str | 
     return len(_URL.findall(row.text_sent or "")), None
 
 
+def _link_urls(row: PublishedPost, options: dict | None) -> list[str]:
+    """Every address the post linked to: its own links (wherever they went -- a link in a first
+    comment or a card is not in the text) and any in the text it sent, once each, in order."""
+    options = options or {}
+    named = [u.strip() for u in [options.get("link"), *(options.get("links") or [])] if isinstance(u, str) and u.strip()]
+    return list(dict.fromkeys(named + [u.rstrip(".,;:!?)]}'\"") for u in _URL.findall(row.text_sent or "")]))
+
+
 def _post(row: PublishedPost, options: dict | None = None) -> dict[str, Any]:
     extra = row.extra or {}
     links, placement = _links(row, options)
@@ -130,6 +138,7 @@ def _post(row: PublishedPost, options: dict | None = None) -> dict[str, Any]:
         "link_count": links,
         # post / comment / card / inline / thread_last; None with no link or before it was recorded.
         "link_placement": placement,
+        "link_urls": _link_urls(row, options),
     }
 
 

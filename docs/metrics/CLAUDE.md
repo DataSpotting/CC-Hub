@@ -185,3 +185,16 @@ Read-only analytics app; see README.md for the design decisions.
   `card_preset`, `card_theme`, `card_layout`, `link_count`, `link_placement` and `item_snapshot.head_*`,
   and resets the posting cursors so the next pull fills them (a repeat read COALESCEs `head_*` like
   reach). The brief adds the best Threads topic and the week by feeling.
+- **Shares of a video (2026-11-05).** The posting app exports each post's `link_urls` (its own links,
+  wherever they went, plus URLs in its text); the puller finds YouTube ids in them and in the text
+  (`puller.youtube_ids`: youtu.be, watch?v=, /shorts/, /live/, /embed/) and keeps them in
+  `posting_video_link` (migration 0012), replaced on every read of the post. A video's page lists the
+  days it was shared (platforms, links to the posts) with its views in the 3 days before and that day and
+  the 2 after (`queries.around`; "so far" until Google has reported them), and the chart marks those days
+  with a neutral dashed line and a note in the tooltip. Said on the page: correlation, not cause.
+- **Probe round 4** (`probe 4`, not yet run against the real channel): engagedViews (by day, per video,
+  by content type), subscribedStatus, country, deviceType, ageGroup/gender and traffic-source types by
+  day, each for the channel, by day and for a few videos. Nothing from it is pulled yet: the pull is to
+  be written from its printout, as before. YouTube now counts every start or replay of a Short as a view,
+  so Shorts views across that change are not like for like; mark the date as an era once confirmed
+  (eras are never hard-coded) and use engagedViews if the probe shows it works.

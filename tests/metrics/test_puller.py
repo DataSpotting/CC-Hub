@@ -244,3 +244,25 @@ async def test_author_card_links_and_a_threads_opening_post_are_kept_and_filled_
                                  "FROM posting_item")) == [("Maya Angelou", "portrait", "#123456|#abcdef", "overlay", 1, "card")]
     assert (await rows(migrated, "SELECT head_likes, head_reposts, head_comments, head_quotes, head_saves, likes FROM item_snapshot")) == [
         (3, 1, 0, 0, None, 5)]
+
+
+async def test_youtube_videos_a_post_linked_to_are_kept_and_replaced_on_a_reread(migrated, fake):
+    from cypher_metrics.puller import youtube_ids
+
+    assert youtube_ids(["https://youtu.be/dQw4w9WgXcQ?t=3", "x https://www.youtube.com/watch?feature=a&v=abcdefghijk y",
+                        "https://m.youtube.com/shorts/ABCDEFGHIJK", "youtube.com/watch?v=short", "https://youtu.be/dQw4w9WgXcQ",
+                        "https://www.youtube.com/watch?v=abcdefghijkl"]) == ["dQw4w9WgXcQ", "abcdefghijk", "ABCDEFGHIJK"]
+    fake.posts = [post(1, link_urls=["https://youtu.be/dQw4w9WgXcQ"], text="watch https://www.youtube.com/shorts/ABCDEFGHIJK")]
+    await run(migrated, fake)
+    assert sorted(await rows(migrated, "SELECT video_id FROM posting_video_link")) == [("ABCDEFGHIJK",), ("dQw4w9WgXcQ",)]
+
+    fake.posts = [post(1, link_urls=["https://news.example/a"], text="no video now")]
+    from cypher_metrics.pull import reread_posting
+
+    engine = make_engine(migrated)
+    try:
+        await reread_posting(engine)
+    finally:
+        await engine.dispose()
+    await run(migrated, fake)
+    assert await rows(migrated, "SELECT video_id FROM posting_video_link") == []

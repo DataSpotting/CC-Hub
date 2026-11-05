@@ -5,7 +5,8 @@ every video's daily numbers come in one request, how a Short is told apart)
 could not be checked from where this was built. Run it once against the real
 channel and send the printout back; the pull is then built on those answers.
 
-``python -m cypher_metrics.youtube.probe`` (or cypher-metrics-youtube-probe). It
+``python -m cypher_metrics.youtube.probe`` (or cypher-metrics-youtube-probe); add ``2``, ``3 <video id>``
+or ``4`` for the later rounds (4: engaged views and who watches, on which device, from where). It
 only reads. The printout holds video ids, short titles and counts -- no token,
 no secret -- and is meant to be pasted into a chat.
 """
@@ -79,7 +80,7 @@ async def run_probe(settings: Settings, *, transport: httpx.AsyncBaseTransport |
         listing = await _case(out, "playlistItems.list (uploads)", "how the channel's videos are listed",
                               yt.data("playlistItems", part="contentDetails,status", playlistId=uploads, maxResults=10))
         ids = [i["contentDetails"]["videoId"] for i in (listing or {}).get("items", []) if i.get("contentDetails")]
-        if round_no == 2:
+        if round_no in (2, 4):
             ids = await _all_ids(yt, uploads, limit=200)
             out.append(f"   (collected {len(ids)} video ids for the batch tests)")
         details = await _case(out, "videos.list", "duration, privacy and whether anything marks a Short",
@@ -103,6 +104,10 @@ async def run_probe(settings: Settings, *, transport: httpx.AsyncBaseTransport |
 
         if round_no == 2:
             await _round_two(out, yt, ids, vid, two, dates, long_start, end)
+            out.append("\nDone. Nothing was written anywhere.")
+            return "\n".join(out)
+        if round_no == 4:
+            await _round_four(out, yt, ids, two, long_start, end)
             out.append("\nDone. Nothing was written anywhere.")
             return "\n".join(out)
 
@@ -254,6 +259,51 @@ async def _round_two(out, yt, ids, vid, two, dates, long_start, end) -> None:
                              dimensions="month", metrics="views", sort="month"))
 
 
+async def _round_four(out, yt, ids, two, long_start, end) -> None:
+    """Who watches and how, before any of it is pulled (2026-11-05): engaged views (YouTube now counts
+    every start or replay of a Short as a view), subscribed or not, country, device, age and gender,
+    and traffic-source types by day. Each asked for the channel, by day, and for a few videos, so the
+    printout says which shapes Google allows."""
+    long = {"startDate": long_start.isoformat(), "endDate": end.isoformat()}
+    batch = "video==" + ",".join(ids[:25])
+
+    def q(window=long, **params):
+        return yt.analytics(ids="channel==MINE", **{**window, **params})
+
+    await _case(out, "X1. engaged views, channel by day", "is engagedViews in this API, beside views?",
+                q(dimensions="day", metrics="views,engagedViews", sort="day"))
+    await _case(out, "X2. engaged views per video by day", "can it join the daily video pull?",
+                q(dimensions="video,day", metrics="views,engagedViews", filters=batch, sort="day"))
+    await _case(out, "X3. engaged views by content type", "Shorts against videos",
+                q(dimensions="creatorContentType", metrics="views,engagedViews"))
+    await _case(out, "Y1. subscribed or not, channel", "how much comes from subscribers",
+                q(dimensions="subscribedStatus", metrics="views,estimatedMinutesWatched,averageViewPercentage"))
+    await _case(out, "Y2. subscribed or not, by day", "can it be a daily series?",
+                q(dimensions="day,subscribedStatus", metrics="views,estimatedMinutesWatched", sort="day"))
+    await _case(out, "Y3. subscribed or not, per video", "per video, for a few videos",
+                q(dimensions="video,subscribedStatus", metrics="views", filters=batch, sort="-views", maxResults=50))
+    await _case(out, "Z1. country, channel", "where viewers are",
+                q(dimensions="country", metrics="views,estimatedMinutesWatched", sort="-views", maxResults=25))
+    await _case(out, "Z2. country by day", "can it be a daily series?",
+                q(dimensions="day,country", metrics="views", sort="day"))
+    await _case(out, "Z3. country, two videos", "per video",
+                q(dimensions="country", metrics="views", filters=f"video=={two}", sort="-views", maxResults=10))
+    await _case(out, "D1. device type, channel", "phone, computer, TV, tablet",
+                q(dimensions="deviceType", metrics="views,estimatedMinutesWatched", sort="-views"))
+    await _case(out, "D2. device type by day", "can it be a daily series?",
+                q(dimensions="day,deviceType", metrics="views", sort="day"))
+    await _case(out, "D3. device type, two videos", "per video",
+                q(dimensions="deviceType", metrics="views", filters=f"video=={two}", sort="-views"))
+    await _case(out, "A1. age and gender, channel", "viewer percentages (signed-in viewers only)",
+                q(dimensions="ageGroup,gender", metrics="viewerPercentage", sort="ageGroup"))
+    await _case(out, "A2. age and gender, two videos", "per video",
+                q(dimensions="ageGroup,gender", metrics="viewerPercentage", filters=f"video=={two}", sort="ageGroup"))
+    await _case(out, "T1. traffic-source types by day, channel", "where views come from, over time",
+                q(dimensions="day,insightTrafficSourceType", metrics="views", sort="day"))
+    await _case(out, "T2. traffic-source types by day, a few videos", "the same with a video filter",
+                q(dimensions="day,insightTrafficSourceType", metrics="views", filters=batch, sort="day"))
+
+
 def main() -> int:
     settings = get_settings()
     if settings.youtube_missing:
@@ -264,7 +314,7 @@ def main() -> int:
         if args[:1] == ["3"]:
             print(asyncio.run(run_diagnosis(settings, args[1] if len(args) > 1 else "")))
             return 0
-        print(asyncio.run(run_probe(settings, round_no=2 if args == ["2"] else 1)))
+        print(asyncio.run(run_probe(settings, round_no={"2": 2, "4": 4}.get(args[0] if args else "", 1))))
     except YouTubeError as exc:
         print(f"Probe stopped: {exc}", file=sys.stderr)
         return 1

@@ -24,9 +24,22 @@
 <div class="card">
   <h2>{{ chart.title if chart else "Views" }}</h2>
   {% if chart %}{{ line_chart(chart, " for this video, " ~ w.label) }}
-  <p class="note">From YouTube Analytics, {{ w.start|day }} – {{ w.end|day }}. Days with no views are not reported and count as none.</p>
+  <p class="note">From YouTube Analytics, {{ w.start|day }} – {{ w.end|day }}. Days with no views are not reported and count as none.{% if chart.marks %} ▼ marks a day it was shared on the social accounts.{% endif %}</p>
   {% else %}<p class="muted">No daily numbers for this video yet.</p>{% endif %}
 </div>
+
+{% if shares %}
+<div class="card">
+  <h2>Shared on the social accounts</h2>
+  <div class="table-wrap"><table class="small">
+    <thead><tr><th>Day</th><th>Where</th><th class="num">Views, 3 days before</th><th class="num">Views, that day and 2 after</th></tr></thead>
+    <tbody>{% for s in shares %}<tr><td>{{ s.day|day }}</td>
+      <td>{% for p, url in s.links %}<a href="{{ url }}" rel="noopener noreferrer" target="_blank">{{ p|capitalize }}</a>{{ ", " if not loop.last }}{% else %}{{ s.platforms|map('capitalize')|join(", ") }}{% endfor %}</td>
+      <td class="num">{{ s.before|full }}</td><td class="num">{{ s.after|full }}{% if s.partial %} <span class="muted">so far</span>{% endif %}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <p class="note">Posts from the posting app that linked to this video (in the post, a first comment or a card). The views around a share go together with it; they do not prove it caused them: a video is often shared because it is already doing well, and YouTube's days may not line up exactly with Central time.</p>
+</div>
+{% endif %}
 
 <div class="grid two">
   <div class="card">

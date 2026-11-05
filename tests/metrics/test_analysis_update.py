@@ -275,3 +275,23 @@ def test_a_chart_with_a_loss_draws_below_zero():
     c = LineChart("t", ["a", "b", "c"], [Series("x", 1, [5, -3, 12])])
     assert c.ticks[0] < 0 < c.ticks[-1] and 0 in c.ticks
     assert c.y(-3) > c.y(0) > c.y(12)
+
+
+async def test_a_videos_page_says_where_and_when_the_social_accounts_shared_it(site):  # noqa: F811
+    client, _, engine, _ = site
+    async with engine.begin() as conn:
+        item, posted = (await conn.execute(sql(
+            "SELECT c.id, c.published_at FROM content_item c JOIN account a ON a.id = c.account_id "
+            "WHERE a.external_id = 'posting:bluesky' ORDER BY c.published_at DESC LIMIT 1"))).first()
+        await conn.execute(sql("INSERT INTO posting_video_link (content_item_id, video_id) VALUES (:i, 'vShort1')"), {"i": item})
+        first_day = (await conn.execute(sql(
+            "SELECT MIN(s.reading_date) FROM item_snapshot s JOIN content_item c ON c.id = s.content_item_id "
+            "WHERE c.external_id = 'vShort1' AND s.basis = 'daily'"))).scalar()
+    await login(client)
+    page = (await client.get("/videos/vShort1")).text
+    assert "Shared on the social accounts" in page and 'href="https://bluesky.example/p/0"' in page
+    assert "Shared on Bluesky" in page  # the chart's mark and its tooltip note
+    assert "so far" in page  # shared on the last day Google reported: the days after are not in yet
+    assert first_day is not None and "Shared on the social accounts" not in (await client.get("/videos/vLong1")).text
+    # Views around a share: the three days before, and that day and the two after; minutes are not views.
+    assert q.around({date(2026, 10, 1): {"short": 5, "minutes": 9}, date(2026, 10, 3): {"video": 2}}, date(2026, 10, 3)) == (5, 2)

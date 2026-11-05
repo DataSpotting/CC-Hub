@@ -217,3 +217,16 @@ async def test_the_diagnosis_runs_each_detail_query_several_ways_and_names_the_v
     reports = [c[1] for c in g.calls if c[0].endswith("/reports")]
     assert all(r["filters"].startswith("video==vA") for r in reports)
     assert {r.get("maxResults") for r in reports} == {None, "25", "200"}
+
+
+async def test_round_four_asks_about_engaged_views_and_the_audience_and_never_prints_a_secret():
+    g = FakeGoogle()
+    g.analytics_fail = {"day,country": (400, "badRequest", "The query is not supported.")}
+    text = await run_probe(settings(), transport=g.transport(), today=datetime(2026, 10, 30, tzinfo=UTC), round_no=4)
+    for label in ("X1.", "X2.", "X3.", "Y1.", "Y2.", "Y3.", "Z1.", "Z2.", "Z3.", "D1.", "D2.", "D3.", "A1.", "A2.", "T1.", "T2."):
+        assert f"## {label}" in text, label
+    assert "round 4" in text and "REFUSED: HTTP 400" in text  # one refused shape does not stop the rest
+    for secret in (SECRET, REFRESH, ACCESS):
+        assert secret not in text
+    asked = [(c[1].get("dimensions"), c[1].get("metrics")) for c in g.calls if c[0].endswith("/reports")]
+    assert ("day", "views,engagedViews") in asked and ("ageGroup,gender", "viewerPercentage") in asked

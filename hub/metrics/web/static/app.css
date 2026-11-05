@@ -279,3 +279,7 @@ ol.how { margin: 0; padding-left: 1.2rem; } ol.how li { margin: .35rem 0; }
 .pace { display: flex; height: 14px; border-radius: 4px; overflow: hidden; gap: 2px; min-width: 8rem; }
 .pace span { display: block; height: 100%; }
 .pickers { display: flex; flex-wrap: wrap; gap: .5rem; }
+
+/* Days a video was shared on the social accounts: a thin neutral line and a small flag, never a series colour. */
+.plot .mark-line { stroke: var(--text-muted); stroke-width: 1; stroke-dasharray: 3 3; }
+.mark-flag { position: absolute; top: -.9rem; transform: translateX(-50%); font-size: .6rem; color: var(--text-muted); line-height: 1; }

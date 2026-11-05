@@ -344,6 +344,24 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
             w = q.window(period, v["first_day"], v["last_day"])
             totals = await q.youtube_totals(conn, yt["id"], w, item_id=v["id"])
             chart = views_chart(w, await q.youtube_daily(conn, yt["id"], w, item_id=v["id"]), [v["kind"]], "video", eras, by) if w else None
+            shares = await q.video_shares(conn, v["key"], tz)
+            whole = q.window("all", v["first_day"], v["last_day"])
+            life = await q.youtube_daily(conn, yt["id"], whole, item_id=v["id"]) if shares and whole else {}
+        for share in shares:
+            share["before"], share["after"] = q.around(life, share["day"])
+            # Google has not reported all three days yet: the figure is so far, not final.
+            share["partial"] = v["last_day"] is None or share["day"] + timedelta(days=2) > v["last_day"]
+        if chart is not None and shares and w:
+            _, spans = q.buckets(w, by)
+            for share in shares:
+                i = next((j for j, (a, b) in enumerate(spans) if a <= share["day"] <= b), None)
+                if i is None:
+                    continue
+                said = "Shared on " + ", ".join(p.capitalize() for p in share["platforms"])
+                chart.marks.append({"x": chart.x(i), "name": f"{said}, {share['day']:%b} {share['day'].day}"})
+                notes = chart.notes or [""] * len(chart.labels)
+                notes[i] = " · ".join(n for n in (notes[i], said) if n)
+                chart.notes = notes
         sources = charts.bars([charts.Bar(SOURCE_NAMES.get(s.source_type, s.source_type), float(s.views or 0)) for s in v["sources"]])
         sites = charts.bars([charts.Bar(s.referrer, float(s.views or 0)) for s in v["sites"]])
         terms = charts.bars([charts.Bar(t.term, float(t.views or 0)) for t in v["terms"]])
@@ -354,7 +372,7 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
                 [charts.Series("Still watching (% of starting audience)", 1,
                                [round(float(p.audience_watch_ratio or 0) * 100, 1) for p in v["curve"]])],
                 unit="%", places=1, id="retention", short_labels=[f"{float(p.elapsed_ratio) * 100:.0f}%" for p in v["curve"]])
-        return page(request, "video.html", nav="videos", v=v, period=period, w=w, totals=totals, chart=chart,
+        return page(request, "video.html", nav="videos", v=v, period=period, w=w, totals=totals, chart=chart, shares=shares,
                     sources=sources, sites=sites, terms=terms, retention=retention, by=by,
                     link=make_link("/videos/" + v["key"], request.query_params), extra=("&by=" + by) if by else "")
 

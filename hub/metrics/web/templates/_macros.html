@@ -54,6 +54,7 @@
     <div class="plot" tabindex="0" role="img" aria-label="{{ c.title }}{{ describe }}. Use the arrow keys for each point, or open the table below.">
       <svg viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
         {% for b in c.bands %}<rect class="break-band" x="{{ b.x1 * 10 }}" y="0" width="{{ (b.x2 - b.x1) * 10 }}" height="1000"/>{% endfor %}
+        {% for m in c.marks %}<line class="mark-line" x1="{{ m.x * 10 }}" x2="{{ m.x * 10 }}" y1="0" y2="1000" vector-effect="non-scaling-stroke"/>{% endfor %}
         {% for t in c.ticks %}<line class="{{ 'baseline' if t == 0 else 'gridline' }}" x1="0" x2="1000" y1="{{ c.y(t) * 10 }}" y2="{{ c.y(t) * 10 }}" vector-effect="non-scaling-stroke"/>{% endfor %}
         {% if c.series|length == 1 and c.series[0].values|length > 1 %}<path class="wash" d="{{ c.area(c.series[0]) }}"/>{% endif %}
         {% for s in c.series %}<path class="line slot-{{ s.slot }}" d="{{ c.path(s) }}" vector-effect="non-scaling-stroke"/>{% endfor %}
@@ -61,6 +62,7 @@
       {% for s in c.series %}{% if s.values %}<span class="dot slot-{{ s.slot }}" style="left: {{ c.x(s.values|length - 1) }}%; top: {{ c.y(s.values[-1]) }}%"></span>{% endif %}{% endfor %}
       {% for s, y, text in ends %}<span class="end-label" style="top: {{ y }}%">{{ text }}{% if c.unit == "%" %}%{% endif %}</span>{% endfor %}
       {% for b in c.bands %}{% if b.x2 - b.x1 >= 10 %}<span class="band-label" style="left: {{ b.x1 }}%">{{ b.name }}</span>{% endif %}{% endfor %}
+      {% for m in c.marks %}<span class="mark-flag" style="left: {{ m.x }}%" title="{{ m.name }}" aria-hidden="true">▼</span>{% endfor %}
     </div>
   </div>
   <div class="x-axis" aria-hidden="true">

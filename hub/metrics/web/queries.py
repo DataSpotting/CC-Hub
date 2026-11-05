@@ -458,3 +458,36 @@ async def counts(conn: AsyncConnection) -> list[tuple[str, int]]:
         ("Daily follower and subscriber counts (all accounts)", "SELECT COUNT(*) FROM account_snapshot WHERE reading_date IS NOT NULL"),
     )
     return [(label, int((await conn.execute(text(sql))).scalar() or 0)) for label, sql in queries]
+
+
+async def video_shares(conn: AsyncConnection, video_id: str, tz) -> list[dict[str, Any]]:
+    """The posting app's posts that linked to this YouTube video, one entry per local day they went
+    out: {day, platforms, links}. Removed posts and dry runs are left out."""
+    from ..insights.posts import to_local
+
+    rows = (await conn.execute(text(
+        "SELECT c.published_at, s.name platform, c.url FROM posting_video_link l "
+        "JOIN content_item c ON c.id = l.content_item_id JOIN account a ON a.id = c.account_id "
+        "JOIN source s ON s.id = a.source_id "
+        "WHERE l.video_id = :v AND c.availability = 'public' AND c.external_id NOT LIKE 'dryrun-%' "
+        "ORDER BY c.published_at, c.id"), {"v": video_id})).all()
+    days: dict[date, dict[str, Any]] = {}
+    for r in rows:
+        day = to_local(r.published_at, tz).date()
+        entry = days.setdefault(day, {"day": day, "platforms": [], "links": []})
+        if r.platform not in entry["platforms"]:
+            entry["platforms"].append(r.platform)
+        if r.url:
+            entry["links"].append((r.platform, r.url))
+    return list(days.values())
+
+
+def around(daily: dict[date, dict[str, float]], day: date, span: int = 3) -> tuple[int, int]:
+    """A video's views in the ``span`` days before ``day``, and in ``day`` and the ``span`` - 1 after.
+    A day Google left out counts as none."""
+    def views(d: date) -> int:
+        return int(sum(v for k, v in daily.get(d, {}).items() if k != "minutes"))
+
+    before = sum(views(day - timedelta(days=i)) for i in range(1, span + 1))
+    after = sum(views(day + timedelta(days=i)) for i in range(span))
+    return before, after

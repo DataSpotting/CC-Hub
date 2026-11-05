@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -37,6 +38,18 @@ SOURCE = "posting"
 #: pull_cursor stream whose updated_at is when a pull last finished every stream.
 COMPLETE = "complete"
 KIND = {"thread": "thread", "news_link": "article"}
+
+
+#: A YouTube video address: youtu.be/<id>, youtube.com/watch?v=<id> (any order of parameters),
+#: /shorts/<id>, /live/<id>, /embed/<id>, on www., m. or music. hosts. Ids are 11 characters.
+_YOUTUBE = re.compile(
+    r"(?:https?://)?(?:www\.|m\.|music\.)?(?:youtu\.be/|youtube\.com/(?:shorts/|live/|embed/|watch\?(?:[^\s#]*?&)?v=))"
+    r"([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])", re.IGNORECASE)
+
+
+def youtube_ids(texts: list[str]) -> list[str]:
+    """The YouTube video ids in these addresses and texts, once each, in order."""
+    return list(dict.fromkeys(m.group(1) for t in texts if isinstance(t, str) for m in _YOUTUBE.finditer(t)))
 
 
 @dataclass
@@ -209,6 +222,11 @@ class Puller:
             ),
             detail,
         )
+        # The YouTube videos it linked to: replaced on every read, so an edited post keeps no stale link.
+        await conn.execute(text("DELETE FROM posting_video_link WHERE content_item_id = :i"), {"i": item_id})
+        for video in youtube_ids([*(p.get("link_urls") or []), p.get("text") or ""]):
+            await conn.execute(text("INSERT INTO posting_video_link (content_item_id, video_id) VALUES (:i, :v)"),
+                               {"i": item_id, "v": video})
         body = p.get("text")
         if body:
             await conn.execute(

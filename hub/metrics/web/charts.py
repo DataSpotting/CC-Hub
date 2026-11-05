@@ -79,6 +79,8 @@ class LineChart:
     strip: list[dict[str, Any]] = field(default_factory=list)
     #: Per point, what era or break it falls in, for the tooltip ("" for none).
     notes: list[str] = field(default_factory=list)
+    #: Points marked with a thin vertical line (x in %, and what happened), e.g. a share on socials.
+    marks: list[dict[str, Any]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         top = max((v for s in self.series for v in s.values), default=0)

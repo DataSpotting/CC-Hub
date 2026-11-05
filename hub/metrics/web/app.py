@@ -360,11 +360,11 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
 
     @app.get("/posts", response_class=HTMLResponse)
     async def posts(request: Request):
-        """The posting app's posts: how they did, and what works (moved from the posting app)."""
+        """The posting app's posts: how they did, and what works (moved from the posting app).
+        No list of posts: the operator reads those in the database."""
         params = request.query_params
         filters = ps.parse_filters(params)
         metric = params.get("metric") if params.get("metric") in ps.METRICS else "interactions"
-        sort = params.get("sort") if params.get("sort") in ("score", "newest", "interactions") else "score"
         by = q.unit_key(params.get("by"))
         timing = params.get("timing") if params.get("timing") in ps.TIMING else ps.DEFAULT_TIMING
         fview = "total" if params.get("followers") == "total" else "change"
@@ -375,12 +375,14 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
             platform = filters.platform if filters.platform in accounts else ""
             key, w, era = posts_window(params, eras, await q.first_post_day(conn, tz))
             since, until = ps.local_day_start(w.start, tz), ps.local_day_start(w.end + timedelta(days=1), tz)
+            first_day = (w.previous.start if w.previous else w.start) - timedelta(days=ps.FOLLOWER_STALE_DAYS + 1)
+            follow = await q.followers(conn, {n: a for n, a in accounts.items() if not platform or n == platform}, first_day)
 
             async def scored(a, b) -> tuple[list[ps.PostRow], list[ps.PostRow]]:
                 """(every platform's row, the posts): with no platform chosen, a post sent to five
                 platforms is one post in the second list and five rows in the first."""
-                raw = await ps.load_posts(conn, a, b, tz, platform)
-                ps.score_posts(raw)
+                raw = await ps.scored_posts(conn, a, b, tz, platform)
+                ps.attach_followers(raw, follow)
                 return raw, (raw if platform else ps.merge_cross_posts(raw))
 
             raw, rows = await scored(since, until)
@@ -388,37 +390,47 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
             if w.previous:
                 _, prior = await scored(ps.local_day_start(w.previous.start, tz), since)
                 before = ps.totals(ps.narrow(prior, filters))
-            follow = await q.followers(conn, {n: a for n, a in accounts.items() if not platform or n == platform},
-                                       w.start - timedelta(days=1))
-            # When to post is read over a long stretch up to now, not over the days chosen above.
-            timing_rows, too_young = await ps.load_timing(conn, ps.local_day_start(ps.to_local(now_utc(), tz).date() + timedelta(days=1), tz),
-                                                           tz, ps.TIMING[timing][1], platform)
+            # When to post, how fast posts gather their numbers and how often to post are read over a
+            # long stretch up to now, not over the days chosen above.
+            now_end = ps.local_day_start(ps.to_local(now_utc(), tz).date() + timedelta(days=1), tz)
+            days = ps.TIMING[timing][1]
+            timing_rows, timing_raw, too_young = await ps.load_timing(conn, now_end, tz, days, platform)
+            pace_readings = await ps.checkpoint_readings(conn, now_end - timedelta(days=days) if days else None, now_end)
+        follow = {n: [p for p in pts if p[0] >= w.start - timedelta(days=1)] for n, pts in follow.items()}
+        if platform:
+            pace_readings = {k: v for k, v in pace_readings.items() if v[0] == platform}
 
-            def view(*skip: str) -> list[ps.PostRow]:
-                # Each widget leaves out its own filter, so clicking a bar does not collapse its own chart.
-                return ps.narrow(rows, filters.without(*skip))
+        def view(*skip: str) -> list[ps.PostRow]:
+            # Each widget leaves out its own filter, so clicking a bar does not collapse its own chart.
+            return ps.narrow(rows, filters.without(*skip))
 
-            shown = view()
-            table = ps.reasons_table(shown)
-            order = {"newest": lambda r: -r.posted_at.timestamp(),
-                     "interactions": lambda r: (r.interactions is None, -(r.interactions or 0), -r.id)}.get(
-                         sort, lambda r: (r.score is None, -(r.score or 0), -r.id))
-            listed = sorted(shown, key=order)[:30]
-            growth = await ps.growth(conn, [r.id for r in listed])
+        shown = view()
+        table = ps.reasons_table(shown)
         current = ps.totals(shown)
         changes = {k: ps.change(current[k], before[k]) for k in current} if before else {}
         follow_change = sum(p[-1][1] - p[0][1] for p in follow.values() if len(p) > 1) if any(len(p) > 1 for p in follow.values()) else None
         follow_now = sum(p[-1][1] for p in follow.values() if p) if any(follow.values()) else None
 
-        chart_rows = view()
         unit, spans = q.buckets(w, by)
         labels, short = q.bucket_labels(unit, spans)
-        daily = {d: {"v": v} for d, v in ps.by_day(chart_rows, metric).items()}
-        chart = charts.LineChart(
-            f"{ps.METRIC_NAMES[metric]} per {unit}, by the day posts went out", labels,
-            [charts.Series(ps.METRIC_NAMES[metric], 1, q.bucketed(daily, spans, "v"))], unit=metric.lower(),
-            short_labels=short, id="posts")
+        if metric == "per_k":
+            num, den = ps.by_day_ratio(shown)
+            nums = q.bucketed({d: {"v": v} for d, v in num.items()}, spans, "v")
+            dens = q.bucketed({d: {"v": v} for d, v in den.items()}, spans, "v")
+            values = [round(n / d * 1000, 2) if d else 0 for n, d in zip(nums, dens, strict=True)]
+            title = f"Interactions per 1,000 followers, per {unit}, by the day posts went out"
+        else:
+            daily = {d: {"v": v} for d, v in ps.by_day(shown, metric).items()}
+            values = q.bucketed(daily, spans, "v")
+            title = f"{ps.METRIC_NAMES[metric]} per {unit}, by the day posts went out"
+        chart = charts.LineChart(title, labels, [charts.Series(ps.METRIC_NAMES[metric], 1, values)],
+                                 unit="per 1,000 followers" if metric == "per_k" else metric.lower(),
+                                 places=2 if metric == "per_k" else 0, short_labels=short, id="posts")
         annotate(chart, spans, eras)
+        mix = charts.StackChart(
+            f"Interactions per {unit}, by kind", labels,
+            [charts.Series(ps.METRIC_NAMES[m], i + 1, q.bucketed({d: {"v": v} for d, v in ps.by_day(shown, m).items()}, spans, "v"))
+             for i, m in enumerate(ps.MIX)], short_labels=short, id="mix")
         ranked = sorted((r for r in shown if r.score is not None), key=lambda r: -r.score)
         best_quarter = ranked[: max(1, -(-len(ranked) // 4))] if ranked else []
         sentiment_rows = view("sentiment")
@@ -448,21 +460,27 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
         extra = ("&platform=" + platform if platform else "") + ("&metric=" + metric if metric != "interactions" else "") \
             + ("&by=" + by if by else "") + ("&timing=" + timing if timing != ps.DEFAULT_TIMING else "")
         times = ps.best_times(ps.narrow(timing_rows, filters.without("weekday", "hour")))
+        everything = view("tag", "topic")
 
         return page(request, "posts.html", period=key, w=w, era=era, eras=eras, names=names, platform=platform,
-                    filters=filters, metric=metric, sort=sort, link=link, extra=extra, by=by, unit=unit,
+                    filters=filters, metric=metric, link=link, extra=extra, by=by, unit=unit,
                     current=current, before=before, changes=changes,
-                    follow_now=follow_now, follow_change=follow_change, chart=chart, spikes=ps.detect_spikes(chart_rows, metric),
+                    follow_now=follow_now, follow_change=follow_change, chart=chart, mix=mix,
+                    spikes=ps.detect_spikes(shown, metric),
                     platforms=ps.platform_bars(ps.narrow(raw, filters)), formats=ps.format_bars(view("format")),
+                    opening=ps.thread_opening(view("format")),
                     emotion_rows=ps.emotion_bars(view("emotion")), examples=ps.emotion_examples(view("emotion")),
                     emotions_on=insight_emotions.available(), tones=tones, times=times, timing=timing, timing_young=too_young,
-                    TIMING=ps.TIMING, works=table, boards=ps.leaderboards(view("word", "topic")),
+                    TIMING=ps.TIMING, works=table, boards=ps.leaderboards(view("tag", "topic")),
+                    tag_options=ps.tag_options(everything), topic_options=ps.topic_options(everything),
+                    pace=ps.pace(pace_readings), CHECKPOINTS=ps.CHECKPOINTS,
+                    frequency=ps.frequency(ps.narrow(timing_raw, filters.without("weekday", "hour"))),
                     words=insight_text.word_cloud([(r.text, r.sentiment) for r in ps.narrow(best_quarter, filters.without("word"))], limit=30),
-                    listed=listed, growth=growth, reasons={r.id: ps.reasons_for(r, table) for r in listed},
-                    list_open="sort" in params,
-                    counts={"posts": len(shown), "read": sum(1 for r in shown if r.read), "unscored": sum(1 for r in shown if r.score is None)},
+                    counts={"posts": len(shown), "read": sum(1 for r in shown if r.read), "unscored": sum(1 for r in shown if r.score is None),
+                            "followed": sum(1 for r in shown if r.k_den)},
                     follower_chart=follower_chart, follow_first=follow_first, fview=fview, FEATURES=insight_text.FEATURE_TITLES,
-                    WEEKDAYS=brief.WEEKDAYS, hour_label=brief.hour_label, METRIC_NAMES=ps.METRIC_NAMES)
+                    WEEKDAYS=brief.WEEKDAYS, hour_label=brief.hour_label, METRIC_NAMES=ps.METRIC_NAMES,
+                    BAND_HOURS=insight_text.BAND_HOURS, MIN_GROUP=insight_text.MIN_GROUP, BASELINE_DAYS=ps.BASELINE_DAYS)
 
     # ---- video insights: retention overall, length, titles --------------------------------
 

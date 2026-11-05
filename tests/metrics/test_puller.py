@@ -218,3 +218,29 @@ async def test_the_analysis_details_and_reach_are_kept_and_filled_in_on_a_reread
     await run(migrated, fake)
     assert (await rows(migrated, "SELECT reach, likes FROM item_snapshot")) == [(340, 5)]  # filled in, nothing doubled
     assert (await rows(migrated, "SELECT COUNT(*) FROM posting_item")) == [(1,)]
+
+
+async def test_author_card_links_and_a_threads_opening_post_are_kept_and_filled_in_on_a_reread(migrated, fake):
+    fake.posts = [post(1, "bluesky", kind="quote_image", content_type="quote_image")]  # an older posting app
+    fake.engagement = [reading(1, 1)]
+    await run(migrated, fake)
+    assert (await rows(migrated, "SELECT author_name, card_layout, link_count, link_placement FROM posting_item")) == [
+        (None, None, None, None)]
+    assert (await rows(migrated, "SELECT head_likes FROM item_snapshot")) == [(None,)]
+
+    fake.posts = [post(1, "bluesky", kind="quote_image", content_type="quote_image", author_name="Maya Angelou",
+                       card_preset="portrait", card_theme="#123456|#abcdef", card_layout="overlay",
+                       link_count=1, link_placement="card")]
+    fake.engagement = [reading(1, 1, head={"likes": 3, "reposts": 1, "replies": 0, "quotes": 0, "views": None, "saves": None})]
+    from cypher_metrics.pull import reread_posting
+
+    engine = make_engine(migrated)
+    try:
+        await reread_posting(engine)
+    finally:
+        await engine.dispose()
+    await run(migrated, fake)
+    assert (await rows(migrated, "SELECT author_name, card_preset, card_theme, card_layout, link_count, link_placement "
+                                 "FROM posting_item")) == [("Maya Angelou", "portrait", "#123456|#abcdef", "overlay", 1, "card")]
+    assert (await rows(migrated, "SELECT head_likes, head_reposts, head_comments, head_quotes, head_saves, likes FROM item_snapshot")) == [
+        (3, 1, 0, 0, None, 5)]

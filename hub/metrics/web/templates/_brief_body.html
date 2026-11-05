@@ -33,12 +33,15 @@
       {% if b.best_emotion %}<li><strong>Best feeling:</strong> posts that read as {{ ADJ.get(b.best_emotion.key, b.best_emotion.key) }} ({{ b.best_emotion.score }}× usual)</li>{% endif %}
       {% if b.best_slot %}<li><strong>Best slot</strong> (last {{ b.history_days }} days): {{ b.best_slot.label }} ({{ b.best_slot.score }}× usual)</li>{% endif %}
       {% if b.top_tag %}<li><strong>Best hashtag</strong> (last {{ b.history_days }} days): {{ b.top_tag.label }} ({{ b.top_tag.score }}× usual over {{ b.top_tag.posts }} posts)</li>{% endif %}
+      {% if b.top_topic %}<li><strong>Best Threads topic</strong> (last {{ b.history_days }} days): {{ b.top_topic.label }} ({{ b.top_topic.score }}× usual over {{ b.top_topic.posts }} posts)</li>{% endif %}
       {% if b.tone is not none %}<li><strong>Average tone:</strong> {{ b.tone }} ({{ "positive" if b.tone >= 0.05 else ("negative" if b.tone <= -0.05 else "neutral") }})</li>{% endif %}
       {% for s in b.spikes %}<li><strong>Stand-out day:</strong> {{ s.date|day }}, {{ s.value|full }} interactions (usual {{ s.typical|full }})</li>{% endfor %}
       {% if b.empty_days %}<li><strong>Nothing posted:</strong> {% for d in b.empty_days %}{{ d.strftime("%a") }}{{ ", " if not loop.last }}{% endfor %}</li>{% endif %}
     </ul>
     {% if b.formats %}<h3>By type</h3><table class="small"><tbody>{% for f in b.formats %}<tr><td>{{ f.label }}</td><td class="num">{{ f.posts }}</td>
       <td class="num">{{ (f.score ~ "×") if f.score is not none else "–" }}</td></tr>{% endfor %}</tbody></table>{% endif %}
+    {% if b.emotions %}<h3>By feeling</h3><table class="small"><tbody>{% for e in b.emotions %}<tr><td>{{ ADJ.get(e.key, e.key)|capitalize }}</td><td class="num">{{ e.posts }}</td>
+      <td class="num">{{ (e.score ~ "×") if e.score is not none else "–" }}</td></tr>{% endfor %}</tbody></table>{% endif %}
   </div>
 </div>
-{% if b.maturing %}<p class="note">{{ b.maturing }} of this week's posts are under 30 days old, so their numbers can still grow. A score compares a post with its platform's usual over the last {{ b.history_days }} days.</p>{% endif %}
+{% if b.maturing %}<p class="note">{{ b.maturing }} of this week's posts are under 30 days old, so their numbers can still grow. A score compares a post with its platform's usual over the 90 days before it, at the same age.</p>{% endif %}

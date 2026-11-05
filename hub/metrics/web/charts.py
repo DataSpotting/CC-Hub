@@ -170,3 +170,51 @@ def sparkline(values: list[float]) -> str:
     span = (hi - lo) or 1
     n = len(values)
     return " ".join(f"{'M' if i == 0 else 'L'}{i * 1000 / (n - 1):.1f} {900 - (v - lo) / span * 800:.1f}" for i, v in enumerate(values))
+
+
+@dataclass
+class StackChart:
+    """Stacked columns, one per period: what each total is made of (the interaction mix). Drawn as
+    HTML (a column of segments) over the same y-axis as the line charts, with a legend, a title on
+    every segment for hover, and the numbers as a table."""
+    title: str
+    labels: list[str]
+    series: list[Series]  # bottom first; ``slot`` picks the colour (mix-1 ...)
+    short_labels: list[str] | None = None
+    axis_count: int = 5
+    ticks: list[float] = field(default_factory=list)
+    axis_labels: list[tuple[float, str]] = field(default_factory=list)
+    id: str = "stack"
+
+    def __post_init__(self) -> None:
+        self.ticks = nice_ticks(max(self.totals(), default=0))
+        n = len(self.labels)
+        if n:
+            wanted = min(n, self.axis_count)
+            picks = sorted({round(i * (n - 1) / max(wanted - 1, 1)) for i in range(wanted)})
+            shown = self.short_labels or self.labels
+            self.axis_labels = [(self.x(i), shown[i]) for i in picks]
+
+    def totals(self) -> list[float]:
+        return [sum(max(s.values[i] or 0, 0) for s in self.series) for i in range(len(self.labels))]
+
+    @property
+    def top(self) -> float:
+        return self.ticks[-1] or 1
+
+    def x(self, i: int) -> float:
+        """The middle of column i, 0..100 (%)."""
+        n = len(self.labels)
+        return (i + 0.5) * 100 / n if n else 50.0
+
+    def y(self, v: float) -> float:
+        return 100 - min(max(v, 0), self.top) / self.top * 100
+
+    def columns(self) -> list[dict[str, Any]]:
+        """Per period: its label, total, and segments (bottom first) as heights in % of the plot."""
+        out = []
+        for i, label in enumerate(self.labels):
+            segs = [{"name": s.name, "slot": s.slot, "value": s.values[i] or 0,
+                     "height": max(s.values[i] or 0, 0) / self.top * 100} for s in self.series]
+            out.append({"label": label, "total": sum(sg["value"] for sg in segs), "segments": [sg for sg in segs if sg["height"] > 0]})
+        return out

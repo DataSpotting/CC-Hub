@@ -7,7 +7,8 @@ page says how many posts are still too young to judge. Weeks are local (America/
 midnight Monday to local midnight the next Monday, so a week with a clock change is 167 or 169
 hours, not an hour off.
 
-Scores use the last ``HISTORY_DAYS``, not just the week: a week of a few posts has no "usual".
+Scores are the same as on the Posts page (``posts.score_posts``: against the platform's 90 days
+before each post, at the same checkpoint); the boards and slots read the last ``HISTORY_DAYS``.
 Posting failures are not here: they are the posting app's to report, on its own Results page.
 """
 from __future__ import annotations
@@ -78,8 +79,7 @@ async def build(conn: AsyncConnection, week_start: date, tz: ZoneInfo, now: date
     week_start = monday_of(week_start)
     since, until = ps.local_day_start(week_start, tz), ps.local_day_start(week_start + WEEK, tz)
     before = ps.local_day_start(week_start - WEEK, tz)
-    history = await ps.load_posts(conn, until - timedelta(days=HISTORY_DAYS), until, tz)
-    ps.score_posts(history)
+    history = await ps.scored_posts(conn, until - timedelta(days=HISTORY_DAYS), until, tz)
     history = ps.merge_cross_posts(history)  # a post sent to five platforms is one post
     week = [r for r in history if since <= r.posted_at < until]
     last_week = [r for r in history if before <= r.posted_at < since]
@@ -94,11 +94,12 @@ async def build(conn: AsyncConnection, week_start: date, tz: ZoneInfo, now: date
     best_format, worst_format = (formats[0] if formats else None), (formats[-1] if len(formats) > 1 else None)
     feelings = [f for f in ps.emotion_bars(week) if f["key"] != emotions.NEUTRAL and f["score"] is not None and f["read"] >= FORMAT_NEEDS]
     # When to post comes from the same long, day-7 reading the Posts page uses, not from this week.
-    timing, _ = await ps.load_timing(conn, until, tz, HISTORY_DAYS)
+    timing, _, _ = await ps.load_timing(conn, until, tz, HISTORY_DAYS)
     times = ps.best_times(timing)
     best_slot = times["top"][0] if times["top"] else None
     boards = ps.leaderboards(history)
     top_tag = boards["hashtags"]["ranked"][0] if boards["hashtags"]["ranked"] else None
+    top_topic = boards["topics"]["ranked"][0] if boards["topics"]["ranked"] else None
     tags_used = {t for r in week for t in r.tags}
     days = {week_start + timedelta(days=i) for i in range(7)}
     empty_days = sorted(days - {r.local.date() for r in week})
@@ -135,7 +136,8 @@ async def build(conn: AsyncConnection, week_start: date, tz: ZoneInfo, now: date
         "top": top, "weakest": weakest, "best_format": best_format, "formats": ps.format_bars(week),
         "best_emotion": feelings[0] if feelings else None,
         "best_slot": ({**best_slot, "label": f"{WEEKDAYS[best_slot['weekday']]} {hour_label(best_slot['hour'])}"} if best_slot else None),
-        "top_tag": top_tag, "tone": round(sum(r.sentiment for r in week) / len(week), 2) if week else None,
+        "top_tag": top_tag, "top_topic": top_topic, "emotions": [e for e in ps.emotion_bars(week) if e["posts"]],
+        "tone": round(sum(r.sentiment for r in week) / len(week), 2) if week else None,
         "spikes": spikes, "empty_days": empty_days, "tries": tries[:MAX_TRY],
         "maturing": sum(1 for r in week if now - r.posted_at < timedelta(days=30)),
         "unread": sum(1 for r in week if not r.read), "history_days": HISTORY_DAYS,

@@ -191,13 +191,21 @@ class Puller:
             "tp": (p.get("topic") or None) and str(p["topic"])[:100],
             "af": (p.get("author_field") or None) and str(p["author_field"])[:40],
             "ic": p.get("image_count"), "sp": p.get("scheduled_post_id"),
+            "an": (p.get("author_name") or None) and str(p["author_name"])[:200],
+            "cp": (p.get("card_preset") or None) and str(p["card_preset"])[:20],
+            "cth": (p.get("card_theme") or None) and str(p["card_theme"])[:20],
+            "cl": (p.get("card_layout") or None) and str(p["card_layout"])[:30],
+            "lc": p.get("link_count") if isinstance(p.get("link_count"), int) and p["link_count"] >= 0 else None,
+            "lp": (p.get("link_placement") or None) and str(p["link_placement"])[:20],
         }
         await conn.execute(
             text(
                 "INSERT INTO posting_item (content_item_id, content_type, kind_key, kind_label, topic, author_field, "
-                "image_count, scheduled_post_id) VALUES (:i, :ct, :kk, :kl, :tp, :af, :ic, :sp) "
+                "image_count, scheduled_post_id, author_name, card_preset, card_theme, card_layout, link_count, link_placement) "
+                "VALUES (:i, :ct, :kk, :kl, :tp, :af, :ic, :sp, :an, :cp, :cth, :cl, :lc, :lp) "
                 "ON DUPLICATE KEY UPDATE content_type = :ct, kind_key = :kk, kind_label = :kl, topic = :tp, "
-                "author_field = :af, image_count = :ic, scheduled_post_id = :sp"
+                "author_field = :af, image_count = :ic, scheduled_post_id = :sp, author_name = :an, card_preset = :cp, "
+                "card_theme = :cth, card_layout = :cl, link_count = :lc, link_placement = :lp"
             ),
             detail,
         )
@@ -241,16 +249,23 @@ class Puller:
         )).first()
         if item is None:
             return False
+        head = r.get("head") if isinstance(r.get("head"), dict) else {}
         await conn.execute(
             text(
                 "INSERT INTO item_snapshot (content_item_id, taken_at, basis, checkpoint, source_ref, views, likes, comments, "
-                "reposts, quotes, saves, reach, thread_posts, thread_read, own_replies) "
-                "VALUES (:i, :at, 'cumulative', :cp, :ref, :views, :likes, :replies, :reposts, :quotes, :saves, :reach, :tp, :tr, :own) "
-                # A reading never changes once taken; only reach, which older pulls did not keep,
-                # is filled in when it is read again.
-                "ON DUPLICATE KEY UPDATE reach = COALESCE(:reach, reach)"
+                "reposts, quotes, saves, reach, thread_posts, thread_read, own_replies, "
+                "head_likes, head_reposts, head_comments, head_quotes, head_saves) "
+                "VALUES (:i, :at, 'cumulative', :cp, :ref, :views, :likes, :replies, :reposts, :quotes, :saves, :reach, :tp, :tr, :own, "
+                ":hl, :hr, :hc, :hq, :hs) "
+                # A reading never changes once taken; only what older pulls did not keep (reach, a
+                # thread's opening post) is filled in when it is read again.
+                "ON DUPLICATE KEY UPDATE reach = COALESCE(:reach, reach), head_likes = COALESCE(:hl, head_likes), "
+                "head_reposts = COALESCE(:hr, head_reposts), head_comments = COALESCE(:hc, head_comments), "
+                "head_quotes = COALESCE(:hq, head_quotes), head_saves = COALESCE(:hs, head_saves)"
             ),
             {
+                "hl": head.get("likes"), "hr": head.get("reposts"), "hc": head.get("replies"),
+                "hq": head.get("quotes"), "hs": head.get("saves"),
                 "i": item[0], "at": utc(r["fetched_at"]), "cp": r.get("checkpoint"), "ref": f"posting:engagement:{r['id']}",
                 "views": r.get("views"), "likes": r.get("likes"), "replies": r.get("replies"), "reposts": r.get("reposts"),
                 "quotes": r.get("quotes"), "saves": r.get("saves"), "reach": r.get("reach"), "tp": r.get("thread_posts"),

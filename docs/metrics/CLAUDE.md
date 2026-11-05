@@ -123,15 +123,16 @@ Read-only analytics app; see README.md for the design decisions.
   analysis, on daily data, with no alerting yet. The three link to each other (`POSTING_APP_URL`,
   `CURATOR_APP_URL` here; blank hides a link).
 - The posting app's Analytics page, its weekly digest and its emotion word list moved here
-  (`insights/`): `text.py` and `emotions.py` are its `post_insights.py` and `emotions.py`
-  unchanged, `posts.py` is its `metrics_service.py` reading this database's copy instead
-  (latest reading per post, score = interactions over the platform's median in the window,
-  NULL is not zero, threads count whole, removed / dry-run / id-less posts left out), and the
+  (`insights/`): `text.py` and `emotions.py` began as its `post_insights.py` and `emotions.py`,
+  `posts.py` as its `metrics_service.py` reading this database's copy instead
+  (latest reading per post, NULL is not zero, threads count whole, removed / dry-run / id-less
+  posts left out; the score has changed since, see the 2026-11-05 entry), and the
   page is server-rendered with cross-filters as links (each widget leaves out its own filter).
   One heatmap only, here. The weekly brief (`brief.py`, `/brief`) was rebuilt from scratch, not
   carried over: it is worked out when opened, never stored (a week settles once its posts are 30
   days old), and has no posting-failure parts (those are the posting app's). Not built yet, on
-  purpose: a "worth a look" box for posts far below usual (throttling), and any alerting.
+  purpose: a "worth a look" box for posts far below usual (throttling: not possible until engagement
+  is steady, the operator's call 2026-11-05), and any alerting.
 - What the analysis needs beyond the shared columns is kept per post in `posting_item` (kind of
   post with its label, content type, Threads topic, subject, photo count, the posting app's
   scheduled post id for the curator's links) and reach on `item_snapshot.reach` (Facebook,
@@ -155,8 +156,32 @@ Read-only analytics app; see README.md for the design decisions.
   (Results → "Load full history", `history_service.py` there) and reads each old post once (its 30-day
   reading); they arrive here by the ordinary pull. "All time" on Posts starts at the first post stored
   (`queries.first_post_day`), not a fixed ten years. **Timing** (`posts.load_timing`) scores each post on
-  its latest reading at 7+ days against its platform's usual *at the same checkpoint* over every post
-  (`checkpoint_baselines`), so a backfilled 30-day count is never set against a new post's day-7 one and
+  its latest reading at 7+ days against its platform's usual *at the same checkpoint* (since 2026-11-05
+  over the 90 days before the post, see below), so a backfilled 30-day count is never set against a new post's day-7 one and
   the 7/28-day windows still work; slots, days and bands are the *median* post (one viral post cannot
   win a slot). Known gap, said on the pages: follower counts exist only from when the posting app began
   recording them; platforms keep no follower history.
+- **Posts update (2026-11-05, the operator's list; the posting app's Analytics page and digest are gone,
+  its failed posts are a list on its Results page).** One score everywhere (`posts.score_posts`, used by
+  Posts, best times and the brief): a post's latest reading at a checkpoint (1/7/15/30; timing only 7+)
+  over the median of *its platform's posts from the 90 days before it at the same checkpoint*
+  (`usual_before`, `BASELINE_DAYS`), whatever period is on screen; under `BASELINE_MIN` (5) posts to
+  compare with is no score. `scored_posts` loads the readings that far back. **Interactions include
+  saves** (Instagram only). **Nothing is called best on fewer than 10** (`text.MIN_GROUP`): What works,
+  reasons, boards, type/emotion bars (greyed, `thin`), best slots/days/bands (`BEST_MIN`); heatmap cells
+  still shade from 3. The day is four 6-hour bands (`text.TIME_BANDS`, 6-12-18-24). No list of posts
+  (the operator reads them in the database). Added: hashtag and Threads-topic pickers (`?tag=` matches
+  the hashtag only, not the bare word; the boards link to it), the interaction mix (`charts.StackChart`,
+  HTML columns in the palette's first five slots, `--mix-*`, legend and table), Quotes / Saves / per
+  1,000 followers on the chart, **per 1,000 followers** (`attach_followers`: the platform's count on
+  the post's day, at most 7 days old; a bucket's rate is its interactions over its followers, never an
+  average of rates), a thread's opening-post share (`thread_opening`, from `item_snapshot.head_*`),
+  **when the interactions come in** (`pace`: per platform, the average share of a post's 30-day total by
+  day 1 / 2-7 / 8-15 / 16-30, from posts read at all four; information only -- the operator ruled out
+  throttling detection until engagement is steady), **how often to post** (`frequency`: a platform's
+  days by 1 / 2 / 3+ posts, median score a post and interactions a day), and What works groups for the
+  quote's author, the card's layout and the link (`link_label`: none / where the first went / "where not
+  recorded" for posts sent before 2026-11-05). Migration 0011 adds `posting_item.author_name`,
+  `card_preset`, `card_theme`, `card_layout`, `link_count`, `link_placement` and `item_snapshot.head_*`,
+  and resets the posting cursors so the next pull fills them (a repeat read COALESCEs `head_*` like
+  reach). The brief adds the best Threads topic and the week by feeling.

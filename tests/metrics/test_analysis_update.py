@@ -54,7 +54,7 @@ def test_threads_posts_have_no_hashtag_feature_and_are_not_ranked_on_hashtags():
     assert "hashtags" in text.features_of(text="Union win #labor", **kw).values
     assert "hashtags" not in text.features_of(text="Union win #labor", uses_hashtags=False, **kw).values
     rows = [row(1, "threads", words="Union win #labor"), row(2, "bluesky", words="Union win #labor")]
-    ps.score_posts(rows)
+    ps.add_features(rows)
     assert "hashtags" not in rows[0].features.values and "hashtags" in rows[1].features.values
 
 
@@ -76,9 +76,9 @@ def test_a_post_sent_to_five_platforms_is_one_post_with_the_average_of_its_score
     def r(id, platform, likes, sched, **kw):
         return row(id, platform, likes=likes, sched=sched, words=f"Same words {platform}", **kw)
 
-    rows = [r(1, "bluesky", 2, 7), r(2, "threads", 4, 7), r(3, "facebook", 200, 7), r(4, "bluesky", 4, None),
-            r(5, "bluesky", 6, 8), r(6, "facebook", 100, 8)]
-    ps.score_posts(rows)
+    rows = [r(1, "bluesky", 2, 7, score=0.5), r(2, "threads", 4, 7, score=1.0), r(3, "facebook", 200, 7, score=2.0),
+            r(4, "bluesky", 4, None, score=1.0), r(5, "bluesky", 6, 8, score=1.5), r(6, "facebook", 100, 8, score=1.0)]
+    ps.add_features(rows)
     merged = ps.merge_cross_posts(rows)
     assert len(merged) == 3  # two cross-posts and one post made outside the app
     first = next(m for m in merged if m.sched == 7)
@@ -92,8 +92,7 @@ def test_a_post_sent_to_five_platforms_is_one_post_with_the_average_of_its_score
 async def test_the_posts_page_counts_a_cross_post_once_unless_a_platform_is_chosen(site):  # noqa: F811
     client, _, engine, _ = site
     async with engine.connect() as conn:
-        raw = await ps.load_posts(conn, datetime(2026, 1, 1), datetime(2027, 1, 1), TZ)
-        ps.score_posts(raw)
+        raw = await ps.scored_posts(conn, datetime(2026, 1, 1), datetime(2027, 1, 1), TZ)
     assert len(raw) == 48 and len(ps.merge_cross_posts(raw)) == 12
     await login(client)
     allp = (await client.get("/posts?period=all")).text
@@ -108,30 +107,30 @@ async def test_the_posts_page_counts_a_cross_post_once_unless_a_platform_is_chos
 async def test_timing_uses_each_posts_day_7_reading_one_row_per_post_and_says_what_it_left_out(site):  # noqa: F811
     _, _, engine, _ = site
     until = datetime(2027, 1, 1)
+    # The seed: 12 posts a platform, three days apart, read at 1 and 7 days. A post needs five
+    # earlier posts at the same checkpoint to have a usual, so the first five are left out.
     async with engine.connect() as conn:
-        rows, left_out = await ps.load_timing(conn, until, TZ, None)
-        assert len(rows) == 12 and left_out == 0
+        rows, raw, left_out = await ps.load_timing(conn, until, TZ, None)
+        assert len(rows) == 7 and len(raw) == 28 and left_out == 20
         assert all(len(r.platforms) == 4 for r in rows)
-        assert all(r.early is not None and r.score is not None for r in rows)
-        one_platform, _ = await ps.load_timing(conn, until, TZ, None, "bluesky")
-        assert len(one_platform) == 12 and all(r.platforms == ("bluesky",) for r in one_platform)
+        assert all(r.checkpoint == 7 and r.early is not None and r.score is not None for r in rows)
+        one_platform, _, _ = await ps.load_timing(conn, until, TZ, None, "bluesky")
+        assert len(one_platform) == 7 and all(r.platforms == ("bluesky",) for r in one_platform)
     async with engine.begin() as conn:  # a post whose day-7 reading is not in yet is left out, and said so
         await conn.execute(sql("DELETE s FROM item_snapshot s JOIN content_item c ON c.id = s.content_item_id "
                                "WHERE c.external_id = 'bluesky-0' AND s.checkpoint = 7"))
     async with engine.connect() as conn:
-        rows, left_out = await ps.load_timing(conn, until, TZ, None)
-        assert left_out == 1 and len(rows) == 12  # the other platforms' copies still carry that post
-        recent, _ = await ps.load_timing(conn, datetime(2026, 10, 20), TZ, 30)
+        rows, raw, left_out = await ps.load_timing(conn, until, TZ, None)
+        assert left_out == 21 and len(rows) == 7  # the other platforms' copies still carry that post
+        recent, _, _ = await ps.load_timing(conn, datetime(2026, 10, 20), TZ, 30)
         assert all(r.local.date() >= date(2026, 9, 20) for r in recent)  # only the last 30 days before `until`
 
 
-def test_a_slot_needs_three_different_posts_and_days_and_bands_say_the_same_with_more_behind_them():
-    rows = [row(i, likes=likes, hour=hour) for i, (likes, hour) in enumerate(
-        [(10, 9), (9, 9), (11, 9), (2, 14), (3, 14), (1, 20)], start=1)]
-    ps.score_posts(rows)
+def test_a_slot_needs_ten_scored_posts_and_days_and_bands_say_the_same_with_more_behind_them():
+    rows = [row(i, hour=9, score=3.0) for i in range(10)] + [row(20 + i, hour=14, score=1.0) for i in range(3)] + [row(30, hour=20, score=0.5)]
     t = ps.best_times(rows)
     assert [(c["weekday"], c["hour"]) for c in t["top"]] == [(1, 9)]
-    assert next(d for d in t["days"] if d["label"] == "Tuesday")["posts"] == 6
+    assert next(d for d in t["days"] if d["label"] == "Tuesday")["posts"] == 14
     assert next(b for b in t["bands"] if b["label"] == "morning")["best"]  # 9 am is morning
     assert t["first"] == t["last"] == date(2026, 10, 20)
 
@@ -139,13 +138,12 @@ def test_a_slot_needs_three_different_posts_and_days_and_bands_say_the_same_with
 # ---- the pages --------------------------------------------------------------------------------
 
 
-async def test_the_pages_hide_the_post_list_put_followers_first_and_add_up_by_the_chosen_unit(site):  # noqa: F811
+async def test_the_posts_page_has_no_post_list_puts_followers_first_and_adds_up_by_the_chosen_unit(site):  # noqa: F811
     client, *_ = site
     await login(client)
     page = (await client.get("/posts?period=90")).text
-    assert 'id="list"' in page and 'id="list" open' not in page  # there, but folded away
+    assert 'id="list"' not in page and "The posts" not in page  # the operator reads posts in the database
     assert page.index("Followers, all platforms") < page.index("by the day posts went out")
-    assert 'id="list" open' in (await client.get("/posts?period=90&sort=newest")).text
     quarterly = (await client.get("/posts?period=all&by=quarter")).text
     assert "per quarter" in quarterly
     assert "per month" in (await client.get("/?period=all&by=month")).text
@@ -232,9 +230,8 @@ async def test_followers_are_one_line_the_platforms_added_together_or_the_one_ch
 
 
 def test_a_slot_is_its_median_post_so_one_viral_post_cannot_make_it_best():
-    rows = [row(i, likes=likes, hour=hour) for i, (likes, hour) in enumerate(
-        [(500, 9), (1, 9), (1, 9), (3, 14), (3, 14), (3, 14)], start=1)]
-    ps.score_posts(rows)
+    rows = [row(1, hour=9, score=500.0)] + [row(i, hour=9, score=0.1) for i in range(2, 11)] \
+        + [row(20 + i, hour=14, score=1.0) for i in range(10)]
     t = ps.best_times(rows)
     assert [(c["weekday"], c["hour"]) for c in t["top"]][0] == (1, 14)
 
@@ -246,13 +243,11 @@ async def test_timing_compares_each_post_with_its_platform_at_the_same_checkpoin
         await conn.execute(sql("UPDATE item_snapshot s JOIN content_item c ON c.id = s.content_item_id "
                                "SET s.checkpoint = 30, s.likes = s.likes * 10 WHERE c.external_id = 'bluesky-11' AND s.checkpoint = 7"))
     async with engine.connect() as conn:
-        readings = await ps.checkpoint_readings(conn)
-        usual = ps.checkpoint_baselines(readings)
-        rows, _ = await ps.load_timing(conn, datetime(2027, 1, 1), TZ, None, "bluesky")
-    assert ("bluesky", 30) in usual and ("bluesky", 7) in usual
-    old = next(r for r in rows if r.permalink == "https://bluesky.example/p/11")
-    assert old.score == old.early / usual[("bluesky", 30)]  # against other 30-day readings, the only one here: 1.0
-    assert old.score == 1.0
+        rows, _, _ = await ps.load_timing(conn, datetime(2027, 1, 1), TZ, None, "bluesky")
+    # Its only 30-day reading has no other 30-day readings before it: no usual, so it is not judged
+    # rather than set against day-7 numbers.
+    assert all(r.permalink != "https://bluesky.example/p/11" for r in rows)
+    assert all(r.checkpoint == 7 for r in rows)
 
 
 async def test_all_time_on_the_posts_page_starts_at_the_first_post_and_the_follower_gap_is_said(site):  # noqa: F811

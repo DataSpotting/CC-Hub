@@ -1,7 +1,8 @@
 """Text analysis for the post pages: sentiment, words, and post features.
 
-Moved here from the posting app (``services/post_insights.py``) with the analysis pages; the
-maths is unchanged, so the numbers read as they did there.
+Moved here from the posting app (``services/post_insights.py``) with the analysis pages. Changed
+here since (2026-11-05): a group needs 10 posts, the day is four 6-hour bands, and the quote's
+author, the card's layout and the link are features too.
 
 Pure functions over text and numbers -- nothing here touches the database, so
 everything is testable with a list of posts. Sentiment is VADER, which is
@@ -25,9 +26,9 @@ from . import emotions
 POSITIVE_AT = 0.05
 NEGATIVE_AT = -0.05
 
-#: A group of posts smaller than this is shown but never ranked or quoted as a
-#: reason: two lucky posts are not a pattern.
-MIN_GROUP = 3
+#: A group of posts smaller than this is shown greyed but never ranked or quoted as a
+#: reason (the operator's rule: a handful of lucky posts is not a pattern).
+MIN_GROUP = 10
 #: A feature must beat the average by this factor to be offered as a reason.
 MIN_LIFT = 1.15
 
@@ -95,7 +96,10 @@ def words(text: str | None) -> list[str]:
 
 LENGTH_BUCKETS = ((100, "under 100 characters"), (200, "100-199 characters"), (280, "200-279 characters"))
 LENGTH_LAST = "280 characters or more"
-TIME_BANDS = ((5, 12, "morning"), (12, 17, "afternoon"), (17, 22, "evening"))
+#: Four 6-hour quarters of the local day; the hours not listed (midnight to 6 am) are "night".
+TIME_BANDS = ((6, 12, "morning"), (12, 18, "afternoon"), (18, 24, "evening"))
+BAND_ORDER = ("morning", "afternoon", "evening", "night")
+BAND_HOURS = {"morning": "6 am – noon", "afternoon": "noon – 6 pm", "evening": "6 pm – midnight", "night": "midnight – 6 am"}
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
 #: Feature key -> the sentence that explains it, with {group} and {lift}.
@@ -109,7 +113,16 @@ FEATURE_TITLES = {
     "weekday": "Day of week",
     "sentiment": "Tone",
     "emotion": "Emotion",
+    "author": "Quote author",
+    "card": "Card layout",
+    "link": "Link",
 }
+
+
+#: The posting app's card layouts, in words.
+CARD_NAMES = {"split_left": "photo on the left", "split_right": "photo on the right", "split_top": "photo on top",
+              "split_bottom": "photo below", "overlay": "photo behind the words", "whole": "whole photo",
+              "split": "photo on the left"}
 
 
 def length_bucket(chars: int) -> str:
@@ -161,6 +174,9 @@ def features_of(
     hour: int,
     weekday: int,
     uses_hashtags: bool = True,
+    author_name: str | None = None,
+    card_layout: str | None = None,
+    link: str | None = None,
 ) -> Features:
     """``uses_hashtags`` False for a platform where hashtags are not how a post is tagged (Threads
     has one topic per post): "no hashtags" would then be a finding about nothing."""
@@ -178,6 +194,12 @@ def features_of(
         values["format"] = format_label
     if author_field:
         values["author_field"] = author_field
+    if author_name:
+        values["author"] = author_name
+    if card_layout:
+        values["card"] = CARD_NAMES.get(card_layout, card_layout.replace("_", " "))
+    if link:
+        values["link"] = link
     feelings, triggers = emotions.analyse(clean(text))
     emotion = emotions.dominant(feelings)
     if emotions.available():
@@ -253,6 +275,12 @@ def _sentence(feature: str, group: Group) -> str:
         return f"{label} is a strong day ({gain}, {group.n} posts)"
     if feature == "emotion":
         return f"Posts that read as {emotions.ADJECTIVES.get(label, label)} do well for you ({gain}, {group.n} posts)"
+    if feature == "author":
+        return f"Quotes by {label} do well for you ({gain}, {group.n} posts)"
+    if feature == "card":
+        return f"Cards with the {label} do well for you ({gain}, {group.n} posts)"
+    if feature == "link":
+        return f"Posts with {label} do well for you ({gain}, {group.n} posts)"
     return f"A {label} tone does well for you ({gain}, {group.n} posts)"
 
 

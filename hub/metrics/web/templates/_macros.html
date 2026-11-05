@@ -87,6 +87,40 @@
 </figure>
 {%- endmacro %}
 
+{% macro stack_chart(c, describe="") -%}
+{# Stacked columns (see charts.StackChart): legend first, a title per segment, and the table. #}
+<figure class="chart stack">
+  <div class="legend">
+    {% for s in c.series %}<span><i class="key mix-{{ s.slot }}"></i>{{ s.name }}</span>{% endfor %}
+  </div>
+  <div class="chart-body">
+    <div class="y-axis" aria-hidden="true">
+      {% for t in c.ticks %}<span style="top: {{ c.y(t) }}%">{{ t|compact }}</span>{% endfor %}
+    </div>
+    <div class="plot stack-plot" role="img" aria-label="{{ c.title }}{{ describe }}. The numbers are in the table below.">
+      <svg viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
+        {% for t in c.ticks %}<line class="{{ 'baseline' if t == 0 else 'gridline' }}" x1="0" x2="1000" y1="{{ c.y(t) * 10 }}" y2="{{ c.y(t) * 10 }}" vector-effect="non-scaling-stroke"/>{% endfor %}
+      </svg>
+      <div class="stack-cols">
+        {% for col in c.columns() %}<div class="stack-col" title="{{ col.label }}: {{ col.total|full }}">
+          {% for sg in col.segments %}<span class="stack-seg mix-{{ sg.slot }}" style="height: {{ sg.height }}%" title="{{ col.label }} · {{ sg.name }}: {{ sg.value|full }}"></span>{% endfor %}
+        </div>{% endfor %}
+      </div>
+    </div>
+  </div>
+  <div class="x-axis" aria-hidden="true">
+    {% for x, label in c.axis_labels %}<span style="left: {{ x }}%">{{ label }}</span>{% endfor %}
+  </div>
+  <details class="as-table">
+    <summary>Show as a table</summary>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Period</th>{% for s in c.series %}<th class="num">{{ s.name }}</th>{% endfor %}<th class="num">All</th></tr></thead>
+      <tbody>{% for col in c.columns() %}{% set i = loop.index0 %}<tr><td>{{ col.label }}</td>{% for s in c.series %}<td class="num">{{ s.values[i]|full }}</td>{% endfor %}<td class="num">{{ col.total|full }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+  </details>
+</figure>
+{%- endmacro %}
+
 {% macro hbars(rows, empty="Nothing yet.") -%}
 {% if rows %}
 <ul class="hbars">
@@ -107,8 +141,8 @@
 {# Bars by average score (x usual); each label links to the page narrowed to it. #}
 {% set scored = rows|selectattr("score")|map(attribute="score")|list %}{% set top = scored|max if scored else 0 %}
 <ul class="hbars scored">
-  {% for b in rows %}<li class="{{ 'chosen' if chosen == b.key }}"><a class="label" href="{{ link(**{param: b.key}) }}">{{ names.get(b.key, b.label)|capitalize }}</a>
-    <span class="value">{{ (b.score ~ "× usual") if b.score is not none else "not read yet" }} <span class="muted">· {{ b.posts }} post{{ "s" if b.posts != 1 }}</span></span>
+  {% for b in rows %}<li class="{{ 'chosen' if chosen == b.key }}{{ ' thin' if b.thin }}"><a class="label" href="{{ link(**{param: b.key}) }}">{{ names.get(b.key, b.label)|capitalize }}</a>
+    <span class="value">{{ (b.score ~ "× usual") if b.score is not none else "not scored yet" }} <span class="muted">· {{ b.posts }} post{{ "s" if b.posts != 1 }}</span></span>
     <span class="track">{% if b.score is not none %}<span class="fill" style="width: {{ (b.score / top * 100) if top else 0 }}%"></span>{% endif %}</span></li>
   {% else %}<li class="muted small">No posts in this view.</li>{% endfor %}
 </ul>

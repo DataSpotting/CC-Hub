@@ -24,7 +24,6 @@ from app.routes import (
     library,
     media,
     memes,
-    metrics,
     pages,
     post_edit,
     posts,
@@ -137,7 +136,6 @@ app.include_router(media.router)
 app.include_router(memes.router)
 app.include_router(gifs.router)
 app.include_router(library.router)
-app.include_router(metrics.router)
 app.include_router(results.router)
 app.include_router(curator.router)
 app.include_router(export.router)

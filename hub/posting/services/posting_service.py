@@ -189,6 +189,11 @@ def _safe_published_row(**kwargs: Any) -> PublishedPost | None:
         return None
 
 
+def _link_count(content: PostContent) -> int:
+    """The links a post carries: ``links`` lists them all, ``link`` alone is the first."""
+    return len([u for u in content.links if u]) or (1 if content.link else 0)
+
+
 def _published_row(
     *,
     post: ScheduledPost,
@@ -201,6 +206,8 @@ def _published_row(
     side_effects: dict,
     tags_added: list[str],
     notes: dict,
+    links: int = 0,
+    link_placement: str | None = None,
 ) -> PublishedPost:
     """The history row for one successful platform send, as of this attempt."""
     snapshot = side_effects.get("snapshot") or {}
@@ -208,6 +215,12 @@ def _published_row(
     topic_option = getattr(adapter, "topic_option", None)
 
     extra: dict[str, Any] = {k: v for k, v in notes.items() if v}
+    # How many links the post carried and where the first went on this platform
+    # (post / comment / card / inline / thread_last), for the metrics app to compare.
+    # Always written, 0 included: an older row without it is "not recorded", not "none".
+    extra["links"] = links
+    if links and link_placement:
+        extra["link_placement"] = link_placement
     if side_effects.get("news"):
         extra["news"] = side_effects["news"]
     if side_effects.get("card_extra"):
@@ -465,6 +478,8 @@ async def _execute_post(
                 side_effects=side_effects,
                 tags_added=shaped.tags_added,
                 notes={"images_sent": shaped.trim_note, "hashtags": shaped.tag_note},
+                links=_link_count(content),
+                link_placement=shaped.link_placement,
             )
             await _record_success(session, success_log, published)
 

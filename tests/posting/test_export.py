@@ -128,3 +128,32 @@ async def test_followers_by_cursor_and_since(client, session):
 async def test_limit_is_bounded(client):
     assert (await client.get("/api/export/posts?limit=0", headers=AUTH)).status_code == 422
     assert (await client.get("/api/export/posts?limit=100000", headers=AUTH)).status_code == 422
+
+
+async def test_posts_carry_links_recorded_or_worked_out(client, session):
+    from app.models import ScheduledPost
+
+    scheduled = ScheduledPost(source="manual", content_type="news_link", custom_text="see this",
+                              platforms={"facebook": {}}, scheduled_time=datetime(2026, 9, 1, 9, 0), status="posted",
+                              options={"link": "https://news.test/a"})
+    session.add(scheduled)
+    await session.flush()
+    session.add_all([
+        # Recorded at send time.
+        PublishedPost(platform="threads", external_id="r1", posted_at=datetime(2026, 9, 2, 10, 0), text_sent="x",
+                      status="live", extra={"links": 1, "link_placement": "comment", "card": {"layout": "overlay"}}),
+        PublishedPost(platform="threads", external_id="r2", posted_at=datetime(2026, 9, 2, 11, 0), text_sent="no link",
+                      status="live", extra={"links": 0}),
+        # Older rows: from the post's options (the link went in a comment, so not in the text) ...
+        PublishedPost(post_id=scheduled.id, platform="facebook", external_id="o1", posted_at=datetime(2026, 9, 1, 10, 0),
+                      text_sent="see this", status="live"),
+        # ... or from the text, for a post made by hand.
+        PublishedPost(platform="mastodon", external_id="m1", posted_at=datetime(2026, 9, 3, 10, 0), origin="manual",
+                      text_sent="read https://a.test/x and http://b.test", status="live"),
+    ])
+    await session.commit()
+    items = {i["external_id"]: i for i in (await client.get("/api/export/posts", headers=AUTH)).json()["items"]}
+    assert (items["r1"]["link_count"], items["r1"]["link_placement"], items["r1"]["card_layout"]) == (1, "comment", "overlay")
+    assert (items["r2"]["link_count"], items["r2"]["link_placement"]) == (0, None)
+    assert (items["o1"]["link_count"], items["o1"]["link_placement"]) == (1, None)
+    assert (items["m1"]["link_count"], items["m1"]["link_placement"], items["m1"]["card_layout"]) == (2, None, None)

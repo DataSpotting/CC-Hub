@@ -27,7 +27,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.models import AccountSnapshot, EngagementSnapshot, PublishedPost
+from app.models import AccountSnapshot, EngagementSnapshot, PublishedPost, ScheduledPost
 from app.security import require_metrics_token
 from services import post_kinds
 
@@ -75,8 +75,26 @@ def _thread_read(extra: dict | None) -> int | None:
     return int(found.group(1)) if found else None
 
 
-def _post(row: PublishedPost) -> dict[str, Any]:
+_URL = re.compile(r"https?://\S+", re.IGNORECASE)
+
+
+def _links(row: PublishedPost, options: dict | None) -> tuple[int | None, str | None]:
+    """(how many links, where the first went). Recorded at send time since 2026-11-05; for
+    an older row the count is worked out from its post's options or the text it sent, and
+    the placement is unknown (None)."""
     extra = row.extra or {}
+    if isinstance(extra.get("links"), int):
+        return extra["links"], extra.get("link_placement")
+    options = options or {}
+    named = [u for u in [options.get("link"), *(options.get("links") or [])] if isinstance(u, str) and u.strip()]
+    if named:
+        return len(dict.fromkeys(named)), None
+    return len(_URL.findall(row.text_sent or "")), None
+
+
+def _post(row: PublishedPost, options: dict | None = None) -> dict[str, Any]:
+    extra = row.extra or {}
+    links, placement = _links(row, options)
     is_thread = post_kinds.thread_in_extra(extra)
     texts = post_kinds.thread_texts(extra)
     kind = post_kinds.post_kind(
@@ -107,6 +125,11 @@ def _post(row: PublishedPost) -> dict[str, Any]:
         "author_name": row.author_name,
         "author_field": row.author_field,
         "thread_posts": len(post_kinds.thread_ids(extra)) if is_thread else None,
+        # The card's layout (split_left, overlay, ...), where a card was made.
+        "card_layout": (extra.get("card") or {}).get("layout") if isinstance(extra.get("card"), dict) else None,
+        "link_count": links,
+        # post / comment / card / inline / thread_last; None with no link or before it was recorded.
+        "link_placement": placement,
     }
 
 
@@ -144,7 +167,11 @@ async def posts(
         since = since.astimezone(UTC).replace(tzinfo=None) if since.tzinfo else since
         query = query.where(PublishedPost.posted_at >= since)
     rows = (await db.scalars(query.order_by(PublishedPost.id).limit(limit + 1))).all()
-    return _page([_post(r) for r in rows], after_id, limit)
+    ids = {r.post_id for r in rows if r.post_id is not None}
+    options = dict((await db.execute(
+        select(ScheduledPost.id, ScheduledPost.options).where(ScheduledPost.id.in_(ids))
+    )).all()) if ids else {}
+    return _page([_post(r, options.get(r.post_id)) for r in rows], after_id, limit)
 
 
 @router.get("/engagement")

@@ -603,15 +603,6 @@ class SchedulerService:
         except Exception:
             logger.exception("Token refresh failed; posting is unaffected")
 
-        # The weekly digest rides the same wake: idempotent, catches up a missed
-        # Monday, and a failure here never touches posting.
-        try:
-            from services import digest_service
-
-            await digest_service.ensure_latest()
-        except Exception:
-            logger.exception("Weekly digest failed; posting is unaffected")
-
         await self._engagement_pass()
 
     # --- Firing ---

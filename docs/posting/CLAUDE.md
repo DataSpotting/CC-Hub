@@ -1226,41 +1226,21 @@ still came with an end date. A check that cannot reach Meta keeps the last good
 answer and does not warn; a dead token, under `WARN_WITHIN` left, or data access
 ending that soon does.
 
-## Analytics
+## Readings, failures, and what moved to the metrics app
 
-**`/metrics` is one filter state and one fetch.** The page shell is Jinja; every
-widget is drawn by `static/js/metrics.js` from `GET /api/metrics/dashboard`, and a
-click on a chart (platform bar, tone slice, heatmap cell, word, spike) just adds a
-filter and refetches. Each widget leaves out its *own* cross-filter
-(`Filters.without`), so clicking a slice or a cell does not collapse the widget you
-clicked. `services/metrics_service.py` loads the posts for the window once and every
-widget is a pure function of that list; nothing there is SQL aggregation, which keeps
-it testable and is fine at this volume. The JS builds DOM with `el()`, never
-`innerHTML` (post text is untrusted).
+**This app has no analysis pages.** The Analytics page (`/metrics`, its top-posts and digest
+pages, `metrics_service`, `post_insights`, the NRC emotion list and VADER, the vendored Chart.js)
+and the weekly digest (`weekly_digests`, dropped by migration `c6e2a8d40f17`) were removed on
+2026-11-05, the operator's decision once the metrics app's versions were proven: each app one
+job. This app posts, reads each post's numbers (Results) and reports posting problems. The
+header, the dashboard's "Metrics" tile and "Best this week" link to the metrics app
+(`METRICS_URL`); blank hides them.
 
-**"Over time" means by the day a post went out.** Readings are taken 1, 7, 15 and 30
-days after posting, so there is no daily view count to plot. A post's latest reading
-is attributed to its local posting day (and the page says so). A bucket's number is
-NULL when no post in it reported that metric -- Bluesky/Mastodon/Reddit have no views,
-only Facebook and Instagram have reach -- never zero.
-
-**Score = interactions / that platform's usual** (median of the window, the mean where
-the median is 0). Reddit scores, Bluesky likes and Facebook reactions are on different
-scales, so anything that ranks posts *across* platforms (top posts, best times, the
-"what works" lift) uses the score. The platform bar chart is raw interactions per post
-and is labelled as such. A post with no reading has `interactions = None` and no score.
-
-**Reasons a post did well are rule-based, not generated.** `post_insights.reasons`
-compares a post's features (type, subject, photo, hashtags, length, time band, weekday,
-tone) with groups of your other posts: a feature is only offered when its group has
-at least `MIN_GROUP` posts and beats the average by `MIN_LIFT`, so every reason is backed
-by more than the one post, and fewer than three come back when fewer qualify. Sentiment
-is VADER (a lexicon, `vaderSentiment`), scored per request, stored nowhere. Link
-placement and thread-ness are not on `published_posts`, so they are not features.
-
-**Spikes use median/MAD**, so one huge day does not hide itself by lifting the baseline;
-they need `SPIKE_MIN_DAYS` days with numbers. A heatmap cell below `CELL_MIN` posts is
-drawn faint and never called "best".
+**Failed posts are a list to fix, not a measure** (`/results/failures`,
+`services/failure_report.py`, linked from Results and the dashboard's "Failed (24h)"). Each
+failed or partial post with what each platform said and a Retry button; a post's *latest*
+`post_log` row per platform decides, so a platform that failed and then succeeded on retry is
+not listed. The operator asked for no failure rate, counts or chart.
 
 **Profile visits are not collected** (the operator chose followers only). Followers are
 `account_snapshots` -- one row per platform per UTC day, replaced if read twice -- read by
@@ -1269,12 +1249,6 @@ stopping the others and kept apart from the post-reading errors (`followers_erro
 `engagement_status`). `PlatformAdapter.fetch_followers` returns None where a platform
 does not say (Reddit). Threads' `followers_count` insight and every Meta call here have
 only run against `httpx.MockTransport`; check them on the droplet.
-
-**The detail pages are server-rendered.** `/metrics/top` (cards with the reasons and a
-growth sparkline from the 1/7/15/30-day readings) and `/metrics/failures` (a post's
-*latest* `post_log` row per platform decides, so a platform that failed and then
-succeeded on retry is not listed). The dashboard's stat tiles are links to them. Chart.js
-is vendored in `static/js/vendor/` (MIT, licence beside it) -- there is no CDN and no CSP.
 
 **"What type of post is this" is `services/post_kinds.py`, in one place.** `content_type`
 is how a post is *built*; the operator also means "is it a thread" and "did a photo go
@@ -1287,10 +1261,8 @@ unknown type shows its own name instead of failing. Thread-ness is read from a s
 from a queued post's `options.thread` (`content_builder.thread_options`). Lists use the
 Jinja globals `kind_of_scheduled` / `kind_of_published` and the `_kind_badge.html` macro;
 `calendar_view.TYPE_NAMES` is now just `post_kinds.CONTENT_TYPE_NAMES`, so there is one
-list of labels. Analytics derives `PostRow.kind` once in `load_posts`, charts "Post types",
-and the `format` cross-filter plus the "What works" `format` feature replace the old
-`content_type` feature (the format includes thread and photo; the Post type select still
-filters the stored `content_type`).
+list of labels. The export sends it as `kind` / `kind_label`, which the metrics app's
+"Post types" reads.
 
 **A thread is one row, read as a whole.** A thread (Bluesky, Mastodon, Threads share the
 code) gets one `published_posts` row per platform, for its *first* post: `text_sent` and
@@ -1300,17 +1272,17 @@ used to be the opening post's alone, and the opening post is usually the hook, s
 emotion and engagement all under-read it. Now: (1) `post_kinds.thread_texts` joins the
 posts that actually went out (the texts are saved with the first post in
 `extra.response.thread.posts`; a thread that stopped part-way counts only what was sent), and
-`metrics_service.load_posts` reads that as the row's text, so tone, emotion, words, hashtags
+the export sends that as the row's text, so the metrics app's tone, emotion, words, hashtags
 and length are the whole thread's. (2) `engagement_service.take_reading` reads *every* sent
 post of a thread (`post_kinds.thread_ids`: **`extra.thread.ids`**, rewritten after each
 reply -- the copy under `extra.response.thread` only has the first), sums them None-aware
 into the snapshot's ordinary columns, and keeps the first post's own numbers in
 `snapshot.extra["head"]` with `thread_posts` / `thread_read`. A later post that fails or is
 gone is skipped and never costs the first post's reading; a rate limit stops the rest;
-`MAX_THREAD_READS` caps the calls. So `PostRow.interactions`, the score, Results, the digest and
-the curator API's `engagement` are all the *whole thread's* number. **The score ranks a
-thread by that total** (the operator's choice), so threads score higher than single posts by
-design -- the Post types card and the digest say so. (3) `own_replies()` takes the author's own
+`MAX_THREAD_READS` caps the calls. So `PostRow.interactions`, Results, the export and
+the curator API's `engagement` are all the *whole thread's* number. **A thread is scored by
+that total** in the metrics app (the operator's choice), so threads score higher than single
+posts by design. (3) `own_replies()` takes the author's own
 replies out of "replies": a platform counts every reply to a post, so each post with a
 follow-up in the thread carries one of the author's own, and a link comment the app posted
 (`extra.link_comment` starting "ok") is another; the number removed is kept in
@@ -1318,64 +1290,6 @@ follow-up in the thread carries one of the author's own, and a link comment the 
 run against fakes; check it on a real account. There is no backfill: past readings are never
 overwritten, so a thread read before this change stays first-post-only until "Refresh now"
 re-reads the last 30 days.
-
-**Leaderboards: hashtags across platforms, Threads topics on their own**
-(`post_insights.leaderboard`). Hashtags are read from `text_sent`, the text each platform
-actually received (so ones the app added count), lower-cased by `post_insights.hashtags`
-and counted once per post however often typed. Threads takes one *topic* tag per post
-instead of hashtags (`published_posts.topic`), so it is a separate board over Threads rows
-only, and says so when Threads is filtered out. A label's number is its posts' average
-score and `lift` compares it with all the posts on the board; a label on fewer than
-`MIN_GROUP` posts is listed under `thin` and never ranked. Each board leaves out its own
-cross-filter (`word` for hashtags, `topic` for topics) like the other widgets.
-
-**The weekly digest is a frozen snapshot, written by the daily refill, shown in-app only**
-(`services/digest_service.py`, `weekly_digests`, `/metrics/digest[/<monday>]`; the operator
-chose in-app over email, so there is no SMTP anywhere). Weeks are Monday to Sunday in
-`APP_TIMEZONE`, from local midnight to local midnight seven calendar days later, so a week
-with a clock change is 167 or 169 hours. `ensure_latest()` rides `_refill_job` like token
-renewal (no polling), is idempotent, checks the last `CATCH_UP_WEEKS` completed weeks so a
-missed Monday is made up, skips weeks that end before the first published post (a fresh
-install does not get a shelf of empty digests), and one week failing never stops the others
-or the refill. Posts are scored against the last `HISTORY_DAYS`, not just the week, because
-a week of a few posts has no meaningful "usual". The digest of a week that ended yesterday
-has young readings for its last days, so the page says how many posts are still maturing and
-"Regenerate" rebuilds it later; the week in progress is built on the spot and never stored.
-Suggestions are rule-based, capped at `MAX_TRY`, and each cites its numbers.
-
-**The emotional read is the NRC lexicon plus a little grammar, per request, stored
-nowhere** (`services/emotions.py`, data in `services/data/nrc_emotions.json`). VADER says
-positive or negative; this says *which feeling* -- NRC's eight (joy, trust, anticipation,
-surprise, sadness, fear, anger, disgust) -- so the dashboard can show which emotions do well.
-It is a dictionary lookup per word (no model, nothing to load on the 1 GB droplet), with
-negation within three words (a negated word counts for nothing), intensifiers and
-diminishers, capitals, up to three "!", and a light suffix stemmer. A word listed under
-several feelings spreads its weight over them and the rarer feelings count slightly more,
-or "happy" (joy, trust and anticipation at once) would tie every time and fall to
-whichever is listed first. The strongest emotion must reach `MIN_STRENGTH` or the post is
-`neutral` ("no clear emotion", never forced into a label); a neutral post is never offered as
-a *reason*. It is a feature like tone: `post_insights.Features.emotion`, the "What works"
-`emotion` group, the `emotion` cross-filter (the Emotions card leaves out its own), the
-drawer chip, and the digest's "Best feeling". **The label is explainable:** `emotions.analyse()`
-returns the words that earned each emotion (biggest contributor first, a negated word never
-listed), `Features.triggers` carries them, the drawer says "Reads as sad because of: grieving,
-lonely; also fearful", and the Emotions card has a collapsible "What each label covers" with
-`EXAMPLES_PER_EMOTION` posts per emotion, **most interactions first** (the operator's order:
-a post not read yet sorts after every read one, then the stronger feeling, then the newer), so
-they are the top performers under each label, not necessarily its clearest cases -- each lists
-the words behind it so the label can still be checked. Expand all / Collapse all sit by the
-heading, and "See all" and bar clicks open that emotion's posts in the drawer sorted by raw
-interactions (`sort=interactions`; the drawer's default is still "Best first", the score). The examples, like the chart, are not narrowed by
-the emotion you clicked. It cannot hear sarcasm and is weaker on short
-posts, and the pages say so: a lens across many posts, not a verdict on one.
-**Licence:** the lexicon is free for research and non-commercial use only (NRC Canada;
-`NRC-LICENSE.txt` sits beside the data with the attribution and the citation it requires:
-Mohammad and Turney, 2013). It is here because the operator is the only user and this is
-personal research. Do not make this app multi-user, commercial or public, or share the
-data file, without NRC's permission. If the file is missing or unreadable `available()` is
-False, the Emotions card says so, and nothing else on the page is affected. The curator
-(Ollama, on the operator's PC) could later supply richer per-post labels through a token-only
-endpoint and a `post_emotions` table that this read would fall back from; not built.
 
 ## News curator
 
@@ -1529,9 +1443,9 @@ adding the picture to the post.
 or remove one without changing the metrics app in the same change.** Since the analysis moved there
 (the operator's decision, 2026-11-01: each app one job -- this one posts, reads each post's numbers
 and reports posting problems; the metrics app analyses), it reads `kind_label` and each reading's
-`reach` from here too. This app's own Analytics page, weekly digest and emotion word list are to be
-removed once the metrics app's versions are proven; the header links to the metrics app
-(`METRICS_URL`) and the curator (`CURATOR_ORIGIN`).
+`reach` from here too. This app's own Analytics page, weekly digest and emotion word list were removed on
+2026-11-05; the header links to the metrics app (`METRICS_URL`) and the curator
+(`CURATOR_ORIGIN`).
 
 **The metrics app pulls from `/api/export/*`; this app never calls it**
 (`app/routes/export.py`, DataSpotting/CC-CypherMetrics, the operator's choice over a push:
@@ -1546,8 +1460,15 @@ so an id cursor sees each once. `published_posts` rows are not (a post later tur
 a recent window. Times are UTC with an explicit `+00:00`. A NULL number means the platform
 does not report it, never zero. A thread is one post with its whole text and the readings'
 `thread_posts`, `thread_read`, `own_replies` and `head` (the first post's own numbers), as
-`engagement_service.take_reading` stores them. `/api/metrics/*` is the dashboard's own
-routes, hence `/api/export`.
+`engagement_service.take_reading` stores them. (It is `/api/export` because `/api/metrics/*`
+was the old Analytics page's own routes.)
+
+**Links and card layout ride on each post** (`link_count`, `link_placement`, `card_layout`).
+`_published_row` writes `extra.links` (always, 0 included) and `extra.link_placement` (post /
+comment / card / inline / thread_last, where the first link went on that platform) at send time
+since 2026-11-05. For an older row the export works the count out from its post's
+`options.link` / `options.links`, else from the URLs in `text_sent`, and the placement is None:
+it was never recorded and is not guessed. `card_layout` is `extra.card.layout`.
 
 ## Adding a platform
 

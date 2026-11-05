@@ -34,4 +34,3 @@ httpx==0.28.1         # Mastodon talks plain REST; also the test client
 # --- Testing ---
 pytest==8.3.4
 pytest-asyncio==0.25.2
-vaderSentiment==3.3.2

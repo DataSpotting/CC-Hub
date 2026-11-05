@@ -23,7 +23,7 @@ from app.routes.calendar_view import TYPE_NAMES
 from app.security import require_login
 from app.templating import templates
 from app.timeutils import utcnow
-from services import engagement_service, history_service
+from services import engagement_service, failure_report, history_service
 from services.platforms import registry
 from services.scheduler_service import scheduler_service
 
@@ -246,6 +246,24 @@ async def results_page(
             "error": error,
         },
     )
+
+
+#: How far back the failed posts page can look, in days.
+FAILURE_PERIODS = (7, 30, 90)
+MAX_FAILURE_DAYS = 365
+
+
+@router.get("/results/failures", response_class=HTMLResponse)
+async def failures_page(request: Request, platform: str = "", days: str = "30",
+                        db: AsyncSession = Depends(get_db), _user: str = Depends(require_login)):
+    """Failed and partly sent posts, to fix: a list with each platform's answer and Retry."""
+    count = min(form_values.digits(days) or 30, MAX_FAILURE_DAYS)
+    platform = platform if platform in registry.ADAPTERS else ""
+    report = await failure_report.failures(db, days=count, platform=platform, now=utcnow())
+    return templates.TemplateResponse(request, "results_failures.html", {
+        "report": report, "days": count, "platform": platform, "periods": FAILURE_PERIODS,
+        "platform_names": {k: c.display_name for k, c in registry.ADAPTERS.items()},
+    })
 
 
 @router.post("/results/history")

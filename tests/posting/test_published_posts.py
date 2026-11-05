@@ -160,6 +160,25 @@ async def test_a_custom_post_is_recorded_without_a_quote(session, monkeypatch):
     assert row.quote_text is None and row.text_sent == "Plain words."
 
 
+async def test_a_row_records_its_links_and_where_the_first_went(session, monkeypatch):
+    plain = await _post(session, platforms=["big"], quote=False, content_type="custom_text")
+    linked = await _post(session, platforms=["big"], quote=False, content_type="custom_text")
+    linked.options = {"link": "https://example.org/story", "links": ["https://example.org/story", "https://example.org/two"]}
+    await session.commit()
+    plain_id, linked_id = plain.id, linked.id
+    _use(monkeypatch, {"big": _Adapter("big")})
+
+    await posting_service.execute_post(session, plain)
+    await posting_service.execute_post(session, linked)
+
+    (none,) = await _rows(session, plain_id)
+    (row,) = await _rows(session, linked_id)
+    # 0 is written, so "no link" is told apart from an older row that never recorded it.
+    assert none.extra["links"] == 0 and "link_placement" not in none.extra
+    assert row.extra["links"] == 2 and row.extra["link_placement"] == "post"
+    assert "https://example.org/story" in row.text_sent
+
+
 async def test_a_card_post_records_the_render_context(session, monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "media_root", tmp_path)
     author = Author(name="Photographed", field="Poetry")

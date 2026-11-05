@@ -81,7 +81,7 @@
     <div class="label">Delivered (24h)</div>
     <div class="go">See results &rarr;</div>
   </a>
-  <a class="card stat stat-link" href="/metrics/failures?days=7">
+  <a class="card stat stat-link" href="/results/failures?days=7">
     <div class="value" {% if failed_24h %}style="color:var(--err)"{% endif %}>{{ failed_24h }}</div>
     <div class="label">Failed (24h)</div>
     <div class="go">See every failed post &rarr;</div>
@@ -91,20 +91,12 @@
     <div class="label">Quotes off cooldown</div>
     <div class="go">Open the quotes &rarr;</div>
   </a>
-  <a class="card stat stat-link" href="/metrics">
-    <div class="value">Analytics</div>
+  {% if metrics_url %}<a class="card stat stat-link" href="{{ metrics_url }}/posts" rel="noopener">
+    <div class="value">Metrics</div>
     <div class="label">Trends, best times, what works</div>
-    <div class="go">Open the charts &rarr;</div>
-  </a>
+    <div class="go">Open the metrics app &#8599;</div>
+  </a>{% endif %}
 </div>
-
-{% if latest_digest %}
-<a class="card stat-link" id="digest" href="/metrics/digest/{{ latest_digest.week_start.isoformat() }}">
-  <strong>Weekly digest &middot; {{ latest_digest.label }}</strong>
-  <div>{{ latest_digest.headline }}</div>
-  <div class="go">Read the digest &rarr;</div>
-</a>
-{% endif %}
 
 <div class="card" id="scheduler">
   <h2>Scheduler</h2>
@@ -186,7 +178,7 @@
 
 {% if best %}
 <div class="card" id="best">
-  <h2><a href="/metrics/top?days=7">Best this week</a></h2>
+  <h2><a href="/results?period=7&amp;sort=interactions">Best this week</a></h2>
   <div class="table-wrap">
     <table>
       <thead><tr><th>Post</th><th>Where</th><th>Likes</th><th>Reposts</th><th>Replies</th></tr></thead>
@@ -203,7 +195,7 @@
       </tbody>
     </table>
   </div>
-  <p class="small"><a href="/metrics/top?days=7">Why these did well &rarr;</a> &middot; <a href="/results">All results &rarr;</a></p>
+  <p class="small">{% if metrics_url %}<a href="{{ metrics_url }}/posts?period=7" rel="noopener">What works, in the metrics app &#8599;</a> &middot; {% endif %}<a href="/results">All results &rarr;</a></p>
 </div>
 {% endif %}
 

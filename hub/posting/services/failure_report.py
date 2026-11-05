@@ -1,4 +1,4 @@
-"""Posts that failed or only partly went out, and why, for the failures page.
+"""Posts that failed or only partly went out, and why, for the failed posts page (Results).
 
 ``post_log`` has one row per platform per attempt; a post's story is the last
 row on each platform. A platform that failed on attempt 1 and succeeded on
@@ -7,7 +7,6 @@ attempt 2 is not a failure any more, so the *latest* row decides.
 
 from __future__ import annotations
 
-from collections import Counter
 from datetime import datetime, timedelta
 
 from sqlalchemy import select
@@ -39,7 +38,8 @@ async def failures(
     platform: str = "",
     now: datetime | None = None,
 ) -> dict:
-    """Failed and partial posts in the last ``days``, newest first, plus counts."""
+    """Failed and partial posts in the last ``days``, newest first. A list to fix, not a
+    measure: there are deliberately no counts or rates here."""
     now = now or utcnow()
     query = (
         select(ScheduledPost)
@@ -51,9 +51,6 @@ async def failures(
         .order_by(ScheduledPost.scheduled_time.desc(), ScheduledPost.id.desc())
     )
     posts_out = []
-    by_day: Counter[str] = Counter()
-    by_platform: Counter[str] = Counter()
-    by_class: Counter[str] = Counter()
     for post in (await session.execute(query)).scalars():
         latest = {}
         for log in sorted(post.logs, key=lambda entry: (entry.attempt_number, entry.id)):
@@ -71,18 +68,10 @@ async def failures(
                 "http": log.http_status_code, "message": log.error_message or "",
                 "attempts": log.attempt_number,
             })
-            by_platform[name] += 1
-            by_class[kind] += 1
-        by_day[local.date().isoformat()] += 1
         posts_out.append({
             "id": post.id, "status": post.status, "when": local.strftime("%b %d, %Y %-I:%M %p"),
             "type": post.content_type,
             "text": text, "error": post.error_message or "", "errors": errors,
             "succeeded": sorted(set(latest) - set(bad)), "retries": post.retry_count,
         })
-    return {
-        "posts": posts_out,
-        "by_day": [{"date": d, "count": n} for d, n in sorted(by_day.items())],
-        "by_platform": [{"platform": p, "count": n} for p, n in by_platform.most_common()],
-        "by_kind": [{"kind": k, "count": n} for k, n in by_class.most_common()],
-    }
+    return {"posts": posts_out}

@@ -184,7 +184,9 @@ document.querySelectorAll('form.draft-edit').forEach(function (form) {
       return file instanceof File && file.type.indexOf('image/') === 0;
     });
     if (images.length) pending.form.imageDrop.add(images);
-    pending = null;
+    // The popup stays open when the operator chose "Add, then make another", so
+    // it keeps being listened to until it is closed.
+    if (pending.popup.closed) pending = null;
   });
 })();
 

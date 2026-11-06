@@ -749,7 +749,8 @@ internal to Docker (`http://posting-app:8080`) and means nothing to a browser, w
 comes from `https://post.cypherreport.com`. Blank, the public address is `DROPLET_URL`, as before.
 Everything the curator itself calls (hand-offs, status, `/health`) stays on `DROPLET_URL`.
 The droplet must have `CURATOR_ORIGIN` set to this page's origin or it will not send
-anything back. The Articles page has no draft form, so its buttons are plain links that
+anything back. The popup can make several: the posting app's maker offers "Add, then make another" and keeps
+the popup open, so `posts.js` keeps listening to it until it is closed. The Articles page has no draft form, so its buttons are plain links that
 open Compose (no `return`); make the draft first to get the picture attached. An iframe
 is not possible: the droplet sends `X-Frame-Options: SAMEORIGIN`.
 

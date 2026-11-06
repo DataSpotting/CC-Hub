@@ -216,6 +216,7 @@ function initMemeMaker() {
     cancelAnimationFrame(mm.frame);
     mm.frame = requestAnimationFrame(function () {
       $('mm-apply').disabled = !mm.picture;
+      if ($('mm-apply-more')) $('mm-apply-more').disabled = !mm.picture;
       if (!mm.picture) {
         canvas.width = 1; canvas.height = 1;
         $('mm-empty').hidden = false;
@@ -773,9 +774,12 @@ function initMemeMaker() {
     $(id).addEventListener('change', function () { relabel(); draw(); });
   });
   $('mm-cancel').addEventListener('click', function () { dialog.close(); });
-  $('mm-apply').addEventListener('click', async function () {
-    const button = this;
-    button.disabled = true;
+  // "Add to the post" hands the meme over and closes. "Add, then make another"
+  // hands it over and stays open with the picture and words as they are, so the
+  // next meme is a tweak away; onApply is told (second argument) that more are coming.
+  async function finish(button, more) {
+    const buttons = [$('mm-apply'), $('mm-apply-more')].filter(Boolean);
+    buttons.forEach(function (b) { b.disabled = true; });
     try {
       if (document.fonts) {
         await Promise.all([
@@ -786,17 +790,24 @@ function initMemeMaker() {
       const out = renderMeme(state());
       const blob = await new Promise(function (resolve) { out.toBlob(resolve, 'image/jpeg', 0.92); });
       mm.made += 1;
+      mm.sent = (mm.sent || 0) + 1;
       const file = new File([blob], 'meme-' + Date.now().toString(36) + '.jpg', { type: 'image/jpeg' });
       const done = mm.onApply;
-      dialog.close();
-      if (done) done(file);
+      if (!more) dialog.close();
+      if (done) done(file, more);
+      const note = $('mm-sent');
+      if (note) note.textContent = more ? mm.sent + ' added so far. Change it and add another, or close the maker.' : '';
     } finally {
-      button.disabled = false;
+      buttons.forEach(function (b) { b.disabled = !mm.picture; });
     }
-  });
+  }
+  $('mm-apply').addEventListener('click', function () { finish(this, false); });
+  if ($('mm-apply-more')) $('mm-apply-more').addEventListener('click', function () { finish(this, true); });
 
   mm.open = function (onApply, options) {
     mm.onApply = onApply;
+    mm.sent = 0;
+    if ($('mm-sent')) $('mm-sent').textContent = '';
     // A caption handed over by the curator, where nothing is typed yet.
     if (options && options.top && !$('mm-top').value.trim()) $('mm-top').value = options.top;
     relabel();

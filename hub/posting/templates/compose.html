@@ -368,17 +368,18 @@ document.getElementById('find-gif').addEventListener('click', function () {
 // Opened from the news curator: the finished picture goes back to the draft that
 // asked for it instead of into a post here. The origin comes from the server.
 const curatorOrigin = {{ curator_origin|tojson }};
-function deliver(files, fallback) {
+function deliver(files, fallback, more) {
   if (curatorOrigin && window.opener && !window.opener.closed) {
     window.opener.postMessage({ type: 'curator-image', files: Array.from(files) }, curatorOrigin);
-    window.close();
+    // "Make another" keeps this window, and the maker in it, open.
+    if (!more) window.close();
     return;
   }
   fallback(files);
 }
 
 document.getElementById('make-meme').addEventListener('click', function () {
-  openMemeMaker(function (meme) { deliver([meme], function (f) { if (photoDrop) photoDrop.add(f); }); });
+  openMemeMaker(function (meme, more) { deliver([meme], function (f) { if (photoDrop) photoDrop.add(f); }, more); });
 });
 
 document.getElementById('make-quote-card').addEventListener('click', function () {
@@ -414,7 +415,7 @@ updateType();
       firstPhoto: function () { return cardImages.files && cardImages.files[0] ? cardImages.files[0] : null; },
     });
   } else {
-    openMemeMaker(function (meme) { deliver([meme], function (f) { if (photoDrop) photoDrop.add(f); }); }, { top: handed.words });
+    openMemeMaker(function (meme, more) { deliver([meme], function (f) { if (photoDrop) photoDrop.add(f); }, more); }, { top: handed.words });
   }
 })();
 {% endif %}

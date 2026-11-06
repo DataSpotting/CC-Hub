@@ -1063,6 +1063,13 @@ The meme font is Anton (SIL OFL, `static/fonts/anton-*.woff2`, licence beside it
 from npm's `@fontsource/anton` because GitHub downloads are blocked where this was
 built; Impact is not free to ship. It is a browser font only -- Pillow never needs it.
 
+**Several memes can be made in one go** ("Add, then make another" in the maker, `finish()` in
+`meme_maker.js`). It hands the meme to `onApply(file, more)` and leaves the dialog open with the
+picture and words as they were, so the next meme is a tweak. Opened from the curator's popup,
+`deliver(..., more)` skips `window.close()` and the curator keeps listening to that popup until it
+is closed; plain "Add to the post" still closes, as before. The photo limit still applies (extras
+past it are dropped by `image_drop`).
+
 **A meme can carry more pictures and any number of text boxes, over its layout.**
 `renderMeme` draws the layout, then `m.layers` (pictures the operator placed), then the
 text boxes, so words always read on top. A layer is `{bitmap, x, y, w, ratio}`: `x`/`w`

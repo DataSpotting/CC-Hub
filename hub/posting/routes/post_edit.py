@@ -73,6 +73,7 @@ from services import (
     post_check,
     posting_service,
     settings_service,
+    thread_marks,
 )
 from services.content_builder import copy_variants, post_links, thread_options
 from services.platforms import registry
@@ -358,6 +359,8 @@ class Changes:
     option_removals: set[str] = field(default_factory=set)
     quote_id: int | None = None
     cooldown_days: int | None = None
+    #: The thread came from "---" lines in the text, which carry their own photo numbers.
+    marked: bool = False
 
 
 def _read_time(form) -> Any:
@@ -411,10 +414,26 @@ def read_changes(form, post: ScheduledPost, *, curator: bool) -> Changes:
         changes.custom_text = "\n\n".join(thread["parts"])
         changes.option_updates["thread"] = thread
     elif post.content_type == "custom_text" and not curator:
-        if form.get("auto_thread") == "on":
-            changes.option_updates["auto_thread"] = True
-        else:
+        try:
+            marked = thread_marks.thread_from_text(
+                changes.custom_text, numbered=form.get("thread_numbered") == "on"
+            )
+        except ValueError as exc:
+            raise EditRejected(str(exc)) from exc
+        if marked is not None:
+            # "---" lines in the message box make a thread, as on Compose.
+            changes.marked = True
+            changes.custom_text = "\n\n".join(marked["parts"])
+            changes.option_updates["thread"] = marked
             changes.option_removals.add("auto_thread")
+        else:
+            stray = thread_marks.stray_message(changes.custom_text)
+            if stray:
+                raise EditRejected(stray)
+            if form.get("auto_thread") == "on":
+                changes.option_updates["auto_thread"] = True
+            else:
+                changes.option_removals.add("auto_thread")
 
     if post.content_type in TAGGED_TYPES and not curator:
         tags = read_post_hashtags(form)
@@ -575,6 +594,10 @@ async def save_edit(
         if thread is not None:
             if rules.curator:
                 _keep_part_photos(post, thread)
+            elif changes.marked:
+                problem = thread_marks.photo_problem(thread, len(changes.kept_images) + len(new_paths))
+                if problem:
+                    raise EditRejected(problem)
             else:
                 place_photos(form, thread, len(changes.kept_images) + len(new_paths))
         if rules.curator:
@@ -863,6 +886,16 @@ async def check_post(
 
         options = post.options or {}
         thread = None
+        if not curator and post.content_type == "custom_text" and len(_kept_parts(form)) < 2:
+            try:
+                thread = thread_marks.thread_from_text(
+                    str(form.get("custom_text") or ""), numbered=form.get("thread_numbered") == "on"
+                )
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
+            problem = thread_marks.photo_problem(thread, len(images)) if thread else None
+            if problem:
+                return JSONResponse({"error": problem}, status_code=400)
         if len(_kept_parts(form)) >= 2:
             try:
                 thread = read_thread(form)

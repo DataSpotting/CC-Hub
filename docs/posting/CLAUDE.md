@@ -564,6 +564,19 @@ did not go out, under the send lock. A thread begun as a dry run finishes as one
 Retryable reply errors get two quick retries (`THREAD_REPLY_DELAYS`). Photos go on
 the first post only.
 
+**A thread can be typed as "---" lines in the message box** (`services/thread_marks.py`, the
+curator's draft box works the same way). Compose and the edit page read a `custom_text` post whose
+text has two or more posts between lines of `---` (or an em/en dash alone on a line, which
+autocorrect makes of them) and store it exactly as the "Make it a thread" boxes do
+(`options.thread`, `custom_text` the parts joined), so sending, Check and the edit rules are
+unchanged. A line at the top of a post -- `@photo 2` / `@photos 1,3` (the numbers of the attached
+photos), `@tags #a #b`, `@topic Economy` -- sets that post's own photos, hashtags and Threads topic
+and is never sent. Said, not healed: a bad directive, a photo number the post does not have, or a
+lone post that starts with a directive is refused. Line breaks are normalised to `\n` first (a
+browser sends `\r\n`). Photo directives replace the "Post n" photo pickers for a marked thread; the
+counters (`threadParts` in `platform_form.js`) show the longest post and the auto-thread offer
+steps aside. A thread already saved as boxes still edits as boxes.
+
 **A post can be a thread only where it is too long** (`options.auto_thread`). Compose
 offers it once the message is over a ticked threading platform's limit, or fits but
 its hashtags would not (`post_extras.js`); content_builder then makes the text a

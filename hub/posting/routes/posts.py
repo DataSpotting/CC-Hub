@@ -39,6 +39,7 @@ from services import (
     posting_service,
     quote_service,
     settings_service,
+    thread_marks,
 )
 from services.platforms import registry
 from services.platforms.base import PlatformError, PostContent
@@ -753,8 +754,25 @@ async def create_post(
         options["image_alt"] = image_alt[:1000]
 
     custom_text = (form.get("custom_text") or "").strip() or None
+    # "---" lines in the message box make a thread, as in the curator's drafts.
+    marked = False
+    if thread is None and content_type == "custom_text" and custom_text:
+        try:
+            thread = thread_marks.thread_from_text(custom_text, numbered=form.get("thread_numbered") == "on")
+        except ValueError as exc:
+            return fail(str(exc))
+        if thread is not None:
+            marked = True
+            problem = thread_marks.photo_problem(thread, len(image_paths))
+            if problem:
+                return fail(problem)
+        else:
+            problem = thread_marks.stray_message(custom_text)
+            if problem:
+                return fail(problem)
     if thread is not None:
-        place_photos(form, thread, len(image_paths))
+        if not marked:
+            place_photos(form, thread, len(image_paths))
         # What a platform without threads gets, and what lists and the
         # calendar show.
         custom_text = "\n\n".join(thread["parts"])

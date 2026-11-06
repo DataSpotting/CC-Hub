@@ -35,12 +35,14 @@ function initAutoThreadOffer(options) {
       if (n > rule.limit) tooLong.push(rule.name + ' (' + n + '/' + rule.limit + ')');
       else if (line && rule.hashtags && count(text + '\n\n' + line) > rule.limit) tagsOver.push(rule.name);
     });
-    const show = isActive() && (tooLong.length || tagsOver.length);
+    const marked = typeof threadParts === 'function' && threadParts(text);
+    const show = isActive() && !marked && (tooLong.length || tagsOver.length);
     // A ticked box stays visible, so the choice is never hidden from view.
     box.hidden = !show && !(tick && tick.checked && isActive());
     const parts = [];
     if (tooLong.length) parts.push('Too long for ' + tooLong.join(', ') + '. Without a thread it would be refused there.');
     if (tagsOver.length) parts.push('The hashtags do not all fit on ' + tagsOver.join(', ') + '; without a thread the ones that do not fit are left off there.');
+    if (marked) { tooLong.length = 0; tagsOver.length = 0; parts.length = 0; parts.push('The "---" lines make this a thread of ' + marked.length + ' posts.'); }
     why.textContent = parts.join(' ') || 'It fits everywhere ticked, so it goes out as one post.';
   }
 

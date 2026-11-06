@@ -28,13 +28,29 @@ function selectedPlatforms() {
 // A platform's extra fields show only while it is ticked. Inputs in a hidden
 // box are disabled so a half-typed subreddit is not submitted for a platform
 // that is not selected; a required one is required only while ticked.
+// "---" alone on a line ends a post of a thread, and a line like "@photo 2" at the
+// top of a post is a setting, not words (the server reads the same marks). A
+// counter should show the longest post, not the whole text.
+function threadParts(text) {
+  const parts = String(text).replace(/\r\n?/g, '\n').split(/^[ \t]*(?:-{3,}|[\u2013\u2014]+)[ \t]*$/m)
+    .map(function (raw) {
+      const lines = raw.replace(/^\n+|\n+$/g, '').split('\n');
+      while (lines.length && (!lines[0].trim() || /^[ \t]*@(photos?|tags?|hashtags?|topic)\b/i.test(lines[0]))) lines.shift();
+      return lines.join('\n').trim();
+    })
+    .filter(Boolean);
+  return parts.length >= 2 ? parts : null;
+}
+
 function initPlatformForm(options) {
   const textarea = options.textarea;
   const isTyped = options.isTyped || function () { return true; };
   const WARN_AT = 0.85;
 
   function updateCounters() {
-    const length = textarea && isTyped() ? countGraphemes(textarea.value) : null;
+    const parts = textarea && isTyped() ? threadParts(textarea.value) : null;
+    const length = textarea && isTyped()
+      ? (parts ? Math.max.apply(null, parts.map(countGraphemes)) : countGraphemes(textarea.value)) : null;
     const chosen = selectedPlatforms();
     document.querySelectorAll('[data-counter]').forEach(function (el) {
       const key = el.dataset.counter;

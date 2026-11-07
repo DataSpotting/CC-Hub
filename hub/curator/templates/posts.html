@@ -136,9 +136,9 @@
           {% endif %}
           {% if card.images | length < max_images %}
           <div class="drop-zone" data-drop-zone tabindex="0" role="button">
-            Paste, drop or <u>choose</u> photos <span class="muted">(up to {{ max_images - card.images | length }} more; JPEG, PNG, GIF or WebP)</span>
+            Paste, drop or <u>choose</u> photos <span class="muted">(up to {{ max_images - card.images | length }} more; any photo, added as a JPEG &mdash; a GIF stays a GIF)</span>
           </div>
-          <input type="file" name="images" accept="image/jpeg,image/png,image/gif,image/webp" multiple
+          <input type="file" name="images" accept="image/*" multiple
                  data-drop-input data-max="{{ max_images - card.images | length }}" class="file-input">
           <div class="thumb-strip" data-drop-strip></div>
           {% endif %}

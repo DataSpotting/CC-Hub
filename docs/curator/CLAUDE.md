@@ -377,7 +377,12 @@ Rendered by the server, kept live by `posts.js` (Bluesky in graphemes).
 **Photos are stored here and uploaded to the droplet only when sent**
 (`curator/media.py`, `posting.with_images`). A draft's photos are files in
 `data/media`, accepted by their first bytes (no Pillow here; the droplet
-decodes them), at most 4 -- Bluesky's and Mastodon's limit. Every draft button
+decodes them), at most 4 -- Bluesky's and Mastodon's limit. The drop box turns every
+photo into a JPEG in the browser first (`photoAsJpeg` in `static/js/image_drop.js`, a copy of the
+posting app's): a pasted photo is the clipboard's PNG and a web picture is often WebP under a
+`.jpg` name. A real JPEG is kept byte for byte, a GIF as it is, anything else the browser can draw
+is redrawn; what it cannot draw (HEIC outside Safari) is left to the server's check. Without
+JavaScript the server takes JPEG, PNG, GIF and WebP as before. Every draft button
 submits the whole form, so `_save_form` stores a pasted photo whichever button
 was pressed. Each photo goes up once, to `/api/curator/media`, and its
 `media_id` is kept on the post, so a retried send names it again rather than

@@ -897,6 +897,17 @@ language, and a German bullet under an English author is worse than a lost quote
   upload and applies the same checks; there is no second upload endpoint.
   Thumbnails are built with elements, not `innerHTML` -- a file name is
   whatever the operator's computer called it.
+- **Every photo the drop box takes is turned into a JPEG in the browser**
+  (`photoAsJpeg` in `image_drop.js`; the curator has the same copy). A pasted
+  photo is the PNG the clipboard made of it, and a picture saved from the web is
+  often WebP or AVIF under a `.jpg` name, which the browser then labels by the
+  name -- so `save_upload`, which takes the suffix from the client's type, stored
+  the wrong kind. Kind is read from the first bytes: a real JPEG is kept byte for
+  byte and relabelled if need be, a GIF is kept (it may be animated), anything
+  else the browser can draw is redrawn on white at most 4096 px on its long side.
+  One it cannot draw (HEIC outside Safari) goes up as it was and the server judges
+  it. `count()` includes photos still converting, and a form submitted meanwhile
+  waits, then resubmits with the same button.
 - Show/hide in templates is `el.hidden = …`, which works only because
   `app.css` carries `[hidden] { display: none !important }`. The UA rule is
   plain `display: none`, so anything with a display of its own — `.field-row`

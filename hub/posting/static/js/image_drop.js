@@ -3,12 +3,93 @@
 // The files end up in the ordinary <input type="file">, set through a
 // DataTransfer, so the form posts them exactly as if they had been picked --
 // the server's upload checks are the same whichever way a photo arrived.
+// Every photo goes in as a JPEG, whatever it was. A pasted photo arrives as the
+// PNG the clipboard made of it, and a picture saved from a web page is often
+// WebP or AVIF under a .jpg name -- the browser then labels it by the name, so
+// the server stored the wrong kind. Real JPEGs are kept byte for byte
+// (re-encoding only loses quality) and GIFs as they are (one may be animated);
+// anything else the browser can draw is redrawn as a JPEG, transparency on
+// white. One it cannot draw (HEIC outside Safari) goes up as it is, and the
+// server says whether it takes it. The posting app shares the copy of this in
+// the curator, not the code.
+const PHOTO_JPEG_QUALITY = 0.92;
+// A long side past this is shrunk: the send copies stop at 2048 anyway, and
+// a full-size phone photo as a JPEG can pass the upload limit.
+const PHOTO_MAX_SIDE = 4096;
+const PHOTO_EXTENSIONS = /\.(heic|heif|avif|jxl|bmp|tiff?)$/i;
+
+function isPhotoFile(file) {
+  if (!file) return false;
+  if (file.type) return file.type.indexOf('image/') === 0;
+  // Windows gives no type for a format it does not know, HEIC among them.
+  return PHOTO_EXTENSIONS.test(file.name || '');
+}
+
+function decodePhoto(file) {
+  function viaImage() {
+    return new Promise(function (resolve, reject) {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = function () { URL.revokeObjectURL(url); resolve(img); };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('cannot draw ' + file.name)); };
+      img.src = url;
+    });
+  }
+  if (typeof createImageBitmap !== 'function') return viaImage();
+  return createImageBitmap(file).catch(viaImage);
+}
+
+async function photoAsJpeg(file) {
+  const base = (file.name || 'photo').replace(/\.[^.]*$/, '') || 'photo';
+  const relabel = function (type, extension) {
+    return new File([file], base + extension, { type: type, lastModified: file.lastModified });
+  };
+  let head;
+  try {
+    head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+  } catch (error) {
+    return file;
+  }
+  if (head[0] === 0xFF && head[1] === 0xD8 && head[2] === 0xFF) {
+    return file.type === 'image/jpeg' && /\.jpe?g$/i.test(file.name || '') ? file : relabel('image/jpeg', '.jpg');
+  }
+  if (head[0] === 0x47 && head[1] === 0x49 && head[2] === 0x46 && head[3] === 0x38) {
+    return file.type === 'image/gif' ? file : relabel('image/gif', '.gif');
+  }
+  try {
+    const picture = await decodePhoto(file);
+    const width = picture.naturalWidth || picture.width;
+    const height = picture.naturalHeight || picture.height;
+    if (!width || !height) return file;
+    const scale = Math.min(1, PHOTO_MAX_SIDE / Math.max(width, height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(picture, 0, 0, canvas.width, canvas.height);
+    if (picture.close) picture.close();
+    const blob = await new Promise(function (resolve) {
+      canvas.toBlob(resolve, 'image/jpeg', PHOTO_JPEG_QUALITY);
+    });
+    if (!blob) return file;
+    return new File([blob], base + '.jpg', { type: 'image/jpeg', lastModified: file.lastModified });
+  } catch (error) {
+    return file;
+  }
+}
+
 function initImageDrop(input, zone, strip, options) {
   if (!input || !zone || !strip || typeof DataTransfer === 'undefined') return;
   options = options || {};
   const maxFiles = options.maxFiles || function () { return 10; };
   let files = [];
   let pasted = 0;
+  // Photos still being turned into JPEGs, counted so the photo limit and
+  // count() see them, and the chain that keeps them in the order added.
+  let converting = 0;
+  let queue = Promise.resolve();
 
   function sync() {
     const transfer = new DataTransfer();
@@ -57,14 +138,29 @@ function initImageDrop(input, zone, strip, options) {
   }
 
   function add(list) {
-    const images = Array.from(list || []).filter(function (file) {
-      return file.type && file.type.indexOf('image/') === 0;
-    });
+    const images = Array.from(list || []).filter(isPhotoFile);
     if (!images.length) return false;
-    const limit = maxFiles();
-    files = limit === 1 ? [images[0]] : files.concat(images).slice(0, limit);
-    sync();
+    converting += images.length;
+    const ready = Promise.all(images.map(photoAsJpeg));
+    queue = queue.then(function () { return ready; }).then(function (converted) {
+      converting -= images.length;
+      const limit = maxFiles();
+      files = limit === 1 ? [converted[0]] : files.concat(converted).slice(0, limit);
+      sync();
+    });
     return true;
+  }
+
+  // A form sent while a photo is still being converted would carry the
+  // original, or nothing: wait for it, then send with the same button.
+  if (input.form) {
+    input.form.addEventListener('submit', function (event) {
+      if (!converting) return;
+      event.preventDefault();
+      const form = input.form;
+      const button = event.submitter && event.submitter.form === form ? event.submitter : undefined;
+      queue.then(function () { form.requestSubmit(button); });
+    });
   }
 
   // A clipboard image is usually called "image.png" whatever it is, so give
@@ -103,9 +199,7 @@ function initImageDrop(input, zone, strip, options) {
     if (zone.offsetParent === null) return;
     const data = event.clipboardData;
     if (!data) return;
-    const images = Array.from(data.files || []).filter(function (file) {
-      return file.type.indexOf('image/') === 0;
-    });
+    const images = Array.from(data.files || []).filter(isPhotoFile);
     if (!images.length) return;
     // Pasting into a text box something that is also text (a copied web page
     // brings both) is a text paste; leave it alone.
@@ -117,5 +211,5 @@ function initImageDrop(input, zone, strip, options) {
     add(images.map(named));
   });
 
-  return { add: add, count: function () { return files.length; } };
+  return { add: add, count: function () { return files.length + converting; } };
 }

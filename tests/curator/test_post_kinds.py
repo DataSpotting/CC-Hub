@@ -93,7 +93,7 @@ async def test_a_thread_edited_on_the_droplet_keeps_its_split(session):
 
 
 async def test_write_my_own_and_summaries_can_be_made_alongside_the_article_post(
-        web, session, monkeypatch):
+        web, session, monkeypatch, ollama_on):
     source = await make_source(session, "Reuters", source_type="publisher")
     article = await make_article(session, source, "Fed holds")
     article_id = article.id

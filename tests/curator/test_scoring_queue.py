@@ -335,7 +335,7 @@ def test_drafts_use_draft_model_and_everything_else_keeps_the_scoring_model(sett
     assert split.ollama_model == "fast"  # the settings are copied, never changed
 
 
-async def test_the_draft_stage_and_buttons_ask_the_draft_model(session, settings, web, monkeypatch):
+async def test_the_draft_stage_and_buttons_ask_the_draft_model(session, settings, web, monkeypatch, ollama_on):
     import json as _json
 
     from curator import web as web_module

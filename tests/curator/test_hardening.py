@@ -18,7 +18,7 @@ from curator.collection import collect_articles, search_days
 from curator.collectors.base import CollectedArticle, CollectorError
 from curator.droplet import DropletClient
 from curator.models import Article, ArticleRating, PublishedPost, Source
-from curator.scoring import OllamaClient
+from curator.scoring import OllamaClient, OllamaError
 from curator.tests import test_posts_page
 from curator.tests.conftest import NOW, fixture_bytes, make_source, mock_client
 from curator.tests.fakes import FakeDroplet, ollama_json
@@ -319,3 +319,73 @@ async def test_a_column_added_in_place_keeps_its_foreign_key(tmp_path):
     keys = conn.execute("PRAGMA foreign_key_list(sources)").fetchall()
     conn.close()
     assert [(k[2], k[3], k[6]) for k in keys] == [("outlet_ratings", "outlet_rating_id", "SET NULL")]
+
+
+# --- Drafting with Ollama on another machine ------------------------------------
+
+
+async def test_draft_with_ollama_off_says_so_at_once_and_asks_nothing_else(web, session, monkeypatch):
+    # The Draft button used to resolve the link and ask the droplet, then wait
+    # on Ollama's connection for the whole two-minute timeout, before saying
+    # anything. The web fixture's Ollama does not answer.
+    from curator import web as web_module
+    from curator.tests.conftest import make_article
+
+    async def no_rules(db):
+        raise AssertionError("the droplet should not be asked")
+
+    monkeypatch.setattr(web_module, "_rules", no_rules)
+    source = await make_source(session, "Wire")
+    article = await make_article(session, source, "Rates held")
+    article_id = article.id
+    response = await web.post(f"/articles/{article_id}/draft", headers=LOCAL, data={"kind": "article"})
+    assert response.status_code == 303
+    assert "not+answering" in response.headers["location"]
+    assert await session.scalar(select(PublishedPost).where(PublishedPost.article_id == article_id)) is None
+
+    post = await _draft(session)
+    response = await web.post(f"/posts/{post.id}/redraft", headers=LOCAL, data=form())
+    assert "not+answering" in response.headers["location"]
+
+
+async def test_ollama_gets_a_short_connect_timeout_and_a_reply_cap(settings):
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(json.loads(request.content), timeout=request.extensions["timeout"])
+        return httpx.Response(200, json={"message": {"content": "{}"}})
+
+    async with mock_client(handler) as client:
+        await OllamaClient(client, settings).chat([{"role": "user", "content": "hi"}], {})
+    # An unreachable PC is known in seconds; the answer keeps its full time.
+    assert seen["timeout"]["connect"] <= 10
+    assert seen["timeout"]["read"] == settings.ollama_timeout_seconds
+    # A model that drifts inside the schema stops, rather than running to the timeout.
+    assert seen["options"]["num_predict"] > 0
+
+
+async def test_a_slow_ollama_says_what_timed_out(settings):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("", request=request)
+
+    async with mock_client(handler) as client:
+        ollama = OllamaClient(client, settings)
+        try:
+            await ollama.chat([{"role": "user", "content": "hi"}], {})
+        except OllamaError as exc:
+            message = str(exc)
+    assert "longer than" in message and ollama.model in message
+
+
+async def test_a_platform_list_that_is_not_json_keeps_the_cached_rules(settings):
+    from curator.droplet import DropletUnavailable
+
+    configured = settings.model_copy(update={"droplet_url": "http://droplet.test",
+                                             "curator_api_token": "t"})
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, text="<html>bad gateway</html>"))
+    try:
+        await DropletClient(configured, transport=transport).platforms()
+    except DropletUnavailable as exc:
+        assert "not JSON" in str(exc)
+    else:
+        raise AssertionError("a page that is not JSON must not pass as the platform list")

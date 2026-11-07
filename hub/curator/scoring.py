@@ -323,13 +323,35 @@ class OllamaError(Exception):
     """One request failed. The article stays unscored; the run continues."""
 
 
+#: How long to wait for Ollama to accept a connection. Ollama is on another
+#: machine now (the PC, from the home server): a PC that is off, or whose
+#: firewall drops the packets, never refuses, so with the whole
+#: ``OLLAMA_TIMEOUT_SECONDS`` as the connect timeout every draft or article
+#: waited two minutes to learn nothing. A handshake on the home network takes
+#: milliseconds; the long timeout stays for the answer, which includes loading
+#: the model.
+OLLAMA_CONNECT_SECONDS = 10.0
+#: The most tokens a reply may run to. Every reply here is a small JSON object
+#: (a score with its reasoning, a headline and a post), well under this. Without
+#: a cap Ollama's default is to generate without end, and a model that drifts
+#: inside a JSON schema -- whitespace, a run-on string -- then never stops and
+#: every call ends in a read timeout instead of an unusable reply.
+MAX_REPLY_TOKENS = 1024
+
+
+def ollama_timeout(settings: CuratorSettings) -> httpx.Timeout:
+    """A short wait to connect, the full ``OLLAMA_TIMEOUT_SECONDS`` for the answer."""
+    total = settings.ollama_timeout_seconds
+    return httpx.Timeout(total, connect=min(OLLAMA_CONNECT_SECONDS, total))
+
+
 class OllamaClient:
     def __init__(self, client: httpx.AsyncClient, settings: CuratorSettings) -> None:
         self.client = client
         self.settings = settings
         self.url = f"{settings.ollama_url}/api/chat"
         self.model = settings.ollama_model
-        self.timeout = settings.ollama_timeout_seconds
+        self.timeout = ollama_timeout(settings)
 
     async def chat(self, messages: list[dict], schema: dict) -> str:
         payload = {
@@ -339,13 +361,21 @@ class OllamaClient:
             "stream": False,
             # Scoring is a judgement, not creative writing: the same article
             # should get the same score twice.
-            "options": {"temperature": 0},
+            "options": {"temperature": 0, "num_predict": MAX_REPLY_TOKENS},
         }
         try:
             response = await self.client.post(self.url, json=payload, timeout=self.timeout)
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             raise OllamaUnavailable(
                 f"Could not reach Ollama at {self.url}. Is it running?"
+            ) from exc
+        except httpx.ReadTimeout as exc:
+            # httpx's own message is empty here, which left "ReadTimeout: " on
+            # the page and nothing to act on.
+            raise OllamaError(
+                f"Ollama took longer than {self.settings.ollama_timeout_seconds:.0f} seconds "
+                f"to answer with {self.model!r}. The model may still be loading, or busy with "
+                "a scoring run; try again shortly, or raise OLLAMA_TIMEOUT_SECONDS."
             ) from exc
         except httpx.HTTPError as exc:
             raise OllamaError(f"{exc.__class__.__name__}: {exc}") from exc

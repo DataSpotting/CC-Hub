@@ -138,7 +138,7 @@ async def test_cross_site_approve_is_refused(web, session, droplet):
     assert (await fresh(session, post.id)).status == "draft"
 
 
-async def test_draft_a_post_from_the_articles_page(web, session, monkeypatch, droplet):
+async def test_draft_a_post_from_the_articles_page(web, session, monkeypatch, droplet, ollama_on):
     from curator import drafting
 
     class FakeOllama:

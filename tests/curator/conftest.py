@@ -78,7 +78,7 @@ async def web(db, settings, monkeypatch) -> AsyncIterator[httpx.AsyncClient]:
     from curator.web import app
 
     # The Articles page says whether Ollama answers; never ask a real one.
-    async def no_ollama() -> bool:
+    async def no_ollama(timeout: float = 2.0) -> bool:
         return False
 
     monkeypatch.setattr(web_module, "ollama_probe", no_ollama)
@@ -90,6 +90,17 @@ async def web(db, settings, monkeypatch) -> AsyncIterator[httpx.AsyncClient]:
         transport=transport, base_url="http://127.0.0.1:8001", follow_redirects=False
     ) as client:
         yield client
+
+
+@pytest.fixture
+def ollama_on(monkeypatch) -> None:
+    """Ollama answers its model list: the Draft buttons check before drafting."""
+    from curator import web as web_module
+
+    async def answers(timeout: float = 2.0) -> bool:
+        return True
+
+    monkeypatch.setattr(web_module, "ollama_probe", answers)
 
 
 def mock_client(handler) -> httpx.AsyncClient:

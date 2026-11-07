@@ -177,7 +177,13 @@ class DropletClient:
         response = await self._request("GET", "/api/curator/platforms")
         if response.status_code != 200:
             raise DropletUnavailable(f"Platform list: HTTP {response.status_code}.")
-        return response.json()
+        try:
+            return response.json()
+        except ValueError as exc:
+            # A page that is not JSON (a proxy's error page, say) is a droplet
+            # that cannot answer: callers keep the cached rules, rather than the
+            # Draft and Posts pages failing with a 500.
+            raise DropletUnavailable("Platform list: the droplet's answer was not JSON.") from exc
 
     async def validate(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Each platform's verdict on this post. Writes nothing on the droplet."""

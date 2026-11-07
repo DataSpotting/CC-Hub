@@ -628,6 +628,16 @@ first and skips quietly if not. A stage asked for by name -- "Score now", Draft,
 model, For you's Refresh, `python -m curator score` -- is a deliberate request and runs at any
 hour. Blank is the old behaviour: everything on the 4-hour cycle.
 
+**Ollama on another machine fails fast** (`scoring.ollama_timeout`, `MAX_REPLY_TOKENS`,
+`web.ollama_ready`). After the move the Draft button "timed out": a PC that is off or whose firewall
+drops packets never refuses a connection, and `OLLAMA_TIMEOUT_SECONDS` (120) was the connect timeout
+too, after up to a minute spent on the droplet's rules and Google's link first. Now connecting gets
+`OLLAMA_CONNECT_SECONDS` (10) and only the answer the full timeout; every chat sends `num_predict`,
+because Ollama's default is to generate without end and a model drifting inside a JSON schema then ran
+to the read timeout; a read timeout says what timed out instead of a bare "ReadTimeout: "; and Draft and
+Redraft ask `/api/tags` first (5 s, fresh, never the page's minute-old answer) and refuse at once, before
+the droplet or Google is asked, when Ollama does not answer.
+
 **Catch up replaced the Score button** (`POST /run/catch-up`): it scores now unless a scoring run
 *finished* today, local time, and otherwise says when it did. Each run is recorded in `app_state`
 (`jobs.record_score_run`): `last_score_run` for every run, `last_score_done` only for one that

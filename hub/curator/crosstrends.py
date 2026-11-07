@@ -29,7 +29,7 @@ from curator import trends as trend_service
 from curator.collectors.base import USER_AGENT
 from curator.config import CuratorSettings
 from curator.models import Trend, TrendCluster
-from curator.scoring import OllamaClient, OllamaError, OllamaUnavailable
+from curator.scoring import OllamaClient, OllamaError, OllamaUnavailable, ollama_timeout
 from curator.timeutils import utcnow
 from curator.words import tokens
 
@@ -69,7 +69,7 @@ async def embed_texts(
             url,
             json={"model": settings.embed_model, "input": texts},
             headers={"User-Agent": USER_AGENT},
-            timeout=settings.ollama_timeout_seconds,
+            timeout=ollama_timeout(settings),
         )
     except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
         raise EmbedUnavailable(f"Could not reach Ollama at {url}. Is it running?") from exc

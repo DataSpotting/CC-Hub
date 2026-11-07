@@ -297,10 +297,28 @@ _ollama_seen: dict = {}
 OLLAMA_CHECK_SECONDS = 60
 
 
-async def ollama_probe() -> bool:
+async def ollama_probe(timeout: float = 2.0) -> bool:
     """Ask Ollama whether it is up. A function so tests can swap it."""
     async with make_web_client() as client:
-        return await scoring.ollama_answers(client, get_settings(), timeout=2.0)
+        return await scoring.ollama_answers(client, get_settings(), timeout=timeout)
+
+
+async def ollama_ready() -> str | None:
+    """Why a draft cannot be written now, or None when Ollama answers.
+
+    Asked afresh (and remembered for the Articles page), never from the
+    minute-old answer: the PC may have just been switched on. Without it a
+    Draft click with the PC off spent up to a minute on the droplet and
+    Google before Ollama was asked at all, then waited on the connection.
+    """
+    # Longer than the Articles page's two seconds: refusing a draft the PC
+    # could have written is worse than a page that loads a moment later.
+    ok = await ollama_probe(timeout=5.0)
+    _ollama_seen.update(ok=ok, at=time.monotonic())
+    if ok:
+        return None
+    return (f"Ollama at {get_settings().ollama_url} is not answering, so nothing was drafted. "
+            "Is the PC on, with Ollama running?")
 
 
 async def ollama_up() -> bool:
@@ -1524,6 +1542,8 @@ async def redraft_post(post_id: int, request: Request, db: AsyncSession = Depend
     if post_kind(post) == "commentary":
         return _redirect("/posts", error="Commentary is yours to write; choose a summary to have one drafted.",
                          anchor=f"p{post_id}")
+    if problem := await ollama_ready():
+        return _redirect("/posts", error=problem, anchor=f"p{post_id}")
     settings = get_settings()
     async with httpx.AsyncClient() as client:
         try:
@@ -1615,6 +1635,8 @@ async def draft_article(article_id: int, request: Request,
     if kind == "commentary":
         post = await drafting.blank_post(db, settings, article, await _rules(db))
         return _redirect("/posts", msg="Write your post below.", anchor=f"p{post.id}")
+    if problem := await ollama_ready():
+        return _redirect("/", error=problem, anchor=f"a{article_id}")
     async with httpx.AsyncClient() as client:
         try:
             post = await drafting.draft_for_article(

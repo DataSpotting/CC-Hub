@@ -125,6 +125,10 @@ class CuratorSettings(BaseSettings):
     droplet_public_url: str = ""
     #: Same value as CURATOR_API_TOKEN in the posting app's .env.
     curator_api_token: str = ""
+    #: The metrics app's own token for this app's read-only export (``curator/export.py``); the same
+    #: value goes in the metrics app's admin page or ``CURATOR_API_TOKEN`` there. Blank: export off.
+    #: Never the posting app's ``CURATOR_API_TOKEN``, which is this app's key to the posting app.
+    metrics_api_token: str = ""
     #: The metrics app's dashboard (CC-CypherMetrics, e.g. http://192.168.1.208:8002), linked from
     #: the header beside the posting app (``droplet_public_url``). Blank hides the link.
     metrics_url: str = ""

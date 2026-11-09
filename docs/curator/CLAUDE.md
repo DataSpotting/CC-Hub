@@ -670,6 +670,19 @@ keeps its own way out) with no subnet pinned; `posting-api` is the posting stack
 operator's nightly backup runs SQLite's online backup through `docker compose exec`, which works
 with WAL on and the app running.
 
+**The metrics app pulls a read-only export from here** (`curator/export.py`, `GET /api/export/posts`
+and `/ping`, 2026-11-09): every post handed to the posting app (`droplet_post_id` set) with what only
+this app knows -- the operator's newest rating (interest, factuality, reasons), the outlet's credit and
+outside rating (band from `normalise.band_for_score`, lean), the story's score, relevance and shelf
+life, hours from the story's own time (else when gathered) to the post, the post's kind, and whether
+the model's draft was changed (`body` vs `text`). The metrics app joins it to the posting app's posts
+on that id and reads it all every day, since a rating can come long after the post. Its own bearer
+token, `METRICS_API_TOKEN` (`hmac.compare_digest`; 503 unset, 401 wrong), never the login and never
+`CURATOR_API_TOKEN` (this app's key to the posting app). The export is exempt from the login cookie;
+`_local_only` lets a GET to it through from any Host *only with that token*, because the metrics app
+calls it by its Docker name (`curator:8001`) and the Host check exists to stop browsers, which do not
+have the token. A contract with the metrics app: add fields, never rename or remove one alone.
+
 ## Finding, trending and removing
 
 **Deleting a source takes its articles with it, behind a tick** (`curator/sources.py`).

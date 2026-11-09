@@ -41,6 +41,7 @@ from curator import (
     auth,
     database,
     drafting,
+    export,
     foryou,
     links,
     media,
@@ -215,6 +216,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="News Curator", lifespan=lifespan, docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+app.include_router(export.router)
 
 
 def _host_of(value: str | None) -> str | None:
@@ -245,8 +247,9 @@ def _logged_in(request: Request) -> bool:
 @app.middleware("http")
 async def _login_required(request: Request, call_next):
     path = request.url.path
+    # The export carries its own token (the metrics app runs unattended); its route checks it.
     if (not get_settings().login_enabled or path in OPEN_PATHS
-            or path.startswith("/static/") or _logged_in(request)):
+            or path.startswith((export.PREFIX, "/static/")) or _logged_in(request)):
         return await call_next(request)
     if request.method in ("GET", "HEAD") and not path.startswith("/api/"):
         here = path + (f"?{request.url.query}" if request.url.query else "")
@@ -261,6 +264,11 @@ async def _local_only(request: Request, call_next):
     settings = get_settings()
     claimed_host = (request.headers.get("host") or "").strip().lower()
     host = _host_of(claimed_host)
+    # The metrics app calls the export by its Docker name (curator:8001). The Host check is a guard
+    # against browsers (DNS rebinding); a request that carries the export's token is not a browser
+    # page reading answers it should not, so it need not be listed in CURATOR_ALLOWED_HOSTS.
+    if request.method == "GET" and request.url.path.startswith(export.PREFIX) and export.token_ok(request):
+        return await call_next(request)
     # Other hosts only with a login: they are how the page is reached from
     # other machines. Matched whole, port included, as the browser sends it.
     allowed = host in LOCAL_HOSTS or (settings.login_enabled and claimed_host in settings.allowed_hosts)

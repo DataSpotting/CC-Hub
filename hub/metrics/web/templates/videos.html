@@ -9,7 +9,8 @@
     <h1>Videos</h1>
     <p class="muted small">{{ rows|length }} {{ "Shorts" if kind == "short" else ("videos" if kind == "video" else ("live streams" if kind == "live" else "uploads")) }}.
       {% if w %}"In period" is {% if era %}“{{ era.name }}”, {% endif %}{{ w.start|day }} – {{ w.end|day }}.{% endif %}
-      Traffic detail so far for {{ detailed }}; the rest arrive 60 a day.</p>
+      Traffic detail so far for {{ detailed }}; the rest arrive 60 a day.
+      Impressions and click-through come from YouTube's reach report, which starts the day this app first asked for it.</p>
   </div>
 </div>
 <div class="filters">
@@ -29,6 +30,8 @@
 <div class="card">
   <div class="table-wrap"><table>
     <thead><tr><th>Video</th><th>Published</th><th class="num">Views in period</th><th class="num">Hours in period</th>
+      <th class="num" title="How often the thumbnail was shown, in the period">Impressions</th>
+      <th class="num" title="Share of those impressions that became a view">Click-through</th>
       <th class="num">Lifetime views</th><th class="num">Likes</th><th class="num">Comments</th></tr></thead>
     <tbody>
     {% for v in rows %}
@@ -37,9 +40,11 @@
           {% if v.availability != "public" %}<span class="small muted"> · {{ v.availability }}</span>{% endif %}</td>
         <td class="small">{{ v.published|local("date") }}</td>
         <td class="num">{{ v.views|full }}</td><td class="num">{{ v.hours|full(1) }}</td>
+        <td class="num">{{ v.impressions|full if v.impressions else "–" }}</td>
+        <td class="num">{{ ((v.ctr * 100)|full(1) ~ "%") if v.ctr is not none else "–" }}</td>
         <td class="num">{{ v.lifetime_views|full }}</td><td class="num">{{ v.lifetime_likes|full }}</td><td class="num">{{ v.lifetime_comments|full }}</td>
       </tr>
-    {% else %}<tr><td colspan="7" class="muted">No videos yet.</td></tr>{% endfor %}
+    {% else %}<tr><td colspan="9" class="muted">No videos yet.</td></tr>{% endfor %}
     </tbody>
   </table></div>
 </div>

@@ -6,8 +6,9 @@ could not be checked from where this was built. Run it once against the real
 channel and send the printout back; the pull is then built on those answers.
 
 ``python -m cypher_metrics.youtube.probe`` (or cypher-metrics-youtube-probe); add ``2``, ``3 <video id>``
-or ``4`` for the later rounds (4: engaged views and who watches, on which device, from where). It
-only reads. The printout holds video ids, short titles and counts -- no token,
+or ``4`` for the later rounds (4: engaged views and who watches, on which device, from where), or ``5``
+for the Reporting API's reach report (which report types the channel has, the job the pull made, and
+the first rows of the newest file). It only reads. The printout holds video ids, short titles and counts -- no token,
 no secret -- and is meant to be pasted into a chat.
 """
 from __future__ import annotations
@@ -304,6 +305,34 @@ async def _round_four(out, yt, ids, two, long_start, end) -> None:
                 q(dimensions="day,insightTrafficSourceType", metrics="views", filters=batch, sort="day"))
 
 
+async def run_reach_probe(settings: Settings, *, transport: httpx.AsyncBaseTransport | None = None) -> str:
+    """Round 5: what the reach report really holds, so its import can be checked against it."""
+    from . import reporting
+
+    out = ["# Reporting API: the reach report"]
+    async with YouTubeClient(settings, transport=transport) as yt:
+        try:
+            types = await reporting._pages(yt, "reportTypes", "reportTypes")
+            reach = sorted(t.get("id", "") for t in types if "reach" in t.get("id", ""))
+            out.append(f"report types offered: {len(types)}; reach ones: {', '.join(reach) or 'none'}")
+            jobs = await reporting._pages(yt, "jobs", "jobs")
+            out.append("jobs: " + ("; ".join(f"{j.get('reportTypeId')} (made {j.get('createTime')})" for j in jobs) or "none"))
+            job = next((j for j in jobs if j.get("reportTypeId") == reporting.REACH_REPORT), None)
+            if job is None:
+                out.append("No reach job yet: the daily pull makes one on its next run.")
+                return "\n".join(out)
+            files = await reporting.list_reports(yt, job["id"])
+            out.append(f"files: {len(files)}" + (f", {files[0].get('startTime')} to {files[-1].get('startTime')}" if files else ""))
+            if files:
+                body = await yt.download(files[-1]["downloadUrl"])
+                lines = body.splitlines()
+                out.append(f"newest file: {len(lines) - 1} rows; columns: {lines[0] if lines else '(empty)'}")
+                out += ["   " + _clip(line, 160) for line in lines[1:1 + MAX_ROWS_SHOWN]]
+        except YouTubeApiError as exc:
+            out.append(f"REFUSED: HTTP {exc.status} {exc.reason}: {exc.message}")
+    return "\n".join(out)
+
+
 def main() -> int:
     settings = get_settings()
     if settings.youtube_missing:
@@ -311,6 +340,9 @@ def main() -> int:
         return 1
     args = sys.argv[1:]
     try:
+        if args[:1] == ["5"]:
+            print(asyncio.run(run_reach_probe(settings)))
+            return 0
         if args[:1] == ["3"]:
             print(asyncio.run(run_diagnosis(settings, args[1] if len(args) > 1 else "")))
             return 0

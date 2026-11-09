@@ -92,7 +92,7 @@ async def youtube_account(conn: AsyncConnection) -> dict[str, Any] | None:
         {"a": row.id})).first()
     span = (await conn.execute(text(
         "SELECT MIN(i.reading_date), MAX(i.reading_date) FROM item_snapshot i JOIN content_item c ON c.id = i.content_item_id "
-        "WHERE c.account_id = :a AND i.basis = 'daily'"), {"a": row.id})).first()
+        "WHERE c.account_id = :a AND i.basis = 'daily' AND i.views IS NOT NULL"), {"a": row.id})).first()
     return {"id": row.id, "handle": row.handle, "channel_id": row.external_id,
             "subscribers": snap.followers if snap else None, "videos": snap.posts_count if snap else None,
             "read_at": snap.taken_at if snap else None, "first_day": span[0], "last_day": span[1]}
@@ -101,6 +101,13 @@ async def youtube_account(conn: AsyncConnection) -> dict[str, Any] | None:
 _DAILY = ("FROM item_snapshot i JOIN content_item c ON c.id = i.content_item_id "
           "LEFT JOIN youtube_item_snapshot y ON y.item_snapshot_id = i.id "
           "WHERE c.account_id = :a AND i.basis = 'daily' AND i.reading_date BETWEEN :s AND :e")
+
+
+#: Impressions, and the clicks they became, for a SUM over daily rows. The rate is clicks over the
+#: impressions that came with a rate (``rated``), so a day with impressions and no rate does not
+#: pull it down.
+_REACH = ("SUM(i.impressions) imp, SUM(CASE WHEN y.impressions_ctr IS NOT NULL THEN i.impressions END) rated, "
+          "SUM(i.impressions * y.impressions_ctr) clk")
 
 
 @dataclass
@@ -112,6 +119,11 @@ class Totals:
     likes: int = 0
     comments: int = 0
     shares: int = 0
+    #: Thumbnail impressions, and the clicks they became (impressions x Google's rate, summed),
+    #: over the days the reach report has; 0 before it has any.
+    impressions: int = 0
+    rated: int = 0
+    clicks: float = 0.0
     by_kind: dict[str, int] = field(default_factory=dict)  # views by kind
 
     @property
@@ -122,6 +134,11 @@ class Totals:
     def net_subscribers(self) -> int:
         return self.gained - self.lost
 
+    @property
+    def ctr(self) -> float | None:
+        """Click-through as a share of impressions; None with no impressions."""
+        return self.clicks / self.rated if self.rated else None
+
 
 async def youtube_totals(conn: AsyncConnection, account_id: int, w: Window | None, item_id: int | None = None) -> Totals:
     t = Totals()
@@ -129,7 +146,7 @@ async def youtube_totals(conn: AsyncConnection, account_id: int, w: Window | Non
         return t
     rows = await conn.execute(text(
         "SELECT c.kind, SUM(i.views) v, SUM(y.watch_time_minutes) m, SUM(y.subscribers_gained) g, SUM(y.subscribers_lost) l, "
-        f"SUM(i.likes) lk, SUM(i.comments) cm, SUM(i.shares) sh {_DAILY}" + (" AND c.id = :i" if item_id else "")
+        f"SUM(i.likes) lk, SUM(i.comments) cm, SUM(i.shares) sh, {_REACH} {_DAILY}" + (" AND c.id = :i" if item_id else "")
         + " GROUP BY c.kind"), {"a": account_id, "s": w.start, "e": w.end, "i": item_id})
     for r in rows:
         t.views += int(r.v or 0)
@@ -139,6 +156,9 @@ async def youtube_totals(conn: AsyncConnection, account_id: int, w: Window | Non
         t.likes += int(r.lk or 0)
         t.comments += int(r.cm or 0)
         t.shares += int(r.sh or 0)
+        t.impressions += int(r.imp or 0)
+        t.rated += int(r.rated or 0)
+        t.clicks += float(r.clk or 0)
         t.by_kind[r.kind] = t.by_kind.get(r.kind, 0) + int(r.v or 0)
     return t
 
@@ -288,7 +308,7 @@ async def youtube_videos(conn: AsyncConnection, account_id: int, w: Window | Non
     period: dict[int, Any] = {}
     if w is not None:
         rows = await conn.execute(text(
-            f"SELECT c.id, SUM(i.views) v, SUM(y.watch_time_minutes) m, SUM(y.subscribers_gained) g, SUM(i.likes) lk {_DAILY} "
+            f"SELECT c.id, SUM(i.views) v, SUM(y.watch_time_minutes) m, SUM(y.subscribers_gained) g, SUM(i.likes) lk, {_REACH} {_DAILY} "
             "GROUP BY c.id"), {"a": account_id, "s": w.start, "e": w.end})
         period = {r.id: r for r in rows}
     lifetime = await latest_cumulative(conn, [account_id])
@@ -300,6 +320,8 @@ async def youtube_videos(conn: AsyncConnection, account_id: int, w: Window | Non
             "duration": c.duration_seconds, "availability": c.availability, "detail_at": c.detail_at,
             "views": int(p.v or 0) if p else 0, "hours": float(p.m or 0) / 60 if p else 0.0,
             "gained": int(p.g or 0) if p else 0, "likes": int(p.lk or 0) if p else 0,
+            "impressions": int(p.imp or 0) if p else 0,
+            "ctr": float(p.clk) / int(p.rated) if p and p.rated else None,
             "lifetime_views": life.views if life else None, "lifetime_likes": life.likes if life else None,
             "lifetime_comments": life.comments if life else None,
         })
@@ -314,7 +336,8 @@ async def youtube_video(conn: AsyncConnection, account_id: int, key: str) -> dic
         return None
     life = (await latest_cumulative(conn, [account_id])).get(c.id)
     span = (await conn.execute(text(
-        "SELECT MIN(reading_date), MAX(reading_date) FROM item_snapshot WHERE content_item_id = :i AND basis = 'daily'"),
+        "SELECT MIN(reading_date), MAX(reading_date) FROM item_snapshot WHERE content_item_id = :i AND basis = 'daily' "
+        "AND views IS NOT NULL"),
         {"i": c.id})).first()
 
     async def latest_with(table: str, where: str = "") -> int | None:
@@ -361,7 +384,8 @@ async def video_metrics(conn: AsyncConnection, account_id: int) -> list[dict[str
         "  SUM(y.watch_time_minutes) minutes, SUM(y.subscribers_gained) gained, SUM(y.subscribers_lost) lost, "
         "  SUM(CASE WHEN y.average_view_percentage IS NOT NULL THEN y.average_view_percentage * i.views END) "
         "    / NULLIF(SUM(CASE WHEN y.average_view_percentage IS NOT NULL THEN i.views END), 0) avp, "
-        "  SUM(CASE WHEN i.reading_date < DATE_ADD(DATE(c.published_at), INTERVAL 28 DAY) THEN i.views END) views_28 "
+        "  SUM(CASE WHEN i.reading_date < DATE_ADD(DATE(c.published_at), INTERVAL 28 DAY) THEN i.views END) views_28, "
+        f"  {_REACH} "
         "FROM content_item c LEFT JOIN item_snapshot i ON i.content_item_id = c.id AND i.basis = 'daily' "
         "LEFT JOIN youtube_item_snapshot y ON y.item_snapshot_id = i.id "
         "WHERE c.account_id = :a AND c.published_at IS NOT NULL GROUP BY c.id"), {"a": account_id})
@@ -370,6 +394,7 @@ async def video_metrics(conn: AsyncConnection, account_id: int) -> list[dict[str
         "duration": r.duration_seconds, "views": int(r.views or 0), "likes": int(r.likes or 0), "comments": int(r.comments or 0),
         "shares": int(r.shares or 0), "minutes": float(r.minutes or 0), "subs": int(r.gained or 0) - int(r.lost or 0),
         "avp": float(r.avp) if r.avp is not None else None, "views_28": int(r.views_28 or 0),
+        "impressions": int(r.imp or 0), "rated": int(r.rated or 0), "clicks": float(r.clk or 0),
     } for r in rows]
 
 

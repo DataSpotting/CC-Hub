@@ -13,6 +13,8 @@ of the docs; see CLAUDE.md. In short:
   them. The first run goes back to the channel's creation, in resumable chunks.
 - Shorts (and live streams, ``liveStream``: any views of that type make a video "live") are told apart with ``video,creatorContentType`` (lower-case ``shorts`` /
   ``videoOnDemand`` values), for videos that are new or whose views changed.
+- Thumbnail impressions and click-through come from the Reporting API's reach report
+  (``reporting.py``): a job made once, then each day's file imported onto the video's daily row.
 - Where views came from, referring sites, search terms and audience retention are
   lifetime figures (Google cannot split them by day), so they are kept with that day's
   cumulative snapshot, and only for videos whose views changed (plus any never yet
@@ -37,6 +39,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from ..config import Settings
+from . import reporting
 from .client import QuotaExceeded, YouTubeApiError, YouTubeAuthError, YouTubeClient, YouTubeError
 
 log = logging.getLogger(__name__)
@@ -60,6 +63,9 @@ class YouTubeReport:
     daily_rows: int = 0
     classified: int = 0
     detailed: int = 0
+    #: Reach report files imported this run, and the video-days they stored.
+    reach_files: int = 0
+    reach_rows: int = 0
     #: Videos whose detail Google refused, by id: they do not stop the run.
     skipped: dict[str, str] = field(default_factory=dict)
     #: Why a step stopped the run early, by step.
@@ -138,7 +144,7 @@ class YouTubePuller:
         async with self.engine.begin() as conn:
             self._source_id = await self._source(conn)
         steps = (("channel", self._channel), ("videos", self._videos), ("classify", self._classify),
-                 ("daily", self._daily), ("detail", self._detail))
+                 ("daily", self._daily), ("detail", self._detail), ("reach", self._reach))
         for name, step in steps:
             run_id = await self._start_run(name)
             error, fatal = None, False
@@ -589,3 +595,78 @@ class YouTubePuller:
                                      filters=f"{only};audienceType==ORGANIC", sort="elapsedVideoTimeRatio")
         return rows or None
 
+    # ---- thumbnail impressions and click-through (the Reporting API) ------
+
+    async def _reach(self, report: YouTubeReport) -> None:
+        """Never stops the pull: a reach report Google will not give (or a file it cannot be read
+        from) would otherwise leave the day unfinished, and the whole pull would repeat every hour."""
+        try:
+            await self._reach_files(report)
+        except (QuotaExceeded, YouTubeAuthError):
+            raise
+        except YouTubeError as exc:
+            report.skipped["reach"] = str(exc)[:300]
+            log.warning("YouTube reach skipped: %s", exc)
+
+    async def _reach_files(self, report: YouTubeReport) -> None:
+        async with self.engine.connect() as conn:
+            job_id = (await conn.execute(text("SELECT job_id FROM youtube_report_job WHERE report_type_id = :t"),
+                                         {"t": reporting.REACH_REPORT})).scalar()
+        if job_id is None:
+            job_id, made = await reporting.ensure_job(self.client)
+            async with self.engine.begin() as conn:
+                await conn.execute(text(
+                    "INSERT INTO youtube_report_job (report_type_id, job_id, created_at) VALUES (:t, :j, :now) "
+                    "ON DUPLICATE KEY UPDATE job_id = :j"), {"t": reporting.REACH_REPORT, "j": job_id, "now": self.now})
+            if made:
+                log.info("YouTube reach: asked Google for the daily reach report; the first arrives within a day or two")
+        async with self.engine.connect() as conn:
+            done = {r[0] for r in (await conn.execute(text("SELECT report_id FROM youtube_report_file WHERE job_id = :j"),
+                                                      {"j": job_id})).all()}
+        for f in await reporting.list_reports(self.client, job_id):
+            if not f.get("id") or f["id"] in done or not f.get("downloadUrl"):
+                continue
+            try:
+                rows = reporting.parse_reach(await self.client.download(f["downloadUrl"]))
+            except (QuotaExceeded, YouTubeAuthError):
+                raise
+            except YouTubeError as exc:
+                # Left unmarked, so the next run reads it again; the other files go on.
+                report.skipped[f"reach file {f['id']}"] = str(exc)[:300]
+                log.warning("YouTube reach file %s not read: %s", f["id"], exc)
+                continue
+            stored = 0
+            async with self.engine.begin() as conn:
+                for (key, day), reach in rows.items():
+                    video = self.videos.get(key)
+                    if video is None:
+                        continue  # not in the listing (private, say), as for the daily numbers
+                    try:
+                        async with conn.begin_nested():
+                            await self._reach_row(conn, video.id, day, reach)
+                    except DBAPIError as exc:
+                        report.skipped[f"{key} {day} (reach)"] = str(exc.orig)[:150]
+                        continue
+                    stored += 1
+                await conn.execute(text(
+                    "INSERT INTO youtube_report_file (report_id, job_id, start_time, create_time, imported_at, rows_stored) "
+                    "VALUES (:r, :j, :s, :c, :now, :n)"),
+                    {"r": f["id"], "j": job_id, "s": reporting.started(f.get("startTime")),
+                     "c": reporting.started(f.get("createTime")), "now": self.now, "n": stored})
+            report.reach_files += 1
+            report.reach_rows += stored
+        log.info("YouTube reach: %d report files, %d video-days", report.reach_files, report.reach_rows)
+
+    async def _reach_row(self, conn: AsyncConnection, item_id: int, day: date, reach: reporting.Reach) -> None:
+        """Onto the video's daily row; made if Google reported impressions on a day without views
+        (``views`` stays NULL there, which is how such a row is told from an Analytics day)."""
+        key = {"i": item_id, "d": day}
+        await conn.execute(text(
+            "INSERT INTO item_snapshot (content_item_id, taken_at, reading_date, basis, impressions) "
+            "VALUES (:i, :at, :d, 'daily', :imp) ON DUPLICATE KEY UPDATE impressions = :imp"),
+            {**key, "at": self.now, "imp": reach.impressions})
+        snapshot_id = (await conn.execute(text(
+            "SELECT id FROM item_snapshot WHERE content_item_id = :i AND reading_date = :d"), key)).scalar_one()
+        await conn.execute(text(
+            "INSERT INTO youtube_item_snapshot (item_snapshot_id, impressions_ctr) VALUES (:s, :c) "
+            "ON DUPLICATE KEY UPDATE impressions_ctr = :c"), {"s": snapshot_id, "c": rounded(reach.ctr, 6)})

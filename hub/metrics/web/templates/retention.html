@@ -40,13 +40,13 @@
     <thead><tr><th>Length</th><th class="num">Videos</th>{% for key, label in METRICS.items() %}<th class="num" title="{{ label }}, the median video of the group">{{ SHORT[key] }}</th>{% endfor %}</tr></thead>
     <tbody>
     {% for r in l.rows %}<tr class="{{ 'thin' if r.thin }}"><td>{{ r.label }}</td><td class="num">{{ r.videos }}</td>
-      {% for key in METRICS %}{% set m = r.median[key] %}<td class="num">{% if m is none %}–{% elif key == "avp" %}{{ m|full(0) }}%{% elif key == "views_28" %}{{ m|compact }}{% else %}{{ m|full(1) }}{% endif %}</td>{% endfor %}</tr>
+      {% for key in METRICS %}{% set m = r.median[key] %}<td class="num">{% if m is none %}–{% elif key == "avp" %}{{ m|full(0) }}%{% elif key == "ctr" %}{{ m|full(1) }}%{% elif key == "views_28" %}{{ m|compact }}{% else %}{{ m|full(1) }}{% endif %}</td>{% endfor %}</tr>
     {% endfor %}
     </tbody>
     <tfoot><tr><td colspan="2">Longer versus…</td>{% for key in METRICS %}<td class="num small" title="{{ l.links[key].n }} videos{% if l.links[key].rho is not none %}, rank correlation {{ '%.2f'|format(l.links[key].rho) }}{% endif %}">{{ l.links[key].words }}</td>{% endfor %}</tr></tfoot>
   </table></div>
   <p class="note">The median video in each length band. Views are the first 28 days of a video's life (videos younger than that are left out of that column); watched, likes, comments,
-    shares and net subscribers are per 1,000 views, and need {{ MIN_VIEWS }} views. Greyed rows have fewer than {{ MIN_GROUP }} videos. The last row is how length and each number move
+    shares and net subscribers are per 1,000 views, and need {{ MIN_VIEWS }} views; clicks are the share of thumbnail impressions that became a view, which needs {{ MIN_IMPRESSIONS }} impressions and only covers the days YouTube's reach report has. Greyed rows have fewer than {{ MIN_GROUP }} videos. The last row is how length and each number move
     together across every video (rank correlation; it needs {{ MIN_VIDEOS }}). A link is not a cause: longer videos are also about different things.</p>
 </div>
 {% endif %}{% endfor %}

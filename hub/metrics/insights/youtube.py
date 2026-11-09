@@ -39,8 +39,13 @@ AGE_DAYS = 28
 METRICS = {
     "views_28": "Views, first 28 days", "avp": "Average % watched", "likes": "Likes per 1,000 views",
     "comments": "Comments per 1,000 views", "shares": "Shares per 1,000 views", "subs": "Net subscribers per 1,000 views",
+    "ctr": "Thumbnail click-through, % of impressions",
 }
-SHORT_METRICS = {"views_28": "Views", "avp": "Watched", "likes": "Likes", "comments": "Comments", "shares": "Shares", "subs": "Subs"}
+SHORT_METRICS = {"views_28": "Views", "avp": "Watched", "likes": "Likes", "comments": "Comments", "shares": "Shares", "subs": "Subs",
+                 "ctr": "Clicks"}
+#: Fewest thumbnail impressions before a video has a click-through rate: a rate on a few dozen
+#: impressions is noise, as a like rate on a few views is.
+MIN_IMPRESSIONS = 200
 
 #: Length bands per kind: (upper limit in seconds, exclusive; None = no limit, label).
 LENGTHS: dict[str, tuple[tuple[int | None, str], ...]] = {
@@ -113,6 +118,8 @@ def metric_values(v: dict[str, Any], today: date) -> dict[str, float | None]:
         "comments": v["comments"] / v["views"] * 1000 if seen else None,
         "shares": v["shares"] / v["views"] * 1000 if seen else None,
         "subs": v["subs"] / v["views"] * 1000 if seen else None,
+        # Only from the days the reach report covers (it began in November 2026), however old the video.
+        "ctr": v["clicks"] / v["rated"] * 100 if v.get("rated", 0) >= MIN_IMPRESSIONS else None,
     }
 
 

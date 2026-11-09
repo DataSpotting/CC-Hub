@@ -18,6 +18,9 @@ from ..config import Settings
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 DATA_URL = "https://www.googleapis.com/youtube/v3"
 ANALYTICS_URL = "https://youtubeanalytics.googleapis.com/v2/reports"
+#: The Reporting API: bulk daily reports Google writes for a job, among them the reach report
+#: (thumbnail impressions and click-through), which the Analytics API does not offer.
+REPORTING_URL = "https://youtubereporting.googleapis.com/v1"
 log = logging.getLogger(__name__)
 
 SCOPES = (
@@ -48,7 +51,7 @@ class QuotaExceeded(YouTubeApiError):
 #: 500s are often momentary; a request that still fails after these is a real refusal.
 RETRY_DELAYS = (1.0, 3.0, 8.0)
 TRANSIENT = (500, 502, 503, 504)
-_SHOWN = ("dimensions", "filters", "startDate", "endDate", "maxResults", "startIndex", "part")
+_SHOWN = ("dimensions", "filters", "startDate", "endDate", "maxResults", "startIndex", "part", "reportTypeId", "pageToken")
 
 
 def where(url: str, params: dict[str, Any]) -> str:
@@ -127,11 +130,16 @@ class YouTubeClient:
         return self._token
 
     async def _get(self, url: str, params: dict[str, Any]) -> dict[str, Any]:
+        return await self._request("GET", url, params)
+
+    async def _request(self, method: str, url: str, params: dict[str, Any], *, body: dict[str, Any] | None = None,
+                       raw: bool = False) -> Any:
+        """One call with sign-in and retries: the JSON answer, or with ``raw`` the text (a report file)."""
         attempt = 0
         while True:
             headers = {"Authorization": f"Bearer {await self._access_token()}"}
             try:
-                response = await self._http.get(url, params=params, headers=headers)
+                response = await self._http.request(method, url, params=params, headers=headers, json=body)
             except httpx.HTTPError as exc:
                 if attempt < len(RETRY_DELAYS):
                     await asyncio.sleep(RETRY_DELAYS[attempt])
@@ -139,7 +147,7 @@ class YouTubeClient:
                     continue
                 raise YouTubeError(f"Could not reach Google: {exc.__class__.__name__} [{where(url, params)}]") from exc
             if response.status_code == 200:
-                return response.json()
+                return response.text if raw else response.json()
             if response.status_code in TRANSIENT and attempt < len(RETRY_DELAYS):
                 # Logged, so a run that only went through after retries still shows what Google did.
                 reason, _ = _error_fields(response)
@@ -169,3 +177,16 @@ class YouTubeClient:
     async def analytics(self, **params: Any) -> dict[str, Any]:
         """YouTube Analytics API v2 reports.query."""
         return await self._get(ANALYTICS_URL, params)
+
+    async def reporting(self, path: str, **params: Any) -> dict[str, Any]:
+        """YouTube Reporting API v1, read: e.g. reporting("jobs") or reporting("jobs/<id>/reports")."""
+        return await self._get(f"{REPORTING_URL}/{path}", params)
+
+    async def reporting_create(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        """YouTube Reporting API v1, create: the one call that is not a read (asking Google to start
+        writing a daily report). The read-only analytics permission allows it."""
+        return await self._request("POST", f"{REPORTING_URL}/{path}", {}, body=body)
+
+    async def download(self, url: str) -> str:
+        """A report file from its ``downloadUrl``: CSV text (httpx undoes the gzip)."""
+        return await self._request("GET", url, {}, raw=True)

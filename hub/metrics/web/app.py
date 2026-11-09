@@ -532,7 +532,7 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
         counts = {k: sum(1 for v in videos if v["kind"] == k) for k in yti.KINDS}
         return page(request, "retention.html", nav="retention", period=key, yt=yt, overall=overall, curve_charts=curve_charts,
                     lengths={k: v for k, v in lengths.items() if v}, counts=counts, KINDS=yti.KINDS, KIND_LONG=yti.KIND_NAMES,
-                    METRICS=yti.METRICS, SHORT=yti.SHORT_METRICS, MIN_VIEWS=yti.MIN_VIEWS, MIN_VIDEOS=yti.MIN_VIDEOS,
+                    METRICS=yti.METRICS, SHORT=yti.SHORT_METRICS, MIN_VIEWS=yti.MIN_VIEWS, MIN_IMPRESSIONS=yti.MIN_IMPRESSIONS, MIN_VIDEOS=yti.MIN_VIDEOS,
                     MIN_GROUP=yti.MIN_GROUP, duration=duration)
 
     @app.get("/titles", response_class=HTMLResponse)
@@ -544,7 +544,7 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
         counts = {k: sum(1 for v in videos if v["kind"] == k) for k in yti.KINDS}
         return page(request, "titles.html", nav="titles", period=key, yt=yt, result=result, kind=kind,
                     counts=counts, KINDS=yti.KINDS, KIND_LONG=yti.KIND_NAMES, METRICS=yti.METRICS, SHORT=yti.SHORT_METRICS,
-                    MIN_VIEWS=yti.MIN_VIEWS, MIN_VIDEOS=yti.MIN_VIDEOS, MIN_GROUP=yti.MIN_GROUP)
+                    MIN_VIEWS=yti.MIN_VIEWS, MIN_IMPRESSIONS=yti.MIN_IMPRESSIONS, MIN_VIDEOS=yti.MIN_VIDEOS, MIN_GROUP=yti.MIN_GROUP)
 
     def posts_window(params, eras: list[era_rules.Era], first: date | None = None) -> tuple[str, q.Window, era_rules.Era | None]:
         """The Posts page's days: an era (?era=), or a period ending today (posts are not bound

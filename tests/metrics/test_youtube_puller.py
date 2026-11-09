@@ -73,6 +73,13 @@ class FakeGoogle:
                 "contentDetails": {"duration": v["duration"]},
                 "statistics": {"viewCount": str(v["views"]), "likeCount": str(v["likes"]), "commentCount": str(v["comments"])},
                 "status": {"privacyStatus": v["privacy"]}} for v in found]})
+        if url.startswith("https://youtubereporting.googleapis.com/"):
+            # The reach report (test_youtube_reach.py has the full fake): offered, no files yet.
+            if url.endswith("/reportTypes"):
+                return httpx.Response(200, json={"reportTypes": [{"id": "channel_reach_basic_a1"}]})
+            if url.endswith("/jobs") and request.method == "POST":
+                return httpx.Response(200, json={"id": "job1", "reportTypeId": "channel_reach_basic_a1"})
+            return httpx.Response(200, json={})
         if url.endswith("/reports"):
             return self.report(q)
         return httpx.Response(404, json={})

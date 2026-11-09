@@ -17,6 +17,9 @@
     <div class="delta">public count, {{ v.lifetime.taken_at|local if v.lifetime else "–" }}</div></div>
   <div class="tile"><div class="label">Likes</div><div class="value">{{ (v.lifetime.likes if v.lifetime else none)|compact }}</div></div>
   <div class="tile"><div class="label">Comments</div><div class="value">{{ (v.lifetime.comments if v.lifetime else none)|compact }}</div></div>
+  <div class="tile"><div class="label">Thumbnail impressions, {{ w.label|lower if w else "" }}</div>
+    <div class="value">{{ totals.impressions|compact if totals.impressions else "–" }}</div>
+    <div class="delta">{% if totals.ctr is not none %}{{ (totals.ctr * 100)|full(1) }}% clicked through{% else %}no reach report for these days yet{% endif %}</div></div>
   <div class="tile"><div class="label">Watch time, {{ w.label|lower if w else "" }}</div><div class="value">{{ totals.hours|compact }} h</div>
     <div class="delta">{{ totals.views|full }} views, {{ '+' if totals.net_subscribers > 0 else '' }}{{ totals.net_subscribers }} subscribers</div></div>
 </div>

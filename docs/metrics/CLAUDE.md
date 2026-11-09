@@ -198,3 +198,19 @@ Read-only analytics app; see README.md for the design decisions.
   be written from its printout, as before. YouTube now counts every start or replay of a Short as a view,
   so Shorts views across that change are not like for like; mark the date as an era once confirmed
   (eras are never hard-coded) and use engagedViews if the probe shows it works.
+- **Thumbnail impressions and click-through (2026-11-09)** come from the YouTube *Reporting* API's
+  reach report `channel_reach_basic_a1` (`youtube/reporting.py`, the pull's last step `reach`), since
+  the Analytics API has neither. The pull makes one reporting job on its first run (or uses one already
+  there) and keeps its id in `youtube_report_job`; Google then writes a CSV a day, history starting
+  about when the job was made, so it was made before anything uses it. Each file is imported once,
+  oldest written first (`youtube_report_file`), so a day Google writes again is replaced by its newer
+  file. Rows are read by column name and added up per video and day, the rate weighted by impressions
+  (clicks over impressions): `item_snapshot.impressions` on the video's daily row and
+  `youtube_item_snapshot.impressions_ctr` (migration 0013, a share 0..1). A day with impressions and no
+  views gets a daily row with `views` NULL, which is why the channel's and a video's reported span
+  count only rows with views. The step never stops the pull (a report Google will not give, or a file
+  it cannot read, is a warning in `report.skipped`), or the whole pull would repeat hourly; a file not
+  read is tried again next run. The CSV's columns were written from Google's documentation, not from
+  the real channel: `probe 5` prints the report types, the job and the newest file's first rows, to
+  be checked after the first file arrives. Titles and Retention gain "Clicks" (needs `MIN_IMPRESSIONS`,
+  200) and the Videos list and a video's page show both.

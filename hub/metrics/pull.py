@@ -66,7 +66,7 @@ async def pull_youtube(reread_from: date | None = None) -> int:
     finally:
         await engine.dispose()
     print(f"youtube: {report.videos} videos, {report.daily_rows} daily rows, {report.classified} classified, "
-          f"{report.detailed} detailed, {len(report.skipped)} skipped")
+          f"{report.detailed} detailed, {report.reach_rows} reach days, {len(report.skipped)} skipped")
     for step, why in report.stopped.items():
         print(f"youtube {step} stopped: {why}", file=sys.stderr)
     return 0 if report.ok else 1

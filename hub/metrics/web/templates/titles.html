@@ -21,14 +21,16 @@
 <details class="card fold" {% if not result %}open{% endif %}>
   <summary><h2>How to read this</h2><span class="small muted">show</span></summary>
   <ol class="small how">
-    <li><strong>Every {{ KIND_ONE[kind]|lower }} is given six numbers:</strong> views in its first 28 days (so old and new videos are compared over the same stretch of life),
-      the average % watched, and likes, comments, shares and net subscribers per 1,000 views. A video needs {{ MIN_VIEWS }} views for the last five, or a handful of views would decide them.</li>
+    <li><strong>Every {{ KIND_ONE[kind]|lower }} is given seven numbers:</strong> views in its first 28 days (so old and new videos are compared over the same stretch of life),
+      the average % watched, likes, comments, shares and net subscribers per 1,000 views, and clicks: the share of its thumbnail's impressions that became a view.
+      A video needs {{ MIN_VIEWS }} views for the per-view numbers and {{ MIN_IMPRESSIONS }} impressions for clicks, or a handful would decide them.
+      Clicks only cover the days YouTube's reach report has, so they say most about recent titles.</li>
     <li><strong>“Usual” is the median {{ KIND_ONE[kind]|lower }}</strong> on each number. Only {{ KIND_LONG[kind]|lower }} are compared, never against the other kinds.</li>
     <li><strong>Each title is described</strong> by things anyone can see: its length, whether it asks a question, has a number, a colon or dash, an ALL-CAPS word, “!”, an emoji, a hashtag, says “you”, and its tone and emotion (the same word lists as the Posts page).</li>
     <li><strong>A lift</strong> is the median video with that wording divided by usual. <span class="lift up">1.50×</span> means the typical video worded that way got half as much again;
       <span class="lift down">0.70×</span> means 30% less; around 1.00× (no colour) means no difference. Green and red start at 15% either way.</li>
     <li><strong>Read across a row</strong> for one kind of wording, or down a column for one number. A pattern is worth trying when the same row is green on several columns and both its groups have plenty of videos; greyed rows have fewer than {{ MIN_GROUP }} and are noise.</li>
-    <li><strong>Words</strong> work the same way, for words in at least {{ MIN_GROUP }} titles; “overall” is the average of the word's six lifts. A word is usually a topic, so this says as much about what you covered as how you worded it.</li>
+    <li><strong>Words</strong> work the same way, for words in at least {{ MIN_GROUP }} titles; “overall” is the average of the word's lifts. A word is usually a topic, so this says as much about what you covered as how you worded it.</li>
   </ol>
   <p class="note">This finds what goes together, not what causes what: a title about a big story and its wording cannot be told apart. Treat a strong lift as something to test on the next few videos.</p>
 </details>
@@ -48,7 +50,7 @@
     {% endfor %}
     </tbody>
   </table></div>
-  <p class="note">Columns: Views (first 28 days), Watched (average %), then likes, comments, shares and net subscribers per 1,000 views.</p>
+  <p class="note">Columns: Views (first 28 days), Watched (average %), then likes, comments, shares and net subscribers per 1,000 views, then Clicks (thumbnail click-through).</p>
 </div>
 <div class="card">
   <h2>{{ KIND_LONG[kind] }}: words</h2>

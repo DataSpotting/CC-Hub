@@ -286,3 +286,26 @@ def test_the_setup_script_replaces_the_password_but_never_the_encryption_key():
     assert written == ["METRICS_PASSWORD_HASH", "METRICS_SESSION_SECRET"]
     assert key in again and "METRICS_PASSWORD_HASH=scrypt:hash2\n" in again
     assert sum(line.startswith("METRICS_PASSWORD_HASH=") for line in again) == 1
+
+
+async def test_a_video_shows_its_thumbnail_impressions_and_click_through(site):
+    client, s, engine, _ = site
+    await login(client)
+    assert "no reach report for these days yet" in (await client.get("/videos/vShort1?period=28")).text
+    async with engine.begin() as conn:
+        # Two days of the reach report: 300 impressions at 10% and 100 at 2%, so 32 of 400 clicked.
+        for day, shown, rate in ((date(2026, 10, 29), 300, 0.10), (date(2026, 10, 28), 100, 0.02)):
+            sid = (await conn.execute(text(
+                "SELECT s.id FROM item_snapshot s JOIN content_item c ON c.id = s.content_item_id "
+                "WHERE c.external_id = 'vShort1' AND s.reading_date = :d"), {"d": day})).scalar()
+            if sid is None:
+                continue
+            await conn.execute(text("UPDATE item_snapshot SET impressions = :n WHERE id = :s"), {"n": shown, "s": sid})
+            await conn.execute(text("UPDATE youtube_item_snapshot SET impressions_ctr = :r WHERE item_snapshot_id = :s"),
+                               {"r": rate, "s": sid})
+        shown = (await conn.execute(text("SELECT SUM(impressions) FROM item_snapshot"))).scalar()
+    page = (await client.get("/videos/vShort1?period=28")).text
+    assert shown == 400, "the seed should have views on both days"
+    assert "400" in page and "8.0% clicked through" in page
+    listing = (await client.get("/videos?period=28")).text
+    assert "8.0%" in listing

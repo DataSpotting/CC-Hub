@@ -76,8 +76,9 @@ async def pull_youtube(engine: AsyncEngine, settings: Settings) -> bool:
     except Exception:
         log.exception("YouTube pull crashed")
         return False
-    log.info("YouTube: %d videos, %d daily rows, %d classified, %d detailed%s", report.videos, report.daily_rows,
-             report.classified, report.detailed, f", {len(report.skipped)} skipped" if report.skipped else "")
+    log.info("YouTube: %d videos, %d daily rows, %d classified, %d detailed, %d reach days%s", report.videos,
+             report.daily_rows, report.classified, report.detailed, report.reach_rows,
+             f", {len(report.skipped)} skipped" if report.skipped else "")
     return report.ok
 
 

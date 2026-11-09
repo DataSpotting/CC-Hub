@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from .. import auth, eras as era_rules, shows as show_rules, vault
 from ..config import Settings
 from ..db import make_engine
+from ..curator_client import CuratorClient, CuratorError
 from ..posting_client import PostingClient, PostingError
 from ..schedule import next_run
 from ..youtube.client import YouTubeClient, YouTubeError
@@ -59,7 +60,8 @@ def now_utc() -> datetime:
 
 def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
                youtube_transport: httpx.AsyncBaseTransport | None = None,
-               posting_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
+               posting_transport: httpx.AsyncBaseTransport | None = None,
+               curator_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     """The app. Tests pass their own engine and fake Google / posting app."""
     engine = engine or make_engine(settings)
     tz = settings.tz
@@ -749,7 +751,8 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
         nxt = next_run(now_utc(), settings.pull_at, settings.tz)
         return page(request, "admin.html", status=status, counts=counts, keys=keys, problems=problems,
                     can_save=bool(settings.metrics_secret_key.strip()), next_pull=nxt,
-                    configured={"posting": bool(current.posting_api_token), "youtube": current.youtube_configured})
+                    configured={"posting": bool(current.posting_api_token), "youtube": current.youtube_configured,
+                                "curator": bool(current.curator_api_token)})
 
     async def check_youtube(candidate: Settings) -> str:
         async with YouTubeClient(candidate, transport=youtube_transport) as client:
@@ -759,9 +762,13 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
         async with PostingClient(candidate, transport=posting_transport) as client:
             await client.ping()
 
+    async def check_curator(candidate: Settings) -> None:
+        async with CuratorClient(candidate, transport=curator_transport) as client:
+            await client.ping()
+
     @app.post("/admin/keys/{group}")
     async def save_keys(request: Request, group: str):
-        if group not in ("youtube", "posting"):
+        if group not in ("youtube", "posting", "curator"):
             return redirect("/admin", error="Unknown key group.")
         form = await request.form()
         entered = {m.name: str(form.get(m.name) or "").strip() for m in vault.MANAGED if m.group == group}
@@ -778,10 +785,13 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
         try:
             if group == "youtube":
                 checked = f"Google signed in as “{await check_youtube(candidate)}”."
+            elif group == "curator":
+                await check_curator(candidate)
+                checked = "The curator accepted the token."
             else:
                 await check_posting(candidate)
                 checked = "The posting app accepted the token."
-        except (YouTubeError, PostingError, httpx.HTTPError) as exc:
+        except (YouTubeError, PostingError, CuratorError, httpx.HTTPError) as exc:
             if not form.get("save_anyway"):
                 return redirect("/admin#keys", error=f"Not saved: the check failed ({exc}). Nothing changed. "
                                                      "Tick “Save even if the check fails” only if the other side is down.")
@@ -806,7 +816,7 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
     @app.post("/admin/pull")
     async def pull_now(request: Request):
         source = str((await request.form()).get("source") or "")
-        if source not in ("posting", "youtube"):
+        if source not in ("posting", "youtube", "curator"):
             return redirect("/admin", error="Unknown source.")
         async with engine.begin() as conn:
             waiting = (await conn.execute(text("SELECT 1 FROM pull_request WHERE source = :s AND taken_at IS NULL"),

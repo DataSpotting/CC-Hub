@@ -460,7 +460,7 @@ async def pull_status(conn: AsyncConnection) -> dict[str, Any]:
     complete = {r.name: r.updated_at for r in await conn.execute(text(
         "SELECT s.name, c.updated_at FROM pull_cursor c JOIN source s ON s.id = c.source_id WHERE c.stream = 'complete'"))}
     runs: dict[str, list[Any]] = {}
-    for name in ("posting", "youtube"):
+    for name in ("posting", "youtube", "curator"):
         runs[name] = (await conn.execute(text(
             "SELECT SUBSTRING_INDEX(r.batch_key, ':', 1) step, r.status, r.started_at, r.finished_at, r.error "
             "FROM reading_run r JOIN source s ON s.id = r.source_id WHERE s.name = :n ORDER BY r.id DESC LIMIT 12"),
@@ -481,6 +481,8 @@ async def counts(conn: AsyncConnection) -> list[tuple[str, int]]:
         ("Posting app posts", "SELECT COUNT(*) FROM content_item WHERE post_ref IS NOT NULL"),
         ("Posting app engagement readings", "SELECT COUNT(*) FROM item_snapshot WHERE source_ref LIKE 'posting:engagement:%'"),
         ("Daily follower and subscriber counts (all accounts)", "SELECT COUNT(*) FROM account_snapshot WHERE reading_date IS NOT NULL"),
+        ("Curator posts with their story's context", "SELECT COUNT(*) FROM curator_post"),
+        ("... of them on stories you rated", "SELECT COUNT(*) FROM curator_post WHERE rating_interest IS NOT NULL"),
     )
     return [(label, int((await conn.execute(text(sql))).scalar() or 0)) for label, sql in queries]
 

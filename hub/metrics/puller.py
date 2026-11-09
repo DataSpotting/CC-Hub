@@ -210,15 +210,16 @@ class Puller:
             "cl": (p.get("card_layout") or None) and str(p["card_layout"])[:30],
             "lc": p.get("link_count") if isinstance(p.get("link_count"), int) and p["link_count"] >= 0 else None,
             "lp": (p.get("link_placement") or None) and str(p["link_placement"])[:20],
+            "ns": (p.get("news_source") or None) and str(p["news_source"])[:255],
         }
         await conn.execute(
             text(
                 "INSERT INTO posting_item (content_item_id, content_type, kind_key, kind_label, topic, author_field, "
-                "image_count, scheduled_post_id, author_name, card_preset, card_theme, card_layout, link_count, link_placement) "
-                "VALUES (:i, :ct, :kk, :kl, :tp, :af, :ic, :sp, :an, :cp, :cth, :cl, :lc, :lp) "
+                "image_count, scheduled_post_id, author_name, card_preset, card_theme, card_layout, link_count, link_placement, news_source) "
+                "VALUES (:i, :ct, :kk, :kl, :tp, :af, :ic, :sp, :an, :cp, :cth, :cl, :lc, :lp, :ns) "
                 "ON DUPLICATE KEY UPDATE content_type = :ct, kind_key = :kk, kind_label = :kl, topic = :tp, "
                 "author_field = :af, image_count = :ic, scheduled_post_id = :sp, author_name = :an, card_preset = :cp, "
-                "card_theme = :cth, card_layout = :cl, link_count = :lc, link_placement = :lp"
+                "card_theme = :cth, card_layout = :cl, link_count = :lc, link_placement = :lp, news_source = :ns"
             ),
             detail,
         )

@@ -39,6 +39,7 @@ MANAGED = (
     Managed("YOUTUBE_CLIENT_SECRET", "youtube_client_secret", "Google client secret", "youtube"),
     Managed("YOUTUBE_REFRESH_TOKEN", "youtube_refresh_token", "YouTube sign-in (refresh token)", "youtube"),
     Managed("POSTING_API_TOKEN", "posting_api_token", "Posting app token (METRICS_API_TOKEN there)", "posting"),
+    Managed("CURATOR_API_TOKEN", "curator_api_token", "Curator token (METRICS_API_TOKEN there)", "curator"),
 )
 BY_NAME = {m.name: m for m in MANAGED}
 MAX_LENGTH = 2000

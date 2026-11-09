@@ -67,6 +67,12 @@ class Settings(BaseSettings):
     posting_reread_days: int = 45
     followers_reread_days: int = 7
 
+    # --- The curator, pulled from over the posting stack's internal network (its Docker name).
+    curator_url: str = "http://curator:8001"
+    #: Same value as METRICS_API_TOKEN in the curator. Blank: pulling from the curator is off.
+    curator_api_token: str = ""
+    curator_timeout_seconds: float = 30.0
+
     # --- The dashboard (``python -m cypher_metrics.web``). Made by
     # ``scripts/dashboard_setup.py`` (run on the server); the page will not start without the first two.
     #: scrypt hash of the dashboard password, ``scrypt:n:r:p:salt:hash`` (cypher_metrics.auth).

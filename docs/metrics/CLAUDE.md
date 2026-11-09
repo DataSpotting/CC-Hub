@@ -214,6 +214,17 @@ Read-only analytics app; see README.md for the design decisions.
   the real channel: `probe 5` prints the report types, the job and the newest file's first rows, to
   be checked after the first file arrives. Titles and Retention gain "Clicks" (needs `MIN_IMPRESSIONS`,
   200) and the Videos list and a video's page show both.
+- **The curator's context for each news post (2026-11-09, `curator_client.py`, `curator_puller.py`,
+  migration 0015)**: a third source, pulled daily like the others from the curator's read-only
+  `/api/export/posts` (its `METRICS_API_TOKEN`, here `CURATOR_API_TOKEN`, also savable on the admin page;
+  `CURATOR_URL` is its Docker name on `posting-api`). Every post is read every day (a rating can come long
+  after the post): `curator_post` keyed by the posting app's scheduled post id, joined to the posts through
+  `posting_item.scheduled_post_id`, reasons one row each in `curator_rating_reason`. A post the curator no
+  longer lists keeps its last row. The posting app's `news_source` lands in `posting_item.news_source`.
+  The Posts page's What works gains the story's groups (`text.story_values`, news posts only): your
+  rating, the outlet and its factual band, the story's topic, shared link / summary / commentary, how soon
+  after the story it went out, and your words or the model's; a post that is not news has none of them,
+  so it is in none of those groups.
 - **Shows (2026-11-09, `shows.py`, the Shows page, migration 0014)** say which of the channel's shows a
   video belongs to. Like eras they are labels applied when a page is drawn, set by the operator, never
   hard-coded: the four shows on the website's About page are seeded with no hashtag or playlist. A

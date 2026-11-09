@@ -1,4 +1,4 @@
-"""Pull now: ``python -m cypher_metrics.pull [posting|youtube]`` (both when no name is given).
+"""Pull now: ``python -m cypher_metrics.pull [posting|youtube|curator]`` (all when no name is given).
 
 ``python -m cypher_metrics.pull youtube --from 2026-07-01`` also re-reads YouTube's daily numbers from
 that day on, for rows an earlier run could not store (the cursor never moves back).
@@ -15,6 +15,8 @@ from datetime import date
 from . import vault
 from .config import get_settings
 from .db import make_engine
+from .curator_client import CuratorClient, CuratorError
+from .curator_puller import CuratorPuller
 from .posting_client import PostingClient, PostingError
 from .puller import Puller
 from .youtube.client import YouTubeClient, YouTubeError
@@ -51,6 +53,24 @@ async def pull_posting(reread: bool = False) -> int:
     return 0 if report.ok else 1
 
 
+async def pull_curator() -> int:
+    engine = make_engine(get_settings())
+    try:
+        settings, _ = await vault.effective_settings(engine, get_settings())
+        async with CuratorClient(settings) as client:
+            await client.ping()
+            report = await CuratorPuller(engine, client).run()
+    except CuratorError as exc:
+        print(f"curator pull failed: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        await engine.dispose()
+    print(f"curator: {report.posts} posts")
+    for stream, why in report.stopped.items():
+        print(f"curator {stream} stopped: {why}", file=sys.stderr)
+    return 0 if report.ok else 1
+
+
 async def pull_youtube(reread_from: date | None = None) -> int:
     engine = make_engine(get_settings())
     try:
@@ -72,11 +92,11 @@ async def pull_youtube(reread_from: date | None = None) -> int:
     return 0 if report.ok else 1
 
 
-USAGE = "Usage: python -m cypher_metrics.pull [posting [--reread] | youtube [--from YYYY-MM-DD]]"
+USAGE = "Usage: python -m cypher_metrics.pull [posting [--reread] | youtube [--from YYYY-MM-DD] | curator]"
 
 
 async def pull_once(which: str = "", reread_from: date | None = None, reread: bool = False) -> int:
-    if which not in ("", "posting", "youtube"):
+    if which not in ("", "posting", "youtube", "curator"):
         print(USAGE, file=sys.stderr)
         return 2
     code = 0
@@ -84,6 +104,8 @@ async def pull_once(which: str = "", reread_from: date | None = None, reread: bo
         code |= await pull_posting(reread)
     if which in ("", "youtube"):
         code |= await pull_youtube(reread_from)
+    if which == "curator" or (which == "" and get_settings().curator_api_token):
+        code |= await pull_curator()
     return code
 
 

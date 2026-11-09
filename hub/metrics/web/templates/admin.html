@@ -8,7 +8,7 @@
 <div class="card" id="pulls">
   <div class="head"><h2>Pulls</h2><span class="small muted">Next scheduled pull: {{ next_pull|local }}</span></div>
   <div class="grid two">
-  {% for source, title in (("youtube", "YouTube"), ("posting", "Posting app")) %}
+  {% for source, title in (("youtube", "YouTube"), ("posting", "Posting app"), ("curator", "Curator")) %}
     <div>
       <h3>{{ title }}</h3>
       <p class="small">Last complete: {{ status.complete.get(source)|local }}
@@ -36,7 +36,7 @@
 
 <div class="card" id="keys">
   <h2>Keys</h2>
-  <p class="note">A key saved here is checked first (with Google or the posting app), stored encrypted, and used instead of the one in metrics.env
+  <p class="note">A key saved here is checked first (with Google, the posting app or the curator), stored encrypted, and used instead of the one in metrics.env
     from the next pull on. Saved keys are never shown again: the fingerprint (first 12 characters of its SHA-256) tells keys apart.
     To compare one on the server: <code>printf %s "THE-KEY" | sha256sum | cut -c1-12</code>.</p>
   {% if not can_save %}<div class="flash problem">METRICS_SECRET_KEY is not set in metrics.env, so keys cannot be saved here yet. Run <code>scripts/dashboard_setup.py</code> (see the deploy README).</div>{% endif %}
@@ -61,6 +61,16 @@
       <label class="check"><input type="checkbox" name="save_anyway" value="1"> Save even if the check fails</label>
       <button class="primary" type="submit" {% if not can_save %}disabled{% endif %}>Check and save</button>
     </form>
+    <form method="post" action="/admin/keys/curator" autocomplete="off">
+      <h3>Replace the curator token</h3>
+      <p class="note">The same value as METRICS_API_TOKEN in the curator's settings. It brings your ratings of each story, the outlet and
+        the story's score to the Posts page. Set it there first, recreate the curator, then save it here.</p>
+      {% for k in keys if k.group == "curator" %}
+      <label class="field">{{ k.label }}<input type="password" name="{{ k.name }}" autocomplete="new-password" spellcheck="false"></label>
+      {% endfor %}
+      <label class="check"><input type="checkbox" name="save_anyway" value="1"> Save even if the check fails</label>
+      <button class="primary" type="submit" {% if not can_save %}disabled{% endif %}>Check and save</button>
+    </form>
     <form method="post" action="/admin/keys/posting" autocomplete="off">
       <h3>Replace the posting app token</h3>
       <p class="note">The same value as METRICS_API_TOKEN in the posting app's app.env. Change it there first, recreate the posting app, then save it here.</p>
@@ -73,7 +83,7 @@
   </div>
   {% if keys|selectattr("updated_at")|list %}
   <div class="grid two" style="margin-top: 1rem">
-    {% for group, title in (("youtube", "YouTube"), ("posting", "posting app")) %}
+    {% for group, title in (("youtube", "YouTube"), ("posting", "posting app"), ("curator", "curator")) %}
     {% if keys|selectattr("group", "equalto", group)|selectattr("updated_at")|list %}
     <form method="post" action="/admin/keys/{{ group }}/forget">
       <button type="submit">Remove the {{ title }} keys saved here (use metrics.env's)</button>

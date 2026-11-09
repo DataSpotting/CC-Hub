@@ -23,6 +23,8 @@ from . import migrate, vault
 from .config import Settings, get_settings
 from .db import connect, make_engine
 from .health import HEARTBEAT_FILE
+from .curator_client import CuratorClient, CuratorError
+from .curator_puller import CuratorPuller
 from .posting_client import PostingClient, PostingError
 from .puller import COMPLETE, Puller
 from .youtube.client import YouTubeClient, YouTubeError
@@ -79,6 +81,20 @@ async def pull_youtube(engine: AsyncEngine, settings: Settings) -> bool:
     log.info("YouTube: %d videos, %d daily rows, %d classified, %d detailed, %d reach days%s", report.videos,
              report.daily_rows, report.classified, report.detailed, report.reach_rows,
              f", {len(report.skipped)} skipped" if report.skipped else "")
+    return report.ok
+
+
+async def pull_curator(engine: AsyncEngine, settings: Settings) -> bool:
+    try:
+        async with CuratorClient(settings) as client:
+            report = await CuratorPuller(engine, client).run()
+    except CuratorError as exc:
+        log.error("Curator pull failed: %s", exc)
+        return False
+    except Exception:
+        log.exception("Curator pull crashed")
+        return False
+    log.info("Curator: %d posts with their story's context", report.posts)
     return report.ok
 
 
@@ -181,6 +197,7 @@ async def serve(settings: Settings | None = None) -> None:
             for source, configured, run in (
                 ("posting", bool(current.posting_api_token), pull),
                 ("youtube", current.youtube_configured, pull_youtube),
+                ("curator", bool(current.curator_api_token), pull_curator),
             ):
                 if configured and (source in wanted or is_due(await last_ok_pull(engine, source), now, settings.pull_at, settings.tz)):
                     failed |= not await run(engine, current)

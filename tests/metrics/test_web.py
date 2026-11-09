@@ -309,3 +309,29 @@ async def test_a_video_shows_its_thumbnail_impressions_and_click_through(site):
     assert "400" in page and "8.0% clicked through" in page
     listing = (await client.get("/videos?period=28")).text
     assert "8.0%" in listing
+
+
+async def test_the_curator_token_is_checked_against_the_curator_before_it_is_saved(migrated):
+    s = web_settings(migrated)
+    seed(s)
+    engine = make_engine(s)
+
+    def fake_curator(request):
+        ok = request.headers.get("authorization") == "Bearer good-curator-token" and request.url.path == "/api/export/ping"
+        return httpx.Response(200, json={"ok": True}) if ok else httpx.Response(401, text="wrong token")
+
+    app = create_app(s, engine=engine, youtube_transport=httpx.MockTransport(FakeGoogle().handle),
+                     posting_transport=httpx.MockTransport(fake_posting), curator_transport=httpx.MockTransport(fake_curator))
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+            await login(client)
+            bad = await client.post("/admin/keys/curator", data={"CURATOR_API_TOKEN": "bad"})
+            assert "Not saved" in bad.headers["location"].replace("+", " ")
+            good = await client.post("/admin/keys/curator", data={"CURATOR_API_TOKEN": "good-curator-token"})
+            assert "curator accepted the token" in good.headers["location"].replace("+", " ")
+            page = (await client.get("/admin")).text
+            assert "Replace the curator token" in page and "Pull Curator now" in page
+            assert (await client.post("/admin/pull", data={"source": "curator"})).status_code == 303
+            assert await scalar(engine, "SELECT source FROM pull_request") == "curator"
+    finally:
+        await engine.dispose()

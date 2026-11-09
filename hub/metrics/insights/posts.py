@@ -187,6 +187,8 @@ class PostRow:
     #: Per 1,000 followers: interactions and followers of the platforms that had a count that day.
     k_num: int | None = None
     k_den: int | None = None
+    #: What the curator knew about a news post's story (``curator_post``); None for any other post.
+    story: dict | None = None
 
     def __post_init__(self) -> None:
         if not self.platforms:
@@ -226,9 +228,11 @@ async def load_posts(conn: AsyncConnection, since: datetime, until: datetime, tz
         "SELECT c.id, c.url, c.published_at, c.kind ckind, c.origin, s.name platform, "
         "  p.content_type, p.kind_key, p.kind_label, p.topic, p.author_field, p.image_count, p.scheduled_post_id, "
         "  p.author_name, p.card_layout, p.link_count, p.link_placement, "
+        "  cp.kind cur_kind, cp.story_topic, cp.outlet, cp.outlet_band, cp.hours_to_post, cp.edited, cp.rating_interest, "
         "  (SELECT t.body FROM content_text t WHERE t.content_item_id = c.id ORDER BY t.fetched_at DESC, t.id DESC LIMIT 1) body "
         "FROM content_item c JOIN account a ON a.id = c.account_id JOIN source s ON s.id = a.source_id "
         "LEFT JOIN posting_item p ON p.content_item_id = c.id "
+        "LEFT JOIN curator_post cp ON cp.scheduled_post_id = p.scheduled_post_id "
         "WHERE a.external_id LIKE 'posting:%' AND c.availability = 'public' AND c.published_at >= :s AND c.published_at < :e "
         "  AND c.external_id NOT LIKE 'dryrun-%' AND c.external_id NOT LIKE 'posting-id:%' "
         + ("AND s.name = :p " if platform else "") + "ORDER BY c.published_at, c.id"),
@@ -264,6 +268,10 @@ async def load_posts(conn: AsyncConnection, since: datetime, until: datetime, tz
             author_name=r.author_name or None, card_layout=r.card_layout or None,
             link_count=r.link_count, link_placement=r.link_placement or None,
             head=interactions_of(*heads) if any(v is not None for v in heads) else None,
+            story=None if r.cur_kind is None else {
+                "kind": r.cur_kind, "topic": r.story_topic, "outlet": r.outlet, "band": r.outlet_band,
+                "hours": float(r.hours_to_post) if r.hours_to_post is not None else None,
+                "edited": None if r.edited is None else bool(r.edited), "interest": r.rating_interest},
         ))
     return out
 
@@ -326,7 +334,7 @@ def add_features(rows: list[PostRow]) -> None:
             text=row.text, format_label=None if row.kind.key == OUTSIDE else row.kind.label,
             author_field=row.author_field, image_count=row.image_count, hour=row.local.hour, weekday=row.local.weekday(),
             uses_hashtags=row.platform != "threads", author_name=row.author_name, card_layout=row.card_layout,
-            link=link_label(row.link_count, row.link_placement))
+            link=link_label(row.link_count, row.link_placement), story=row.story)
 
 
 def score_posts(rows: list[PostRow], readings: Readings, min_cp: int = 1) -> None:

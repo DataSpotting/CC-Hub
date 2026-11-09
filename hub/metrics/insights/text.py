@@ -116,7 +116,42 @@ FEATURE_TITLES = {
     "author": "Quote author",
     "card": "Card layout",
     "link": "Link",
+    # From the curator, for news posts only (its export, pulled into curator_post).
+    "rating": "Your rating of the story",
+    "outlet": "Outlet",
+    "outlet_band": "Outlet's factual rating",
+    "story_topic": "Story topic",
+    "post_kind": "News post kind",
+    "speed": "How soon after the story",
+    "edited": "Wording",
 }
+
+#: The curator's kinds of news post, in words.
+POST_KINDS = {"article": "the shared link", "summary": "a summary", "commentary": "commentary"}
+#: Hours from a story to its post: (upper limit, label).
+SPEED_BANDS = ((3, "within 3 hours of the story"), (12, "3–12 hours after the story"), (24, "12–24 hours after the story"))
+SPEED_LAST = "over a day after the story"
+
+
+def story_values(story: dict | None) -> dict[str, str]:
+    """A news post's story, from the curator, as feature values; nothing for any other post. A field
+    the curator does not know is left out, not filled with a guess."""
+    if not story:
+        return {}
+    out = {"rating": f"you rated {story['interest']}" if story.get("interest") else "you had not rated"}
+    if story.get("outlet"):
+        out["outlet"] = story["outlet"]
+    out["outlet_band"] = f"outlets rated {story['band']}" if story.get("band") else "unrated outlets"
+    if story.get("topic"):
+        out["story_topic"] = story["topic"]
+    if story.get("kind") in POST_KINDS:
+        out["post_kind"] = POST_KINDS[story["kind"]]
+    hours = story.get("hours")
+    if hours is not None and hours >= 0:
+        out["speed"] = next((label for limit, label in SPEED_BANDS if hours < limit), SPEED_LAST)
+    if story.get("edited") is not None:
+        out["edited"] = "in your own words" if story["edited"] else "in the model's words"
+    return out
 
 
 #: The posting app's card layouts, in words.
@@ -177,6 +212,7 @@ def features_of(
     author_name: str | None = None,
     card_layout: str | None = None,
     link: str | None = None,
+    story: dict | None = None,
 ) -> Features:
     """``uses_hashtags`` False for a platform where hashtags are not how a post is tagged (Threads
     has one topic per post): "no hashtags" would then be a finding about nothing."""
@@ -200,6 +236,7 @@ def features_of(
         values["card"] = CARD_NAMES.get(card_layout, card_layout.replace("_", " "))
     if link:
         values["link"] = link
+    values.update(story_values(story))
     feelings, triggers = emotions.analyse(clean(text))
     emotion = emotions.dominant(feelings)
     if emotions.available():
@@ -281,6 +318,18 @@ def _sentence(feature: str, group: Group) -> str:
         return f"Cards with the {label} do well for you ({gain}, {group.n} posts)"
     if feature == "link":
         return f"Posts with {label} do well for you ({gain}, {group.n} posts)"
+    if feature == "rating":
+        return f"Stories {label} do well for you ({gain}, {group.n} posts)"
+    if feature in ("outlet", "outlet_band"):
+        return f"Stories from {label} do well for you ({gain}, {group.n} posts)"
+    if feature == "story_topic":
+        return f"Stories about {label} do well for you ({gain}, {group.n} posts)"
+    if feature == "post_kind":
+        return f"Posting {label} does well for you ({gain}, {group.n} posts)"
+    if feature == "speed":
+        return f"Posting {label} works for you ({gain}, {group.n} posts)"
+    if feature == "edited":
+        return f"News posts {label} do well for you ({gain}, {group.n} posts)"
     return f"A {label} tone does well for you ({gain}, {group.n} posts)"
 
 

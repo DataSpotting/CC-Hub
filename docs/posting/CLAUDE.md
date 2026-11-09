@@ -1499,7 +1499,10 @@ was the old Analytics page's own routes.)
 comment / card / inline / thread_last, where the first link went on that platform) at send time
 since 2026-11-05. For an older row the export works the count out from its post's
 `options.link` / `options.links`, else from the URLs in `text_sent`, and the placement is None:
-it was never recorded and is not guessed. `card_layout` is `extra.card.layout`. `link_urls` is every
+it was never recorded and is not guessed. `card_layout` is `extra.card.layout`. `news_source`
+(2026-11-09) is the outlet a curator post credits (`options.news.source`), None for any other post; the
+rest of a news post's story (your rating, the outlet's rating, the score) the metrics app pulls from the
+curator itself, joined on `scheduled_post_id`. `link_urls` is every
 address the post linked to (its options' links, then URLs in its text), which the metrics app reads
 for YouTube videos the posts shared.
 

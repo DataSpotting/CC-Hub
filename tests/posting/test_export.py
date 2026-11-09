@@ -135,7 +135,7 @@ async def test_posts_carry_links_recorded_or_worked_out(client, session):
 
     scheduled = ScheduledPost(source="manual", content_type="news_link", custom_text="see this",
                               platforms={"facebook": {}}, scheduled_time=datetime(2026, 9, 1, 9, 0), status="posted",
-                              options={"link": "https://news.test/a"})
+                              options={"link": "https://news.test/a", "news": {"link": "https://news.test/a", "source": " AP News "}})
     session.add(scheduled)
     await session.flush()
     session.add_all([
@@ -160,3 +160,4 @@ async def test_posts_carry_links_recorded_or_worked_out(client, session):
     assert items["o1"]["link_urls"] == ["https://news.test/a"]  # in a comment, so only the options know it
     assert items["m1"]["link_urls"] == ["https://a.test/x", "http://b.test"]
     assert items["r2"]["link_urls"] == []
+    assert items["o1"]["news_source"] == "AP News" and items["m1"]["news_source"] is None

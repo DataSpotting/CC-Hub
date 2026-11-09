@@ -139,7 +139,15 @@ def _post(row: PublishedPost, options: dict | None = None) -> dict[str, Any]:
         # post / comment / card / inline / thread_last; None with no link or before it was recorded.
         "link_placement": placement,
         "link_urls": _link_urls(row, options),
+        # The outlet a curator post credits ("according to ..."); None for any other post.
+        "news_source": _news_source(options),
     }
+
+
+def _news_source(options: dict | None) -> str | None:
+    news = (options or {}).get("news")
+    source = news.get("source") if isinstance(news, dict) else None
+    return source.strip() or None if isinstance(source, str) else None
 
 
 def _reading(row: EngagementSnapshot) -> dict[str, Any]:

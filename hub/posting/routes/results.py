@@ -208,6 +208,10 @@ async def results_page(
                 "error_at": _when(entry.get("error_at")),
                 "missing": entry.get("missing"),
                 "permission": cls.metrics_permission,
+                "comments": getattr(cls, "supports_comments", False),
+                "comments_error": entry.get("comments_error"),
+                "comments_read_at": _when(entry.get("comments_read_at")),
+                "comments_permission": getattr(cls, "comments_permission", None),
             }
         )
 

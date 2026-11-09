@@ -26,6 +26,7 @@ import httpx
 
 from app.config import settings
 from services.platforms.base import (
+    MAX_COMMENTS,
     CredentialsMissing,
     Metrics,
     PlatformAdapter,
@@ -33,6 +34,7 @@ from services.platforms.base import (
     PlatformField,
     PostContent,
     PostResult,
+    RemoteComment,
     RemotePost,
     VerifyResult,
     maybe_published,
@@ -594,6 +596,33 @@ class ThreadsAdapter(PlatformAdapter):
                     break
                 params = {**params, "after": after}
         return found
+
+    # Every reply at every depth (Meta's flattened "conversation"). Needs
+    # threads_read_replies; unverified against a real account, like the rest.
+    supports_comments = True
+    comments_permission = "threads_read_replies"
+
+    async def list_comments(self, external_id: str) -> list[RemoteComment]:
+        params = {"access_token": self._token(), "reverse": "true", "limit": 100,
+                  "fields": "id,text,timestamp,username,replied_to,is_reply_owned_by_me,like_count"}
+        found: list[RemoteComment] = []
+        async with build_client() as client:
+            while len(found) < MAX_COMMENTS:
+                data = await graph_get(client, f"/v1.0/{external_id}/conversation", params, platform=self.display_name,
+                                       action="reading the replies")
+                for row in data.get("data") or []:
+                    parent = (row.get("replied_to") or {}).get("id")
+                    found.append(RemoteComment(
+                        external_id=str(row.get("id")), text=row.get("text"), posted_at=parse_time(row.get("timestamp")),
+                        author_handle=row.get("username"), likes=as_int(row.get("like_count")),
+                        parent_external_id=None if parent in (None, external_id) else str(parent),
+                        own=bool(row.get("is_reply_owned_by_me")),
+                    ))
+                after = ((data.get("paging") or {}).get("cursors") or {}).get("after")
+                if not after or not (data.get("paging") or {}).get("next"):
+                    break
+                params = {**params, "after": after}
+        return found[:MAX_COMMENTS]
 
 
 async def exchange_for_long_lived(

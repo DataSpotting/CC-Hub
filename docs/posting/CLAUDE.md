@@ -718,6 +718,23 @@ fakes: this environment reaches none of the six platforms, Bluesky's public API
 included. The curator is handed every reading for its posts in `GET /api/curator/posts`
 (`platforms.<name>.engagement`, plus `live`).
 
+**Comments are read with the numbers, and kept** (`post_comments`, `engagement_service.read_comments`,
+2026-11-09). Right after a reading is committed, the post's comments are asked for through the adapter's
+opt-in `supports_comments` / `list_comments` (Bluesky's public `getPostThread`, Mastodon's
+`/statuses/{id}/context`, Facebook's `/{post}/comments?filter=stream`, Instagram's `/{media}/comments` with
+`replies`, Threads' `/{id}/conversation`; Reddit is not built), every depth flattened with its parent, at
+most `MAX_COMMENTS` (200) a post. Only the post itself is asked, a thread's first post included: each
+platform that threads returns replies at every depth from there, the thread's own later posts among them.
+Upserted by `(platform, external_id)`, so a later checkpoint updates likes and edited text and moves
+`fetched_at`, which the export's `since` re-reads by. `own` is the account itself (the author is its
+handle, its Mastodon account, its Page, its Instagram user, or Threads' `is_reply_owned_by_me`): kept,
+never counted as what others said. A failure never touches the reading: it goes to `comment_errors` and
+`extra["comments_error"]`, and the Results page's Accounts table has a Comments column naming the
+permission (`comments_permission`: Facebook pages_read_engagement and pages_read_user_content, Instagram
+instagram_manage_comments, Threads threads_read_replies -- from Meta's docs, unconfirmed on real
+accounts, like all of Meta here). Read only: nothing replies, hides or deletes. Exported as
+`/api/export/comments` for the metrics app, which does the analysis.
+
 **The accounts' full history is loaded on request** (`services/history_service.py`, Results →
 Accounts → "Load full history", the operator's choice: the metrics app's all-time analysis needs
 every post, not just the last 30 days). It pages each platform's `list_recent(EPOCH, max_pages=

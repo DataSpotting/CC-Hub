@@ -24,6 +24,7 @@ from typing import Any
 import httpx
 
 from services.platforms.base import (
+    MAX_COMMENTS,
     CredentialsMissing,
     Metrics,
     PlatformAdapter,
@@ -31,6 +32,7 @@ from services.platforms.base import (
     PlatformField,
     PostContent,
     PostResult,
+    RemoteComment,
     RemotePost,
     VerifyResult,
     maybe_published,
@@ -405,6 +407,34 @@ class FacebookAdapter(PlatformAdapter):
                     break
                 params = {**params, "after": after}
         return found
+
+    # Comments on a Page post: Meta wants pages_read_engagement with
+    # pages_read_user_content to say who wrote one (to confirm on a real Page).
+    supports_comments = True
+    comments_permission = "pages_read_engagement and pages_read_user_content"
+
+    async def list_comments(self, external_id: str) -> list[RemoteComment]:
+        params = {**self._auth(), "filter": "stream", "order": "reverse_chronological", "limit": 100,
+                  "fields": "id,message,created_time,from,like_count,parent{id}"}
+        found: list[RemoteComment] = []
+        page_id = self._page()
+        async with build_client() as client:
+            while len(found) < MAX_COMMENTS:
+                data = await graph_get(client, f"/{external_id}/comments", params, platform=self.display_name,
+                                       action="reading the comments", account_path=f"/{page_id}")
+                for row in data.get("data") or []:
+                    author = row.get("from") or {}
+                    found.append(RemoteComment(
+                        external_id=str(row.get("id")), text=row.get("message"), posted_at=parse_time(row.get("created_time")),
+                        author_handle=author.get("id"), author_name=author.get("name"),
+                        parent_external_id=(row.get("parent") or {}).get("id"), likes=as_int(row.get("like_count")),
+                        own=str(author.get("id") or "") == page_id,
+                    ))
+                after = ((data.get("paging") or {}).get("cursors") or {}).get("after")
+                if not after or not (data.get("paging") or {}).get("next"):
+                    break
+                params = {**params, "after": after}
+        return found[:MAX_COMMENTS]
 
 
 async def page_tokens(

@@ -158,21 +158,25 @@
 
 <div class="card" id="accounts">
   <h2>Accounts</h2>
-  <p class="subtitle small">Once a day each account's posts from the last 30 days are listed: one this app did not send is added as “by hand”, and one it sent that is gone is marked removed once the platform says so on two days.</p>
+  <p class="subtitle small">Once a day each account's posts from the last 30 days are listed: one this app did not send is added as “by hand”, and one it sent that is gone is marked removed once the platform says so on two days.
+    Comments under each post are read with its numbers (1, 7, 15 and 30 days after) and passed to the metrics app, which shows them.</p>
   <div class="table-wrap">
     <table>
-      <thead><tr><th>Platform</th><th>Last read</th><th>Last matched</th><th>Needs</th><th></th></tr></thead>
+      <thead><tr><th>Platform</th><th>Last read</th><th>Last matched</th><th>Needs</th><th></th><th>Comments</th></tr></thead>
       <tbody>
       {% for s in status_rows %}
         <tr>
           <td>{{ s.name }}</td>
           {% if not s.configured %}
-          <td colspan="4" class="muted small">Not connected.</td>
+          <td colspan="5" class="muted small">Not connected.</td>
           {% else %}
           <td class="small">{{ s.checked_at|localtime if s.checked_at else 'not yet' }}</td>
           <td class="small">{{ s.matched_at|localtime if s.matched_at else 'not yet' }}</td>
           <td class="small">{{ s.permission or 'nothing extra' }}</td>
           <td class="small">{% if s.error %}<span style="color:var(--err)">{{ s.error|truncate(120) }}</span>{% elif s.missing %}<span style="color:var(--warn)">{{ s.missing }}</span>{% else %}<span class="muted">OK</span>{% endif %}</td>
+          <td class="small">{% if not s.comments %}<span class="muted">not read</span>
+            {% elif s.comments_error %}<span style="color:var(--warn)" title="{{ s.comments_error }}">{{ s.comments_error|truncate(90) }}</span>{% if s.comments_permission %}<br><span class="muted">needs {{ s.comments_permission }}</span>{% endif %}
+            {% elif s.comments_read_at %}read {{ s.comments_read_at|localtime }}{% else %}<span class="muted">not yet</span>{% endif %}</td>
           {% endif %}
         </tr>
       {% endfor %}

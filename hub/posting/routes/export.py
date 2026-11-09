@@ -27,7 +27,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.models import AccountSnapshot, EngagementSnapshot, PublishedPost, ScheduledPost
+from app.models import (
+    AccountSnapshot,
+    EngagementSnapshot,
+    PostComment,
+    PublishedPost,
+    ScheduledPost,
+)
 from app.security import require_metrics_token
 from services import post_kinds
 
@@ -233,6 +239,44 @@ async def followers(
             "day": r.day.isoformat() if isinstance(r.day, date) else None,
             "taken_at": _iso(r.taken_at),
             "followers": r.followers,
+        }
+        for r in rows
+    ]
+    return _page(items, after_id, limit)
+
+
+@router.get("/comments")
+async def comments(
+    after_id: int = Query(0, ge=0),
+    since: datetime | None = Query(None, description="Only comments read (or read again) on or after this UTC time"),
+    limit: int = Query(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
+    db: AsyncSession = Depends(get_db),
+):
+    """Comments and replies under the account's posts, oldest id first.
+
+    A comment read again keeps its id and gets new likes or text, which an id cursor
+    cannot see; the caller re-reads a recent window with ``since`` (by when it was read),
+    as it does for posts. ``own`` is the account itself answering.
+    """
+    query = select(PostComment).where(PostComment.id > after_id)
+    if since is not None:
+        since = since.astimezone(UTC).replace(tzinfo=None) if since.tzinfo else since
+        query = query.where(PostComment.fetched_at >= since)
+    rows = (await db.scalars(query.order_by(PostComment.id).limit(limit + 1))).all()
+    items = [
+        {
+            "id": r.id,
+            "published_post_id": r.published_post_id,
+            "platform": r.platform,
+            "external_id": r.external_id,
+            "parent_external_id": r.parent_external_id,
+            "author_handle": r.author_handle,
+            "author_name": r.author_name,
+            "text": r.text,
+            "posted_at": _iso(r.posted_at),
+            "likes": r.likes,
+            "own": bool(r.own),
+            "fetched_at": _iso(r.fetched_at),
         }
         for r in rows
     ]

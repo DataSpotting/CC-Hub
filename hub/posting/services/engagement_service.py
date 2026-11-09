@@ -31,11 +31,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from sqlalchemy import or_, select
+from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import database
-from app.models import AccountSnapshot, EngagementSnapshot, PublishedPost
+from app.models import AccountSnapshot, EngagementSnapshot, PostComment, PublishedPost
 from app.timeutils import utcnow
 from services import post_kinds, settings_service
 from services.platforms import registry
@@ -82,6 +83,10 @@ class RunReport:
     #: whether the posts' numbers can be.
     followers: dict[str, int] = field(default_factory=dict)
     follower_errors: dict[str, str] = field(default_factory=dict)
+    #: Comments stored this pass per platform, and what stopped the others. Kept apart from
+    #: ``errors`` too: a missing comments permission says nothing about the numbers.
+    comments_by: dict[str, int] = field(default_factory=dict)
+    comment_errors: dict[str, str] = field(default_factory=dict)
 
     def summary(self) -> str:
         parts = [f"{self.taken} reading{'' if self.taken == 1 else 's'}"]
@@ -89,6 +94,9 @@ class RunReport:
             parts.append(f"{self.imported} post{'' if self.imported == 1 else 's'} found made by hand")
         if self.removed:
             parts.append(f"{self.removed} marked removed")
+        if self.comments_by:
+            n = sum(self.comments_by.values())
+            parts.append(f"{n} comment{'' if n == 1 else 's'} read")
         if self.errors:
             parts.append("problems on " + ", ".join(sorted(self.errors)))
         return ", ".join(parts)
@@ -297,7 +305,71 @@ async def take_reading(
     report.taken_by[platform] = report.taken_by.get(platform, 0) + 1
     if metrics.missing:
         report.errors.setdefault(f"{platform}:missing", metrics.missing)
+    await read_comments(session, row_id, platform, external_id, adapter, report, now=now)
     return snapshot
+
+
+async def read_comments(
+    session: AsyncSession, row_id: int, platform: str, external_id: str, adapter, report: RunReport, *, now: datetime
+) -> int:
+    """The comments under a post, stored or updated; read right after its numbers.
+
+    Only the post itself is asked: for a thread that is its first post, and every platform
+    that threads returns the replies at every depth from there (Bluesky's thread, Mastodon's
+    context, Threads' conversation), the thread's own later posts among them as ``own``. A
+    failure here never touches the reading already stored -- it is noted on the platform
+    (``comment_errors``) and on the post (``extra["comments_error"]``).
+    """
+    if not getattr(adapter, "supports_comments", False):
+        return 0
+    try:
+        found = await adapter.list_comments(external_id)
+    except PostGone:
+        return 0  # the reading already handled a post that is gone
+    except PlatformError as exc:
+        return await _note_comment_failure(session, row_id, platform, exc.message, report, now)
+    except Exception as exc:  # never the reading's problem
+        logger.exception("Reading the comments of %s post %s failed", platform, row_id)
+        return await _note_comment_failure(session, row_id, platform, f"Unexpected error: {exc}", report, now)
+    try:
+        for c in found:
+            values = {
+                "published_post_id": row_id, "platform": platform, "external_id": c.external_id[:255],
+                "parent_external_id": (c.parent_external_id or None) and c.parent_external_id[:255],
+                "author_handle": (c.author_handle or None) and str(c.author_handle)[:255],
+                "author_name": (c.author_name or None) and str(c.author_name)[:255],
+                "text": c.text, "posted_at": c.posted_at, "likes": c.likes, "own": c.own, "fetched_at": now,
+            }
+            statement = mysql_insert(PostComment).values(**values)
+            await session.execute(statement.on_duplicate_key_update(
+                text=statement.inserted.text, likes=statement.inserted.likes, own=statement.inserted.own,
+                author_name=statement.inserted.author_name, fetched_at=statement.inserted.fetched_at,
+                published_post_id=statement.inserted.published_post_id))
+        row = await session.get(PublishedPost, row_id)
+        if row is not None and "comments_error" in (row.extra or {}):
+            row.extra = {k: v for k, v in row.extra.items() if k != "comments_error"}
+        await session.commit()
+    except Exception as exc:
+        logger.exception("Storing the comments of %s post %s failed", platform, row_id)
+        await session.rollback()
+        return await _note_comment_failure(session, row_id, platform, f"Could not store them: {exc}", report, now)
+    report.comments_by[platform] = report.comments_by.get(platform, 0) + len(found)
+    return len(found)
+
+
+async def _note_comment_failure(
+    session: AsyncSession, row_id: int, platform: str, message: str, report: RunReport, now: datetime
+) -> int:
+    report.comment_errors[platform] = message
+    try:
+        row = await session.get(PublishedPost, row_id)
+        if row is not None:
+            row.extra = {**(row.extra or {}), "comments_error": message[:300]}
+            await session.commit()
+    except Exception:  # bookkeeping only
+        logger.exception("Could not note the failed comments of %s post %s", platform, row_id)
+        await session.rollback()
+    return 0
 
 
 async def _note_failure(
@@ -600,6 +672,12 @@ async def _record(session: AsyncSession, report: RunReport, now: datetime, *, ma
             entry["missing"] = missing
         elif answered:
             entry.pop("missing", None)
+        if platform in report.comment_errors:
+            entry["comments_error"] = report.comment_errors[platform][:300]
+        elif platform in report.comments_by:
+            entry.pop("comments_error", None)
+        if platform in report.comments_by:
+            entry["comments_read_at"] = now.isoformat()
         if matched:
             if platform in report.follower_errors:
                 entry["followers_error"] = report.follower_errors[platform][:300]

@@ -38,6 +38,7 @@ from PIL import Image
 from app.config import settings
 from services.image_service import crop_to_ratio
 from services.platforms.base import (
+    MAX_COMMENTS,
     CredentialsMissing,
     Metrics,
     PlatformAdapter,
@@ -45,6 +46,7 @@ from services.platforms.base import (
     PlatformField,
     PostContent,
     PostResult,
+    RemoteComment,
     RemotePost,
     VerifyResult,
     maybe_published,
@@ -575,3 +577,35 @@ class InstagramAdapter(PlatformAdapter):
                     break
                 params = {**params, "after": after}
         return found
+
+    # Comments with their replies (Meta nests replies one level under a comment).
+    supports_comments = True
+    comments_permission = "instagram_manage_comments"
+
+    async def list_comments(self, external_id: str) -> list[RemoteComment]:
+        fields = "id,text,timestamp,username,like_count,from"
+        params = {**self._auth(), "limit": 50, "fields": f"{fields},replies{{{fields}}}"}
+        mine = self._user()
+        found: list[RemoteComment] = []
+
+        def one(row: dict, parent: str | None) -> RemoteComment:
+            author = row.get("from") or {}
+            return RemoteComment(
+                external_id=str(row.get("id")), text=row.get("text"), posted_at=parse_time(row.get("timestamp")),
+                author_handle=row.get("username") or author.get("username"), parent_external_id=parent,
+                likes=as_int(row.get("like_count")), own=str(author.get("id") or "") == mine,
+            )
+
+        async with self._client() as client:
+            while len(found) < MAX_COMMENTS:
+                data = await graph_get(client, f"/{external_id}/comments", params, platform=self.display_name,
+                                       action="reading the comments")
+                for row in data.get("data") or []:
+                    found.append(one(row, None))
+                    found += [one(r, str(row.get("id"))) for r in ((row.get("replies") or {}).get("data") or [])]
+                after = ((data.get("paging") or {}).get("cursors") or {}).get("after")
+                if not after or not (data.get("paging") or {}).get("next"):
+                    break
+                params = {**params, "after": after}
+        return found[:MAX_COMMENTS]
+

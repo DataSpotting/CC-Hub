@@ -24,6 +24,7 @@ from typing import Any
 import httpx
 
 from services.platforms.base import (
+    MAX_COMMENTS,
     CredentialsMissing,
     Metrics,
     PlatformAdapter,
@@ -32,6 +33,7 @@ from services.platforms.base import (
     PostContent,
     PostGone,
     PostResult,
+    RemoteComment,
     RemotePost,
     VerifyResult,
     maybe_published,
@@ -587,3 +589,36 @@ class MastodonAdapter(PlatformAdapter):
             except httpx.RequestError as exc:
                 raise network_error("Mastodon", exc, "listing posts") from exc
         return found
+
+    supports_comments = True
+
+    async def list_comments(self, external_id: str) -> list[RemoteComment]:
+        async with self._client() as client:
+            try:
+                me = await client.get("/api/v1/accounts/verify_credentials")
+                if me.status_code != 200:
+                    raise http_error("Mastodon", me, "finding the account")
+                response = await client.get(f"/api/v1/statuses/{external_id}/context")
+            except httpx.RequestError as exc:
+                raise network_error("Mastodon", exc, "reading the replies") from exc
+        if response.status_code == 404:
+            raise PostGone(external_id)
+        if response.status_code != 200:
+            raise http_error("Mastodon", response, "reading the replies")
+        mine = str(me.json().get("id"))
+        found = []
+        for status in (response.json() or {}).get("descendants") or []:
+            account = status.get("account") or {}
+            parent = status.get("in_reply_to_id")
+            found.append(RemoteComment(
+                external_id=str(status.get("id")), text=strip_html(status.get("content")),
+                posted_at=parse_time(status.get("created_at")), author_handle=account.get("acct"),
+                author_name=account.get("display_name") or None,
+                # Under the post itself, the parent is the post: kept as None, like the other platforms.
+                parent_external_id=None if str(parent) == str(external_id) else (str(parent) if parent else None),
+                likes=as_int(status.get("favourites_count")), own=str(account.get("id")) == mine,
+            ))
+            if len(found) >= MAX_COMMENTS:
+                break
+        return found
+

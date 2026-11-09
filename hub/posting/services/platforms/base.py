@@ -139,6 +139,11 @@ class PostResult:
     response: Any = None
 
 
+#: Most comments read for one post on one reading: enough for any post this account makes,
+#: and a cap on what one viral post can cost in calls.
+MAX_COMMENTS = 200
+
+
 @dataclass(slots=True)
 class Metrics:
     """A post's numbers at one moment. None is "this platform does not say",
@@ -166,6 +171,24 @@ class RemotePost:
     posted_at: datetime | None = None
     text: str | None = None
     url: str | None = None
+
+
+@dataclass(slots=True)
+class RemoteComment:
+    """A comment or reply under one of the account's posts, as the platform shows it.
+
+    ``own`` is the account answering (a thread's next post, a link comment, a reply to a
+    commenter): kept, but never counted as what others said."""
+
+    external_id: str
+    text: str | None = None
+    posted_at: datetime | None = None
+    author_handle: str | None = None
+    author_name: str | None = None
+    #: The comment it answers; None for one under the post itself.
+    parent_external_id: str | None = None
+    likes: int | None = None
+    own: bool = False
 
 
 @dataclass(slots=True)
@@ -327,6 +350,17 @@ class PlatformAdapter(ABC):
         """The account's follower count now, or None where the platform does
         not say. Raises PlatformError when it could not be read."""
         return None
+
+    #: Whether ``list_comments`` is implemented.
+    supports_comments: bool = False
+    #: The permission a token needs to read comments, named when one is missing.
+    comments_permission: str | None = None
+
+    async def list_comments(self, external_id: str) -> list[RemoteComment]:
+        """The comments and replies under a post, every depth flattened, at most
+        ``MAX_COMMENTS``. Raises PostGone when the post no longer exists,
+        PlatformError for anything else."""
+        raise NotImplementedError(f"{self.display_name} cannot read comments")
 
     async def list_recent(self, since: datetime, max_pages: int = 5) -> list[RemotePost]:
         """The account's own posts since ``since`` (naive UTC), newest first --

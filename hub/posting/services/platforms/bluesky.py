@@ -24,6 +24,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from services.platforms.base import (
+    MAX_COMMENTS,
     SENT_THEN_LOST,
     CredentialsMissing,
     Metrics,
@@ -33,6 +34,7 @@ from services.platforms.base import (
     PostContent,
     PostGone,
     PostResult,
+    RemoteComment,
     RemotePost,
     VerifyResult,
     maybe_published,
@@ -790,6 +792,37 @@ class BlueskyAdapter(PlatformAdapter):
                 cursor = data.get("cursor")
                 if older or not cursor:
                     break
+        return found
+
+    # Replies under a post, from the public AppView like the numbers: no login.
+    supports_comments = True
+
+    async def list_comments(self, external_id: str) -> list[RemoteComment]:
+        handle = (self.credentials.get("handle") or "").strip().lstrip("@").lower()
+        async with build_appview_client() as client:
+            data = await _appview(client, "app.bsky.feed.getPostThread",
+                                  {"uri": external_id, "depth": 10, "parentHeight": 0}, "reading the replies")
+        found: list[RemoteComment] = []
+
+        def walk(node: dict, parent: str | None) -> None:
+            for reply in node.get("replies") or []:
+                if len(found) >= MAX_COMMENTS:
+                    return
+                post = reply.get("post") or {}
+                uri = post.get("uri")
+                if not uri:
+                    continue  # a blocked or deleted reply shows as a stub
+                author = post.get("author") or {}
+                record = post.get("record") or {}
+                found.append(RemoteComment(
+                    external_id=uri, text=record.get("text"), posted_at=parse_time(record.get("createdAt")),
+                    author_handle=author.get("handle"), author_name=author.get("displayName") or None,
+                    parent_external_id=parent, likes=as_int(post.get("likeCount")),
+                    own=bool(handle) and (author.get("handle") or "").lower() == handle,
+                ))
+                walk(reply, uri)
+
+        walk(data.get("thread") or {}, None)
         return found
 
 

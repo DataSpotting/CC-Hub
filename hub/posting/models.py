@@ -689,6 +689,41 @@ class EngagementSnapshot(Base):
         return sum(v or 0 for v in (self.likes, self.reposts, self.replies, self.quotes))
 
 
+class PostComment(Base):
+    """A comment or reply under one of the account's posts, read with its numbers.
+
+    Read at the same checkpoints as the numbers (``engagement_service.read_comments``) and
+    upserted by ``(platform, external_id)``, so a later reading updates likes and edited
+    text and moves ``fetched_at`` -- which is what the metrics app's export re-reads by.
+    ``own`` is the account itself answering (a thread's next post, a link comment, a reply
+    to a commenter): kept, never counted as what others said. Read only: nothing here
+    replies, hides or deletes.
+    """
+
+    __tablename__ = "post_comments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    published_post_id: Mapped[int | None] = mapped_column(
+        ForeignKey("published_posts.id", ondelete="SET NULL")
+    )
+    platform: Mapped[str] = mapped_column(String(50), nullable=False)
+    external_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    parent_external_id: Mapped[str | None] = mapped_column(String(255))
+    author_handle: Mapped[str | None] = mapped_column(String(255))
+    author_name: Mapped[str | None] = mapped_column(String(255))
+    text: Mapped[str | None] = mapped_column(Text)
+    posted_at: Mapped[datetime | None] = mapped_column(DateTime)
+    likes: Mapped[int | None] = mapped_column(Integer)
+    own: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("platform", "external_id", name="uq_post_comments_platform_external"),
+        Index("ix_post_comments_fetched_at", "fetched_at"),
+        Index("ix_post_comments_post", "published_post_id"),
+    )
+
+
 class AccountSnapshot(Base):
     """An account's follower count on one day, kept so growth can be charted.
 

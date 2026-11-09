@@ -8,7 +8,8 @@ channel and send the printout back; the pull is then built on those answers.
 ``python -m cypher_metrics.youtube.probe`` (or cypher-metrics-youtube-probe); add ``2``, ``3 <video id>``
 or ``4`` for the later rounds (4: engaged views and who watches, on which device, from where), or ``5``
 for the Reporting API's reach report (which report types the channel has, the job the pull made, and
-the first rows of the newest file). It only reads. The printout holds video ids, short titles and counts -- no token,
+the first rows of the newest file), or ``6`` for comments (whether the read-only sign-in may list the
+channel's comment threads, and what one looks like). It only reads. The printout holds video ids, short titles and counts -- no token,
 no secret -- and is meant to be pasted into a chat.
 """
 from __future__ import annotations
@@ -333,6 +334,29 @@ async def run_reach_probe(settings: Settings, *, transport: httpx.AsyncBaseTrans
     return "\n".join(out)
 
 
+async def run_comments_probe(settings: Settings, *, transport: httpx.AsyncBaseTransport | None = None) -> str:
+    """Round 6: can the read-only sign-in list the channel's comments, and in what shape?"""
+    out = ["# Comments (commentThreads)"]
+    async with YouTubeClient(settings, transport=transport) as yt:
+        try:
+            channel = ((await yt.data("channels", part="id", mine="true")).get("items") or [{}])[0].get("id")
+            body = await yt.data("commentThreads", part="snippet,replies", allThreadsRelatedToChannelId=channel,
+                                 order="time", maxResults=5, textFormat="plainText")
+        except YouTubeApiError as exc:
+            out.append(f"REFUSED: HTTP {exc.status} {exc.reason}: {exc.message}")
+            return "\n".join(out)
+        items = body.get("items") or []
+        out.append(f"OK: {len(items)} threads on the first page; next page: {'yes' if body.get('nextPageToken') else 'no'}")
+        for thread in items[:MAX_ROWS_SHOWN]:
+            snippet = thread.get("snippet") or {}
+            top = (snippet.get("topLevelComment") or {}).get("snippet") or {}
+            out.append(f"   video {snippet.get('videoId')}: {top.get('publishedAt')} by {_clip(top.get('authorDisplayName'), 20)} "
+                       f"({top.get('likeCount')} likes, {snippet.get('totalReplyCount')} replies, "
+                       f"{len((thread.get('replies') or {}).get('comments') or [])} carried): {_clip(top.get('textOriginal'), 50)}")
+            out.append(f"     keys: {', '.join(sorted(top))}")
+    return "\n".join(out)
+
+
 def main() -> int:
     settings = get_settings()
     if settings.youtube_missing:
@@ -340,6 +364,9 @@ def main() -> int:
         return 1
     args = sys.argv[1:]
     try:
+        if args[:1] == ["6"]:
+            print(asyncio.run(run_comments_probe(settings)))
+            return 0
         if args[:1] == ["5"]:
             print(asyncio.run(run_reach_probe(settings)))
             return 0

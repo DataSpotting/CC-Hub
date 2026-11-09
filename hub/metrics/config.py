@@ -55,6 +55,10 @@ class Settings(BaseSettings):
     #: Videos whose traffic sources, referrers, search terms and retention are
     #: fetched per run. Each costs a few requests; the rest wait for the next day.
     youtube_detail_max: int = 60
+    #: How far back the first YouTube comment read goes; later runs read only what is newer.
+    youtube_comments_first_days: int = 365
+    #: Most pages of 100 comment threads a run (50 quota units at most).
+    youtube_comment_pages: int = 50
 
     # --- The posting app, pulled from over the internal network.
     posting_url: str = "http://posting-app:8080"
@@ -66,6 +70,8 @@ class Settings(BaseSettings):
     #: post can later turn "removed" and a follower day is replaced in place.
     posting_reread_days: int = 45
     followers_reread_days: int = 7
+    #: Comments are read again at each of a post's checkpoints, the last at 30 days.
+    comments_reread_days: int = 35
 
     # --- The curator, pulled from over the posting stack's internal network (its Docker name).
     curator_url: str = "http://curator:8001"

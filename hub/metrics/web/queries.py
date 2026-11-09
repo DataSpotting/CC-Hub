@@ -8,7 +8,7 @@ did not report had no activity, so in a channel total it counts as nothing; it i
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import bindparam, text
@@ -483,6 +483,8 @@ async def counts(conn: AsyncConnection) -> list[tuple[str, int]]:
         ("Daily follower and subscriber counts (all accounts)", "SELECT COUNT(*) FROM account_snapshot WHERE reading_date IS NOT NULL"),
         ("Curator posts with their story's context", "SELECT COUNT(*) FROM curator_post"),
         ("... of them on stories you rated", "SELECT COUNT(*) FROM curator_post WHERE rating_interest IS NOT NULL"),
+        ("Comments (YouTube and the posting app's posts)", "SELECT COUNT(*) FROM content_comment"),
+        ("... of them your own replies", "SELECT COUNT(*) FROM content_comment WHERE is_owner = 1"),
     )
     return [(label, int((await conn.execute(text(sql))).scalar() or 0)) for label, sql in queries]
 
@@ -518,3 +520,46 @@ def around(daily: dict[date, dict[str, float]], day: date, span: int = 3) -> tup
     before = sum(views(day - timedelta(days=i)) for i in range(1, span + 1))
     after = sum(views(day + timedelta(days=i)) for i in range(span))
     return before, after
+
+
+# ---- Comments ---------------------------------------------------------------------
+
+async def comment_rows(conn: AsyncConnection, since: datetime, until: datetime, where: str = "") -> list[dict[str, Any]]:
+    """Comments written in [since, until), on the channel's videos and the posting app's posts,
+    with what they were under. ``where`` is "youtube", a platform, or "" for all."""
+    rows = await conn.execute(text(
+        "SELECT m.content_item_id item_id, m.external_id, m.parent_external_id parent, "
+        "  COALESCE(m.author_handle, m.author_name) author, m.body, m.published_at, m.likes, m.is_owner own, "
+        "  c.external_id item_key, c.title, c.url, s.name source_name, "
+        "  (SELECT t.body FROM content_text t WHERE t.content_item_id = c.id AND t.kind = 'sent' "
+        "   ORDER BY t.fetched_at DESC, t.id DESC LIMIT 1) post_text "
+        "FROM content_comment m JOIN content_item c ON c.id = m.content_item_id JOIN account a ON a.id = c.account_id "
+        "JOIN source s ON s.id = a.source_id "
+        "WHERE m.published_at >= :s AND m.published_at < :e" + (" AND s.name = :w" if where else "")
+        + " ORDER BY m.published_at DESC, m.id DESC"), {"s": since, "e": until, "w": where})
+    out = []
+    for r in rows:
+        youtube = r.source_name == "youtube"
+        label = r.title if youtube else (r.post_text or "").strip().split("\n")[0][:90]
+        out.append({
+            "item_id": r.item_id, "external_id": r.external_id, "parent": r.parent, "author": r.author, "body": r.body,
+            "published_at": r.published_at, "likes": r.likes, "own": bool(r.own), "where": r.source_name,
+            "title": label or r.item_key, "url": r.url or (f"https://www.youtube.com/watch?v={r.item_key}" if youtube else None),
+            # A video opens its page here; a post opens on its platform.
+            "link": f"/videos/{r.item_key}" if youtube else r.url,
+        })
+    return out
+
+
+async def comment_sources(conn: AsyncConnection) -> list[str]:
+    """Where comments have come from so far: "youtube" and platforms, in a fixed order."""
+    names = {r[0] for r in await conn.execute(text(
+        "SELECT DISTINCT s.name FROM content_comment m JOIN content_item c ON c.id = m.content_item_id "
+        "JOIN account a ON a.id = c.account_id JOIN source s ON s.id = a.source_id"))}
+    return (["youtube"] if "youtube" in names else []) + platform_order(names - {"youtube"})
+
+
+async def video_comment_count(conn: AsyncConnection, item_id: int) -> int:
+    """Comments from others under one video (all time)."""
+    return int((await conn.execute(text(
+        "SELECT COUNT(*) FROM content_comment WHERE content_item_id = :i AND is_owner = 0"), {"i": item_id})).scalar() or 0)

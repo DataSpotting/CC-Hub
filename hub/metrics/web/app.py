@@ -33,7 +33,7 @@ from ..curator_client import CuratorClient, CuratorError
 from ..posting_client import PostingClient, PostingError
 from ..schedule import next_run
 from ..youtube.client import YouTubeClient, YouTubeError
-from ..insights import brief, emotions as insight_emotions, posts as ps, text as insight_text, youtube as yti
+from ..insights import brief, comments as cm, emotions as insight_emotions, posts as ps, text as insight_text, youtube as yti
 from . import charts, queries as q
 
 log = logging.getLogger(__name__)
@@ -354,6 +354,7 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
             totals = await q.youtube_totals(conn, yt["id"], w, item_id=v["id"])
             chart = views_chart(w, await q.youtube_daily(conn, yt["id"], w, item_id=v["id"]), [v["kind"]], "video", eras, by) if w else None
             shares = await q.video_shares(conn, v["key"], tz)
+            comment_count = await q.video_comment_count(conn, v["id"])
             opening = typical = None
             if v["curve"]:
                 curve = [(float(p.elapsed_ratio), float(p.audience_watch_ratio)) for p in v["curve"] if p.audience_watch_ratio is not None]
@@ -391,6 +392,7 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
                 unit="%", places=1, id="retention", short_labels=[f"{float(p.elapsed_ratio) * 100:.0f}%" for p in v["curve"]])
         return page(request, "video.html", nav="videos", v=v, period=period, w=w, totals=totals, chart=chart, shares=shares,
                     sources=sources, sites=sites, terms=terms, retention=retention, by=by, opening=opening, typical=typical,
+                    comment_count=comment_count,
                     EARLY_RATIO=yti.EARLY_RATIO,
                     link=make_link("/videos/" + v["key"], request.query_params), extra=("&by=" + by) if by else "")
 
@@ -669,6 +671,25 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
         async with engine.begin() as conn:
             await era_rules.delete(conn, era_id)
         return redirect("/eras", msg="Deleted. No readings were touched: eras are only labels.")
+
+    # ---- comments -------------------------------------------------------------
+
+    @app.get("/comments", response_class=HTMLResponse)
+    async def comments_page(request: Request):
+        params = request.query_params
+        async with engine.connect() as conn:
+            sources = await q.comment_sources(conn)
+            where = params.get("where") if params.get("where") in sources else ""
+            eras = await era_rules.all_eras(conn)
+            first = (await conn.execute(text("SELECT MIN(published_at) FROM content_comment"))).scalar()
+            key, w, era = posts_window(params, eras, ps.to_local(first, tz).date() if first else None)
+            since, until = ps.local_day_start(w.start, tz), ps.local_day_start(w.end + timedelta(days=1), tz)
+            rows = await q.comment_rows(conn, since, until, where)
+        mood = cm.tone(rows)
+        return page(request, "comments.html", nav="comments", period=key, w=w, era=era, eras=eras, where=where,
+                    sources=sources, rows=rows, others=len(cm.others(rows)), questions=cm.questions(rows),
+                    talked=cm.talked_about(rows), tone=mood, words=cm.common_words(rows), regulars=cm.regulars(rows),
+                    WHERE_NAMES={"youtube": "YouTube", **{n: n.capitalize() for n in sources if n != "youtube"}})
 
     # ---- shows ----------------------------------------------------------------
 

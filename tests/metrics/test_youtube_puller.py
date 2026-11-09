@@ -42,6 +42,8 @@ class FakeGoogle:
         self.flaky: dict[str, int] = {}  # dimensions -> how many 500s before it answers
         self.poison: set[str] = set()  # a batch with one of these in a video,day request always gets a 500
         self.playlists: dict[str, tuple[str, list[str]]] = {}  # the channel's playlists: id -> (title, video ids)
+        self.comment_threads: list[dict] = []  # commentThreads items, newest first
+        self.comments_refused = False
 
     def transport(self):
         return httpx.MockTransport(self.handle)
@@ -58,6 +60,16 @@ class FakeGoogle:
                                   "statistics": {"subscriberCount": self.subscribers, "hiddenSubscriberCount": self.hidden,
                                                  "videoCount": str(len(self.videos))},
                                   "contentDetails": {"relatedPlaylists": {"uploads": "UU1"}}}]})
+        if url.endswith("/commentThreads"):
+            if self.comments_refused:
+                return httpx.Response(403, json={"error": {"code": 403, "message": "Insufficient Permission",
+                                                           "errors": [{"reason": "insufficientPermissions"}]}})
+            start = int(q.get("pageToken", 0))
+            size = int(q.get("maxResults", 20))
+            body = {"items": self.comment_threads[start:start + size]}
+            if start + size < len(self.comment_threads):
+                body["nextPageToken"] = str(start + size)
+            return httpx.Response(200, json=body)
         if url.endswith("/playlists"):
             return httpx.Response(200, json={"items": [{"id": pid, "snippet": {"title": title}, "contentDetails": {"itemCount": len(ids)}}
                                                        for pid, (title, ids) in self.playlists.items()]})

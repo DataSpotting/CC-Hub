@@ -12,6 +12,10 @@ from .config import Settings
 class PostingError(Exception):
     """The posting app could not be read; the next run tries again."""
 
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
 
 class PostingClient:
     def __init__(self, settings: Settings, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
@@ -38,7 +42,7 @@ class PostingClient:
             raise PostingError(f"{path}: {exc.__class__.__name__}: {exc}") from exc
         if response.status_code != 200:
             # The body can name a wrong token (401) or an API that is off (503).
-            raise PostingError(f"{path}: HTTP {response.status_code}: {response.text[:200]}")
+            raise PostingError(f"{path}: HTTP {response.status_code}: {response.text[:200]}", response.status_code)
         try:
             return response.json()
         except ValueError as exc:

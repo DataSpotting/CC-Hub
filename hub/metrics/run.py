@@ -62,7 +62,8 @@ async def pull(engine: AsyncEngine, settings: Settings) -> bool:
         # repeat the same pull every minute.
         log.exception("Pull crashed")
         return False
-    log.info("Pulled: posts %d, readings %d, follower days %d", report.posts, report.readings, report.follower_days)
+    log.info("Pulled: posts %d, readings %d, follower days %d, comments %d", report.posts, report.readings,
+             report.follower_days, report.comments)
     for stream, why in report.stopped.items():
         log.error("%s stopped: %s", stream, why)
     return report.ok

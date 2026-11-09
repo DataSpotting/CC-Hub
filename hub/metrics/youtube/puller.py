@@ -14,6 +14,8 @@ of the docs; see CLAUDE.md. In short:
 - Shorts (and live streams, ``liveStream``: any views of that type make a video "live") are told apart with ``video,creatorContentType`` (lower-case ``shorts`` /
   ``videoOnDemand`` values), for videos that are new or whose views changed.
 - The channel's playlists and which videos are in each, for the Shows page (a video's show).
+- Comments and replies under the channel's videos (``commentThreads``, newest first, only what is
+  newer than the last stored after the first run), for the Comments page.
 - Thumbnail impressions and click-through come from the Reporting API's reach report
   (``reporting.py``): a job made once, then each day's file imported onto the video's daily row.
 - Where views came from, referring sites, search terms and audience retention are
@@ -40,6 +42,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from ..config import Settings
+from ..puller import store_comment
 from . import reporting
 from .client import QuotaExceeded, YouTubeApiError, YouTubeAuthError, YouTubeClient, YouTubeError
 
@@ -69,6 +72,8 @@ class YouTubeReport:
     reach_rows: int = 0
     #: The channel's playlists read this run (for the Shows page).
     playlists: int = 0
+    #: Comments and replies stored this run.
+    comments: int = 0
     #: Videos whose detail Google refused, by id: they do not stop the run.
     skipped: dict[str, str] = field(default_factory=dict)
     #: Why a step stopped the run early, by step.
@@ -148,7 +153,7 @@ class YouTubePuller:
             self._source_id = await self._source(conn)
         steps = (("channel", self._channel), ("videos", self._videos), ("classify", self._classify),
                  ("daily", self._daily), ("detail", self._detail), ("playlists", self._playlists),
-                 ("reach", self._reach))
+                 ("reach", self._reach), ("comments", self._comments))
         for name, step in steps:
             run_id = await self._start_run(name)
             error, fatal = None, False
@@ -722,3 +727,67 @@ class YouTubePuller:
         await conn.execute(text(
             "INSERT INTO youtube_item_snapshot (item_snapshot_id, impressions_ctr) VALUES (:s, :c) "
             "ON DUPLICATE KEY UPDATE impressions_ctr = :c"), {"s": snapshot_id, "c": rounded(reach.ctr, 6)})
+
+    # ---- comments ---------------------------------------------------------
+
+    async def _comments(self, report: YouTubeReport) -> None:
+        """Comment threads on every video of the channel, newest first, with the replies each
+        thread carries. The first run goes back ``youtube_comments_first_days``; later runs stop
+        a couple of days before the newest comment already stored, so a late arrival is caught and
+        nothing older is asked again. Never stops the pull, like ``reach``."""
+        try:
+            await self._comment_pages(report)
+        except (QuotaExceeded, YouTubeAuthError):
+            raise
+        except YouTubeError as exc:
+            report.skipped["comments"] = str(exc)[:300]
+            log.warning("YouTube comments skipped: %s", exc)
+
+    async def _comment_pages(self, report: YouTubeReport) -> None:
+        async with self.engine.connect() as conn:
+            channel = (await conn.execute(text("SELECT external_id FROM account WHERE id = :a"), {"a": self.account_id})).scalar()
+            newest = (await conn.execute(text(
+                "SELECT MAX(m.published_at) FROM content_comment m JOIN content_item c ON c.id = m.content_item_id "
+                "WHERE c.account_id = :a"), {"a": self.account_id})).scalar()
+        cutoff = (newest - timedelta(days=2)) if newest else self.now - timedelta(days=self.settings.youtube_comments_first_days)
+        params: dict[str, Any] = {"part": "snippet,replies", "allThreadsRelatedToChannelId": channel, "order": "time",
+                                  "maxResults": 100, "textFormat": "plainText"}
+        for _ in range(self.settings.youtube_comment_pages):
+            body = await self.client.data("commentThreads", **params)
+            older = False
+            async with self.engine.begin() as conn:
+                for thread in body.get("items") or []:
+                    snippet = thread.get("snippet") or {}
+                    video = self.videos.get(str(snippet.get("videoId")))
+                    top = snippet.get("topLevelComment") or {}
+                    when = stamp((top.get("snippet") or {}).get("publishedAt"))
+                    if when is not None and when < cutoff:
+                        older = True
+                        break
+                    if video is None:
+                        continue  # a video not in the listing (private, say), as for the numbers
+                    comments = [(top, None)] + [(r, top.get("id")) for r in (thread.get("replies") or {}).get("comments") or []]
+                    for comment, parent in comments:
+                        try:
+                            async with conn.begin_nested():
+                                await store_comment(conn, video.id, self._comment_values(comment, parent, channel))
+                            report.comments += 1
+                        except DBAPIError as exc:
+                            report.skipped[f"{comment.get('id')} (comment)"] = str(exc.orig)[:150]
+            params["pageToken"] = body.get("nextPageToken")
+            if older or not params["pageToken"]:
+                break
+        log.info("YouTube comments: %d stored", report.comments)
+
+    def _comment_values(self, comment: dict[str, Any], parent: str | None, channel: str | None) -> dict[str, Any]:
+        s = comment.get("snippet") or {}
+        author = (s.get("authorChannelId") or {}).get("value")
+        name = s.get("authorDisplayName") or None
+        return {
+            "ext": str(comment.get("id"))[:255], "parent": parent and str(parent)[:255],
+            # A YouTube handle is the display name ("@someone"); the channel id is kept nowhere.
+            "handle": name and str(name)[:255], "name": name and str(name)[:255],
+            "body": s.get("textOriginal") or s.get("textDisplay"), "at": stamp(s.get("publishedAt")),
+            "likes": count(s.get("likeCount")), "own": bool(channel) and author == channel, "fetched": self.now,
+        }
+

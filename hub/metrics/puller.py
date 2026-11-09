@@ -13,6 +13,8 @@ Mapping decisions:
 - Engagement is ``basis = 'cumulative'`` with a ``checkpoint``, never a daily
   figure. replies -> comments, reposts -> reposts (``shares`` stays for
   platforms that call it that). NULL stays NULL.
+- Comments go in ``content_comment`` against their post, upserted, with a recent window read
+  again (``comments_reread_days``) because a comment is read again at each checkpoint.
 - What only the analysis pages need (kind of post, Threads topic, subject, photos,
   the scheduled post id) goes in ``posting_item``, one row per post.
 """
@@ -57,6 +59,7 @@ class Report:
     posts: int = 0
     readings: int = 0
     follower_days: int = 0
+    comments: int = 0
     #: Why a stream stopped early, by stream; the cursor stays where it got to.
     stopped: dict[str, str] = field(default_factory=dict)
 
@@ -123,7 +126,8 @@ class Puller:
         async with self.engine.begin() as conn:
             self._source_id = await self._source(conn, SOURCE, "app")
         # Posts first: a reading is stored against the post it belongs to.
-        for stream, step in (("posts", self._posts), ("engagement", self._engagement), ("followers", self._followers)):
+        for stream, step in (("posts", self._posts), ("engagement", self._engagement), ("followers", self._followers),
+                             ("comments", self._comments)):
             run_id = await self._start_run(stream)
             error = None
             try:
@@ -314,3 +318,63 @@ class Puller:
                     if remember and page["items"]:
                         await self._save_cursor(conn, "followers", page["next_after_id"])
                 report.follower_days += len(page["items"])
+
+    # ---- comments -------------------------------------------------------
+
+    async def _comments(self, report: Report) -> None:
+        """New comments by cursor, then the last ``comments_reread_days`` of reads again (likes and
+        edits arrive with each checkpoint). A posting app too old to have the route answers 404:
+        that is "not there yet", not a failure that would repeat the pull hourly."""
+        async with self.engine.connect() as conn:
+            after = await self._cursor(conn, "comments")
+        since = (self.now - timedelta(days=self.settings.comments_reread_days)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+        try:
+            for after_id, window, remember in ((after, None, True), (0, since, False)):
+                async for page in self.client.pages("comments", after_id=after_id, since=window):
+                    async with self.engine.begin() as conn:
+                        last = after_id
+                        for c in page["items"]:
+                            if not await self._comment(conn, c):
+                                report.stopped["comments"] = (f"comment {c['id']} is under post {c.get('published_post_id')}, "
+                                                              "which has not been pulled")
+                                if remember and last > after_id:
+                                    await self._save_cursor(conn, "comments", last)
+                                return
+                            last = c["id"]
+                            report.comments += int(remember)  # new ones; the window only refreshes
+                        if remember and page["items"]:
+                            await self._save_cursor(conn, "comments", page["next_after_id"])
+        except PostingError as exc:
+            if exc.status == 404:
+                log.info("The posting app has no comments export yet; skipped")
+                return
+            raise
+
+    async def _comment(self, conn: AsyncConnection, c: dict[str, Any]) -> bool:
+        if c.get("published_post_id") is None:
+            return True  # its post was deleted in the posting app: nothing to hang it on
+        account_id = await self._account(conn, c["platform"])
+        item = (await conn.execute(
+            text("SELECT id FROM content_item WHERE account_id = :a AND post_ref = :r"),
+            {"a": account_id, "r": str(c["published_post_id"])},
+        )).first()
+        if item is None:
+            return False
+        await store_comment(conn, item[0], {
+            "ext": str(c["external_id"])[:255], "parent": (c.get("parent_external_id") or None) and str(c["parent_external_id"])[:255],
+            "handle": (c.get("author_handle") or None) and str(c["author_handle"])[:255],
+            "name": (c.get("author_name") or None) and str(c["author_name"])[:255], "body": c.get("text"),
+            "at": utc(c.get("posted_at")), "likes": c.get("likes") if isinstance(c.get("likes"), int) else None,
+            "own": bool(c.get("own")), "fetched": utc(c.get("fetched_at")) or self.now,
+        })
+        return True
+
+
+async def store_comment(conn: AsyncConnection, item_id: int, v: dict[str, Any]) -> None:
+    """One comment, upserted by its item and its platform's id (the posting pull and YouTube's)."""
+    await conn.execute(text(
+        "INSERT INTO content_comment (content_item_id, external_id, parent_external_id, author_handle, author_name, body, "
+        "published_at, likes, is_owner, fetched_at) VALUES (:i, :ext, :parent, :handle, :name, :body, :at, :likes, :own, :fetched) "
+        "ON DUPLICATE KEY UPDATE parent_external_id = :parent, author_handle = :handle, author_name = :name, body = :body, "
+        "published_at = :at, likes = :likes, is_owner = :own, fetched_at = :fetched"), {"i": item_id, **v})
+

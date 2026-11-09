@@ -244,3 +244,19 @@ Read-only analytics app; see README.md for the design decisions.
   10% through only. The Retention page gives the typical opening per kind, the best and weakest few
   (named only with at least ten), and how the opening goes with views in the first 28 days (rank
   correlation, from ten videos); a video's page gives its own beside the typical one.
+- **Comments (2026-11-09, migration 0016, `content_comment`, `insights/comments.py`, the Comments page)**:
+  one table for the posting app's comments (its `/api/export/comments`, a `comments` stream after the
+  followers: new ones by cursor, then the last `COMMENTS_REREAD_DAYS` (35) of reads again, because a
+  comment is read again at each of its post's checkpoints; a comment ahead of its post stops the stream,
+  the usual rule; a posting app without the route answers 404, which is "not there yet", never a failed
+  pull) and the channel's own (`commentThreads` with `allThreadsRelatedToChannelId`, newest first, the
+  step `comments`, never stopping the pull like `reach`; the first run goes back
+  `YOUTUBE_COMMENTS_FIRST_DAYS`, later runs stop two days before the newest stored, at most
+  `YOUTUBE_COMMENT_PAGES` pages). Upserted by item and the platform's id. `is_owner` is the account
+  itself (YouTube: the author's channel id is the channel's), kept but never counted: it only marks a
+  question as answered. Whether the read-only sign-in may list comments was not checked against the real
+  channel: `probe 6` asks, and a refusal is a warning in `report.skipped`. The page: questions to
+  answer (a "?" or a question word first; unanswered first), most talked about, tone (the Posts page's
+  VADER), common words (the channel's subject words left out) and regulars, by period and source. The
+  public privacy page (website, and `docs/oauth-pages/privacy.html`) says comments are read.
+

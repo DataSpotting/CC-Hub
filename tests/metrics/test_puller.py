@@ -16,7 +16,7 @@ class FakePosting:
     """Serves the lists the real routes would, paged by after_id, filtered by since."""
 
     def __init__(self):
-        self.posts, self.engagement, self.followers = [], [], []
+        self.posts, self.engagement, self.followers, self.comments = [], [], [], []
         self.calls = []
 
     def transport(self):
@@ -32,7 +32,7 @@ class FakePosting:
         self.calls.append((name, dict(q)))
         rows = [r for r in getattr(self, name) if r["id"] > int(q.get("after_id", 0))]
         if "since" in q:
-            key, cut = ("posted_at", q["since"]) if name == "posts" else ("day", q["since"][:10])
+            key, cut = {"posts": ("posted_at", q["since"]), "comments": ("fetched_at", q["since"])}.get(name, ("day", q["since"][:10]))
             rows = [r for r in rows if r[key][:len(cut)] >= cut[:len(r[key])] or r[key] >= cut]
         limit = int(q.get("limit", 500))
         page, more = rows[:limit], len(rows) > limit

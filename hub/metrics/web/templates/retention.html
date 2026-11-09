@@ -32,6 +32,33 @@
 {% endif %}{% endfor %}
 {% if not overall %}<div class="card"><p class="muted">No retention curves yet. YouTube gives one only for videos with enough views, and they are read at most weekly over the first week of daily pulls.</p></div>{% endif %}
 
+<h2 class="section">How well the opening holds</h2>
+{% for k in KINDS %}{% if openings.get(k) %}{% set o = openings[k] %}
+<div class="card">
+  <div class="head"><h2>{{ KIND_LONG[k] }}</h2><span class="small muted">{{ o.videos }} with a retention curve</span></div>
+  <p class="small">The typical {{ KIND_ONE[k]|lower }} still has
+    {% if o.typical_seconds is not none %}<strong>{{ o.typical_seconds|full(0) }}%</strong> of its starting audience at {{ o.seconds }} seconds{% endif %}
+    {% if o.typical_seconds is not none and o.typical_ratio is not none %} and {% endif %}
+    {% if o.typical_ratio is not none %}<strong>{{ o.typical_ratio|full(0) }}%</strong> at {{ (EARLY_RATIO * 100)|int }}% through{% endif %}.
+    Opening against views in the first 28 days: {{ o.link.words }}{% if o.link.rho is not none %} ({{ o.link.n }} videos){% endif %}.</p>
+  {% set label = ("at " ~ o.seconds ~ " s") if o.key == "at_seconds" else ("at " ~ (EARLY_RATIO * 100)|int ~ "% through") %}
+  <div class="grid two">
+    <div><h3>{{ "Holding best" if o.ranked else "Every one" }}</h3>
+      <table class="small"><thead><tr><th>{{ KIND_ONE[k] }}</th><th class="num">Length</th><th class="num">Watching {{ label }}</th></tr></thead><tbody>
+      {% for r in o.best %}<tr><td><a href="/videos/{{ r.key }}">{{ r.title }}</a></td><td class="num">{{ r.duration|duration }}</td><td class="num">{{ r[o.key]|full(0) }}%</td></tr>{% endfor %}
+      </tbody></table></div>
+    {% if o.weakest %}<div><h3>Losing most</h3>
+      <table class="small"><thead><tr><th>{{ KIND_ONE[k] }}</th><th class="num">Length</th><th class="num">Watching {{ label }}</th></tr></thead><tbody>
+      {% for r in o.weakest %}<tr><td><a href="/videos/{{ r.key }}">{{ r.title }}</a></td><td class="num">{{ r.duration|duration }}</td><td class="num">{{ r[o.key]|full(0) }}%</td></tr>{% endfor %}
+      </tbody></table></div>{% endif %}
+  </div>
+  <p class="note">From each video's latest retention curve (organic views). {{ KIND_LONG[k] }} are judged at {{ o.seconds }} seconds, when a viewer decides whether to stay;
+    a video too short for that is judged at {{ (EARLY_RATIO * 100)|int }}% through instead. Over 100% means replays. A strong opening and more views go together
+    only where the link says so: it is not a cause.</p>
+</div>
+{% endif %}{% endfor %}
+{% if not openings %}<div class="card"><p class="muted">No retention curves yet, so no openings to compare.</p></div>{% endif %}
+
 <h2 class="section">How length goes with results</h2>
 {% for k in KINDS %}{% if lengths.get(k) %}{% set l = lengths[k] %}
 <div class="card">

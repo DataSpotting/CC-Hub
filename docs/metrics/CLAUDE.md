@@ -226,3 +226,10 @@ Read-only analytics app; see README.md for the design decisions.
   within one kind, offers the hashtags found in descriptions with their counts, and the Videos list
   shows and filters by show; Titles has "Show" beside the wording groups, because a title's wording
   and its show are easily confused.
+- **The opening (2026-11-09, `insights/youtube.py` `opening_hold` / `opening_table`)**: how much of the
+  starting audience is still watching early on, read from the stored retention curves (no new pull):
+  at the kind's early moment (`EARLY_SECONDS`: a Short at 3 s, a video at 30 s, a live stream at 60 s)
+  and at 10% through, read between YouTube's 1% points. A video too short for its moment is judged at
+  10% through only. The Retention page gives the typical opening per kind, the best and weakest few
+  (named only with at least ten), and how the opening goes with views in the first 28 days (rank
+  correlation, from ten videos); a video's page gives its own beside the typical one.

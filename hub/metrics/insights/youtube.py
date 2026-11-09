@@ -93,6 +93,72 @@ def _nearest(points: list[dict], ratio: float) -> dict | None:
     return min(points, key=lambda p: abs(p["ratio"] - ratio), default=None)
 
 
+# ---- The opening ---------------------------------------------------------------------------
+
+#: The early moment each kind is judged at: a Short is kept or swiped in its first seconds, a
+#: video's opening is about its first half minute, a live stream starts slower still.
+EARLY_SECONDS = {"short": 3, "video": 30, "live": 60}
+#: The same, as a share of the video, so long and short videos can be compared too.
+EARLY_RATIO = 0.10
+OPENING_SHOWN = 5
+
+
+def watch_at(curve: list[tuple[float, float]], ratio: float) -> float | None:
+    """The share still watching at ``ratio`` of the way through, read between the curve's points
+    (YouTube gives one per 1%); None outside the curve."""
+    if not curve or ratio < curve[0][0] or ratio > curve[-1][0]:
+        return None
+    for (r0, w0), (r1, w1) in zip(curve, curve[1:], strict=False):
+        if r0 <= ratio <= r1:
+            return w0 if r1 == r0 else w0 + (w1 - w0) * (ratio - r0) / (r1 - r0)
+    return curve[-1][1] if ratio == curve[-1][0] else None
+
+
+def opening_hold(curve: list[tuple[float, float]] | None, kind: str, duration: int | None) -> dict[str, Any] | None:
+    """How much of the starting audience is still there early on, in %: at the kind's early moment
+    (``seconds``) and at 10% through. None without a curve. Over 100 means replays (Shorts loop)."""
+    if not curve:
+        return None
+    seconds = EARLY_SECONDS.get(kind, 30)
+    at_s = watch_at(curve, seconds / duration) if duration and duration > seconds else None
+    at_r = watch_at(curve, EARLY_RATIO)
+    if at_s is None and at_r is None:
+        return None
+    return {"seconds": seconds, "at_seconds": at_s * 100 if at_s is not None else None,
+            "at_ratio": at_r * 100 if at_r is not None else None}
+
+
+def opening_table(curves: dict[int, list[tuple[float, float]]], videos: list[dict[str, Any]], kind: str,
+                  today: date) -> dict | None:
+    """For one kind: each video's opening, the typical one, the best and weakest few, and whether a
+    better opening goes with more views in the first 28 days."""
+    rows = []
+    for v in videos:
+        if v["kind"] != kind or v["id"] not in curves:
+            continue
+        hold = opening_hold(curves[v["id"]], kind, v["duration"])
+        if hold is None:
+            continue
+        rows.append({**hold, "key": v["key"], "title": v["title"], "duration": v["duration"],
+                     "views_28": metric_values(v, today)["views_28"]})
+    if not rows:
+        return None
+    key = "at_seconds" if sum(1 for r in rows if r["at_seconds"] is not None) >= len(rows) / 2 else "at_ratio"
+    ranked = sorted((r for r in rows if r[key] is not None), key=lambda r: -r[key])
+    pairs = [(r[key], r["views_28"]) for r in ranked if r["views_28"] is not None]
+    rho = spearman([a for a, _ in pairs], [b for _, b in pairs]) if len(pairs) >= MIN_CORRELATION else None
+    enough = len(ranked) >= 2 * OPENING_SHOWN
+
+    def median(field: str) -> float | None:
+        have = [r[field] for r in rows if r[field] is not None]
+        return statistics.median(have) if have else None
+
+    return {"videos": len(rows), "key": key, "seconds": EARLY_SECONDS.get(kind, 30),
+            "typical_seconds": median("at_seconds"), "typical_ratio": median("at_ratio"),
+            "best": ranked[:OPENING_SHOWN] if enough else ranked, "weakest": list(reversed(ranked[-OPENING_SHOWN:])) if enough else [],
+            "ranked": enough, "link": {"rho": rho, "n": len(pairs), "words": describe_link(rho, "a better opening")}}
+
+
 # ---- Length --------------------------------------------------------------------------------
 
 
@@ -150,15 +216,15 @@ def spearman(xs: list[float], ys: list[float]) -> float | None:
     return sum((a - mx) * (b - my) for a, b in zip(rx, ry, strict=True)) / (sx * sy)
 
 
-def describe_link(rho: float | None) -> str:
-    """The link between length and a number, in words."""
+def describe_link(rho: float | None, more: str = "longer") -> str:
+    """The link between length (or ``more`` of something else) and a number, in words."""
     if rho is None:
         return "too few videos"
     size = abs(rho)
     if size < 0.1:
         return "no clear link"
     strength = "a weak link" if size < 0.3 else "a moderate link" if size < 0.5 else "a strong link"
-    return f"{strength}: {'longer is higher' if rho > 0 else 'longer is lower'}"
+    return f"{strength}: {more} is {'higher' if rho > 0 else 'lower'}"
 
 
 def length_effects(videos: list[dict[str, Any]], kind: str, today: date) -> dict | None:

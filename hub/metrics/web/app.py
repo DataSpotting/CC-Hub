@@ -352,6 +352,14 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
             totals = await q.youtube_totals(conn, yt["id"], w, item_id=v["id"])
             chart = views_chart(w, await q.youtube_daily(conn, yt["id"], w, item_id=v["id"]), [v["kind"]], "video", eras, by) if w else None
             shares = await q.video_shares(conn, v["key"], tz)
+            opening = typical = None
+            if v["curve"]:
+                curve = [(float(p.elapsed_ratio), float(p.audience_watch_ratio)) for p in v["curve"] if p.audience_watch_ratio is not None]
+                opening = yti.opening_hold(curve, v["kind"], v["duration"])
+                if opening:
+                    today = ps.to_local(now_utc(), tz).date()
+                    typical = yti.opening_table(await q.retention_curves(conn, yt["id"]), await q.video_metrics(conn, yt["id"]),
+                                                v["kind"], today)
             whole = q.window("all", v["first_day"], v["last_day"])
             life = await q.youtube_daily(conn, yt["id"], whole, item_id=v["id"]) if shares and whole else {}
         for share in shares:
@@ -380,7 +388,8 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
                                [round(float(p.audience_watch_ratio or 0) * 100, 1) for p in v["curve"]])],
                 unit="%", places=1, id="retention", short_labels=[f"{float(p.elapsed_ratio) * 100:.0f}%" for p in v["curve"]])
         return page(request, "video.html", nav="videos", v=v, period=period, w=w, totals=totals, chart=chart, shares=shares,
-                    sources=sources, sites=sites, terms=terms, retention=retention, by=by,
+                    sources=sources, sites=sites, terms=terms, retention=retention, by=by, opening=opening, typical=typical,
+                    EARLY_RATIO=yti.EARLY_RATIO,
                     link=make_link("/videos/" + v["key"], request.query_params), extra=("&by=" + by) if by else "")
 
     @app.get("/posts", response_class=HTMLResponse)
@@ -540,7 +549,9 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
                 unit="%", places=1, id=f"retention-{kind}", short_labels=[f"{p['ratio'] * 100:.0f}%" for p in pts])
         lengths = {k: yti.length_effects(videos, k, today) for k in yti.KINDS}
         counts = {k: sum(1 for v in videos if v["kind"] == k) for k in yti.KINDS}
+        openings = {k: o for k in yti.KINDS if (o := yti.opening_table(curves, videos, k, today))}
         return page(request, "retention.html", nav="retention", period=key, yt=yt, overall=overall, curve_charts=curve_charts,
+                    openings=openings, EARLY_RATIO=yti.EARLY_RATIO,
                     lengths={k: v for k, v in lengths.items() if v}, counts=counts, KINDS=yti.KINDS, KIND_LONG=yti.KIND_NAMES,
                     METRICS=yti.METRICS, SHORT=yti.SHORT_METRICS, MIN_VIEWS=yti.MIN_VIEWS, MIN_IMPRESSIONS=yti.MIN_IMPRESSIONS, MIN_VIDEOS=yti.MIN_VIDEOS,
                     MIN_GROUP=yti.MIN_GROUP, duration=duration)

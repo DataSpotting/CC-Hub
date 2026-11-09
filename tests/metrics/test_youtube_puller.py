@@ -41,6 +41,7 @@ class FakeGoogle:
         self.fail = {}  # dimensions -> (status, reason): always refused
         self.flaky: dict[str, int] = {}  # dimensions -> how many 500s before it answers
         self.poison: set[str] = set()  # a batch with one of these in a video,day request always gets a 500
+        self.playlists: dict[str, tuple[str, list[str]]] = {}  # the channel's playlists: id -> (title, video ids)
 
     def transport(self):
         return httpx.MockTransport(self.handle)
@@ -57,6 +58,16 @@ class FakeGoogle:
                                   "statistics": {"subscriberCount": self.subscribers, "hiddenSubscriberCount": self.hidden,
                                                  "videoCount": str(len(self.videos))},
                                   "contentDetails": {"relatedPlaylists": {"uploads": "UU1"}}}]})
+        if url.endswith("/playlists"):
+            return httpx.Response(200, json={"items": [{"id": pid, "snippet": {"title": title}, "contentDetails": {"itemCount": len(ids)}}
+                                                       for pid, (title, ids) in self.playlists.items()]})
+        if url.endswith("/playlistItems") and q.get("playlistId") in self.playlists:
+            ids = self.playlists[q["playlistId"]][1]
+            start = int(q.get("pageToken", 0))
+            body = {"items": [{"contentDetails": {"videoId": k}} for k in ids[start:start + self.page]]}
+            if start + self.page < len(ids):
+                body["nextPageToken"] = str(start + self.page)
+            return httpx.Response(200, json=body)
         if url.endswith("/playlistItems"):
             listed = [k for k in self.videos if k not in self.hidden_videos]
             start = int(q.get("pageToken", 0))

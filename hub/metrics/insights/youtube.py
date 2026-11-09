@@ -188,6 +188,32 @@ def length_effects(videos: list[dict[str, Any]], kind: str, today: date) -> dict
             "shortest": min(v["duration"] for v in mine), "longest": max(v["duration"] for v in mine)}
 
 
+# ---- Shows ---------------------------------------------------------------------------------
+
+NO_SHOW = "No show"
+
+
+def show_effects(videos: list[dict[str, Any]], kind: str, today: date) -> dict | None:
+    """For one kind: the median video of each show (``v["show"]``, set by the Shows page), and of
+    the videos in none. Shows are compared within a kind only, as everything here."""
+    mine = [v for v in videos if v["kind"] == kind]
+    if not mine or not any(v.get("show") for v in mine):
+        return None
+    groups: dict[str, list] = defaultdict(list)
+    for v in mine:
+        groups[v.get("show") or NO_SHOW].append(v)
+    rows = []
+    for label, group in groups.items():
+        values = [metric_values(v, today) for v in group]
+        medians = {}
+        for key in METRICS:
+            have = [x[key] for x in values if x[key] is not None]
+            medians[key] = statistics.median(have) if have else None
+        rows.append({"label": label, "videos": len(group), "median": medians, "thin": len(group) < MIN_GROUP})
+    rows.sort(key=lambda r: (r["label"] == NO_SHOW, r["thin"], -r["videos"], r["label"]))
+    return {"videos": len(mine), "rows": rows}
+
+
 # ---- Titles --------------------------------------------------------------------------------
 
 _QUESTION_START = ("how", "why", "what", "who", "when", "where", "which", "is", "are", "can", "do", "does", "did", "will", "should")
@@ -224,7 +250,7 @@ def title_features(title: str) -> dict[str, str]:
 TITLE_FEATURE_NAMES = {
     "length": "Length", "words": "Words", "question": "Question", "number": "Number", "separator": "Colon, dash or pipe",
     "caps": "ALL CAPS", "exclaim": "Exclamation mark", "emoji": "Emoji", "hashtag": "Hashtag", "you": "Speaking to “you”",
-    "tone": "Tone", "emotion": "Emotion",
+    "tone": "Tone", "emotion": "Emotion", "show": "Show",
 }
 
 
@@ -258,7 +284,10 @@ def analyse_titles(videos: list[dict[str, Any]], kind: str, today: date, *, word
         return None
     values = [metric_values(v, today) for v in mine]
     baseline = _baselines(values)
-    entries = list(zip(mine, (title_features(v["title"]) for v in mine), values, strict=True))
+    # The show is not wording, but it is what a title is most easily confused with (a topic), so it
+    # sits beside the wording to be read against it. Only for videos that have one.
+    entries = list(zip(mine, ({**title_features(v["title"]), **({"show": v["show"]} if v.get("show") else {})}
+                              for v in mine), values, strict=True))
     table = []
     for feature, name in TITLE_FEATURE_NAMES.items():
         by_value: dict[str, list[dict]] = defaultdict(list)

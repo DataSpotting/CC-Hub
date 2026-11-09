@@ -214,3 +214,15 @@ Read-only analytics app; see README.md for the design decisions.
   the real channel: `probe 5` prints the report types, the job and the newest file's first rows, to
   be checked after the first file arrives. Titles and Retention gain "Clicks" (needs `MIN_IMPRESSIONS`,
   200) and the Videos list and a video's page show both.
+- **Shows (2026-11-09, `shows.py`, the Shows page, migration 0014)** say which of the channel's shows a
+  video belongs to. Like eras they are labels applied when a page is drawn, set by the operator, never
+  hard-coded: the four shows on the website's About page are seeded with no hashtag or playlist. A
+  video's show is the show whose hashtag is in its latest stored description, the *rarest* such
+  hashtag across the channel winning (a channel-wide tag like #CypherReport would otherwise claim
+  everything); else a playlist the operator marked as the show's (`youtube_playlist.show_id`), the
+  show with fewest such videos winning. The pull reads every playlist and its videos each run (step
+  `playlists`, cheap on quota), replaces each one's membership and deletes a playlist gone from the
+  channel; like `reach` it never stops the pull. The page compares the median video of each show
+  within one kind, offers the hashtags found in descriptions with their counts, and the Videos list
+  shows and filters by show; Titles has "Show" beside the wording groups, because a title's wording
+  and its show are easily confused.

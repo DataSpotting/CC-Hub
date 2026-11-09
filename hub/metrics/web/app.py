@@ -26,7 +26,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from .. import auth, eras as era_rules, vault
+from .. import auth, eras as era_rules, shows as show_rules, vault
 from ..config import Settings
 from ..db import make_engine
 from ..posting_client import PostingClient, PostingError
@@ -320,15 +320,22 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
             eras = await era_rules.all_eras(conn)
             key, w, era = await chosen_window(params, eras, yt["first_day"] if yt else None, yt["last_day"] if yt else None)
             rows = await q.youtube_videos(conn, yt["id"], w) if yt else []
+            labels = await show_rules.video_shows(conn, yt["id"]) if yt else {}
+            show_list = await show_rules.all_shows(conn)
+        for r in rows:
+            r["show"] = labels[r["id"]].name if r["id"] in labels else None
+        show = next((sh for sh in show_list if str(sh.id) == params.get("show", "")), None)
         if kind:
             rows = [r for r in rows if r["kind"] == kind]
+        if show:
+            rows = [r for r in rows if r["show"] == show.name]
         order = {"views": lambda r: (-r["views"], -(r["lifetime_views"] or 0)),
                  "lifetime": lambda r: -(r["lifetime_views"] or 0),
                  "published": lambda r: -(r["published"].timestamp() if r["published"] else 0)}[sort]
         rows.sort(key=order)
         detailed = sum(1 for r in rows if r["detail_at"])
         return page(request, "videos.html", period=key, w=w, rows=rows, kind=kind, sort=sort, detailed=detailed, yt=yt,
-                    eras=eras, era=era)
+                    eras=eras, era=era, show=show, shows=show_list if labels else [])
 
     @app.get("/videos/{key}", response_class=HTMLResponse)
     async def video(request: Request, key: str):
@@ -512,6 +519,9 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
             yt = await q.youtube_account(conn)
             videos = await q.video_metrics(conn, yt["id"]) if yt else []
             curves = await q.retention_curves(conn, yt["id"]) if yt else {}
+            labels = await show_rules.video_shows(conn, yt["id"]) if yt else {}
+        for v in videos:
+            v["show"] = labels[v["id"]].name if v["id"] in labels else None
         if days:
             videos = [v for v in videos if v["published"] and v["published"].date() >= today - timedelta(days=days)]
         return key, today, [v for v in videos if v["kind"] in yti.KINDS], curves, yt
@@ -646,6 +656,61 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
         async with engine.begin() as conn:
             await era_rules.delete(conn, era_id)
         return redirect("/eras", msg="Deleted. No readings were touched: eras are only labels.")
+
+    # ---- shows ----------------------------------------------------------------
+
+    async def show_page(request: Request, form: dict[str, Any] | None = None, problems: list[str] | None = None,
+                        http_status: int = 200):
+        key, today, videos, _, yt = await video_rows(request.query_params)
+        kind = request.query_params.get("kind") if request.query_params.get("kind") in yti.KINDS else "video"
+        async with engine.connect() as conn:
+            show_list = await show_rules.all_shows(conn)
+            lists = await show_rules.playlists(conn, yt["id"]) if yt else []
+            tags = await show_rules.description_tags(conn, yt["id"]) if yt else []
+        counts = {sh.name: sum(1 for v in videos if v.get("show") == sh.name) for sh in show_list}
+        editing = None
+        if form is None and request.query_params.get("edit"):
+            editing = next((sh for sh in show_list if str(sh.id) == request.query_params["edit"]), None)
+            if editing:
+                form = {"id": editing.id, "name": editing.name, "hashtag": editing.hashtag or "",
+                        "playlists": [pl.id for pl in lists if pl.show_id == editing.id]}
+        return page(request, "shows.html", http_status, nav="shows", period=key, yt=yt, kind=kind, shows=show_list,
+                    playlists=lists, tags=tags, counts=counts, result=yti.show_effects(videos, kind, today),
+                    form=form or {"playlists": []}, problems=problems or [], KINDS=yti.KINDS, KIND_LONG=yti.KIND_NAMES,
+                    METRICS=yti.METRICS, SHORT=yti.SHORT_METRICS, MIN_VIEWS=yti.MIN_VIEWS,
+                    MIN_IMPRESSIONS=yti.MIN_IMPRESSIONS, MIN_GROUP=yti.MIN_GROUP, NO_SHOW=yti.NO_SHOW)
+
+    @app.get("/shows", response_class=HTMLResponse)
+    async def shows_page(request: Request):
+        return await show_page(request)
+
+    async def show_form(request: Request, editing: int | None):
+        raw = await request.form()
+        form = {"id": editing, "name": str(raw.get("name", "")), "hashtag": str(raw.get("hashtag", "")),
+                "playlists": [str(p) for p in raw.getlist("playlist")]}
+        hashtag = show_rules.clean_tag(form["hashtag"])
+        async with engine.begin() as conn:
+            others = await show_rules.all_shows(conn)
+            if editing is not None and not any(sh.id == editing for sh in others):
+                return redirect("/shows", error="That show no longer exists.")
+            if problems := show_rules.problems(form["name"], hashtag, others, editing):
+                return await show_page(request, form, problems, 400)
+            await show_rules.save(conn, form["name"], hashtag, form["playlists"], now_utc(), editing)
+        return redirect("/shows", msg=f"Saved the show “{form['name'].strip()}”.")
+
+    @app.post("/shows")
+    async def add_show(request: Request):
+        return await show_form(request, None)
+
+    @app.post("/shows/{show_id}")
+    async def edit_show(request: Request, show_id: int):
+        return await show_form(request, show_id)
+
+    @app.post("/shows/{show_id}/delete")
+    async def delete_show(show_id: int):
+        async with engine.begin() as conn:
+            await show_rules.delete(conn, show_id)
+        return redirect("/shows", msg="Deleted. No readings were touched: shows are only labels.")
 
     # ---- admin ----------------------------------------------------------------
 

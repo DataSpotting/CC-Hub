@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block title %}Shows · CypherMetrics{% endblock %}
+{% block content %}
+<h1>Shows</h1>
+<p class="secondary small">Which show each video belongs to: by a <strong>hashtag</strong> in its description, or else by a
+  <strong>playlist</strong> you mark as the show's. They are labels only: they group the Videos list and the comparison below,
+  and appear on the Titles page. Changing one changes no data.</p>
+
+{% if not yt %}
+<div class="card"><p>No YouTube data yet. It appears after the first pull; see the <a href="/admin">admin page</a>.</p></div>
+{% else %}
+<div class="filters">
+  <div class="seg" role="group" aria-label="Kind">
+    {% for k in KINDS %}<a href="/shows?kind={{ k }}{{ '&period=' ~ period if period != 'all' }}" {% if k == kind %}aria-current="true"{% endif %}>{{ KIND_LONG[k] }}</a>{% endfor %}
+  </div>
+  <div class="seg" role="group" aria-label="Published in">
+    {%- for key, (label, _) in PERIODS.items() %}<a href="/shows?kind={{ kind }}&period={{ key }}" {% if key == period %}aria-current="true"{% endif %}>{{ label if key != "all" else "All videos" }}</a>{% endfor %}
+  </div>
+</div>
+
+<div class="card">
+  <h2>{{ KIND_LONG[kind] }} by show</h2>
+  {% if result %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Show</th><th class="num">Videos</th>{% for key, label in METRICS.items() %}<th class="num" title="{{ label }}, the median video of the show">{{ SHORT[key] }}</th>{% endfor %}</tr></thead>
+    <tbody>
+    {% for r in result.rows %}<tr class="{{ 'thin' if r.thin }}"><td>{% if r.label == NO_SHOW %}<span class="muted">{{ r.label }}</span>{% else %}{{ r.label }}{% endif %}</td><td class="num">{{ r.videos }}</td>
+      {% for key in METRICS %}{% set m = r.median[key] %}<td class="num">{% if m is none %}–{% elif key == "avp" %}{{ m|full(0) }}%{% elif key == "ctr" %}{{ m|full(1) }}%{% elif key == "views_28" %}{{ m|compact }}{% else %}{{ m|full(1) }}{% endif %}</td>{% endfor %}</tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <p class="note">The median video of each show. Views are the first 28 days; likes, comments, shares and net subscribers are per 1,000 views and need {{ MIN_VIEWS }} views;
+    clicks are thumbnail click-through and need {{ MIN_IMPRESSIONS }} impressions. Greyed rows have fewer than {{ MIN_GROUP }} videos and are noise.
+    A show is also a topic and a time: one that ran in a busier year will look better for it.</p>
+  {% else %}<p class="muted">No {{ KIND_LONG[kind]|lower }} have a show yet. Give a show a hashtag or a playlist below.</p>{% endif %}
+</div>
+
+<div class="card">
+  <h2>The shows</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Show</th><th>Hashtag</th><th>Playlists</th><th class="num">Videos</th><th></th></tr></thead>
+    <tbody>{% for sh in shows %}
+      <tr><td>{{ sh.name }}</td><td>{{ ("#" ~ sh.hashtag) if sh.hashtag else "–" }}</td>
+        <td class="small">{% for pl in playlists if pl.show_id == sh.id %}{{ pl.title or pl.id }}{{ ", " if not loop.last }}{% else %}–{% endfor %}</td>
+        <td class="num">{{ counts[sh.name]|full }}</td>
+        <td class="small"><a href="/videos?show={{ sh.id }}&period=all">Videos</a> · <a href="/shows?edit={{ sh.id }}#form">Edit</a></td></tr>
+    {% else %}<tr><td colspan="5" class="muted">No shows yet.</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <p class="note">Video counts are for the period above. Where a description carries more than one show's hashtag, the rarer one wins (a tag on every video says nothing);
+    a hashtag beats a playlist.</p>
+</div>
+
+<div class="card" id="form">
+  <h2>{{ "Change “" ~ form.name ~ "”" if form.id else "Add a show" }}</h2>
+  {% for p in problems %}<div class="flash err" role="alert">{{ p }}</div>{% endfor %}
+  <form method="post" action="{{ '/shows/' ~ form.id if form.id else '/shows' }}" class="era-form">
+    <label class="field">Name<input type="text" name="name" value="{{ form.name or '' }}" maxlength="100" required></label>
+    <label class="field">Hashtag <span class="muted">(optional, in the video's description)</span>
+      <input type="text" name="hashtag" value="{{ form.hashtag or '' }}" maxlength="101" placeholder="#PraxisRun" list="tags"></label>
+    <datalist id="tags">{% for tag, n in tags %}<option value="#{{ tag }}">{{ n }} videos</option>{% endfor %}</datalist>
+    {% if playlists %}
+    <fieldset>
+      <legend class="small secondary">Playlists that are this show</legend>
+      {% for pl in playlists %}
+      <label class="small"><input type="checkbox" name="playlist" value="{{ pl.id }}" {% if pl.id in form.playlists %}checked{% endif %}>
+        {{ pl.title or pl.id }} <span class="muted">({{ pl.videos }} videos{% if pl.show_id and pl.show_id != form.id %}, now {{ (shows|selectattr("id", "equalto", pl.show_id)|first).name }}{% endif %})</span></label><br>
+      {% endfor %}
+    </fieldset>
+    {% else %}<p class="note">No playlists read yet: they arrive with the next pull.</p>{% endif %}
+    <button class="primary" type="submit">{{ "Save changes" if form.id else "Add" }}</button>
+    {% if form.id %}<a class="small" href="/shows">Cancel</a>{% endif %}
+  </form>
+  {% if form.id %}
+  <form method="post" action="/shows/{{ form.id }}/delete" class="delete-form">
+    <button type="submit">Delete “{{ form.name }}”</button>
+  </form>
+  {% endif %}
+</div>
+
+{% if tags %}
+<div class="card">
+  <h2>Hashtags in your descriptions</h2>
+  <p class="small">{% for tag, n in tags %}#{{ tag }} <span class="muted">{{ n }}</span>{{ " · " if not loop.last }}{% endfor %}</p>
+  <p class="note">How many videos carry each, to help choose a show's hashtag. One on nearly every video is a channel tag, not a show's.</p>
+</div>
+{% endif %}
+{% endif %}
+{% endblock %}

@@ -13,6 +13,7 @@ of the docs; see CLAUDE.md. In short:
   them. The first run goes back to the channel's creation, in resumable chunks.
 - Shorts (and live streams, ``liveStream``: any views of that type make a video "live") are told apart with ``video,creatorContentType`` (lower-case ``shorts`` /
   ``videoOnDemand`` values), for videos that are new or whose views changed.
+- The channel's playlists and which videos are in each, for the Shows page (a video's show).
 - Thumbnail impressions and click-through come from the Reporting API's reach report
   (``reporting.py``): a job made once, then each day's file imported onto the video's daily row.
 - Where views came from, referring sites, search terms and audience retention are
@@ -66,6 +67,8 @@ class YouTubeReport:
     #: Reach report files imported this run, and the video-days they stored.
     reach_files: int = 0
     reach_rows: int = 0
+    #: The channel's playlists read this run (for the Shows page).
+    playlists: int = 0
     #: Videos whose detail Google refused, by id: they do not stop the run.
     skipped: dict[str, str] = field(default_factory=dict)
     #: Why a step stopped the run early, by step.
@@ -144,7 +147,8 @@ class YouTubePuller:
         async with self.engine.begin() as conn:
             self._source_id = await self._source(conn)
         steps = (("channel", self._channel), ("videos", self._videos), ("classify", self._classify),
-                 ("daily", self._daily), ("detail", self._detail), ("reach", self._reach))
+                 ("daily", self._daily), ("detail", self._detail), ("playlists", self._playlists),
+                 ("reach", self._reach))
         for name, step in steps:
             run_id = await self._start_run(name)
             error, fatal = None, False
@@ -594,6 +598,54 @@ class YouTubePuller:
                                      metrics="audienceWatchRatio,relativeRetentionPerformance",
                                      filters=f"{only};audienceType==ORGANIC", sort="elapsedVideoTimeRatio")
         return rows or None
+
+    # ---- playlists (which show a video belongs to) ------------------------
+
+    async def _playlists(self, report: YouTubeReport) -> None:
+        """Every playlist of the channel and its videos, replaced each run. Like the reach report,
+        never stops the pull: shows are a label, and a refusal here must not repeat the pull hourly."""
+        try:
+            lists = await self._pages("playlists", part="snippet,contentDetails", mine="true", maxResults=50)
+            members: dict[str, list[str]] = {}
+            for pl in lists:
+                items = await self._pages("playlistItems", part="contentDetails", playlistId=pl["id"], maxResults=50)
+                members[pl["id"]] = [i["contentDetails"]["videoId"] for i in items if i.get("contentDetails", {}).get("videoId")]
+        except (QuotaExceeded, YouTubeAuthError):
+            raise
+        except YouTubeError as exc:
+            report.skipped["playlists"] = str(exc)[:300]
+            log.warning("YouTube playlists skipped: %s", exc)
+            return
+        async with self.engine.begin() as conn:
+            for pl in lists:
+                snippet = pl.get("snippet") or {}
+                await conn.execute(text(
+                    "INSERT INTO youtube_playlist (id, account_id, title, item_count, updated_at) VALUES (:id, :a, :t, :n, :now) "
+                    "ON DUPLICATE KEY UPDATE title = :t, item_count = :n, updated_at = :now"),
+                    {"id": pl["id"], "a": self.account_id, "t": (snippet.get("title") or "")[:255] or None,
+                     "n": count((pl.get("contentDetails") or {}).get("itemCount")), "now": self.now})
+                await conn.execute(text("DELETE FROM youtube_playlist_item WHERE playlist_id = :p"), {"p": pl["id"]})
+                for key in dict.fromkeys(members[pl["id"]]):
+                    video = self.videos.get(key)
+                    if video is not None:  # a video of another channel, or private: not ours to list
+                        await conn.execute(text("INSERT INTO youtube_playlist_item (playlist_id, content_item_id) VALUES (:p, :i)"),
+                                           {"p": pl["id"], "i": video.id})
+            gone = [r[0] for r in (await conn.execute(text("SELECT id FROM youtube_playlist WHERE account_id = :a"),
+                                                      {"a": self.account_id})).all() if r[0] not in members]
+            for playlist_id in gone:
+                await conn.execute(text("DELETE FROM youtube_playlist WHERE id = :p"), {"p": playlist_id})
+        report.playlists = len(lists)
+
+    async def _pages(self, path: str, **params: Any) -> list[dict[str, Any]]:
+        """Every item of a paged Data API list."""
+        out: list[dict[str, Any]] = []
+        token = None
+        while True:
+            body = await self.client.data(path, **params, **({"pageToken": token} if token else {}))
+            out += body.get("items") or []
+            token = body.get("nextPageToken")
+            if not token:
+                return out
 
     # ---- thumbnail impressions and click-through (the Reporting API) ------
 

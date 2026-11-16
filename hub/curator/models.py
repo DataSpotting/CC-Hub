@@ -41,7 +41,12 @@ from curator.database import Base
 
 #: rss and newsapi are fetched. A publisher is a name NewsAPI credited an
 #: article to: it is never fetched itself, and exists to carry a credibility.
-SOURCE_TYPES: tuple[str, ...] = ("rss", "search", "newsapi", "publisher")
+SOURCE_TYPES: tuple[str, ...] = ("rss", "search", "newsapi", "publisher", "email")
+
+#: A newsletter the operator's PC summarised (``curator.email_feed``). Never
+#: fetched as a source of its own, never scored, and never posted: its text is
+#: the operator's private mail.
+EMAIL_SOURCE = "email"
 
 
 class Source(Base):
@@ -85,6 +90,10 @@ class Source(Base):
     def credit(self) -> str:
         """How a post names this outlet: "according to <credit>"."""
         return (self.attribution or "").strip() or self.name
+
+    @property
+    def is_email(self) -> bool:
+        return self.source_type == EMAIL_SOURCE
 
     @property
     def is_fetchable(self) -> bool:
@@ -170,6 +179,15 @@ class Article(Base):
     keep_from_prune: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="0", nullable=False
     )
+    #: Email items only (``curator.email_feed``): the PC's id for the issue, the
+    #: key a re-pull is matched on. Not unique in the schema (the upgrade cannot
+    #: add a unique column); ``email_feed.store_items`` checks it instead.
+    item_ref: Mapped[str | None] = mapped_column(String(255))
+    #: Email items only: the PC's three key points, a list of strings.
+    key_points: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
+    #: Email items only: what the PC said that has no column -- the one-line
+    #: reason, read priority, and the topics as the PC named them.
+    email_meta: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
 
     source: Mapped[Source] = relationship(back_populates="articles", lazy="joined")
     topic: Mapped[Topic | None] = relationship(lazy="joined")
@@ -198,12 +216,18 @@ class Article(Base):
         Index("ix_articles_published_at", "published_at"),
         Index("ix_articles_category", "category"),
         Index("ix_articles_for_you", "for_you"),
+        Index("ix_articles_item_ref", "item_ref"),
         Index("ix_articles_for_you_best", "for_you_best"),
     )
 
     @property
     def latest_rating(self) -> ArticleRating | None:
         return self.ratings[0] if self.ratings else None
+
+    @property
+    def is_email(self) -> bool:
+        """A newsletter from the operator's mailbox: private, never posted."""
+        return self.source is not None and self.source.source_type == EMAIL_SOURCE
 
 
 class ArticleScore(Base):

@@ -27,11 +27,11 @@ from typing import Any
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from curator import links, media, threads
+from curator import links, media, private, threads
 from curator.articles import RatingRejected, reasons_from
 from curator.droplet import DropletClient, DropletRejected, DropletUnavailable
 from curator.models import LIVE_STATUSES as ON_DROPLET
-from curator.models import ArticleRating, PublishedPost, post_kind, post_link
+from curator.models import Article, ArticleRating, PublishedPost, post_kind, post_link
 from curator.timeutils import to_naive_utc, utcnow
 
 logger = logging.getLogger(__name__)
@@ -245,12 +245,23 @@ async def check_kind(session: AsyncSession, post: PublishedPost, kind: str) -> N
         raise EditRejected(ONE_ARTICLE_POST)
 
 
+async def ensure_not_private(session: AsyncSession, post: PublishedPost) -> None:
+    """Refuse a post about an email item, however it came to exist. Raises EditRejected."""
+    if post.article_id is None:
+        return
+    try:
+        private.refuse(await session.get(Article, post.article_id))
+    except private.PrivateArticle as exc:
+        raise EditRejected(str(exc)) from None
+
+
 async def check_ready_to_send(session: AsyncSession, post: PublishedPost) -> None:
     """What only the operator can fix before a post goes. Raises EditRejected.
 
     A summary or commentary sends no link, so the rating is the one record of
     what the operator made of the story behind it (their ask): it is required.
     """
+    await ensure_not_private(session, post)
     if post_kind(post) != "article" and post.article_id is not None:
         rated = await session.scalar(
             select(ArticleRating.id).where(ArticleRating.article_id == post.article_id).limit(1)
@@ -306,6 +317,7 @@ async def send_posts(
             if post is None or post.status not in ("sending", "approved"):
                 continue
             try:
+                await ensure_not_private(session, post)
                 submitted = await with_images(session, client, post, client.submit)
             except EditRejected as exc:
                 post.status, post.last_error = "draft", str(exc)

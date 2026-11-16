@@ -35,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from curator.config import CuratorSettings
 from curator.models import (
+    EMAIL_SOURCE,
     Article,
     ArticleRating,
     ArticleScore,
@@ -128,7 +129,10 @@ async def _window(session: AsyncSession, since: datetime) -> list[_Item]:
             )
             .join(Source, Source.id == Article.source_id)
             .outerjoin(OutletRating, OutletRating.id == Source.outlet_rating_id)
-            .where(Article.duplicate_of_id.is_(None), Article.fetched_at >= since)
+            # An email item is never folded into a web story (nor the reverse), and
+            # its embedding is made from title and summary by ``foryou``.
+            .where(Article.duplicate_of_id.is_(None), Article.fetched_at >= since,
+                   Source.source_type != EMAIL_SOURCE)
         )
     ).all()
     return [

@@ -39,6 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from curator import trends as trend_service
 from curator.config import CuratorSettings
 from curator.models import (
+    EMAIL_SOURCE,
     Article,
     ArticleRating,
     ArticleScore,
@@ -628,7 +629,12 @@ async def scoring_status(session: AsyncSession) -> ScoringStatus:
         .where(ArticleScore.id.is_(None))
     )
     status.duplicates = int(await session.scalar(unscored.where(Article.duplicate_of_id.is_not(None))) or 0)
-    plain = unscored.where(Article.duplicate_of_id.is_(None)).join(Source, Source.id == Article.source_id)
+    # Email items are never scored, so they are not "waiting on an outlet rating".
+    plain = (
+        unscored.where(Article.duplicate_of_id.is_(None))
+        .join(Source, Source.id == Article.source_id)
+        .where(Source.source_type != EMAIL_SOURCE)
+    )
     status.unrated = int(await session.scalar(plain.where(Source.outlet_rating_id.is_(None))) or 0)
     status.no_number = int(await session.scalar(
         plain.join(OutletRating, OutletRating.id == Source.outlet_rating_id)

@@ -12,6 +12,7 @@ from sqlalchemy.orm import aliased
 
 from curator.housekeeping import FOR_YOU_KEEP_FROM
 from curator.models import (
+    EMAIL_SOURCE,
     RATING_REASONS,
     Article,
     ArticleRating,
@@ -54,6 +55,9 @@ class ArticleFilters:
     copies_of: int | None = None
     #: The "For you" feed, as one of ``FOR_YOU_VIEWS``; None for the Articles page.
     for_you: str | None = None
+    #: The Email view: only newsletters from the operator's mailbox. Everywhere
+    #: else they are left out, except in For you, where they rank with the rest.
+    email: bool = False
     page: int = 1
 
 
@@ -145,6 +149,12 @@ async def list_articles(
         .outerjoin(ArticleScore, ArticleScore.article_id == Article.id)
     )
     has_rating = exists().where(ArticleRating.article_id == Article.id)
+
+    if filters.email:
+        query = query.where(Source.source_type == EMAIL_SOURCE)
+    elif not filters.for_you:
+        # The Articles list is the web's: email has its own view.
+        query = query.where(Source.source_type != EMAIL_SOURCE)
 
     if filters.for_you:
         # Rated or posted since the last ranking: already seen, so out of the feed.
@@ -355,10 +365,17 @@ async def rate_article(
 
 async def counts(session: AsyncSession) -> dict[str, int]:
     articles = await session.scalar(
-        select(func.count(Article.id)).where(Article.duplicate_of_id.is_(None))
+        select(func.count(Article.id))
+        .join(Source, Source.id == Article.source_id)
+        .where(Article.duplicate_of_id.is_(None), Source.source_type != EMAIL_SOURCE)
+    )
+    email = await session.scalar(
+        select(func.count(Article.id))
+        .join(Source, Source.id == Article.source_id)
+        .where(Source.source_type == EMAIL_SOURCE)
     )
     scored = await session.scalar(select(func.count(ArticleScore.id)))
     rated = await session.scalar(select(func.count(func.distinct(ArticleRating.article_id))))
     no_reasons = await session.scalar(select(func.count(Article.id)).where(lacks_reasons()))
     return {"articles": articles or 0, "scored": scored or 0, "rated": rated or 0,
-            "no_reasons": no_reasons or 0}
+            "no_reasons": no_reasons or 0, "email": email or 0}

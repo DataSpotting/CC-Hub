@@ -77,6 +77,10 @@ def _parser() -> argparse.ArgumentParser:
                          help="read the file and report what is in it; write nothing")
     ratings.add_argument("--force", action="store_true",
                          help="import again although the provider was imported recently")
+    email = sub.add_parser("email", help="pull newsletter digests from the PC (EMAIL_FEED_URL)")
+    email.add_argument("--dry-run", action="store_true", help="read the feed; write nothing")
+    email.add_argument("--reset-cursor", action="store_true",
+                       help="start over from the PC's first item (after its file was rebuilt)")
     sub.add_parser("serve", help="run the web page, with the schedule inside it")
     sub.add_parser("hash-password",
                    help="make the CURATOR_PASSWORD_HASH and CURATOR_SESSION_SECRET lines for the login")
@@ -454,6 +458,8 @@ async def _run(args) -> int:
                 score_limit=args.limit, window=args.command == "all",
             )
             _print_cycle(report, dry_run=args.dry_run)
+        elif args.command == "email":
+            return await _email(args, settings)
         elif args.command == "ratings":
             return await _run_ratings(args)
         elif args.command == "stories":
@@ -467,6 +473,29 @@ async def _run(args) -> int:
                          dry_run=args.dry_run)
     finally:
         await database.dispose()
+    return 0
+
+
+async def _email(args, settings) -> int:
+    import httpx
+
+    from curator.email_feed import collect_email, reset_cursor
+
+    if not settings.email_feed_url.strip():
+        print("EMAIL_FEED_URL is not set: email digests are off.")
+        return 1
+    async with database.sessionmaker()() as session:
+        if args.reset_cursor:
+            await reset_cursor(session)
+            print("Cursor reset: the next pull starts from the PC's first item.")
+            return 0
+        async with httpx.AsyncClient() as client:
+            report = await collect_email(session, client, settings, dry_run=args.dry_run)
+    if report.error:
+        print(f"  ✗ {report.error}")
+        return 1
+    r = report.result
+    print(f"  ✓ {report.fetched} read" + ("" if args.dry_run else f", {r.stored} new, {r.skipped} skipped"))
     return 0
 
 

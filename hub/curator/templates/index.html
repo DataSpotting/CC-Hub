@@ -32,6 +32,13 @@
           <button type="submit" class="btn btn-ghost btn-sm" title="Rank this week's articles again from your ratings">Refresh</button>
         </form>
       </div>
+      {% elif filters.email %}
+      <h1>Email</h1>
+      <p class="muted">
+        Newsletter issues your PC summarised, {{ stats.email }} stored. They are private: never scored by outlet, drafted or posted. Rate them like any story and <a href="/?feed=for-you">For you</a> learns from it.
+        {% if email_status.at %}Last pulled {{ email_status.at | local }}{% if email_status.stored is not none %} ({{ email_status.stored }} new){% endif %}.{% elif not email_enabled() %}EMAIL_FEED_URL is not set, so nothing is pulled.{% else %}Not pulled yet: press Collect.{% endif %}
+      </p>
+      {% if email_status.error %}<p class="reasoning not-scored"><strong>Last pull failed:</strong> {{ email_status.error }} Nothing is lost: new issues wait on the PC.</p>{% endif %}
       {% else %}
       <h1>Articles</h1>
       <p class="muted">
@@ -62,6 +69,7 @@
     </div>
 
     <form class="filters" method="get" action="/">
+      {% if filters.email %}<input type="hidden" name="feed" value="email">{% endif %}
       {% if filters.for_you %}<input type="hidden" name="feed" value="for-you">{% if filters.for_you != 'recent' %}<input type="hidden" name="view" value="{{ filters.for_you }}">{% endif %}{% endif %}
       <label class="wide">Search articles
         <input type="search" name="q" value="{{ filters.q or '' }}" placeholder='fed "rate cut" -crypto' title="Every word must appear in the title, summary or outlet. &quot;Quotes&quot; keep a phrase together; -word leaves one out.">
@@ -152,12 +160,13 @@
         </div>
         {% endif %}
         <div class="article-body">
-          <h2><a href="{{ article.url }}" target="_blank" rel="noopener noreferrer">{{ article.title }}</a></h2>
+          <h2>{% if article.is_email and not email_has_real_link(article) %}{{ article.title }}{% else %}<a href="{{ article.url }}" target="_blank" rel="noopener noreferrer">{{ article.title }}</a>{% endif %}</h2>
           <p class="meta">
-            <a class="agency" href="/?agency={{ article.source.name | urlencode }}&days=0" title="Only articles from {{ article.source.name }}">{{ article.source.name }}</a>
+            <a class="agency" href="/?{{ 'feed=email&' if article.is_email }}agency={{ article.source.name | urlencode }}&days=0" title="Only articles from {{ article.source.name }}">{{ article.source.name }}</a>
             {% set outlet = article.source.rating %}
             {% set band = outlet | band %}
-            {% if band %}<span class="band band-{{ band | band_class }}" title="Media Bias/Fact Check rates this outlet's factual reporting {{ band | title }}{% if outlet.lean %}; political lean {{ outlet.lean }}{% endif %}">MBFC {{ band | title }}{% if outlet.lean %} · {{ outlet.lean }}{% endif %}</span>
+            {% if article.is_email %}<span class="tag" title="From your mailbox: private, never scored by outlet or posted">email</span>
+            {% elif band %}<span class="band band-{{ band | band_class }}" title="Media Bias/Fact Check rates this outlet's factual reporting {{ band | title }}{% if outlet.lean %}; political lean {{ outlet.lean }}{% endif %}">MBFC {{ band | title }}{% if outlet.lean %} · {{ outlet.lean }}{% endif %}</span>
             {% else %}<a class="band band-none" href="/ratings?q={{ article.source.name | urlencode }}" title="No outside rating for this outlet, so its articles are not scored. Link it to a rated outlet or rate it yourself.">unrated</a>{% endif %}
             · {{ (article.published_at or article.fetched_at) | local }}
             {% if article.topic %}· <span class="tag">{{ article.topic.name }}</span>{% endif %}
@@ -169,8 +178,14 @@
             {% if others %}· <a class="tag" href="/?copies={{ article.id }}" title="Also reported by {{ others | join(', ') }}; their copies are folded into this one and not scored">also reported by {{ others[:2] | join(', ') }}{% if others | length > 2 %} +{{ others | length - 2 }}{% endif %}</a>{% endif %}
           </p>
           {% if article.id in because %}<p class="because">Because you liked “{{ because[article.id] }}”</p>{% endif %}
-          {% if article.summary %}<p class="summary">{{ article.summary[:400] }}{{ '…' if article.summary|length > 400 }}</p>{% endif %}
-          {% if not score %}
+          {% if article.is_email %}
+          <p class="summary">{{ article.summary }}</p>
+          {% if article.key_points %}<ul class="key-points">{% for point in article.key_points %}<li>{{ point }}</li>{% endfor %}</ul>{% endif %}
+          {% set meta = article.email_meta or {} %}
+          {% if meta.reason or meta.read_priority %}<p class="reasoning"><span class="muted">Read priority {{ meta.read_priority or '—' }}/5.</span> {{ meta.reason or '' }}</p>{% endif %}
+          {% if meta.suspected_injection %}<p class="reasoning not-scored"><strong>Warning:</strong> the PC flagged this issue as possibly trying to instruct a model. Read it yourself.</p>{% endif %}
+          {% elif article.summary %}<p class="summary">{{ article.summary[:400] }}{{ '…' if article.summary|length > 400 }}</p>{% endif %}
+          {% if not score and not article.is_email %}
           {% set why = unscored_reason(article) %}
           <p class="reasoning not-scored" data-reason="{{ why.code }}">
             <strong>Not scored:</strong> {{ why.text }}{% if why.at %} <span class="muted">({{ why.at | local }})</span>{% endif %}
@@ -188,6 +203,7 @@
           </p>
           {% endif %}
 
+          {% if not article.is_email %}
           <form method="post" action="/articles/{{ article.id }}/draft" class="draft-form">
             <button type="submit" name="kind" value="article" class="btn btn-ghost btn-sm" title="The model writes a post that shares the article and its link">Draft a post</button>
             <button type="submit" name="kind" value="summary" class="btn btn-ghost btn-sm" title="The model summarises it; you add what you make of it. No link is sent.">Draft a summary</button>
@@ -198,6 +214,7 @@
             <a class="btn btn-ghost btn-sm" href="{{ compose_url('card', words=article.title, text=article.title, link=article.url, credit=article.source.credit) }}" target="_blank" rel="noopener" title="Opens the posting app's quote card maker with this headline in it">Make a quote card</a>
             {% endif %}
           </form>
+          {% endif %}
 
           {% if article.id in with_posts %}
           <p class="keep-note muted" title="A story with a post is never pruned">Kept: it has a post.</p>

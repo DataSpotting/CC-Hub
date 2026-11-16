@@ -41,6 +41,7 @@ from curator import (
     auth,
     database,
     drafting,
+    email_feed,
     export,
     foryou,
     links,
@@ -51,6 +52,7 @@ from curator import (
     subreddits,
     threads,
 )
+from curator import private as private_mod
 from curator import sources as source_admin
 from curator import trends as trend_service
 from curator import window as score_window
@@ -169,6 +171,8 @@ templates.env.globals["compose_url"] = lambda tool, **kw: compose_url(get_settin
 templates.env.globals["login_enabled"] = lambda: get_settings().login_enabled
 # The other two apps, linked from the header. Only the posting app's *public* address is a link
 # a browser can open (DROPLET_URL may be Docker-internal); blank hides a link.
+templates.env.globals["email_enabled"] = lambda: bool(get_settings().email_feed_url.strip())
+templates.env.globals["email_has_real_link"] = email_feed.has_real_link
 templates.env.globals["other_apps"] = lambda: [
     (name, url) for name, url in (("Posting", get_settings().droplet_public_url), ("Metrics", get_settings().metrics_url)) if url
 ]
@@ -386,10 +390,21 @@ def _keywords(raw: str | None) -> list[str]:
 # --- Articles ----------------------------------------------------------------
 
 
+async def _email_status(db: AsyncSession) -> dict:
+    """The last email pull, with its time as a datetime for the page."""
+    status = await get_state(db, email_feed.STATE_KEY)
+    try:
+        status["at"] = datetime.fromisoformat(status["at"]) if status.get("at") else None
+    except (TypeError, ValueError):
+        status["at"] = None
+    return status
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
     q = request.query_params
     days = _int_or_none(q.get("days"))
+    email_view = q.get("feed") == "email"
     for_you_view = (
         (q.get("view") if q.get("view") in article_service.FOR_YOU_VIEWS else "recent")
         if q.get("feed") == "for-you" else None
@@ -403,7 +418,7 @@ async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
         # Nor is the clean-up list, or For you's older views: what they list is
         # mostly older than a week.
         days=(0 if (q.get("q") or "").strip() or q.get("copies") or q.get("rated") == "noreasons"
-              or (for_you_view or "recent") != "recent"
+              or (for_you_view or "recent") != "recent" or email_view
               else 7) if days is None else max(days, 0),
         show_duplicates=q.get("dupes") == "1",
         mbfc=q.get("mbfc") if q.get("mbfc") in (*BAND_SCORE_RANGES, "unrated") else None,
@@ -411,6 +426,7 @@ async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
         agency=(q.get("agency") or "").strip()[:255] or None,
         copies_of=_int_or_none(q.get("copies")),
         for_you=for_you_view,
+        email=email_view,
         page=max(_int_or_none(q.get("page")) or 1, 1),
     )
     rows, total = await article_service.list_articles(db, filters)
@@ -442,6 +458,7 @@ async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
             "with_posts": set((await db.scalars(
                 select(PublishedPost.article_id).where(PublishedPost.article_id.in_([a.id for a in rows]))
             )).all()),
+            "email_status": await _email_status(db) if email_view else {},
             "for_you_status": for_you_status,
             "for_you_at": datetime.fromisoformat(for_you_status["at"])
             if for_you_status and for_you_status.get("at") else None,
@@ -1639,6 +1656,8 @@ async def draft_article(article_id: int, request: Request,
     article = await db.get(Article, article_id)
     if article is None:
         return _redirect("/", error="That article no longer exists.")
+    if article.is_email:
+        return _redirect("/?feed=email", error=private_mod.MESSAGE, anchor=f"a{article_id}")
     settings = get_settings()
     if kind == "commentary":
         post = await drafting.blank_post(db, settings, article, await _rules(db))

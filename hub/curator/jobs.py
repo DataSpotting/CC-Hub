@@ -34,6 +34,7 @@ from curator.config import CuratorSettings
 from curator.crosstrends import CrossReport, build_clusters
 from curator.drafting import DraftReport, draft_client, draft_pending, platform_rules
 from curator.droplet import DropletClient, DropletError
+from curator.email_feed import collect_email
 from curator.foryou import ForYouReport
 from curator.foryou import refresh as refresh_for_you
 from curator.housekeeping import PruneResult, prune
@@ -121,7 +122,19 @@ async def run_cycle(
 
         async def collect():
             async with maker() as session:
-                return await collect_articles(session, client, settings, dry_run=dry_run)
+                report = await collect_articles(session, client, settings, dry_run=dry_run)
+            # The PC's newsletter digests, in their own session and never fatal:
+            # a PC that is off must not cost the feeds their run.
+            try:
+                async with maker() as session:
+                    email = await collect_email(session, client, settings, dry_run=dry_run)
+            except Exception as exc:
+                logger.exception("Pulling email digests failed")
+                note(f"Email digests failed: {exc.__class__.__name__}: {exc}")
+                email = None
+            if email is not None:
+                report.sources.append(email)
+            return report
 
         async def trends():
             async with maker() as session:

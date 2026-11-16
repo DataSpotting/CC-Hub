@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from curator.articles import FOR_YOU_POOL_DAYS, latest_rating_id
 from curator.collection import get_state, set_state
 from curator.config import CuratorSettings
-from curator.models import Article, ArticleRating, PublishedPost
+from curator.models import EMAIL_SOURCE, Article, ArticleRating, PublishedPost, Source
 from curator.stories import pack_vector, unpack_vector
 from curator.timeutils import utcnow
 
@@ -63,6 +63,10 @@ MIN_LIKED_FOR_REPORT = 5
 STATUS_KEY = "for_you_status"
 
 
+#: Enough of a summary to say what an issue is about, short enough to embed fast.
+EMAIL_EMBED_CHARS = 1_500
+
+
 @dataclass
 class _Item:
     id: int
@@ -73,6 +77,14 @@ class _Item:
     #: The pool's: the best match it has had, and the liked story named then.
     best: float | None = None
     because: int | None = None
+    #: What gets embedded, when it is not the headline alone: an email item's
+    #: title is often vague, so its summary goes with it.
+    text: str | None = None
+
+
+def embed_text(title: str, summary: str | None, is_email: bool) -> str | None:
+    """The text to embed for an article, or None to embed the headline alone."""
+    return f"{title}. {summary}"[:EMAIL_EMBED_CHARS] if is_email and summary else None
 
 
 @dataclass
@@ -207,13 +219,16 @@ async def _rated(session: AsyncSession) -> list[_Item]:
     rows = (
         await session.execute(
             select(Article.id, Article.title, Article.title_embedding,
-                   ArticleRating.interest, ArticleRating.created_at)
+                   ArticleRating.interest, ArticleRating.created_at,
+                   Article.summary, Source.source_type)
             .join(ArticleRating, ArticleRating.article_id == Article.id)
+            .join(Source, Source.id == Article.source_id)
             .where(ArticleRating.id == latest_rating_id())
         )
     ).all()
     return [
-        _Item(row.id, row.title, unpack_vector(row.title_embedding), row.interest, row.created_at)
+        _Item(row.id, row.title, unpack_vector(row.title_embedding), row.interest, row.created_at,
+              text=embed_text(row.title, row.summary, row.source_type == EMAIL_SOURCE))
         for row in rows
     ]
 
@@ -225,7 +240,10 @@ async def _pool(session: AsyncSession, now: datetime) -> list[_Item]:
     rows = (
         await session.execute(
             select(Article.id, Article.title, Article.title_embedding,
-                   Article.for_you_best, Article.for_you_because).where(
+                   Article.for_you_best, Article.for_you_because,
+                   Article.summary, Source.source_type)
+            .join(Source, Source.id == Article.source_id)
+            .where(
                 Article.duplicate_of_id.is_(None),
                 Article.fetched_at >= now - timedelta(days=POOL_DAYS),
                 ~rated,
@@ -235,7 +253,8 @@ async def _pool(session: AsyncSession, now: datetime) -> list[_Item]:
     ).all()
     return [
         _Item(row.id, row.title, unpack_vector(row.title_embedding),
-              best=row.for_you_best, because=row.for_you_because)
+              best=row.for_you_best, because=row.for_you_because,
+              text=embed_text(row.title, row.summary, row.source_type == EMAIL_SOURCE))
         for row in rows
     ]
 
@@ -251,7 +270,7 @@ async def _embed_missing(
     todo = [item for item in items if item.vector is None]
     for start in range(0, len(todo), EMBED_BATCH):
         chunk = todo[start : start + EMBED_BATCH]
-        vectors = await embed_texts(client, settings, [item.title for item in chunk])
+        vectors = await embed_texts(client, settings, [item.text or item.title for item in chunk])
         for item, vector in zip(chunk, vectors, strict=True):
             item.vector = array("f", vector)
         await session.execute(

@@ -129,6 +129,17 @@ class CuratorSettings(BaseSettings):
     #: value goes in the metrics app's admin page or ``CURATOR_API_TOKEN`` there. Blank: export off.
     #: Never the posting app's ``CURATOR_API_TOKEN``, which is this app's key to the posting app.
     metrics_api_token: str = ""
+    #: Where the PC serves its newsletter digests (``curator/email_feed.py``), e.g.
+    #: http://192.168.1.77:8765. Blank turns email items off. The token is this
+    #: feed's own: never the login, ``CURATOR_API_TOKEN`` or ``METRICS_API_TOKEN``.
+    email_feed_url: str = ""
+    email_feed_token: str = ""
+    #: The PC's topic names the curator does not have, and the curator topic each
+    #: stands in for: "Their Name=Our Topic, Another=Ours". Blank: only an exact
+    #: name sets a topic, and anything else leaves the item without one.
+    email_topic_map: str = ""
+    #: Pages (of 50) pulled per run; the rest wait for the next one.
+    email_max_pages: int = 10
     #: The metrics app's dashboard (CC-CypherMetrics, e.g. http://192.168.1.208:8002), linked from
     #: the header beside the posting app (``droplet_public_url``). Blank hides the link.
     metrics_url: str = ""

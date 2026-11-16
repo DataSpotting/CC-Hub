@@ -35,7 +35,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from curator import links, threads
 from curator.collection import get_state, set_state
 from curator.config import CuratorSettings
-from curator.models import Article, ArticleScore, PublishedPost, Topic, post_kind
+from curator.models import (
+    EMAIL_SOURCE,
+    Article,
+    ArticleScore,
+    PublishedPost,
+    Source,
+    Topic,
+    post_kind,
+)
+from curator.private import refuse as refuse_private
 from curator.scoring import (
     MAX_ARTICLE_CHARS,
     OllamaClient,
@@ -371,10 +380,14 @@ async def articles_to_draft(
             await session.scalars(
                 select(Article)
                 .join(ArticleScore, ArticleScore.article_id == Article.id)
+                .join(Source, Source.id == Article.source_id)
                 .where(
                     ArticleScore.combined_score >= threshold,
                     Article.duplicate_of_id.is_(None),
                     Article.id.not_in(already),
+                    # Belt and braces: an email source is never scored, but
+                    # nothing private may ever reach the draft stage.
+                    Source.source_type != EMAIL_SOURCE,
                 )
                 .order_by(Article.fetched_at.desc(), Article.id.desc())
                 .limit(limit)
@@ -409,6 +422,7 @@ async def prepare_draft(
     budget. Shared by writing a draft and by trying other models on one, so the
     two cannot drift apart. ``resolve_link=False`` (a trial) never goes to the
     network for the article's own address."""
+    refuse_private(article)
     kind = kind or (post_kind(post) if post is not None else "article")
     if kind not in ("article", "summary"):
         raise ValueError(f"The model does not draft {kind!r} posts.")
@@ -512,6 +526,7 @@ async def draft_for_article(
 
 
 def _new_post(article: Article, platforms: list[str], rules: dict[str, PlatformRule]) -> PublishedPost:
+    refuse_private(article)
     hashtags, topic = post_tags(article.topic)
     return PublishedPost(
         article_id=article.id,
@@ -535,6 +550,7 @@ async def blank_post(
     Still a post about the article, so its numbers come back to that story,
     and sending it asks for the story's rating first. Commits.
     """
+    refuse_private(article)
     post = _new_post(article, settings.default_platforms, rules)
     post.kind = "commentary"
     post.status = "draft"

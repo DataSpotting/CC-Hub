@@ -468,3 +468,54 @@ async def test_the_schema_upgrade_adds_the_email_columns_to_an_old_database(tmp_
     columns = {row[1] for row in sqlite3.connect(path).execute("PRAGMA table_info(articles)")}
     assert {"item_ref", "key_points", "email_meta"} <= columns
     assert maker is not None
+
+
+# --- the contract, field for field ------------------------------------------------------
+
+
+def pc_record(**over):
+    """A record exactly as the PC's feed serves it: these fields, in this order."""
+    data = {
+        "id": "AAMkADx1", "seq": 7, "link": "https://outlook.office365.com/owa/?ItemID=AAMkADx1&exvsurl=1&viewmodel=ReadMessageItem",
+        "title": "The week in rail", "sender": "The New Republic", "received_at": "2026-11-16T12:30:00+00:00",
+        "summary": "Rail unions and the carriers reached a deal.", "key_points": ["a", "b", "c"],
+        "topics": ["Business", "National Politics"], "primary_topic": "National Politics",
+        "read_priority": 3, "reason": "Labor policy.", "suspected_injection": False,
+    }
+    data.update(over)
+    return data
+
+
+def test_the_pcs_exact_field_list_parses():
+    item = email_feed.parse_item(pc_record())
+    assert (item.id, item.seq, item.sender, item.read_priority) == ("AAMkADx1", 7, "The New Republic", 3)
+    assert item.received_at.isoformat() == "2026-11-16T12:30:00" and not item.suspected_injection
+    assert email_feed.item_url(item).startswith("https://outlook.office365.com/owa/")
+    oldest = email_feed.parse_item(pc_record(link=None, seq=1))
+    assert email_feed.item_url(oldest).startswith("https://email.invalid/")
+
+
+async def test_a_400_from_the_pc_is_a_failed_pull_that_says_so(session, on):
+    def handler(request):
+        return httpx.Response(400, json={"detail": "bad limit"})
+
+    async with mock_client(handler) as client:
+        report = await email_feed.collect_email(session, client, on, now=NOW)
+    assert "answered 400" in report.error and await count(session) == 0
+
+
+async def test_the_pull_asks_within_the_pcs_limits(session, on):
+    pc = FakePC([pc_record(seq=n, id=f"id{n}") for n in range(1, 4)])
+    await pull(session, on, pc)
+    items = [r for r in pc.requests if r.url.path == "/items"]
+    assert items and all(1 <= int(r.url.params["limit"]) <= 200 for r in items)
+    assert all(r.method == "GET" for r in pc.requests)
+
+
+def test_the_feed_token_must_be_its_own_secret(settings):
+    base = settings.model_copy(update={"curator_api_token": "api-token-xyz", "metrics_api_token": "metrics-abc"})
+    assert not [p for p in base.model_copy(update={"email_feed_token": "feed-own-secret"}).serve_problems()
+                if "EMAIL_FEED_TOKEN" in p]
+    for clash in ("api-token-xyz", "metrics-abc"):
+        problems = base.model_copy(update={"email_feed_token": clash}).serve_problems()
+        assert any("EMAIL_FEED_TOKEN" in p for p in problems)

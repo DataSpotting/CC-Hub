@@ -263,6 +263,10 @@ class CuratorSettings(BaseSettings):
                 problems.append(f"CURATOR_HOST={self.curator_host} listens beyond this computer, "
                                 "so it needs a login: set CURATOR_PASSWORD_HASH and "
                                 "CURATOR_SESSION_SECRET (`python -m curator hash-password`).")
+        feed_token = self.email_feed_token.strip()
+        if feed_token and feed_token in (self.curator_api_token.strip(), self.metrics_api_token.strip()):
+            problems.append("EMAIL_FEED_TOKEN must be its own secret: it is the same as "
+                            "CURATOR_API_TOKEN or METRICS_API_TOKEN.")
         for host in self.allowed_hosts:
             if not re.fullmatch(r"[a-z0-9.\-]+:\d{1,5}|\[[0-9a-f:.]+\]:\d{1,5}", host):
                 problems.append(f"CURATOR_ALLOWED_HOSTS entry {host!r} must be host:port, "

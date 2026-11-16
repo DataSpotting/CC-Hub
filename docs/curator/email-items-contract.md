@@ -51,7 +51,7 @@ One source row per sender is created on first sight (like `ingest.publisher_sour
 newsletter can be listed, switched off, and (later) given a hand rating. The collector itself is one
 fetch per cycle for the feed, not one per sender; it runs in the existing collect stage
 (`collection.collect_articles`) behind its own try/except, so a dead feed fails alone and shows in the
-Sources page's `last_error`.
+Email page and the CLI report.
 
 ### Endpoints (served by the PC, read-only)
 
@@ -63,7 +63,7 @@ Sources page's `last_error`.
 
 `Authorization: Bearer <EMAIL_FEED_TOKEN>`, compared with `hmac.compare_digest`. 401 for a wrong or
 missing token. Its own secret, never reused for the login, `CURATOR_API_TOKEN` or `METRICS_API_TOKEN`
-(the curator refuses to start with it equal to either). It lives in `~/secrets` on the PC and in the
+(`serve` refuses to start with it equal to either). It lives in `~/secrets` on the PC and in the
 curator's environment, never in chat or the repo.
 
 ### Cursor
@@ -73,17 +73,17 @@ as `after`, and advances it only after the page's articles are committed. A cras
 the page; duplicates are harmless because `store_articles` skips an existing `url_hash` and the item
 is also matched on `item_ref`. The cursor never moves backwards; if the PC's `latest_seq` is *lower*
 than the stored cursor (the PC's file was deleted or rebuilt), the curator does not reset silently:
-it records "feed restarted; cursor kept" in `last_error` and the operator decides (a CLI flag
+it records "feed restarted; cursor kept" in the recorded status and the operator decides (a CLI flag
 `email --reset-cursor`).
 
 ### Error handling
 
 | Situation | Behaviour |
 |---|---|
-| PC off, asleep, firewall drops packets | Connect timeout 10 s (as `OLLAMA_CONNECT_SECONDS`). Source `last_error` = "PC not reachable"; cursor unchanged; next cycle retries. Nothing is lost: records wait in `items.jsonl` on the PC's disk. |
-| 401 / 503 | `last_error` says token wrong or feed disabled. No retry within the run. |
+| PC off, asleep, firewall drops packets | Connect timeout 10 s (as `OLLAMA_CONNECT_SECONDS`). The reason is recorded (`app_state` `email_feed`, shown on the Email page and by `python -m curator email`); cursor unchanged; next cycle retries. Nothing is lost: records wait in `items.jsonl` on the PC's disk. |
+| 401 / 503 | the status says token wrong or feed disabled. No retry within the run. |
 | 5xx or timeout mid-page | Keep what was committed, stop, retry next cycle. |
-| One record invalid | Skip it, count it in the run report and `last_error` ("2 skipped"), advance past it. |
+| One record invalid | Skip it, count it in the run report and the status ("2 skipped"), advance past it. |
 | Page larger than expected | Pull at most `EMAIL_MAX_PAGES` (default 10) pages per run; the rest next run. |
 | Non-JSON or oversized body | Treated as a failed fetch. Bodies over 2 MB are refused. |
 
@@ -190,8 +190,7 @@ Defence in depth, because today any article can be drafted (`POST /articles/{id}
 
 ## 10. Email view
 
-A fourth view beside the existing ones, reached from the Articles page's navigation: `/?view=email` (or
-`/email`), listing email articles newest first with sender, topic, summary, key points, priority and reason,
+A fourth view beside the existing ones, reached from the Articles page's navigation: `/?feed=email`, listing email articles newest first with sender, topic, summary, key points, priority and reason,
 the rating form, and the open-in-Outlook link when real. The default Articles list and its counts exclude
 `source_type = "email"`; the exclusion lives in one helper used by every list query. "For you" includes email
 items with a chip. Nothing in the current feed is edited.
@@ -201,7 +200,7 @@ items with a chip. Nothing in the current feed is edited.
 - Token is its own secret; the endpoint is read-only; the fetcher never follows redirects to another host.
 - The record has no mail body or headers. Summaries and key points are stored in the private database only; they
   never go to the posting app, the metrics export, or `/api/export/*` (the export lists only posted stories,
-  so email is excluded already; a test asserts it).
+  so email is excluded already: no post can exist for an email item).
 - Paywalled content stays private to this database. The Email view sits behind the same login as every page.
 
 ## 12. Plan, in small steps

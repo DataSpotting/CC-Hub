@@ -37,6 +37,7 @@
       <p class="muted">
         Newsletter issues your PC summarised, {{ stats.email }} stored. They are private: never scored by outlet, drafted or posted. Rate them like any story and <a href="/?feed=for-you">For you</a> learns from it.
         {% if email_status.at %}Last pulled {{ email_status.at | local }}{% if email_status.stored is not none %} ({{ email_status.stored }} new){% endif %}.{% elif not email_enabled() %}EMAIL_FEED_URL is not set, so nothing is pulled.{% else %}Not pulled yet: press Collect.{% endif %}
+        {% if email_pull_times %}Pulled at {{ email_pull_times | join(', ') }} each day; the PC's feed is only up after its digest runs.{% endif %}
       </p>
       {% if email_status.error %}<p class="reasoning not-scored"><strong>Last pull failed:</strong> {{ email_status.error }} Nothing is lost: new issues wait on the PC.</p>{% endif %}
       {% else %}

@@ -138,6 +138,12 @@ class CuratorSettings(BaseSettings):
     #: stands in for: "Their Name=Our Topic, Another=Ours". Blank: only an exact
     #: name sets a topic, and anything else leaves the item without one.
     email_topic_map: str = ""
+    #: Times of day ("07:00, 07:30, 20:30, 21:00", in APP_TIMEZONE) the schedule
+    #: pulls the PC's digests, instead of with every collection. The PC's feed is
+    #: only up for a while after its morning and evening digest runs, so these
+    #: sit just after them; a second time covers a slow run, and a pull twice
+    #: stores nothing twice. Blank: pulled with every collection, as before.
+    email_pull_times: str = ""
     #: Pages (of 50) pulled per run; the rest wait for the next one.
     email_max_pages: int = 10
     #: The metrics app's dashboard (CC-CypherMetrics, e.g. http://192.168.1.208:8002), linked from
@@ -194,6 +200,12 @@ class CuratorSettings(BaseSettings):
         parse_window(value)
         return value.strip()
 
+    @field_validator("email_pull_times")
+    @classmethod
+    def _valid_pull_times(cls, value: str) -> str:
+        parse_pull_times(value)
+        return value.strip()
+
     @property
     def tz(self) -> ZoneInfo:
         return ZoneInfo(self.app_timezone)
@@ -229,6 +241,10 @@ class CuratorSettings(BaseSettings):
     @property
     def score_window_times(self) -> tuple[time, time] | None:
         return parse_window(self.score_window)
+
+    @property
+    def email_pull_at(self) -> list[time] | None:
+        return parse_pull_times(self.email_pull_times)
 
     @property
     def login_enabled(self) -> bool:
@@ -297,6 +313,20 @@ def parse_window(raw: str | None) -> tuple[time, time] | None:
         raise ValueError(f"SCORE_WINDOW {raw!r} starts and ends at the same time; "
                          "leave it blank to score at any hour")
     return start, end
+
+
+def parse_pull_times(raw: str | None) -> list[time] | None:
+    """"07:00, 20:30" -> [07:00, 20:30], earliest first; blank -> None.
+    Raises ValueError for anything else."""
+    if not (raw or "").strip():
+        return None
+    found: set[time] = set()
+    for part in raw.split(","):
+        match = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*", part)
+        if not match or int(match.group(1)) > 23 or int(match.group(2)) > 59:
+            raise ValueError(f"EMAIL_PULL_TIMES entry {part.strip()!r} must look like 07:30")
+        found.add(time(int(match.group(1)), int(match.group(2))))
+    return sorted(found)
 
 
 def _names(raw: str) -> list[str]:

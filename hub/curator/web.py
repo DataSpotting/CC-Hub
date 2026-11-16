@@ -459,6 +459,7 @@ async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
                 select(PublishedPost.article_id).where(PublishedPost.article_id.in_([a.id for a in rows]))
             )).all()),
             "email_status": await _email_status(db) if email_view else {},
+            "email_pull_times": [t.strftime("%H:%M") for t in settings.email_pull_at or []],
             "for_you_status": for_you_status,
             "for_you_at": datetime.fromisoformat(for_you_status["at"])
             if for_you_status and for_you_status.get("at") else None,

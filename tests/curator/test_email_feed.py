@@ -519,3 +519,84 @@ def test_the_feed_token_must_be_its_own_secret(settings):
     for clash in ("api-token-xyz", "metrics-abc"):
         problems = base.model_copy(update={"email_feed_token": clash}).serve_problems()
         assert any("EMAIL_FEED_TOKEN" in p for p in problems)
+
+
+# --- pull times: only after the PC's digest runs ------------------------------------------
+
+
+def test_pull_times_parse_sort_and_refuse_nonsense():
+    from datetime import time
+
+    from curator.config import parse_pull_times
+
+    assert parse_pull_times("") is None and parse_pull_times(None) is None
+    assert parse_pull_times(" 20:30, 7:00 ,20:30") == [time(7, 0), time(20, 30)]
+    for bad in ("25:00", "07:60", "noon", "07:00,", "07-00"):
+        with pytest.raises(ValueError):
+            parse_pull_times(bad)
+
+
+async def test_the_scheduler_pulls_at_the_set_times_and_not_without_them(settings):
+    from curator import jobs
+
+    set_times = settings.model_copy(update={"email_pull_times": "07:00, 20:30"})
+    scheduler = jobs.CuratorScheduler(set_times)
+    scheduler.start()
+    try:
+        first, second = (scheduler.scheduler.get_job(f"email-pull-{i}") for i in (0, 1))
+        assert "hour='7'" in str(first.trigger) and "minute='0'" in str(first.trigger)
+        assert "hour='20'" in str(second.trigger) and "minute='30'" in str(second.trigger)
+        assert str(first.trigger.timezone) == set_times.app_timezone
+    finally:
+        scheduler.shutdown()
+    plain = jobs.CuratorScheduler(settings)
+    plain.start()
+    try:
+        assert plain.scheduler.get_job("email-pull-0") is None
+    finally:
+        plain.shutdown()
+
+
+async def test_the_scheduled_cycle_leaves_email_to_the_pull_times(settings, monkeypatch):
+    from curator import jobs
+
+    seen = []
+
+    async def fake_cycle(self, stages=jobs.ALL_STAGES, *, window=False, email=True):
+        seen.append(email)
+
+    monkeypatch.setattr(jobs.CuratorScheduler, "cycle", fake_cycle)
+    await jobs.CuratorScheduler(settings).scheduled_cycle()
+    await jobs.CuratorScheduler(settings.model_copy(update={"email_pull_times": "07:00"})).scheduled_cycle()
+    assert seen == [True, False]
+
+
+async def test_a_cycle_without_email_never_asks_the_pc_and_a_named_one_does(db, on):
+    from curator import jobs
+
+    pc = FakePC([record(1)])
+    quiet = await jobs.run_cycle(on, stages=("collect",), email=False, transport=httpx.MockTransport(pc))
+    assert pc.requests == [] and "Email digests" not in [s.name for s in quiet.collection.sources]
+    asked = await jobs.run_cycle(on, stages=("collect",), transport=httpx.MockTransport(pc))
+    assert pc.requests and "Email digests" in [s.name for s in asked.collection.sources]
+
+
+async def test_a_scheduled_pull_stores_items_and_a_dead_pc_is_quiet(db, session, on):
+    from curator import jobs
+
+    pc = FakePC([record(1)])
+    report = await jobs.run_email_pull(on, transport=httpx.MockTransport(pc))
+    assert report.result.stored == 1 and await count(session) == 1
+    pc.down = True
+    pc.records.append(record(2))
+    dead = await jobs.run_email_pull(on, transport=httpx.MockTransport(pc))
+    assert "did not answer" in dead.error and await count(session) == 1
+    pc.down = False
+    assert (await jobs.run_email_pull(on, transport=httpx.MockTransport(pc))).result.stored == 1
+    assert await jobs.run_email_pull(on.model_copy(update={"email_feed_url": ""})) is None
+
+
+async def test_the_email_page_says_when_it_pulls(web, session, on, monkeypatch):
+    set_times = on.model_copy(update={"email_pull_times": "07:00, 20:30"})
+    monkeypatch.setattr(web_module, "get_settings", lambda: set_times)
+    assert "Pulled at 07:00, 20:30 each day" in (await web.get("/?feed=email")).text

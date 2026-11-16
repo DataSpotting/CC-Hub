@@ -87,8 +87,12 @@ it records "feed restarted; cursor kept" in the recorded status and the operator
 | Page larger than expected | Pull at most `EMAIL_MAX_PAGES` (default 10) pages per run; the rest next run. |
 | Non-JSON or oversized body | Treated as a failed fetch. Bodies over 2 MB are refused. |
 
-The collector does not need the PC to be on at any particular hour: the PC tool runs at 06:30 and
-20:00, the curator pulls every 4 hours, so a new issue shows up at the next cycle after the PC wrote it.
+**When it pulls.** With `EMAIL_PULL_TIMES` blank, with every 4-hour collection. With it set
+(for example `07:00, 07:30, 20:30, 21:00`, in `APP_TIMEZONE`), the scheduled cycle leaves email out and the
+scheduler pulls at exactly those times. A second time per run covers a slow digest run; a repeat stores
+nothing twice. "Collect", "Run everything now" and `python -m curator email` are deliberate and always pull.
+The PC's feed need only be up after its 06:30 and 20:00 digest runs: it is started at the end of
+`run_digests.sh` and left up for about an hour. A pull while it is down fails quietly and waits.
 The 07:00 to 12:00 Ollama window does not matter: pulling email calls no model. Embedding does (section 8)
 and follows the same window rule as "For you".
 

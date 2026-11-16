@@ -87,6 +87,7 @@ async def run_cycle(
     transport: httpx.AsyncBaseTransport | None = None,
     droplet: DropletClient | None = None,
     window: bool = False,
+    email: bool = True,
     now: datetime | None = None,
 ) -> CycleReport:
     """Run the requested stages in order. One failing does not stop the next:
@@ -125,15 +126,17 @@ async def run_cycle(
                 report = await collect_articles(session, client, settings, dry_run=dry_run)
             # The PC's newsletter digests, in their own session and never fatal:
             # a PC that is off must not cost the feeds their run.
+            if not email:
+                return report
             try:
                 async with maker() as session:
-                    email = await collect_email(session, client, settings, dry_run=dry_run)
+                    pulled = await collect_email(session, client, settings, dry_run=dry_run)
             except Exception as exc:
                 logger.exception("Pulling email digests failed")
                 note(f"Email digests failed: {exc.__class__.__name__}: {exc}")
-                email = None
-            if email is not None:
-                report.sources.append(email)
+                pulled = None
+            if pulled is not None:
+                report.sources.append(pulled)
             return report
 
         async def trends():
@@ -262,6 +265,26 @@ async def prune_if_due(settings: CuratorSettings, *, now: datetime | None = None
     return await run_prune(settings, now=now)
 
 
+async def run_email_pull(
+    settings: CuratorSettings, *, transport: httpx.AsyncBaseTransport | None = None
+):
+    """Pull the PC's newsletter digests and nothing else. Never raises: a PC that
+    is off is the normal case, and the scheduled pull just tries again later."""
+    try:
+        async with httpx.AsyncClient(limits=HTTP_LIMITS, transport=transport) as client:
+            async with database.sessionmaker()() as session:
+                report = await collect_email(session, client, settings)
+    except Exception:
+        logger.exception("Pulling email digests failed")
+        return None
+    if report is not None:
+        if report.error:
+            logger.warning("Email digests: %s", report.error)
+        else:
+            logger.info("Email digests: %d new, %d skipped", report.result.stored, report.result.skipped)
+    return report
+
+
 class CuratorScheduler:
     """Runs the cycle on an interval inside the web server.
 
@@ -312,6 +335,19 @@ class CuratorScheduler:
                 max_instances=1,
                 coalesce=True,
             )
+        for index, at in enumerate(self.settings.email_pull_at or []):
+            self.scheduler.add_job(
+                self.pull_email,
+                "cron",
+                hour=at.hour,
+                minute=at.minute,
+                timezone=self.settings.tz,
+                id=f"email-pull-{index}",
+                max_instances=1,
+                coalesce=True,
+                # A long scoring run holds the lock; the pull still goes after it.
+                misfire_grace_time=3600,
+            )
         self.scheduler.start()
 
     def shutdown(self) -> None:
@@ -340,20 +376,28 @@ class CuratorScheduler:
         upcoming = self.next_run()
         return upcoming.astimezone(UTC).replace(tzinfo=None) if upcoming else None
 
-    async def cycle(self, stages: tuple[str, ...] = ALL_STAGES, *, window: bool = False) -> None:
+    async def cycle(
+        self, stages: tuple[str, ...] = ALL_STAGES, *, window: bool = False, email: bool = True
+    ) -> None:
         if self.lock.locked():
             logger.info("A run is already in progress; skipping this one.")
             return
         async with self.lock:
             try:
-                await run_cycle(self.settings, stages=stages, window=window)
+                await run_cycle(self.settings, stages=stages, window=window, email=email)
             except Exception:
                 logger.exception("Curator cycle failed")
             finally:
                 self.last_run = datetime.now(UTC).replace(tzinfo=None)
 
     async def scheduled_cycle(self) -> None:
-        await self.cycle(window=True)
+        # With pull times the digests are pulled at those times, not every cycle.
+        await self.cycle(window=True, email=self.settings.email_pull_at is None)
+
+    async def pull_email(self) -> None:
+        """A scheduled pull of the PC's digests, after any run in progress."""
+        async with self.lock:
+            await run_email_pull(self.settings)
 
     async def window_check(self) -> None:
         """Inside the window: score, rank and draft if anything is waiting and

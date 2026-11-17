@@ -600,3 +600,23 @@ async def test_the_email_page_says_when_it_pulls(web, session, on, monkeypatch):
     set_times = on.model_copy(update={"email_pull_times": "07:00, 20:30"})
     monkeypatch.setattr(web_module, "get_settings", lambda: set_times)
     assert "Pulled at 07:00, 20:30 each day" in (await web.get("/?feed=email")).text
+
+
+async def test_each_way_the_pc_can_fail_to_answer_says_which(session, on):
+    def connect_timeout(request):
+        raise httpx.ConnectTimeout("dropped", request=request)
+
+    def read_timeout(request):
+        raise httpx.ReadTimeout("slow", request=request)
+
+    def refused(request):
+        raise httpx.ConnectError("refused", request=request)
+
+    said = {}
+    for name, handler in (("off", connect_timeout), ("slow", read_timeout), ("stopped", refused)):
+        async with mock_client(handler) as client:
+            said[name] = (await email_feed.collect_email(session, client, on, now=NOW)).error
+    assert "did not answer at pc.test:8765" in said["off"] and "asleep" in said["off"]
+    assert "accepted the call" in said["slow"] and "busy" in said["slow"]
+    assert "Nothing is listening at pc.test:8765" in said["stopped"] and "not running" in said["stopped"]
+    assert TOKEN not in " ".join(said.values())

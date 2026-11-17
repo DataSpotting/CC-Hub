@@ -215,6 +215,11 @@ def _headers(settings: CuratorSettings) -> dict[str, str]:
     return {"Authorization": f"Bearer {settings.email_feed_token}", "User-Agent": USER_AGENT}
 
 
+def _where(settings: CuratorSettings) -> str:
+    """The feed's host and port, for an error message (never the token)."""
+    return httpx.URL(settings.email_feed_url).netloc.decode() or settings.email_feed_url
+
+
 async def _get(client: httpx.AsyncClient, settings: CuratorSettings, path: str, params=None) -> dict:
     """One read-only request to the PC. Raises ``CollectorError`` with a reason
     the operator can act on."""
@@ -225,8 +230,22 @@ async def _get(client: httpx.AsyncClient, settings: CuratorSettings, path: str, 
         response = await client.get(
             url, params=params, headers=_headers(settings), timeout=timeout, follow_redirects=False
         )
+    except httpx.ConnectTimeout:
+        # Nothing answered at all: the PC is off or asleep, or a firewall drops the call.
+        raise CollectorError(
+            f"The PC did not answer at {_where(settings)} within {CONNECT_SECONDS:g} seconds "
+            "(it is off or asleep, or something is dropping the connection)."
+        ) from None
     except httpx.TimeoutException:
-        raise CollectorError("The PC did not answer (is it on, with the feed running?)") from None
+        raise CollectorError(
+            f"The feed at {_where(settings)} accepted the call but did not reply in "
+            f"{TIMEOUT_SECONDS:g} seconds (it may be busy)."
+        ) from None
+    except httpx.ConnectError:
+        raise CollectorError(
+            f"Nothing is listening at {_where(settings)}: the feed is not running "
+            "(or the PC is not on the network)."
+        ) from None
     except httpx.HTTPError as exc:
         raise CollectorError(f"The PC could not be reached: {exc.__class__.__name__}") from None
     if response.status_code in (401, 403):

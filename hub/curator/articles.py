@@ -58,6 +58,8 @@ class ArticleFilters:
     #: The Email view: only newsletters from the operator's mailbox. Everywhere
     #: else they are left out, except in For you, where they rank with the rest.
     email: bool = False
+    #: In For you: only the newsletters from the operator's mailbox.
+    for_you_email: bool = False
     page: int = 1
 
 
@@ -160,6 +162,8 @@ async def list_articles(
         # Rated or posted since the last ranking: already seen, so out of the feed.
         posted = exists().where(PublishedPost.article_id == Article.id)
         query = query.where(~has_rating, ~posted)
+        if filters.for_you_email:
+            query = query.where(Source.source_type == EMAIL_SOURCE)
         if filters.for_you == "recent":
             query = query.where(Article.for_you.is_not(None))
         else:

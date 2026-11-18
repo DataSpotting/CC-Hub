@@ -620,3 +620,55 @@ async def test_each_way_the_pc_can_fail_to_answer_says_which(session, on):
     assert "accepted the call" in said["slow"] and "busy" in said["slow"]
     assert "Nothing is listening at pc.test:8765" in said["stopped"] and "not running" in said["stopped"]
     assert TOKEN not in " ".join(said.values())
+
+
+# --- For you: newsletters only ---------------------------------------------------------
+
+
+async def _for_you_mix(session, on):
+    web_source = await make_source(session, "Web Feed")
+    web_story = await make_article(session, web_source, "A web story", fetched_at=NOW)
+    web_story.for_you = 90.0
+    await pull(session, on, FakePC([record(1)]))
+    newsletter = (await session.scalars(select(Article).where(Article.item_ref == "AAMk1"))).unique().one()
+    newsletter.for_you = 80.0
+    await session.commit()
+    return web_story, newsletter
+
+
+async def test_for_you_can_show_only_newsletters(session, on):
+    from curator.articles import ArticleFilters, list_articles
+
+    web_story, newsletter = await _for_you_mix(session, on)
+    both, _ = await list_articles(session, ArticleFilters(for_you="recent", days=0), now=NOW)
+    only, total = await list_articles(
+        session, ArticleFilters(for_you="recent", for_you_email=True, days=0), now=NOW)
+    assert {a.id for a in both} == {web_story.id, newsletter.id}
+    assert [a.id for a in only] == [newsletter.id] and total == 1
+
+
+async def test_the_for_you_page_has_a_newsletters_only_filter(web, session, on, monkeypatch):
+    monkeypatch.setattr(web_module, "get_settings", lambda: on)
+    await _for_you_mix(session, on)
+
+    everything = (await web.get("/?feed=for-you&days=0")).text
+    assert "A web story" in everything and "Issue 1" in everything
+    assert "Newsletters only" in everything and "All sources" in everything
+
+    only = (await web.get("/?feed=for-you&only=email&days=0")).text
+    assert "Issue 1" in only and "A web story" not in only
+    # The filter survives switching view and searching.
+    assert "view=older&amp;only=email" in only
+    assert 'name="only" value="email"' in only
+
+
+async def test_the_filter_is_offered_only_when_email_is_set_up(web, session, settings, monkeypatch):
+    monkeypatch.setattr(web_module, "get_settings", lambda: settings)
+    assert "Newsletters only" not in (await web.get("/?feed=for-you")).text
+
+
+async def test_only_newsletters_is_ignored_outside_for_you(web, session, on, monkeypatch):
+    monkeypatch.setattr(web_module, "get_settings", lambda: on)
+    await _for_you_mix(session, on)
+    page = (await web.get("/?only=email&days=0")).text
+    assert "A web story" in page and "Issue 1" not in page

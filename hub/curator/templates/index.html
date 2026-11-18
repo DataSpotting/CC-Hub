@@ -7,11 +7,18 @@
     <div class="page-head">
       {% if filters.for_you %}
       <h1>For you</h1>
+      {% set only = '&only=email' if filters.for_you_email else '' %}
       <nav class="tabs">
         {% for name, label in [("recent", "Last 7 days"), ("older", "Older than 7 days"), ("timeless", "Timeless")] %}
-        <a href="/?feed=for-you{% if name != 'recent' %}&view={{ name }}{% endif %}" class="{{ 'active' if filters.for_you == name }}">{{ label }}</a>
+        <a href="/?feed=for-you{% if name != 'recent' %}&view={{ name }}{% endif %}{{ only }}" class="{{ 'active' if filters.for_you == name }}">{{ label }}</a>
         {% endfor %}
       </nav>
+      {% if email_enabled() or filters.for_you_email %}
+      <nav class="tabs" aria-label="Source">
+        <a href="/?feed=for-you{% if filters.for_you != 'recent' %}&view={{ filters.for_you }}{% endif %}" class="{{ 'active' if not filters.for_you_email }}">All sources</a>
+        <a href="/?feed=for-you{% if filters.for_you != 'recent' %}&view={{ filters.for_you }}{% endif %}&only=email" class="{{ 'active' if filters.for_you_email }}">Newsletters only</a>
+      </nav>
+      {% endif %}
       {% set fy = for_you_status or {} %}
       {% if filters.for_you == 'older' %}
       <p class="muted">Stories recommended while they were new (a best match of 75 or more), now older than a week, best first. They are kept at least 30 days from when they were gathered (lasting ones 180); the number is the best match they had.</p>
@@ -71,7 +78,7 @@
 
     <form class="filters" method="get" action="/">
       {% if filters.email %}<input type="hidden" name="feed" value="email">{% endif %}
-      {% if filters.for_you %}<input type="hidden" name="feed" value="for-you">{% if filters.for_you != 'recent' %}<input type="hidden" name="view" value="{{ filters.for_you }}">{% endif %}{% endif %}
+      {% if filters.for_you %}<input type="hidden" name="feed" value="for-you">{% if filters.for_you != 'recent' %}<input type="hidden" name="view" value="{{ filters.for_you }}">{% endif %}{% if filters.for_you_email %}<input type="hidden" name="only" value="email">{% endif %}{% endif %}
       <label class="wide">Search articles
         <input type="search" name="q" value="{{ filters.q or '' }}" placeholder='fed "rate cut" -crypto' title="Every word must appear in the title, summary or outlet. &quot;Quotes&quot; keep a phrase together; -word leaves one out.">
       </label>

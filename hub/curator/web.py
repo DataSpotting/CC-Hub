@@ -427,6 +427,7 @@ async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
         copies_of=_int_or_none(q.get("copies")),
         for_you=for_you_view,
         email=email_view,
+        for_you_email=for_you_view is not None and q.get("only") == "email",
         page=max(_int_or_none(q.get("page")) or 1, 1),
     )
     rows, total = await article_service.list_articles(db, filters)

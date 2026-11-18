@@ -295,7 +295,7 @@ async def test_seed_is_idempotent(session, settings):
 
     first = await seed(session, settings)
     second = await seed(session, settings)
-    assert first["topics"] == 11 and first["sources"] >= 20
+    assert first["topics"] == 12 and first["sources"] >= 20
     assert second == {"topics": 0, "sources": 0, "descriptions": 0}
     searches = (await session.scalars(select(Source).where(Source.source_type == "search"))).all()
     assert searches and all(s.is_active for s in searches)

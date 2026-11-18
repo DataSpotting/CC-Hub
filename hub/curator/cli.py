@@ -60,6 +60,14 @@ def _parser() -> argparse.ArgumentParser:
     for_you = sub.add_parser("foryou", help="rank this week's articles for the For you feed")
     for_you.add_argument("--report", action="store_true",
                          help="show how well it finds your newest likes; writes nothing")
+    retopic = sub.add_parser(
+        "retopic", help="re-file stored articles under the current topics (topic only; reads first)"
+    )
+    retopic.add_argument("--topic", help="only articles that mention this topic's keywords, or have no topic")
+    retopic.add_argument("--days", type=int, default=30, help="how far back to look (default 30; 0 = all)")
+    retopic.add_argument("--limit", type=int, help="ask about at most this many articles")
+    retopic.add_argument("--apply", action="store_true",
+                         help="make the changes (without it, only report what would move)")
     prune = sub.add_parser("prune", help="remove old unrated articles")
     prune.add_argument("--dry-run", action="store_true")
     ratings = sub.add_parser(
@@ -466,6 +474,8 @@ async def _run(args) -> int:
             return await _stories(args, settings)
         elif args.command == "foryou":
             return await _for_you(args, settings)
+        elif args.command == "retopic":
+            return await _retopic(args, settings)
         elif args.command == "prune":
             from curator.jobs import run_prune
 
@@ -497,6 +507,38 @@ async def _email(args, settings) -> int:
     r = report.result
     print(f"  ✓ {report.fetched} read" + ("" if args.dry_run else f", {r.stored} new, {r.skipped} skipped"))
     return 0
+
+
+async def _retopic(args, settings) -> int:
+    import httpx
+
+    from curator.retopic import retopic
+    from curator.scoring import OllamaClient
+
+    async with database.sessionmaker()() as session, httpx.AsyncClient() as client:
+        try:
+            report = await retopic(
+                session, OllamaClient(client, settings), topic_name=args.topic, days=args.days,
+                limit=args.limit, apply=args.apply,
+            )
+        except ValueError as exc:
+            print(exc)
+            return 1
+    verb = "Moved" if report.applied else "Would move"
+    print(f"Asked about {report.considered}: {report.changed} would change, "
+          f"{report.unchanged} already right, {report.failed} unusable replies."
+          if not report.applied else
+          f"Asked about {report.considered}: {report.changed} changed, "
+          f"{report.unchanged} already right, {report.failed} unusable replies.")
+    for (old, new), count in report.moves.most_common():
+        print(f"  {verb} {count}: {old or 'no topic'} -> {new or 'no topic'}")
+    for title, old, new in report.examples:
+        print(f"    {old or 'no topic'} -> {new or 'no topic'}: {title[:80]}")
+    if report.stopped:
+        print(f"Stopped early: {report.stopped}")
+    if not report.applied and report.changed:
+        print("Nothing was written. Add --apply to make these changes.")
+    return 1 if report.stopped else 0
 
 
 async def _stories(args, settings) -> int:

@@ -85,16 +85,28 @@ TOPICS: list[dict] = [
     {
         "name": "Science and Technology",
         "category": "Science & Tech",
-        "description": "Look for: peer-reviewed research and discoveries, space missions, "
-                       "medical breakthroughs, AI and major tech-industry news, "
-                       "cybersecurity incidents, product launches that change how people "
-                       "live. Skip: gadget deals and reviews, rumours about unannounced "
-                       "products, press releases dressed as studies.",
+        "description": "Look for: peer-reviewed research and discoveries, space missions, AI and major tech-industry news, cybersecurity incidents, product launches that change how people live. Skip: health and medical news (that is Health), gadget deals and reviews, rumours about unannounced products, press releases dressed as studies.",
         "keywords": ["science", "scientists", "research", "study", "nasa", "space",
                      "artificial intelligence", "ai", "technology", "tech"],
         "weight": 1.0,
         "hashtags": ["Science", "Technology"],
         "threads_topic": "Science",
+    },
+    {
+        "name": "Health",
+        "category": "Health",
+        "description": "Look for: outbreaks and public-health guidance (CDC, WHO), FDA "
+                       "approvals, recalls and drug pricing, health-care policy and "
+                       "insurance (Medicare, Medicaid, the ACA), hospital and health-system "
+                       "news, medical studies with real public impact. Skip: wellness and "
+                       "diet tips, supplement or fitness promotion, celebrity health "
+                       "gossip, press releases dressed as studies.",
+        "keywords": ["health", "healthcare", "hospital", "medicare", "medicaid", "fda",
+                     "cdc", "vaccine", "outbreak", "drug", "patients", "health insurance",
+                     "nih", "disease", "public health"],
+        "weight": 1.0,
+        "hashtags": ["Health", "Healthcare"],
+        "threads_topic": "Health",
     },
     {
         "name": "Business",
@@ -175,7 +187,8 @@ PREVIOUS_DESCRIPTIONS: dict[str, list[str]] = {
     'Texas News': ['State politics and regional news in Texas.'],
     'National Politics': ['The US federal government: Congress, the White House, the Supreme Court and federal agencies.'],
     'State Politics': ['State governments and politics in US states other than Texas (Texas stories belong to Texas News).'],
-    'Science and Technology': ['Scientific research, space, medicine and the technology industry.'],
+    'Science and Technology': ['Scientific research, space, medicine and the technology industry.',
+                               'Look for: peer-reviewed research and discoveries, space missions, medical breakthroughs, AI and major tech-industry news, cybersecurity incidents, product launches that change how people live. Skip: gadget deals and reviews, rumours about unannounced products, press releases dressed as studies.'],
     'Business': ['Companies, markets, earnings, deals and jobs.'],
     'Environment': ['Climate, weather extremes, conservation and pollution.'],
     'Weird News': ['Odd, surprising or funny true stories.'],

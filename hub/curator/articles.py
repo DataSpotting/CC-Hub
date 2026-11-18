@@ -60,6 +60,8 @@ class ArticleFilters:
     email: bool = False
     #: In For you: only the newsletters from the operator's mailbox.
     for_you_email: bool = False
+    #: The Break the bubble view (``curator.bubble``); it has no filters of its own.
+    bubble: bool = False
     page: int = 1
 
 

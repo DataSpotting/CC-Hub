@@ -39,6 +39,13 @@
           <button type="submit" class="btn btn-ghost btn-sm" title="Rank this week's articles again from your ratings">Refresh</button>
         </form>
       </div>
+      {% elif filters.bubble %}
+      <h1>Break the bubble</h1>
+      <p class="muted">
+        Reporting from outlets rated <strong>high</strong> or <strong>very high</strong> for factual accuracy, from the last 7 days, never newsletters. It ignores what you usually like, on purpose. Stories on topics trending on {{ wide_boards }} or more boards come first, then everything else by the outlet's reliability. Rated and posted stories are left out, so rating one takes it off.
+        {% if bubble.clusters %}{{ bubble.trending | length }} of the {{ total }} shown stories are on {{ bubble.clusters | length }} widely trending {{ 'topic' if bubble.clusters | length == 1 else 'topics' }}.
+        {% else %}No topic is trending on {{ wide_boards }}+ boards right now, so this is just the most reliable recent reporting.{% endif %}
+      </p>
       {% elif filters.email %}
       <h1>Email</h1>
       <p class="muted">
@@ -76,6 +83,7 @@
       {% endif %}
     </div>
 
+    {% if not filters.bubble %}
     <form class="filters" method="get" action="/">
       {% if filters.email %}<input type="hidden" name="feed" value="email">{% endif %}
       {% if filters.for_you %}<input type="hidden" name="feed" value="for-you">{% if filters.for_you != 'recent' %}<input type="hidden" name="view" value="{{ filters.for_you }}">{% endif %}{% if filters.for_you_email %}<input type="hidden" name="only" value="email">{% endif %}{% endif %}
@@ -136,10 +144,11 @@
       <label class="check"><input type="checkbox" name="dupes" value="1" {{ 'checked' if filters.show_duplicates }}> Duplicates</label>
       <button type="submit" class="btn btn-sm">Filter</button>
     </form>
+    {% endif %}
 
     {% if not articles %}
     <div class="empty">
-      <p>{% if filters.for_you %}Nothing in For you{% if for_you_status and for_you_status.state == 'ready' %} matches these filters{% endif %}.{% else %}No articles match.{% endif %}</p>
+      <p>{% if filters.bubble %}No highly reliable outlet has an unrated story from the last 7 days.{% elif filters.for_you %}Nothing in For you{% if for_you_status and for_you_status.state == 'ready' %} matches these filters{% endif %}.{% else %}No articles match.{% endif %}</p>
       {% if filters.q %}<p><a class="btn btn-sm" href="/search?q={{ filters.q | urlencode }}">Search the web for “{{ filters.q }}”</a></p>{% endif %}
       <p class="muted">New here? Run <code>python -m curator seed</code>, then press <em>Run everything now</em>.</p>
     </div>

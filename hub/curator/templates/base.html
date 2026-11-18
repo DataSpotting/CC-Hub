@@ -14,8 +14,9 @@
     <nav class="nav">
       {% set current = request.url.path %}
       {% set for_you = current == '/' and request.query_params.get('feed') == 'for-you' %}
-      <a href="/" class="{{ 'active' if current == '/' and not for_you and request.query_params.get('feed') != 'email' }}">Articles</a>
+      <a href="/" class="{{ 'active' if current == '/' and not for_you and request.query_params.get('feed') not in ('email', 'bubble') }}">Articles</a>
       <a href="/?feed=for-you" class="{{ 'active' if for_you }}">For you</a>
+      <a href="/?feed=bubble" class="{{ 'active' if current == '/' and request.query_params.get('feed') == 'bubble' }}">Break the bubble</a>
       {% if email_enabled() %}<a href="/?feed=email" class="{{ 'active' if current == '/' and request.query_params.get('feed') == 'email' }}">Email</a>{% endif %}
       <a href="/search" class="{{ 'active' if current.startswith('/search') }}">Search the web</a>
       <a href="/trends" class="{{ 'active' if current.startswith('/trends') }}">Trending</a>

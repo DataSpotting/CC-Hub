@@ -52,6 +52,7 @@ from curator import (
     subreddits,
     threads,
 )
+from curator import bubble as bubble_view
 from curator import private as private_mod
 from curator import sources as source_admin
 from curator import trends as trend_service
@@ -427,12 +428,21 @@ async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
         copies_of=_int_or_none(q.get("copies")),
         for_you=for_you_view,
         email=email_view,
+        bubble=q.get("feed") == "bubble",
         for_you_email=for_you_view is not None and q.get("only") == "email",
         page=max(_int_or_none(q.get("page")) or 1, 1),
     )
-    rows, total = await article_service.list_articles(db, filters)
-    for_you_status = await foryou.status(db) if filters.for_you else None
     wide = await trend_service.clusters(db)
+    bubble_page = None
+    if filters.bubble:
+        bubble_page = await bubble_view.bubble(
+            db, wide_boards=get_settings().wide_trend_boards, page=filters.page,
+            page_size=article_service.PAGE_SIZE,
+        )
+        rows, total = bubble_page.articles, bubble_page.total
+    else:
+        rows, total = await article_service.list_articles(db, filters)
+    for_you_status = await foryou.status(db) if filters.for_you else None
     topics = (await db.scalars(select(Topic).order_by(Topic.name))).all()
     scheduler: CuratorScheduler = request.app.state.scheduler
     here = request.url.path + (f"?{request.url.query}" if request.url.query else "")
@@ -454,7 +464,9 @@ async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
             "agencies": await article_service.agencies(db),
             "trend_boards": await trend_service.boards(db, lens="news", per_board=5),
             "wide": wide[:5],
-            "wide_for": trend_service.match_articles(rows, wide),
+            "wide_for": bubble_page.trending if bubble_page else trend_service.match_articles(rows, wide),
+            "bubble": bubble_page,
+            "wide_boards": get_settings().wide_trend_boards,
             "also_by": await stories.also_reported_by(db, [a.id for a in rows]),
             "with_posts": set((await db.scalars(
                 select(PublishedPost.article_id).where(PublishedPost.article_id.in_([a.id for a in rows]))

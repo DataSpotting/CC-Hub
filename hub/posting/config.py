@@ -52,6 +52,11 @@ class Settings(BaseSettings):
     # credentials, so guessing has to cost something more than Argon2's time.
     login_max_attempts: int = 8
     login_lockout_seconds: int = 300
+    # Failed logins allowed from every address together within the same window.
+    # The per-address limit alone let a guesser with many addresses go on for
+    # ever; this caps them all, at the cost that such a guesser can keep the
+    # login shut for everyone while it lasts -- a lockout beats a guessed password.
+    login_max_attempts_overall: int = 30
     # Bearer token the news curator (a separate program on the operator's PC)
     # sends to hand over approved posts. Empty turns that API off entirely.
     curator_api_token: str = ""

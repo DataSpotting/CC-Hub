@@ -11,6 +11,7 @@ Two separate concerns live here:
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import logging
 import time
@@ -77,17 +78,25 @@ class LoginThrottle:
     def __init__(self, *, now: Callable[[], float] = time.monotonic) -> None:
         self._now = now
         self._failures: dict[str, list[float]] = {}
+        #: Every failure from any address, for the overall limit.
+        self._all: list[float] = []
 
     def retry_after(self, client: str) -> int | None:
         """Seconds this client must wait, or None if it may try now."""
         window = settings.login_lockout_seconds
         recent = self._recent(client, window)
+        overall = self._recent_overall(window)
 
-        if len(recent) < settings.login_max_attempts:
-            return None
-
-        # Locked until the oldest failure in the window rolls out of it.
-        remaining = recent[0] + window - self._now()
+        # Locked until the oldest failure in the window rolls out of it, for
+        # whichever limit is reached (both, the later of the two).
+        waits = []
+        if len(recent) >= settings.login_max_attempts:
+            waits.append(recent[0] + window - self._now())
+        if len(overall) >= settings.login_max_attempts_overall:
+            # The oldest of the failures that make up the limit, so the wait is
+            # until one of them leaves the window.
+            waits.append(overall[-settings.login_max_attempts_overall] + window - self._now())
+        remaining = max(waits, default=0)
         return max(1, int(remaining)) if remaining > 0 else None
 
     def record_failure(self, client: str) -> None:
@@ -95,6 +104,8 @@ class LoginThrottle:
         recent = self._recent(client, window)
         recent.append(self._now())
         self._failures[client] = recent
+        self._all = self._recent_overall(window)
+        self._all.append(self._now())
         self._prune(window)
 
     def clear(self, client: str) -> None:
@@ -104,6 +115,10 @@ class LoginThrottle:
     def _recent(self, client: str, window: float) -> list[float]:
         cutoff = self._now() - window
         return [stamp for stamp in self._failures.get(client, []) if stamp > cutoff]
+
+    def _recent_overall(self, window: float) -> list[float]:
+        cutoff = self._now() - window
+        return [stamp for stamp in self._all if stamp > cutoff]
 
     def _prune(self, window: float) -> None:
         """Drop clients with nothing recent, so the dict cannot grow forever."""
@@ -125,7 +140,11 @@ login_throttle = LoginThrottle()
 def _serializer() -> URLSafeTimedSerializer:
     if not settings.session_secret:
         raise RuntimeError("SESSION_SECRET is not set")
-    return URLSafeTimedSerializer(settings.session_secret, salt=_SESSION_SALT)
+    # The password hash is folded into the salt, so setting a new password logs
+    # out every browser, a stolen cookie included. Without it a session lived
+    # out its seven days whatever the password became.
+    fingerprint = hashlib.sha256(settings.admin_password_hash.strip().encode()).hexdigest()
+    return URLSafeTimedSerializer(settings.session_secret, salt=f"{_SESSION_SALT}|{fingerprint}")
 
 
 def issue_session_token() -> str:

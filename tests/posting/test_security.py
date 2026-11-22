@@ -110,6 +110,15 @@ def test_a_token_signed_with_another_secret_is_rejected():
     assert read_session_token(other.dumps({"sub": "admin"})) is None
 
 
+def test_a_new_password_ends_every_session(monkeypatch):
+    from app import security
+
+    token = issue_session_token()
+    monkeypatch.setattr(security.settings, "admin_password_hash", hash_password("a new one"))
+    assert read_session_token(token) is None
+    assert read_session_token(issue_session_token())["sub"] == "admin"
+
+
 def test_garbage_is_rejected():
     assert read_session_token("not-a-token") is None
     assert read_session_token("") is None
@@ -204,6 +213,7 @@ def throttle_settings(monkeypatch):
 
     monkeypatch.setattr(security.settings, "login_max_attempts", 3)
     monkeypatch.setattr(security.settings, "login_lockout_seconds", 60)
+    monkeypatch.setattr(security.settings, "login_max_attempts_overall", 10)
 
 
 def test_failures_below_the_limit_do_not_lock(throttle_settings):
@@ -259,6 +269,38 @@ def test_a_successful_login_clears_the_count(throttle_settings):
 
     throttle.clear("10.0.0.1")
     assert throttle.retry_after("10.0.0.1") is None
+
+
+def test_many_addresses_together_hit_the_overall_limit(throttle_settings):
+    """A guesser spreading tries over many addresses stays under the per-address
+    limit everywhere; the overall one stops it all the same."""
+    from app.security import LoginThrottle
+
+    clock = _Clock()
+    throttle = LoginThrottle(now=clock)
+    for n in range(9):
+        throttle.record_failure(f"10.1.0.{n}")
+    assert throttle.retry_after("10.2.0.1") is None
+
+    throttle.record_failure("10.1.0.99")
+    wait = throttle.retry_after("10.2.0.1")
+    assert wait is not None and 0 < wait <= 60
+
+    clock.advance(61)
+    assert throttle.retry_after("10.2.0.1") is None
+
+
+def test_the_overall_wait_lasts_until_one_failure_leaves_the_window(throttle_settings):
+    from app.security import LoginThrottle
+
+    clock = _Clock()
+    throttle = LoginThrottle(now=clock)
+    for n in range(12):
+        throttle.record_failure(f"10.1.0.{n}")
+        clock.advance(2)
+    # The 10 newest began 4 seconds after the first; the 3rd of all leaves the
+    # window first, at 4 + 60 from the start (now is 24).
+    assert throttle.retry_after("10.2.0.1") == 40
 
 
 def test_stale_clients_are_forgotten_rather_than_accumulating(throttle_settings):

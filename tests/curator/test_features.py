@@ -162,6 +162,16 @@ async def test_web_search_lists_results_and_keeps_the_ticked_ones(web, session, 
     assert page.text.count("already stored") == 1
 
 
+async def test_a_search_result_that_is_not_a_web_address_is_never_shown(web, monkeypatch):
+    def handler(request):
+        return httpx.Response(200, content=GOOGLE.replace(
+            b"https://news.google.com/rss/articles/A1", b"javascript:alert(document.domain)"))
+    monkeypatch.setattr(web_module, "make_web_client", lambda: mock_client(handler))
+    page = await web.get("/search?q=tariffs")
+    assert "javascript:" not in page.text and "Tariffs rise" not in page.text
+    assert "Tariffs fall" in page.text
+
+
 async def test_web_search_failure_is_shown_not_raised(web, monkeypatch):
     monkeypatch.setattr(web_module, "make_web_client",
                         lambda: mock_client(lambda r: httpx.Response(503)))

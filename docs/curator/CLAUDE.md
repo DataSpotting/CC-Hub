@@ -709,6 +709,9 @@ News, GDELT, NewsAPI in the operator's order), taking `days` for the window. Res
 only kept when ticked (`/search/save`, the rows round-trip as repeated hidden fields),
 through `store_articles`, credited to the result's outlet or to a "Web search" publisher
 source. Kept articles are scored only if the outlet has a rating, as always.
+**The search page shows only results whose address `normalise_url` accepts** (`search_page`).
+Each result becomes an `href` there before ingest sees it, so a `javascript:` address from a
+search service would have run in the logged-in page; ingest's own http(s) rule came too late.
 
 **Trends are per platform, never merged** (`collectors/trend_feeds.py`, `curator/trends.py`).
 `Trend.source` is the board key (`bluesky`, `mastodon-links`, `reddit-politics`, ...);

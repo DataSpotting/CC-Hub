@@ -788,6 +788,10 @@ async def search_page(request: Request, db: AsyncSession = Depends(database.get_
                 )
             except CollectorError as exc:
                 problem = str(exc)
+        # Each result's address becomes an href on this page before ingest ever
+        # sees it, and a "javascript:" one from a search service would run here,
+        # logged in. Shown only what ingest would keep.
+        results = [item for item in results if normalise_url(item.url)]
         for index, item in enumerate(results):
             url = normalise_url(item.url)
             if url and await db.scalar(select(Article.id).where(Article.url_hash == url_hash(url))):

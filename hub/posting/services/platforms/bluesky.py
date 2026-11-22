@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import asyncio
 import io
+import ipaddress
 import logging
 import re
+import socket
 import unicodedata
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from html.parser import HTMLParser
@@ -97,6 +100,8 @@ AUTH_ERROR_NAMES = frozenset(
 CARD_SERVICE = "https://cardyb.bsky.app/v1/extract"
 CARD_TIMEOUT = 10.0
 MAX_PAGE_BYTES = 512 * 1024
+#: Redirects followed when fetching a page or a card image, each one checked.
+MAX_CARD_REDIRECTS = 5
 
 
 @dataclass
@@ -142,6 +147,59 @@ def _web(url: str | None) -> bool:
     return parts.scheme in ("http", "https") and bool(parts.hostname)
 
 
+async def resolve_addresses(host: str) -> list[str]:
+    """Every address ``host`` resolves to. A function so tests can swap it."""
+    infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    return [info[4][0] for info in infos]
+
+
+async def _public(url: str) -> bool:
+    """Whether ``url`` is http(s) on the usual ports, to a host whose every
+    address is on the public internet.
+
+    The page and its og:image are whatever a news story links to, and the
+    image is uploaded to Bluesky for anyone to see -- so without this a page
+    could point the app at the router, the home network or another container
+    and have the answer posted. Every address must be public, or a host that
+    also resolves to 192.168.x.x would pass.
+    """
+    if not _web(url):
+        return False
+    parts = urlsplit(url)
+    try:
+        port = parts.port
+    except ValueError:
+        return False
+    if port not in (None, 80, 443):
+        return False
+    try:
+        addresses = await resolve_addresses(parts.hostname)
+        return bool(addresses) and all(
+            ipaddress.ip_address(address.split("%")[0]).is_global for address in addresses
+        )
+    except (OSError, UnicodeError, ValueError):
+        return False
+
+
+@asynccontextmanager
+async def _get_public(client: httpx.AsyncClient, url: str):
+    """A streamed GET of ``url``, following redirects by hand so that every hop
+    is checked by ``_public`` before it is requested. Yields None for an
+    address that is refused, or too many redirects."""
+    for _ in range(MAX_CARD_REDIRECTS + 1):
+        if not await _public(url):
+            logger.info("Not fetching %s for a link card: not a public web address", url)
+            yield None
+            return
+        async with client.stream("GET", url) as response:
+            if not response.is_redirect:
+                yield response
+                return
+            url = urljoin(url, response.headers.get("location", ""))
+    logger.info("Not fetching %s for a link card: too many redirects", url)
+    yield None
+
+
 async def _limited(response: httpx.Response, limit: int) -> bytes | None:
     body = b""
     async for chunk in response.aiter_bytes():
@@ -161,7 +219,8 @@ async def fetch_link_card(
     """
     fallback = LinkCard(title=(title or "").strip() or link)
     async with httpx.AsyncClient(
-        timeout=CARD_TIMEOUT, follow_redirects=True, transport=transport,
+        # Redirects are followed by _get_public, which checks each one.
+        timeout=CARD_TIMEOUT, follow_redirects=False, transport=transport,
         headers={"User-Agent": "Mozilla/5.0 (compatible; social-posting link preview)"},
     ) as client:
         try:
@@ -181,8 +240,8 @@ async def fetch_link_card(
             logger.info("Bluesky preview service failed for %s: %s", link, exc)
 
         try:
-            async with client.stream("GET", link) as response:
-                ok = response.status_code == 200
+            async with _get_public(client, link) as response:
+                ok = response is not None and response.status_code == 200
                 page = await _limited(response, MAX_PAGE_BYTES) if ok else None
         except Exception as exc:  # see above: InvalidURL is not an HTTPError
             logger.info("Could not fetch %s for its card: %s", link, exc)
@@ -211,8 +270,10 @@ async def fetch_thumbnail(
     """The card's image, if it is an image under Bluesky's blob limit."""
     try:
         async with httpx.AsyncClient(
-            timeout=CARD_TIMEOUT, follow_redirects=True, transport=transport
-        ) as client, client.stream("GET", url) as response:
+            timeout=CARD_TIMEOUT, follow_redirects=False, transport=transport
+        ) as client, _get_public(client, url) as response:
+            if response is None:
+                return None
             kind = response.headers.get("content-type", "")
             if response.status_code != 200 or not kind.startswith("image/"):
                 return None

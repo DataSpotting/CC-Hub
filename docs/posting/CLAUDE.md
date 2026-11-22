@@ -1354,6 +1354,14 @@ publish the whole route list, curator API included). Logout requires the session
 because the cookie is `SameSite=Lax`: another site's form posts without it, and with
 no login needed it logged the operator out from a page they merely visited.
 
+**Logins are limited per address and in all** (`LoginThrottle`: `LOGIN_MAX_ATTEMPTS` per
+address, `LOGIN_MAX_ATTEMPTS_OVERALL` from everyone, both within `LOGIN_LOCKOUT_SECONDS`).
+The per-address limit alone, and nginx's `limit_req`, let a guesser with many addresses go
+on for ever against the one password. The cost is that such a guesser can keep the login
+shut for everyone while it lasts; a lockout beats a guessed password. **A new password ends
+every session**: `_serializer` folds a fingerprint of `ADMIN_PASSWORD_HASH` into the salt,
+so a stolen cookie stops working when the password is changed (or `SESSION_SECRET`).
+
 **The curator API is token-only.** `require_curator_token` checks a bearer
 `CURATOR_API_TOKEN` with `hmac.compare_digest`; 503 when the token is unset, 401
 when wrong. Never the session login, and the login never grants it: the curator
@@ -1422,7 +1430,15 @@ own preview from it). **Bluesky puts it in a preview card** (`supports_link_card
 link in the text cost its full length. Bluesky's servers never fetch a link -- the card
 is data the poster attaches -- so `bluesky.fetch_link_card` asks Bluesky's own preview
 service (`cardyb.bsky.app`, what the app uses when a link is pasted), then the page's
-Open Graph tags, then settles for the title alone: a card never fails a post. A Bluesky
+Open Graph tags, then settles for the title alone: a card never fails a post. **The page
+and its card image are fetched only from public addresses** (`bluesky._get_public`): redirects
+are followed by hand, at most `MAX_CARD_REDIRECTS`, and before each hop `_public` resolves the
+host and requires every address to be global, on port 80 or 443. The link comes from a news
+story and the image address from that page, and the image is uploaded to Bluesky -- unchecked,
+a page could point the app at the router, the home network or another container and have the
+answer posted. (A DNS answer that changes between the check and httpx's own lookup is not
+covered; pinning the address would need a transport of its own.) Tests swap
+`bluesky.resolve_addresses`. A Bluesky
 post carries photos *or* a card, so with photos the link goes in the first reply
 (`add_link_comment`). This applies to Compose posts too. A per-post `link_placement`
 option (`post`, `comment`, `card`) overrides, falling back to what the platform can do.

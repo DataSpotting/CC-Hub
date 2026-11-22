@@ -14,6 +14,7 @@ import pytest
 from PIL import Image
 
 from services import posting_service
+from services.platforms import bluesky
 from services.platforms.base import PostContent, PostResult
 from services.platforms.bluesky import CARD_SERVICE, BlueskyAdapter
 from services.platforms.facebook import FacebookAdapter
@@ -64,7 +65,12 @@ def adapter_with(monkeypatch, handler):
         return client, SimpleNamespace(handle="me.bsky.social")
 
     monkeypatch.setattr(adapter, "_client", logged_in)
+    monkeypatch.setattr(bluesky, "resolve_addresses", _resolves_public)
     return adapter, client
+
+
+async def _resolves_public(host):
+    return ["93.184.215.14"]
 
 
 def _text(sent) -> str:
@@ -203,3 +209,104 @@ async def test_the_link_reply_answers_the_post(monkeypatch):
     assert reply["reply_to"].parent.uri == "at://did:x/app.bsky.feed.post/1"
     assert reply["reply_to"].root.cid == "cid1"
     assert reply_uri
+
+
+# --- the page and its image are fetched only from public addresses ----------------
+
+ADDRESSES = {
+    "news.example": ["93.184.215.14"],
+    "router.example": ["192.168.1.1"],
+    "both.example": ["93.184.215.14", "10.0.0.5"],
+    "posting-app": ["172.20.0.3"],
+}
+
+
+async def _resolve(host):
+    return ADDRESSES[host]
+
+
+def _card_fetches(monkeypatch, handler):
+    """Calls fetch_link_card with the preview service out of the way, recording
+    every address requested."""
+    seen = []
+
+    def recording(request):
+        seen.append(str(request.url))
+        if request.url.host == "cardyb.bsky.app":
+            return httpx.Response(500)
+        return handler(request)
+
+    monkeypatch.setattr(bluesky, "resolve_addresses", _resolve)
+    return httpx.MockTransport(recording), seen
+
+
+OG_PAGE = '<meta property="og:title" content="Page title"><meta property="og:image" content="{image}">'
+
+
+@pytest.mark.parametrize("link", [
+    "http://router.example/admin",
+    "https://both.example/a",
+    "http://posting-app:8080/api/curator/posts",
+    "http://127.0.0.1/a",
+    "http://[::1]/a",
+    "https://news.example:8443/a",
+])
+async def test_a_link_to_a_private_address_is_never_fetched(monkeypatch, link):
+    transport, seen = _card_fetches(monkeypatch, lambda r: httpx.Response(200, text="secret"))
+    card = await bluesky.fetch_link_card(link, None, transport)
+    assert card.title == link and card.image_url is None
+    assert [url for url in seen if "cardyb" not in url] == []
+
+
+async def test_a_redirect_to_a_private_address_is_not_followed(monkeypatch):
+    def handler(request):
+        if request.url.host == "news.example":
+            return httpx.Response(302, headers={"location": "http://router.example/admin"})
+        return httpx.Response(200, text=OG_PAGE.format(image="https://news.example/i.jpg"))
+
+    transport, seen = _card_fetches(monkeypatch, handler)
+    card = await bluesky.fetch_link_card("https://news.example/a", "Title", transport)
+    assert card.title == "Title" and card.image_url is None
+    assert not any("router.example" in url for url in seen)
+
+
+async def test_a_redirect_to_a_public_address_is_followed(monkeypatch):
+    def handler(request):
+        if request.url.path == "/a":
+            return httpx.Response(301, headers={"location": "/b"})
+        return httpx.Response(200, text=OG_PAGE.format(image="https://news.example/i.jpg"))
+
+    transport, seen = _card_fetches(monkeypatch, handler)
+    card = await bluesky.fetch_link_card("https://news.example/a", None, transport)
+    assert card.title == "Page title" and card.image_url == "https://news.example/i.jpg"
+    assert "https://news.example/b" in seen
+
+
+async def test_endless_redirects_give_up(monkeypatch):
+    transport, seen = _card_fetches(
+        monkeypatch, lambda r: httpx.Response(302, headers={"location": "/again"}))
+    card = await bluesky.fetch_link_card("https://news.example/a", "Title", transport)
+    assert card.title == "Title"
+    assert len([url for url in seen if url.startswith("https://news.example")]) == bluesky.MAX_CARD_REDIRECTS + 1
+
+
+async def test_a_card_image_on_a_private_address_is_not_fetched(monkeypatch):
+    seen = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        return httpx.Response(200, content=b"\xff\xd8", headers={"content-type": "image/jpeg"})
+
+    monkeypatch.setattr(bluesky, "resolve_addresses", _resolve)
+    transport = httpx.MockTransport(handler)
+    assert await bluesky.fetch_thumbnail("http://router.example/cam.jpg", transport) is None
+    assert seen == []
+    assert await bluesky.fetch_thumbnail("https://news.example/i.jpg", transport) == b"\xff\xd8"
+
+
+async def test_a_host_that_does_not_resolve_is_not_fetched(monkeypatch):
+    async def fails(host):
+        raise OSError("no such host")
+
+    monkeypatch.setattr(bluesky, "resolve_addresses", fails)
+    assert not await bluesky._public("https://nowhere.example/a")

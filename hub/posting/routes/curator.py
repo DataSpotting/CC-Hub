@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import form_values
 from app.config import settings
 from app.database import get_db
-from app.models import EngagementSnapshot, PostLog, PublishedPost, ScheduledPost
+from app.models import EngagementSnapshot, PostLog, PostTest, PublishedPost, ScheduledPost
 from app.security import require_curator_token
 from app.timeutils import utcnow
 from app.uploads import UploadRejected, save_upload
@@ -91,6 +91,23 @@ class ThreadPartMeta(BaseModel):
     topic: str | None = Field(default=None, max_length=100)
 
 
+class CuratorAB(BaseModel):
+    """This post is one version of an A/B test the curator made.
+
+    Both versions carry the same ``ref``: the first hand-off makes the test, the
+    second joins it, and a retried hand-off changes nothing.
+    """
+
+    ref: str = Field(min_length=8, max_length=64)
+    label: Literal["A", "B"]
+    #: What the test changes (``ab_tests.CHANGE_KINDS``); anything else is "other".
+    change: str = Field(max_length=30)
+    name: str | None = Field(default=None, max_length=200)
+    #: What this version is ("no photo", "new wording: as a question").
+    description: str | None = Field(default=None, max_length=300)
+    expectation: str | None = Field(default=None, max_length=2000)
+
+
 class CuratorPost(BaseModel):
     idempotency_key: str = Field(min_length=8, max_length=64)
     text: str = Field(min_length=1, max_length=MAX_TEXT)
@@ -123,6 +140,7 @@ class CuratorPost(BaseModel):
     thread_numbered: bool = False
     #: In a thread, the link on the "first" post or at the end of the "last".
     thread_link: Literal["first", "last"] = "first"
+    ab: CuratorAB | None = None
     validate_only: bool = False
 
     def link_or_none(self) -> str | None:
@@ -343,6 +361,11 @@ async def create_post(body: CuratorPost, db: AsyncSession = Depends(get_db)):
     if time_error:
         return JSONResponse({"error": time_error, "platforms": {}}, status_code=422)
 
+    if body.ab is not None:
+        ab_problem = await _ab_problem(db, body)
+        if ab_problem:
+            return JSONResponse({"error": ab_problem, "platforms": {}}, status_code=422)
+
     images, unknown = resolve_images(body.images)
     if unknown:
         # Named so the curator can upload those again: housekeeping clears
@@ -423,7 +446,63 @@ async def create_post(body: CuratorPost, db: AsyncSession = Depends(get_db)):
     await db.refresh(post)
     scheduler_service.register(post.id, post.scheduled_time)
     logger.info("Curator post %s accepted for %s", post.id, ", ".join(platforms))
+    if body.ab is not None:
+        post_id = post.id
+        try:
+            await _join_test(db, body.ab, post_id)
+        except Exception:
+            # The post is accepted and scheduled; a test that could not be
+            # recorded must not turn that into a failure the curator retries.
+            await db.rollback()
+            logger.exception("Curator post %s could not join A/B test %s", post_id, body.ab.ref)
+        post = await db.get(ScheduledPost, post_id)
     return JSONResponse({**_summary(post), "platforms": verdicts}, status_code=201)
+
+
+async def _ab_problem(db: AsyncSession, body: CuratorPost) -> str | None:
+    """Why this version cannot be filed into its test, before anything is made."""
+    from services import ab_tests
+
+    if len(body.platforms) != 1:
+        return "An A/B test goes to one platform, so both versions reach the same followers."
+    existing = await db.scalar(select(PostTest).where(PostTest.external_ref == body.ab.ref))
+    if existing is None:
+        try:
+            await ab_tests.check_room(db, list(body.platforms), utcnow())
+        except ab_tests.TestError as exc:
+            return str(exc)
+    return None
+
+
+async def _join_test(db: AsyncSession, ab: CuratorAB, post_id: int) -> None:
+    """File the post into its test, making the test if this is the first version."""
+    from services import ab_tests
+
+    test = await db.scalar(select(PostTest.id).where(PostTest.external_ref == ab.ref))
+    if test is None:
+        try:
+            made = await ab_tests.create_test(
+                db,
+                name=ab.name or "A/B test from the curator",
+                change_kind=ab.change if ab.change in ab_tests.CHANGE_KINDS else "other",
+                expectation=ab.expectation,
+                variants=[("A", None), ("B", None)],
+                now=utcnow(),
+                source="curator",
+                external_ref=ab.ref,
+            )
+            await db.commit()
+            test = made.id
+        except IntegrityError:
+            # The other version's hand-off made it a moment ago.
+            await db.rollback()
+            test = await db.scalar(select(PostTest.id).where(PostTest.external_ref == ab.ref))
+    loaded = await ab_tests.load_test(db, test)
+    variant = ab_tests.variant_by_label(loaded, ab.label)
+    if ab.description and not variant.description:
+        variant.description = ab.description
+    await ab_tests.add_scheduled(db, loaded, ab.label, post_id)
+    await db.commit()
 
 
 @router.post("/media")

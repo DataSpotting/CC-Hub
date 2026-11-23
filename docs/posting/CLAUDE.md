@@ -1447,6 +1447,13 @@ or comment then. Where the post fits in one, `thread_link` changes nothing.
 `/platforms` reports `supports_threads`, and every check now returns `thread` per
 platform, so the curator can say how many posts it makes.
 
+**A curator hand-off can be one version of an A/B test** (`CuratorPost.ab`: `ref`, `label`,
+`change`, `name`, `description`, `expectation`). Both versions carry the same `ref`, which is the test's
+`external_ref`: the first hand-off makes the test (`source = "curator"`, after `check_room`), the second
+joins it (a race on the unique ref is caught), and a retried hand-off changes nothing. A version goes to
+one platform only (422 otherwise). Filing into the test happens after the post is committed and never
+fails it: the post is what matters, and a 5xx would make the curator send it again.
+
 **Curator photos arrive ahead of the post** (`POST /api/curator/media`, one image
 per request, stored by `save_upload` in `uploads/` like a Compose photo). The answer
 is a `media_id` -- the generated file name -- which the hand-off lists in `images`;

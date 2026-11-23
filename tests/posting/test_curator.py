@@ -910,3 +910,50 @@ async def test_two_posts_naming_one_photo_each_get_their_own_file(
     b = (await session.get(ScheduledPost, second.json()["id"])).options["image_paths"]
     assert a == [str(settings.uploads_dir / media_id)], "the first use keeps the upload"
     assert b != a and all(Path(p).is_file() for p in a + b)
+
+
+# --- A/B tests handed over by the curator ---
+
+
+async def test_two_versions_with_one_ref_make_one_test(client, session, registered):
+    from app.models import PostTest
+    from services import ab_tests
+
+    ab = {"ref": "pair-0123456789", "change": "wording", "name": "Fed: question or statement",
+          "expectation": "The question wins"}
+    first = await client.post("/api/curator/posts", headers=AUTH, json=body(
+        platforms={"bluesky": {}}, ab={**ab, "label": "A", "description": "as written"}))
+    second = await client.post("/api/curator/posts", headers=AUTH, json=body(
+        platforms={"bluesky": {}}, text="Did the Fed hold rates again? According to Reuters, yes.",
+        ab={**ab, "label": "B", "description": "new wording: as a question"}))
+    assert first.status_code == 201 and second.status_code == 201, second.text
+    # A retried hand-off changes nothing.
+    again = await client.post("/api/curator/posts", headers=AUTH, json=body(
+        idempotency_key="x" * 20, platforms={"bluesky": {}}, ab={**ab, "label": "B"}))
+    assert again.status_code == 201
+
+    await session.rollback()
+    (test,) = (await session.execute(select(PostTest))).scalars().all()
+    assert test.source == "curator" and test.change_kind == "wording" and test.expectation == "The question wins"
+    loaded = await ab_tests.load_test(session, test.id)
+    assert {v.label: v.description for v in loaded.variants} == {"A": "as written", "B": "new wording: as a question"}
+    assert {v.label: len(v.members) for v in loaded.variants} == {"A": 1, "B": 2}
+
+
+async def test_an_ab_version_goes_to_one_platform(client, session, registered):
+    answer = await client.post("/api/curator/posts", headers=AUTH, json=body(
+        ab={"ref": "pair-0123456789", "label": "A", "change": "photo"}))
+    assert answer.status_code == 422 and "one platform" in answer.json()["error"]
+
+
+async def test_a_third_running_test_is_refused_but_its_twin_joins(client, session, registered):
+    for n in range(2):
+        made = await client.post("/api/curator/posts", headers=AUTH, json=body(
+            platforms={"bluesky": {}}, ab={"ref": f"pair-{n:012d}", "label": "A", "change": "photo"}))
+        assert made.status_code == 201
+    third = await client.post("/api/curator/posts", headers=AUTH, json=body(
+        platforms={"bluesky": {}}, ab={"ref": "pair-999999999999", "label": "A", "change": "photo"}))
+    assert third.status_code == 422 and "already has 2 tests running" in third.json()["error"]
+    twin = await client.post("/api/curator/posts", headers=AUTH, json=body(
+        platforms={"bluesky": {}}, ab={"ref": "pair-000000000000", "label": "B", "change": "photo"}))
+    assert twin.status_code == 201, "the second version of a test already running is never refused"

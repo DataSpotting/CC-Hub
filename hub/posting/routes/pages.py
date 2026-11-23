@@ -19,6 +19,7 @@ from app.security import require_login
 from app.templating import templates
 from app.timeutils import to_local, utcnow
 from services import (
+    ab_tests,
     automation_service,
     calendar_service,
     posting_service,
@@ -194,6 +195,11 @@ async def dashboard(
                 schedule_notes.append({"schedule": schedule, "kind": "warn", "text": warning})
 
     best = await results_routes.top_posts(db)
+    platform_labels = {k: c.display_name for k, c in registry.ADAPTERS.items()}
+    test_results = [
+        {"test": t, "lines": ab_tests.summary_lines(t.verdict, platform_labels)}
+        for t in await ab_tests.recent_results(db, now)
+    ]
 
     cooldown = await settings_service.default_cooldown_days(db)
     pool = await quote_service.pool_status(db, cooldown_days=cooldown)
@@ -226,6 +232,7 @@ async def dashboard(
             "created_note": note,
             "schedule_notes": schedule_notes,
             "best": best,
+            "test_results": test_results,
             "platform_names": {k: c.display_name for k, c in registry.ADAPTERS.items()},
             "gap_days": gap_days,
             "threads": threads,

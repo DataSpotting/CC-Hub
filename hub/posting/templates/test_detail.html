@@ -1,0 +1,125 @@
+{% extends "base.html" %}
+{% block title %}{{ test.name }}{% endblock %}
+
+{% block jump %}
+<a href="#result">Result</a>
+<a href="#versions">Versions</a>
+<a href="#details">Details</a>
+{% endblock %}
+
+{% macro num(v) %}{{ '—' if v is none else '{:,}'.format(v) }}{% endmacro %}
+{% macro rate(v) %}{{ '—' if v is none else '{:,.1f}'.format(v) }}{% endmacro %}
+
+{% macro table(comparison, title) %}
+  <h3>{{ title }}</h3>
+  {% if not comparison.platforms %}
+  <p class="small muted">Nothing to compare: no platform has posts from two versions yet.</p>
+  {% endif %}
+  {% for p in comparison.platforms + ([comparison.total] if comparison.total else []) %}
+  <div class="test-platform">
+    <strong>{{ 'All platforms together' if p.platform == 'all' else platform_names.get(p.platform, p.platform) }}</strong>
+    {% if p.checkpoint %}<span class="small muted">day-{{ p.checkpoint }} reading{% if not p.per_follower %}; no follower count for every version, so raw interactions are compared{% endif %}</span>
+    {% else %}<span class="small muted">waiting for a reading every version has</span>{% endif %}
+    <div class="table-wrap"><table class="small">
+      <thead><tr><th>Version</th><th>Posts</th><th>Interactions</th><th>Followers</th><th>Per 1k followers</th><th>Views</th><th>Comments</th></tr></thead>
+      <tbody>{% for v in p.variants %}<tr class="{{ 'test-winner' if p.winner == v.label }}">
+        <td><strong>{{ v.label }}</strong>{% if v.description %} <span class="muted">{{ v.description }}</span>{% endif %}{% if p.winner == v.label %} <span class="badge badge-success">won{% if p.margin is not none %} +{{ p.margin }}%{% endif %}</span>{% endif %}</td>
+        <td>{{ v.posts|length }}</td><td>{{ num(v.interactions) }}</td><td>{{ num(v.followers) }}</td><td>{{ rate(v.per_1k) }}</td><td>{{ num(v.views) }}</td><td>{{ v.comments }}</td>
+      </tr>{% endfor %}</tbody>
+    </table></div>
+    {% if p.winner == 'tie' %}<p class="small">A tie.</p>{% endif %}
+  </div>
+  {% endfor %}
+{% endmacro %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ test.name }}</h1>
+    <p class="subtitle">{{ kinds.get(test.change_kind, test.change_kind) }} ·
+      {% if test.status == 'open' %}running since {{ test.created_at|localtime }}{% else %}closed {{ test.closed_at|localtime }}{% endif %}
+      {% if test.source != 'manual' %} · made on {{ test.source|capitalize }}{% endif %}
+      {% if test.excluded %} · <span class="badge badge-warn">not counted</span>{% endif %}</p>
+  </div>
+  <div class="row-actions"><a class="btn" href="/tests">All tests</a></div>
+</div>
+
+{% if message %}<div class="alert alert-success">{{ message }}</div>{% endif %}
+{% if error %}<div class="alert alert-error">{{ error }}</div>{% endif %}
+
+<div class="card" id="result">
+  <h2>Result</h2>
+  {% if test.expectation %}<p><span class="muted">You expected:</span> {{ test.expectation }}</p>{% endif %}
+  {% if test.status == 'closed' %}
+    {% for line in summary %}<p><strong>{{ line }}</strong></p>{% endfor %}
+    {% if (test.verdict or {}).get('note') %}<p class="small muted">{{ test.verdict.note }}</p>{% endif %}
+  {% else %}
+    <p class="small muted">Closes itself once every version has its 7-day reading{% if week.waiting %}; {{ week.waiting }} post{{ 's' if week.waiting != 1 }} still to go out{% endif %}.</p>
+  {% endif %}
+  {{ table(week, 'At 7 days') }}
+  {{ table(month, 'At 30 days') }}
+  {% if week.unmatched %}<p class="small muted">Version{{ 's' if week.unmatched|length > 1 }} {{ week.unmatched|join(', ') }} {{ 'have' if week.unmatched|length > 1 else 'has' }} no post on a platform another version is on, so {{ 'they are' if week.unmatched|length > 1 else 'it is' }} not compared.</p>{% endif %}
+</div>
+
+<div class="card" id="versions">
+  <h2>Versions</h2>
+  {% for e in entries %}
+  <h3>{{ e.variant.label }}{% if e.variant.description %} <span class="muted small">{{ e.variant.description }}</span>{% endif %}</h3>
+  {% if e.posts or e.waiting %}
+  <ul class="small">
+    {% for p in e.posts %}<li>{{ platform_names.get(p.platform, p.platform) }}, {{ p.posted_at|localtime }}{% if p.origin == 'manual' %} (by hand){% endif %}:
+      {{ (p.text_sent or p.quote_text or '(no text)')|truncate(100) }}
+      {% if p.permalink %}<a href="{{ p.permalink }}" target="_blank" rel="noopener">open</a>{% endif %}
+      {% set mid = member_of.get((p.id, None)) or member_of.get((None, p.post_id)) %}
+      {% if mid %}<form method="post" action="/tests/{{ test.id }}/members/{{ mid }}/remove" class="inline-form"><button class="btn btn-ghost btn-sm" type="submit">Take out</button></form>{% endif %}</li>
+    {% endfor %}
+    {% for s in e.waiting %}<li>Post #{{ s.id }} ({{ s.status }}), {{ s.scheduled_time|localtime }}: {{ (s.custom_text or '')|truncate(100) }} <a href="/posts/{{ s.id }}/edit">edit</a>
+      {% set mid = member_of.get((None, s.id)) %}{% if mid %}<form method="post" action="/tests/{{ test.id }}/members/{{ mid }}/remove" class="inline-form"><button class="btn btn-ghost btn-sm" type="submit">Take out</button></form>{% endif %}</li>{% endfor %}
+  </ul>
+  {% else %}<p class="small muted">No posts yet.</p>{% endif %}
+  {% endfor %}
+
+  <h3>Add a post by its link</h3>
+  <p class="subtitle small">For a post made on the platform itself. Paste its address; if this app has not found it yet, the account is looked through for it (the last year).</p>
+  <form method="post" action="/tests/{{ test.id }}/link" class="field-row">
+    <div class="field"><label for="l-url">Link</label><input id="l-url" name="url" type="url" required maxlength="1000" placeholder="https://bsky.app/profile/…/post/…"></div>
+    <div class="field"><label for="l-label">Version</label><select id="l-label" name="label">{% for label in labels %}<option>{{ label }}</option>{% endfor %}</select></div>
+    <div class="field"><label>&nbsp;</label><button type="submit" class="btn">Add</button></div>
+  </form>
+</div>
+
+<div class="card" id="details">
+  <h2>Details</h2>
+  <form method="post" action="/tests/{{ test.id }}/update">
+    <div class="field"><label for="d-name">Name</label><input type="text" id="d-name" name="name" value="{{ test.name }}" required maxlength="200"></div>
+    <div class="field"><label for="d-kind">What it changes</label>
+      <select id="d-kind" name="change_kind">{% for k, label in kinds.items() %}<option value="{{ k }}" {{ 'selected' if k == test.change_kind }}>{{ label }}</option>{% endfor %}</select></div>
+    <div class="field"><label for="d-guess">What you expected</label><textarea id="d-guess" name="expectation" rows="2" maxlength="2000">{{ test.expectation or '' }}</textarea></div>
+    <div class="field-row">{% for v in test.variants %}
+      <div class="field"><label for="d-{{ v.label }}">Version {{ v.label }} is</label><input type="text" id="d-{{ v.label }}" name="desc_{{ v.label }}" value="{{ v.description or '' }}" maxlength="300"></div>
+    {% endfor %}</div>
+    <label class="check"><input type="checkbox" name="excluded" {{ 'checked' if test.excluded }}> Don't count this test</label>
+    <div class="field"><label for="d-why">Why not (a big account reshared one version, one was deleted, breaking news…)</label>
+      <input type="text" id="d-why" name="excluded_reason" value="{{ test.excluded_reason or '' }}" maxlength="300"></div>
+    <button type="submit" class="btn btn-primary">Save</button>
+  </form>
+  <div class="row-actions" style="margin-top:.8rem">
+    {% if test.status == 'open' %}
+    <form method="post" action="/tests/{{ test.id }}/close"><button type="submit" class="btn">Close now with what it has</button></form>
+    {% else %}
+    <form method="post" action="/tests/{{ test.id }}/reopen"><button type="submit" class="btn">Reopen</button></form>
+    {% endif %}
+    <form method="post" action="/tests/{{ test.id }}/delete" data-confirm="Delete this test? Its posts are not touched."><button type="submit" class="btn btn-danger">Delete test</button></form>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.querySelectorAll('form[data-confirm]').forEach(function (form) {
+  form.addEventListener('submit', function (event) {
+    if (!confirm(form.dataset.confirm)) event.preventDefault();
+  });
+});
+</script>
+{% endblock %}

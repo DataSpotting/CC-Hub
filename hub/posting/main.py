@@ -29,6 +29,7 @@ from app.routes import (
     posts,
     quotes,
     results,
+    tests,
 )
 from app.security import LoginRedirect, login_redirect_response, require_login
 from services import automation_service
@@ -137,5 +138,6 @@ app.include_router(memes.router)
 app.include_router(gifs.router)
 app.include_router(library.router)
 app.include_router(results.router)
+app.include_router(tests.router)
 app.include_router(curator.router)
 app.include_router(export.router)

@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}New A/B test{% endblock %}
+
+{% block jump %}{% if posts %}
+<a href="#test">The test</a>
+<a href="#versions">Versions</a>
+{% endif %}{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>New A/B test</h1>
+    <p class="subtitle">Say what the test changes and what you expect, then put each post in its version. Make A the usual way and B the version with the change.</p>
+  </div>
+  <div class="row-actions"><a class="btn" href="/results#posts">Back to Results</a></div>
+</div>
+
+{% if error %}<div class="alert alert-error">{{ error }}</div>{% endif %}
+
+{% if not posts %}
+<div class="empty">No posts were ticked. Tick two or more posts on <a href="/results#posts">Results</a>, then press <strong>Start an A/B test with the ticked posts</strong>.</div>
+{% else %}
+<form method="post" action="/tests">
+  {% for p in posts %}<input type="hidden" name="pp" value="{{ p.id }}">{% endfor %}
+  <div class="card" id="test">
+    <h2>The test</h2>
+    <div class="field"><label for="t-name">Name</label>
+      <input type="text" id="t-name" name="name" required maxlength="200" placeholder="Photo or no photo, news post"></div>
+    <div class="field"><label for="t-kind">What it changes (one thing)</label>
+      <select id="t-kind" name="change_kind" required>{% for k, label in kinds.items() %}<option value="{{ k }}">{{ label }}</option>{% endfor %}</select></div>
+    <div class="field"><label for="t-guess">What do you expect, and why?</label>
+      <textarea id="t-guess" name="expectation" rows="2" maxlength="2000" placeholder="B does better: a photo stops the scroll."></textarea>
+      <p class="hint">Written now, before the numbers come in, so you can see later whether your instinct was right.</p></div>
+    <div class="field-row">
+      <div class="field"><label for="t-a">Version A is</label><input type="text" id="t-a" name="desc_A" maxlength="300" placeholder="without a photo"></div>
+      <div class="field"><label for="t-b">Version B is</label><input type="text" id="t-b" name="desc_B" maxlength="300" placeholder="with a photo"></div>
+      <div class="field"><label for="t-c">Version C is (if any)</label><input type="text" id="t-c" name="desc_C" maxlength="300"></div>
+    </div>
+  </div>
+
+  <div class="card" id="versions">
+    <h2>Versions</h2>
+    <p class="subtitle small">Only posts on the same platform are compared with each other.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Posted</th><th>Where</th><th>Post</th><th>Version</th></tr></thead>
+      <tbody>{% for p in posts %}{% set is_last = loop.last %}<tr>
+        <td class="small nowrap">{{ p.posted_at|localtime }}</td>
+        <td class="small">{{ platform_names.get(p.platform, p.platform) }}{% if p.origin == 'manual' %}<br><span class="badge badge-neutral">by hand</span>{% endif %}</td>
+        <td class="small">{{ (p.text_sent or p.quote_text or '(no text)')|truncate(140) }}</td>
+        <td><select name="v_{{ p.id }}" aria-label="Version for this post">{% for label in labels[:3] %}<option value="{{ label }}" {{ 'selected' if label == ('B' if is_last else 'A') }}>{{ label }}</option>{% endfor %}</select></td>
+      </tr>{% endfor %}</tbody>
+    </table></div>
+    <button type="submit" class="btn btn-primary">Start the test</button>
+  </div>
+</form>
+{% endif %}
+{% endblock %}

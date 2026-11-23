@@ -31,11 +31,12 @@ from app.models import (
     AccountSnapshot,
     EngagementSnapshot,
     PostComment,
+    PostTest,
     PublishedPost,
     ScheduledPost,
 )
 from app.security import require_metrics_token
-from services import post_kinds
+from services import ab_tests, post_kinds
 
 router = APIRouter(
     prefix="/api/export",
@@ -280,6 +281,57 @@ async def comments(
         }
         for r in rows
     ]
+    return _page(items, after_id, limit)
+
+
+@router.get("/tests")
+async def tests(
+    after_id: int = Query(0, ge=0),
+    limit: int = Query(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
+    db: AsyncSession = Depends(get_db),
+):
+    """A/B tests: each version's posts (``published_post_id`` as in ``/posts``) and the verdict.
+
+    A test changes after it is made -- posts are added, it closes, it is excluded --
+    so the caller re-reads them all each time; there are only ever a few hundred.
+    ``change_kind`` is what the test changed, for pooling tests that changed the same
+    thing; ``B`` is the changed version by convention. ``verdict`` is the comparison
+    kept when the test closed (per platform: checkpoint, winner, margin, and each
+    version's interactions, followers and per-1k), None while it runs. ``excluded``
+    tests are left out of any total. ``waiting_scheduled_post_ids`` are posts still to
+    go out.
+    """
+    found = (
+        await db.scalars(select(PostTest.id).where(PostTest.id > after_id).order_by(PostTest.id).limit(limit + 1))
+    ).all()
+    items = []
+    for test_id in found:
+        test = await ab_tests.load_test(db, test_id)
+        entries = await ab_tests.variant_posts(db, test)
+        items.append(
+            {
+                "id": test.id,
+                "name": test.name,
+                "change_kind": test.change_kind,
+                "expectation": test.expectation,
+                "status": test.status,
+                "excluded": bool(test.excluded),
+                "excluded_reason": test.excluded_reason,
+                "source": test.source,
+                "created_at": _iso(test.created_at),
+                "closed_at": _iso(test.closed_at),
+                "verdict": test.verdict,
+                "variants": [
+                    {
+                        "label": e.variant.label,
+                        "description": e.variant.description,
+                        "published_post_ids": [p.id for p in e.posts],
+                        "waiting_scheduled_post_ids": [w.id for w in e.waiting],
+                    }
+                    for e in entries
+                ],
+            }
+        )
     return _page(items, after_id, limit)
 
 

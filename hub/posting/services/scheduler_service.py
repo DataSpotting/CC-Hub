@@ -389,6 +389,17 @@ class SchedulerService:
             self.schedule_metrics(later)
         except Exception:
             logger.exception("The engagement pass failed; posting is unaffected")
+        # After the readings, so a test whose 7-day reading just came in closes today.
+        try:
+            from app import database
+            from services import ab_tests
+
+            async with database.SessionLocal() as session:
+                closed = await ab_tests.close_due(session, utcnow())
+            if closed:
+                logger.info("Closed %d A/B test(s): %s", len(closed), closed)
+        except Exception:
+            logger.exception("Closing finished A/B tests failed; posting is unaffected")
 
     async def _cleanup_media(self, post_id: int) -> None:
         """Never raises: a file that cannot be deleted is housekeeping's."""

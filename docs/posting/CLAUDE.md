@@ -1339,6 +1339,34 @@ run against fakes; check it on a real account. There is no backfill: past readin
 overwritten, so a thread read before this change stays first-post-only until "Refresh now"
 re-reads the last 30 days.
 
+**A/B tests group posts that are the same idea done differently** (`services/ab_tests.py`,
+`app/routes/tests.py`, `/tests`, tables `post_tests` / `post_test_variants` / `post_test_members`,
+the operator's design, 2026-11-23). A test changes one thing (`CHANGE_KINDS`) and has versions A, B...;
+B is the version *with* the thing (the photo, the link, the new wording), so a pooled "B won" reads
+as "the change won". A member is a live platform post (`published_post_id`, so posts made by hand and
+found on the account join like any other) or a post still to go out (`scheduled_post_id`, counting with
+every platform post it becomes) -- `test_id` sits on the member so the database refuses one post in two
+versions. **The comparison is fair by construction** (`compare`): platform by platform only; at one
+checkpoint for every post on that platform, day 7 by preference, else the smallest later one they all
+have -- never a 30-day reading against a 1-day one; per 1,000 followers on each post's day
+(`AccountSnapshot`, the latest on or before it), falling back to raw interactions, and saying so, when
+a version has no count; a total across platforms only when every version went to the same ones.
+"Interactions" is `EngagementSnapshot.interactions`, the app's one definition (likes, reposts, replies,
+quotes; own replies already out), not one of its own. **A test closes itself** in the daily engagement
+pass (`close_due`, after the readings) once every version can be compared, keeping that `verdict` so a
+later reading cannot change the result; with no comparable reading 45 days after its newest post it
+closes without one. The dashboard shows tests closed in the last week; `excluded` ("don't count this
+test", with a reason) keeps one out of the dashboard and every total without deleting it. The operator
+writes the expected result first (`expectation`). `MAX_RUNNING_PER_PLATFORM` (2) is checked by
+`check_room` for tests that schedule new posts. **Add by link** (`find_by_link`) matches a pasted
+address against stored posts by `link_keys` / `row_keys` (the address without its query, and id-like
+path parts; a Facebook id contributes only its post half, never the Page's, which is in every link),
+and otherwise lists the account for a year, adds what it finds as made by hand and reads the post once.
+Meta's permalinks and that matching have only run against fakes. The test page compares, which is
+analysis in this app: it is there because the metrics app could not be changed when this was built;
+`/api/export/tests` (whole list each time, tests change) hands it all over, and the pooled lessons
+belong there.
+
 ## News curator
 
 **The curator lives in DataSpotting/CC-news-curator and runs on the operator's

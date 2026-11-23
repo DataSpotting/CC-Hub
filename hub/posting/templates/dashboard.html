@@ -176,6 +176,18 @@
   {% endif %}
 </div>
 
+{% if test_results %}
+<div class="card" id="tests">
+  <h2><a href="/tests">A/B test results</a></h2>
+  <ul class="test-list">
+  {% for r in test_results %}
+    <li><a href="/tests/{{ r.test.id }}"><strong>{{ r.test.name }}</strong></a>
+      {% for line in r.lines %}<div class="small">{{ line }}</div>{% else %}<div class="small muted">Closed with nothing to compare.</div>{% endfor %}</li>
+  {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
 {% if best %}
 <div class="card" id="best">
   <h2><a href="/results?period=7&amp;sort=interactions">Best this week</a></h2>

@@ -743,3 +743,104 @@ class AccountSnapshot(Base):
     __table_args__ = (
         UniqueConstraint("platform", "day", name="uq_account_snapshots_platform_day"),
     )
+
+
+# --- A/B tests ----------------------------------------------------------------
+
+
+class PostTest(Base):
+    """An A/B test: posts that are the same idea done differently, to compare.
+
+    Each test changes one thing (``change_kind``), so a result can be put down to
+    it, and tests that changed the same thing can be pooled by the metrics app.
+    The operator writes the expected result first (``expectation``), so it is
+    on record before the numbers come in. ``verdict`` is written when the test
+    closes (``services/ab_tests.close_due``): the comparison at the 7-day
+    reading, kept so a later reading or a deleted post cannot change the result
+    after the fact. ``excluded`` keeps a test whose result is not to be trusted
+    (a big account reshared one version) out of every total, without deleting it.
+    """
+
+    __tablename__ = "post_tests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    change_kind: Mapped[str] = mapped_column(String(30), nullable=False)
+    expectation: Mapped[str | None] = mapped_column(Text)
+    #: "open" until the readings to compare are in, then "closed".
+    status: Mapped[str] = mapped_column(
+        String(20), default="open", server_default="open", nullable=False
+    )
+    excluded: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", nullable=False
+    )
+    excluded_reason: Mapped[str | None] = mapped_column(String(300))
+    #: "manual" (posts marked on the Results page), "compose" or "curator".
+    source: Mapped[str] = mapped_column(
+        String(20), default="manual", server_default="manual", nullable=False
+    )
+    #: The curator's key for a test it handed over, so a retried hand-off joins
+    #: the same test rather than starting a second.
+    external_ref: Mapped[str | None] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    verdict: Mapped[dict | None] = mapped_column(JSON)
+
+    variants: Mapped[list[PostTestVariant]] = relationship(
+        back_populates="test", cascade="all, delete-orphan", order_by="PostTestVariant.label"
+    )
+
+    __table_args__ = (Index("ix_post_tests_status", "status"),)
+
+
+class PostTestVariant(Base):
+    """One version in a test: "A", "B"... and what it is ("with photo")."""
+
+    __tablename__ = "post_test_variants"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    test_id: Mapped[int] = mapped_column(
+        ForeignKey("post_tests.id", ondelete="CASCADE"), nullable=False
+    )
+    label: Mapped[str] = mapped_column(String(5), nullable=False)
+    description: Mapped[str | None] = mapped_column(String(300))
+
+    test: Mapped[PostTest] = relationship(back_populates="variants")
+    members: Mapped[list[PostTestMember]] = relationship(
+        back_populates="variant", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (UniqueConstraint("test_id", "label", name="uq_post_test_variant_label"),)
+
+
+class PostTestMember(Base):
+    """A post in a version: a live post on one platform, or a post still to go out.
+
+    A post still to go out (``scheduled_post_id``) counts with every platform
+    post it becomes (``published_posts.post_id``), so the Make A/B test button
+    can file both versions before either has been sent. ``test_id`` is repeated
+    here so the database itself refuses one post in two versions of a test.
+    """
+
+    __tablename__ = "post_test_members"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    test_id: Mapped[int] = mapped_column(
+        ForeignKey("post_tests.id", ondelete="CASCADE"), nullable=False
+    )
+    variant_id: Mapped[int] = mapped_column(
+        ForeignKey("post_test_variants.id", ondelete="CASCADE"), nullable=False
+    )
+    published_post_id: Mapped[int | None] = mapped_column(
+        ForeignKey("published_posts.id", ondelete="SET NULL")
+    )
+    scheduled_post_id: Mapped[int | None] = mapped_column(
+        ForeignKey("scheduled_posts.id", ondelete="SET NULL")
+    )
+
+    variant: Mapped[PostTestVariant] = relationship(back_populates="members")
+
+    __table_args__ = (
+        UniqueConstraint("test_id", "published_post_id", name="uq_post_test_member_published"),
+        UniqueConstraint("test_id", "scheduled_post_id", name="uq_post_test_member_scheduled"),
+    )

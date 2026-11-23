@@ -17,7 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import form_values
 from app.database import get_db
-from app.models import EngagementSnapshot, PublishedPost, QuoteSchedule, ScheduledPost
+from app.models import (
+    EngagementSnapshot,
+    PostTest,
+    PublishedPost,
+    QuoteSchedule,
+    ScheduledPost,
+)
 from app.redirects import see_other
 from app.routes.calendar_view import TYPE_NAMES
 from app.security import require_login
@@ -225,6 +231,10 @@ async def results_page(
     ]
 
     schedules = list((await db.execute(select(QuoteSchedule).order_by(QuoteSchedule.id))).scalars())
+    open_tests = list(
+        (await db.execute(select(PostTest).where(PostTest.status == "open").order_by(PostTest.created_at.desc())))
+        .scalars()
+    )
     return templates.TemplateResponse(
         request,
         "results.html",
@@ -246,6 +256,7 @@ async def results_page(
             },
             "checkpoints": engagement_service.CHECKPOINTS,
             "history_rows": history_rows,
+            "open_tests": open_tests,
             "message": message,
             "error": error,
         },

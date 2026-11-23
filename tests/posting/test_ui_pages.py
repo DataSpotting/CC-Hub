@@ -42,6 +42,7 @@ async def test_every_page_has_a_sticky_header_with_jump_links(client, session): 
         "/posts/calendar": "#calendar",
         "/library": "#photos",
         "/results": "#posts",
+        "/tests": "#running",
     }
     for path, anchor in expected.items():
         html = (await client.get(path)).text
@@ -53,7 +54,7 @@ async def test_every_page_has_a_sticky_header_with_jump_links(client, session): 
 async def test_jump_targets_exist_on_each_page(client, session):  # session: start from a clean database
     import re
 
-    for path in ["/", "/compose", "/posts", "/posts/calendar", "/quotes", "/authors", "/library", "/automation", "/automation/new", "/results", "/settings"]:
+    for path in ["/", "/compose", "/posts", "/posts/calendar", "/quotes", "/authors", "/library", "/automation", "/automation/new", "/results", "/tests", "/settings"]:
         html = (await client.get(path)).text
         nav = html[html.index('class="subnav"'):]
         nav = nav[: nav.index("</nav>")]

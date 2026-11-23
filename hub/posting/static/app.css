@@ -282,7 +282,7 @@ label {
   margin-bottom: .3rem;
 }
 
-input[type=text], input[type=password], input[type=number],
+input[type=text], input[type=url], input[type=password], input[type=number],
 input[type=datetime-local], input[type=file], select, textarea {
   width: 100%;
   padding: .55rem .7rem;
@@ -919,3 +919,11 @@ a.stat-link .go { color: var(--muted); font-size: .78rem; margin-top: .35rem; }
 .kind-thread { border-left-color: var(--s2); }
 .kind-video { border-left-color: var(--s8); }
 .kind-outside { border-left-style: dashed; color: var(--muted); }
+
+/* A/B tests */
+.test-list { list-style: none; padding: 0; margin: 0; }
+.test-list li { padding: .5rem 0; border-bottom: 1px solid var(--border); }
+.test-list li:last-child { border-bottom: 0; }
+.test-platform { margin: .8rem 0 1rem; }
+.test-winner td { background: color-mix(in srgb, var(--ok, #2e7d32) 10%, transparent); }
+.results-pick { display: flex; flex-wrap: wrap; gap: .5rem; align-items: flex-end; margin-top: .75rem; }

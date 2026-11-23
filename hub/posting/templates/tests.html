@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}A/B tests{% endblock %}
+
+{% block jump %}
+<a href="#running">Running</a>
+<a href="#lessons">Lessons</a>
+<a href="#finished">Finished</a>
+{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>A/B tests</h1>
+    <p class="subtitle">The same idea posted in two (or more) versions that differ in one thing, to see which does better.
+      Versions are compared on the same platform, at the same age (the 7-day reading), per 1,000 followers on the day each went out.
+      Start one by ticking posts on <a href="/results#posts">Results</a>, or with <strong>Make A/B test</strong> on Compose.</p>
+  </div>
+</div>
+
+{% if message %}<div class="alert alert-success">{{ message }}</div>{% endif %}
+{% if error %}<div class="alert alert-error">{{ error }}</div>{% endif %}
+
+<div class="card" id="running">
+  <h2>Running</h2>
+  {% if open %}
+  <ul class="test-list">
+    {% for t in open %}
+    <li><a href="/tests/{{ t.id }}"><strong>{{ t.name }}</strong></a>
+      <span class="badge badge-neutral">{{ kinds.get(t.change_kind, t.change_kind) }}</span>
+      <span class="small muted">started {{ t.created_at|localtime }}</span>
+      {% if t.excluded %}<span class="badge badge-warn">not counted</span>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% else %}<div class="empty">No test is running.</div>{% endif %}
+</div>
+
+<div class="card" id="lessons">
+  <h2>Lessons so far</h2>
+  <p class="subtitle small">Each finished, counted test, by what it changed. B is the changed version, so “B won” reads as “the change won”.
+    A single test is an anecdote: trust a pattern only once several tests agree. The metrics app will pool these properly.</p>
+  {% if pooled %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>What changed</th><th>Tests</th><th>Who won (each platform counts once)</th></tr></thead>
+    <tbody>{% for p in pooled %}<tr>
+      <td>{{ p.label }}</td><td>{{ p.tests }}</td>
+      <td class="small">{% for label, n in p.wins.items() %}{{ label }} won {{ n }}{{ ', ' if not loop.last }}{% endfor %}{% if p.ties %}{{ ', ' if p.wins }}{{ p.ties }} tie{{ 's' if p.ties != 1 }}{% endif %}{% if not p.wins and not p.ties %}<span class="muted">nothing to compare</span>{% endif %}</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}<div class="empty">No finished tests yet.</div>{% endif %}
+</div>
+
+<div class="card" id="finished">
+  <h2>Finished</h2>
+  {% if closed %}
+  <ul class="test-list">
+    {% for t in closed %}
+    <li><a href="/tests/{{ t.id }}"><strong>{{ t.name }}</strong></a>
+      <span class="badge badge-neutral">{{ kinds.get(t.change_kind, t.change_kind) }}</span>
+      {% if t.excluded %}<span class="badge badge-warn">not counted</span>{% endif %}
+      <span class="small muted">closed {{ t.closed_at|localtime }}</span>
+      {% for line in summary(t) %}<div class="small">{{ line }}</div>{% endfor %}</li>
+    {% endfor %}
+  </ul>
+  {% else %}<div class="empty">None yet. A test closes itself once every version has its 7-day reading.</div>{% endif %}
+</div>
+{% endblock %}

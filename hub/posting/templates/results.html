@@ -87,15 +87,18 @@
 <div class="card" id="posts">
   <h2>Posts</h2>
   {% if rows %}
+  <form id="test-pick" method="get" action="/tests/new"></form>
   <div class="table-wrap">
     <table class="results-table">
       <thead><tr>
+        <th title="Tick posts to compare them in an A/B test">A/B</th>
         <th>Posted</th><th>Where</th><th>Post</th>
         <th title="Likes, or score on Reddit">Likes</th><th title="Reposts, boosts, shares">Reposts</th><th title="Replies, comments">Replies</th><th>Quotes</th><th>Views</th><th>Saves</th><th title="Readings taken at 1, 7, 15 and 30 days">Read</th>
       </tr></thead>
       <tbody>
       {% for r in rows %}
         <tr>
+          <td><input type="checkbox" name="pp" value="{{ r.post.id }}" form="test-pick" aria-label="Pick this post for an A/B test"></td>
           <td class="small">{{ r.post.posted_at|localtime }}</td>
           <td class="small">{{ platform_names.get(r.post.platform, r.post.platform) }}
             <br>{{ kind_badge(kind_of_published(r.post)) }}
@@ -143,6 +146,16 @@
       {% endfor %}
       </tbody>
     </table>
+  </div>
+  <div class="results-pick">
+    <button type="submit" class="btn" form="test-pick">Start an A/B test with the ticked posts</button>
+    {% if open_tests %}
+    <span class="small muted">or add them to</span>
+    <select name="test_id" form="test-pick" aria-label="Test to add the ticked posts to">{% for t in open_tests %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}</select>
+    <select name="label" form="test-pick" aria-label="Version">{% for label in ['A', 'B', 'C', 'D'] %}<option>{{ label }}</option>{% endfor %}</select>
+    <button type="submit" class="btn" form="test-pick" formaction="/tests/add-posts" formmethod="post">Add</button>
+    {% endif %}
+    <a class="small" href="/tests">All tests</a>
   </div>
   {% if page > 0 or more %}
   <div class="row-actions" style="margin-top:.75rem">

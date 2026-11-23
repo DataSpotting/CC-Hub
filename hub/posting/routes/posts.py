@@ -13,6 +13,7 @@ import re
 import shutil
 import uuid
 import weakref
+from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -25,11 +26,11 @@ from sqlalchemy.orm import joinedload
 from app import card_form, form_values
 from app.config import settings
 from app.database import get_db
-from app.models import Author, AuthorImage, Quote, QuoteSchedule, ScheduledPost
+from app.models import Author, AuthorImage, PostTest, Quote, QuoteSchedule, ScheduledPost
 from app.redirects import see_other
 from app.security import require_login
 from app.templating import templates
-from app.timeutils import format_local_input, parse_local_input, utcnow
+from app.timeutils import format_local, format_local_input, parse_local_input, utcnow
 from app.uploads import UploadRejected, discard, save_upload
 from services import (
     automation_service,
@@ -381,6 +382,7 @@ async def compose_page(
         request,
         "compose.html",
         {
+            "ab_kinds": _ab_kinds(),
             "platforms": platform_cards,
             "authors": authors,
             "error": error,
@@ -835,6 +837,19 @@ async def create_post(
     typed = form_values.digits(cooldown_raw)
     cooldown_days = fallback_cooldown if typed is None else min(typed, MAX_COOLDOWN_DAYS)
 
+    if form.get("ab_test") == "on":
+        if recurrence:
+            return fail("An A/B test goes out once; it cannot repeat on a schedule.")
+        if content_type != "custom_text":
+            return fail("Make A/B test takes an ordinary post or a thread, not a quote.")
+        if len(platforms) != 1:
+            return fail("An A/B test goes to one platform, so both versions reach the same followers. Tick just one.")
+        return await _create_ab_test(
+            db, form, platforms=platforms, custom_text=custom_text, headline=headline,
+            options=options, image_paths=image_paths, scheduled_time=scheduled_time,
+            cooldown_days=cooldown_days, fail=fail,
+        )
+
     post = ScheduledPost(
         source=source,
         content_type=content_type,
@@ -874,6 +889,103 @@ async def create_post(
         scheduler_service.register(post.id, post.scheduled_time)
 
     return see_other("/", created=post.id, library=library_note, note=" ".join(send_notes) or None)
+
+
+def _ab_kinds() -> dict[str, str]:
+    """What Make A/B test can change, with the labels the tests use."""
+    from services import ab_tests, ab_variants
+
+    return {k: ab_tests.CHANGE_KINDS[k] for k in ab_variants.BUTTON_KINDS}
+
+
+async def _create_ab_test(db, form, *, platforms, custom_text, headline, options, image_paths,
+                          scheduled_time, cooldown_days, fail):
+    """Schedule the composed post (B) and the same post without the thing tested (A),
+    a few hours apart on one platform, and file both into a new test.
+
+    Which goes first alternates from test to test, so the second slot's handicap
+    (followers who just saw the first) falls on A and B equally over time.
+    """
+    from app.routes.post_edit import _copy_upload
+    from services import ab_tests, ab_variants
+
+    (platform, platform_options), = platforms.items()
+    kind = str(form.get("ab_change") or "")
+    gap = form_values.digits(form.get("ab_gap_hours"))
+    gap = min(max(gap if gap is not None else ab_variants.DEFAULT_GAP_HOURS, 1), ab_variants.MAX_GAP_HOURS)
+    try:
+        await ab_tests.check_room(db, [platform], utcnow())
+        a, b = ab_variants.make_pair(kind, platform, custom_text=custom_text, options=options,
+                                     platform_options=platform_options, b_text=str(form.get("ab_text") or ""))
+    except ab_tests.TestError as exc:
+        return fail(str(exc))
+    for version in (a, b):
+        thread = version.options.get("thread")
+        problems, _notes = _shaping_notes(
+            version.custom_text or "", thread, version.options, {platform: version.platform_options},
+            version.options.get("image_paths") or [],
+        )
+        if problems:
+            return fail("Version " + ("A" if version is a else "B") + ": " + " ".join(problems))
+
+    # A never shares B's photo files: the first to go out deletes its own.
+    copies: list[str] = []
+    if a.options.get("image_paths"):
+        for raw in a.options["image_paths"]:
+            copy_path = _copy_upload(raw)
+            if copy_path is None:
+                discard(copies)
+                return fail("A photo went missing while the versions were made; attach it again.")
+            copies.append(copy_path)
+        a.options["image_paths"] = copies
+
+    earlier = await db.scalar(
+        select(func.count(PostTest.id)).where(PostTest.source.in_(("compose", "curator")))
+    ) or 0
+    a_first = earlier % 2 == 0
+    later = scheduled_time + timedelta(hours=gap)
+    when = {"A": scheduled_time if a_first else later, "B": later if a_first else scheduled_time}
+    try:
+        test = await ab_tests.create_test(
+            db,
+            name=str(form.get("ab_name") or "").strip() or ab_variants.test_name(kind, custom_text),
+            change_kind=kind,
+            expectation=str(form.get("ab_expectation") or ""),
+            variants=[("A", a.description), ("B", b.description)],
+            now=utcnow(),
+            source="compose",
+        )
+        rows = {}
+        for label, version in (("A", a), ("B", b)):
+            rows[label] = ScheduledPost(
+                source="manual", content_type="custom_text", custom_text=version.custom_text,
+                custom_headline=headline, platforms={platform: version.platform_options},
+                options=version.options or None, scheduled_time=when[label], recurrence=None,
+                cooldown_days=cooldown_days, status="pending",
+            )
+            db.add(rows[label])
+        await db.flush()
+        for label, row in rows.items():
+            await ab_tests.add_scheduled(db, test, label, row.id)
+        await db.commit()
+    except ab_tests.TestError as exc:
+        await db.rollback()
+        discard(copies)
+        return fail(str(exc))
+    except Exception:
+        await db.rollback()
+        discard(copies)
+        raise
+    for row in rows.values():
+        scheduler_service.register(row.id, row.scheduled_time)
+    if image_paths and form.get("keep_in_library") == "on":
+        await _keep_in_library(db, image_paths, form)
+    first, second = ("A", "B") if a_first else ("B", "A")
+    return see_other(
+        f"/tests/{test.id}",
+        message=f"Both versions are scheduled: {first} at {format_local(when[first])}, "
+        f"{second} {gap} hours later. The test closes itself once both have their 7-day reading.",
+    )
 
 
 @router.post("/api/posts/{post_id}/cancel")

@@ -200,6 +200,31 @@
 
   </div>
 
+  <div class="card" id="ab-test" data-when-type="custom_text thread">
+    <details>
+      <summary><strong>Make A/B test</strong> <span class="muted small">post two versions that differ in one thing, to see which does better</span></summary>
+      <p class="subtitle small" style="margin-top:.5rem">Write the post above <em>with</em> the thing being tested (the photo, the link, the hashtags, the thread).
+        This is version B; version A is made for you without it. Both go to the one platform you ticked, a few hours apart,
+        and which goes first alternates from test to test so neither always gets the second slot.</p>
+      <label class="check"><input type="checkbox" name="ab_test" id="ab_test"> Make this an A/B test</label>
+      <div class="field-row">
+        <div class="field"><label for="ab_change">What it tests</label>
+          <select id="ab_change" name="ab_change">{% for k, label in ab_kinds.items() %}<option value="{{ k }}">{{ label }}</option>{% endfor %}</select></div>
+        <div class="field"><label for="ab_gap_hours">Hours between them</label>
+          <input type="number" id="ab_gap_hours" name="ab_gap_hours" min="1" max="48" value="4"></div>
+      </div>
+      <div class="field" id="ab-wording">
+        <label for="ab_text">Version B's wording <span class="muted">(only for a wording test)</span></label>
+        <textarea id="ab_text" name="ab_text" rows="3" maxlength="5000" placeholder="The same post, worded differently: a stronger first line, a question, shorter…"></textarea>
+        <p class="hint">For a wording test the message above is A and this is B. Change the wording only: the same facts, links and photos.</p>
+      </div>
+      <div class="field"><label for="ab_expectation">What do you expect, and why?</label>
+        <textarea id="ab_expectation" name="ab_expectation" rows="2" maxlength="2000" placeholder="B does better: the photo stops the scroll."></textarea></div>
+      <div class="field"><label for="ab_name">Test name <span class="muted">(optional)</span></label>
+        <input type="text" id="ab_name" name="ab_name" maxlength="200" placeholder="Made from what it tests and the first words"></div>
+    </details>
+  </div>
+
   {{ image_editor() }}
   {{ meme_maker() }}
   {{ library_picker() }}

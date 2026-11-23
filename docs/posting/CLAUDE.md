@@ -1367,6 +1367,17 @@ analysis in this app: it is there because the metrics app could not be changed w
 `/api/export/tests` (whole list each time, tests change) hands it all over, and the pooled lessons
 belong there.
 
+**Compose's Make A/B test schedules both versions** (`services/ab_variants.make_pair`,
+`posts._create_ab_test`). The operator writes the post *with* the thing tested; it is B, and A is
+made without it (photos or a meme, links and their `[link n]` markers, hashtags, the thread joined
+into one post, or -- for wording -- the B box's text against the message). Link placement is the one
+two-sided case: B puts the link in the text, A where the platform would otherwise (card or comment).
+One platform only, never recurring, ordinary posts and threads only. Both versions pass the same
+shaping check Compose runs, and a thread test is refused when its words do not fit one post. A gets
+its own copies of the photos (`post_edit._copy_upload`): the first to go out deletes its files. The
+second goes `ab_gap_hours` later (4 by default, 1-48), and **which goes first alternates**, counted
+over earlier button and curator tests, so the second slot's handicap falls on A and B equally.
+
 ## News curator
 
 **The curator lives in DataSpotting/CC-news-curator and runs on the operator's

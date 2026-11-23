@@ -472,6 +472,9 @@ class PublishedPost(Base):
     #: long, "numbered": add 1/3, "link": "first" or "last" post}. The split
     #: points themselves are "---" lines in ``text`` (curator/threads.py).
     thread: Mapped[dict | None] = mapped_column(JSON)
+    #: One version of an A/B test (``curator/ab.py``): the test's ``ref`` shared with its
+    #: twin, this version's ``label``, ``change``, ``twin_id``... None for an ordinary post.
+    ab: Mapped[dict | None] = mapped_column(JSON)
     metrics: Mapped[dict | None] = mapped_column(JSON)
     metrics_updated_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(

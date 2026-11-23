@@ -36,8 +36,8 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator import articles as article_service
 from curator import (
+    ab,
     auth,
     database,
     drafting,
@@ -52,6 +52,7 @@ from curator import (
     subreddits,
     threads,
 )
+from curator import articles as article_service
 from curator import bubble as bubble_view
 from curator import private as private_mod
 from curator import sources as source_admin
@@ -1262,6 +1263,9 @@ async def posts_page(request: Request, db: AsyncSession = Depends(database.get_d
         request,
         "posts.html",
         {
+            "ab_changes": ab.CHANGES,
+            "ab_styles": ab.STYLES,
+            "ab_gap": ab.DEFAULT_GAP_HOURS,
             "tab": tab,
             "cards": cards,
             "tab_counts": {
@@ -1546,6 +1550,93 @@ async def schedule_post(post_id: int, request: Request,
         "/posts",
         msg=f"Handing it to the droplet to post {format_local(when)}. "
             "Refresh shortly and it moves to Scheduled.",
+        anchor=f"p{post_id}",
+    )
+
+
+@app.post("/posts/{post_id}/ab")
+async def make_ab_twin(post_id: int, request: Request, db: AsyncSession = Depends(database.get_db)):
+    """The other version of an A/B test, as a new draft beside this one."""
+    post = await _post_or_none(db, post_id)
+    if post is None or post.status != "draft":
+        return _redirect("/posts", error="Only a draft can be made into an A/B test.")
+    form = await request.form()
+    try:
+        # The button sits in the draft form: what was just typed or ticked counts.
+        await _save_form(db, post, form)
+    except posting.EditRejected as exc:
+        return _redirect("/posts", error=str(exc), anchor=f"p{post_id}")
+    change = str(form.get("ab_change") or "")
+    fields = {"change": change, "expectation": str(form.get("ab_expectation") or ""),
+              "name": str(form.get("ab_name") or ""), "style": str(form.get("ab_style") or "")}
+    try:
+        if change == "wording":
+            if problem := await ollama_ready():
+                await db.commit()
+                return _redirect("/posts", error=problem, anchor=f"p{post_id}")
+            rules = await _rules(db)
+            platform = next(iter(post.platforms or {}), None)
+            rule = rules.get(platform)
+            limit = (rule.limit - drafting.link_cost(platform, post_link(post) or "", rule)
+                     if rule is not None and rule.limit else None)
+            settings = get_settings()
+            async with httpx.AsyncClient() as client:
+                twin = await ab.make_twin(db, post, **fields, text_limit=limit,
+                                          ollama=drafting.draft_client(client, settings))
+        else:
+            twin = await ab.make_twin(db, post, **fields)
+    except (posting.EditRejected, scoring.OllamaError, scoring.OllamaUnavailable) as exc:
+        await db.commit()  # the edits stand; only the twin was not made
+        return _redirect("/posts", error=str(exc), anchor=f"p{post_id}")
+    await db.commit()
+    return _redirect(
+        "/posts",
+        msg=f"Made version {twin.ab['label']} ({twin.ab['description']}) as post #{twin.id}. "
+            "Check it, then schedule both from either one.",
+        anchor=f"p{twin.id}",
+    )
+
+
+@app.post("/posts/{post_id}/ab/schedule")
+async def schedule_ab_pair(post_id: int, request: Request, db: AsyncSession = Depends(database.get_db)):
+    """Both versions of an A/B test, some hours apart, the first slot alternating."""
+    post = await _post_or_none(db, post_id)
+    twin = await _post_or_none(db, ab.twin_id(post)) if post is not None and ab.twin_id(post) else None
+    if post is None or twin is None or post.status != "draft" or twin.status != "draft":
+        return _redirect("/posts", error="Both versions must still be drafts to schedule them together.")
+    if not get_settings().posting_configured:
+        return _redirect("/posts", error="Posting is not set up: add DROPLET_URL and "
+                                         "CURATOR_API_TOKEN to curator/.env.")
+    form = await request.form()
+    try:
+        await _save_form(db, post, form, sending=True)
+        first_at = _picked_time(form)
+        # The twin was not on this form: checked as it stands, before either goes.
+        await posting.check_ready_to_send(db, twin)
+        posting.payload_for(twin)
+        if set(twin.platforms or {}) != set(post.platforms or {}):
+            raise posting.EditRejected("Both versions must go to the same platform.")
+    except posting.EditRejected as exc:
+        await db.commit()
+        return _redirect("/posts", error=str(exc), anchor=f"p{post_id}")
+    gap = _int_or_none(form.get("ab_gap_hours")) or ab.DEFAULT_GAP_HOURS
+    times = await ab.pair_times(db, first_at, gap)
+    now = utcnow()
+    ids = []
+    for version in (post, twin):
+        version.scheduled_for = times[version.ab["label"]]
+        version.status = "sending"
+        version.approved_at = now
+        version.last_error = None
+        ids.append(version.id)
+    await db.commit()
+    _start_send(request, ids)
+    first = min(times, key=times.get)
+    second = "B" if first == "A" else "A"
+    return _redirect(
+        "/posts",
+        msg=f"Handing both to the droplet: {first} at {format_local(times[first])}, "
+            f"{second} at {format_local(times[second])}. The posting app's Tests page will compare them.",
         anchor=f"p{post_id}",
     )
 

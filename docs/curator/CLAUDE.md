@@ -541,6 +541,22 @@ link, and a marker in the first `---` part with Threads ticked -- before anythin
 sent; a split only the droplet makes is caught by Check. The droplet's `warnings`
 (hashtags it will leave off; a post of only hashtags is never made) show on each chip.
 
+**A draft can be made into an A/B test** (`curator/ab.py`, `POST /posts/{id}/ab`, the operator's design,
+2026-11-23). The posting app holds the tests and compares them (its `/tests`); this makes the two versions
+and hands each over with an `ab` note (`ref` shared by both, `label`, `change`, `name`, `description`,
+`expectation`), which is the contract -- keep the change keys the same as the posting app's. B is always the
+version *with* the thing: for a photo, meme or hashtag test the draft is B and its twin A is made without
+(per-post `@photo` / `@tags` lines dropped too); for a wording test the draft is A and the drafting model
+writes B in a style the operator picks. **The rewrite is checked in code** (`rewrite_problems`: every
+address, `[link n]` marker, hashtag, @mention and number kept, within the platform's length): one
+correction round, then a refusal, never a patch, as for drafts. One platform only; a twin gets its own
+copies of the photos and a fresh idempotency key; `published_posts.ab` marks both. **A pair is the one
+exception to "one post per story shares its link"**: the twin is made here, never through Draft, so that
+check is not reached. **Schedule both** (`POST /posts/{id}/ab/schedule`, from either card) saves the card's
+edits, checks the twin as it stands, then hands both over `ab_gap_hours` apart (4 by default); which goes
+first alternates by a counter in `app_state` (`ab_pairs_scheduled`), so neither version always gets the
+second slot. Each can still be approved alone; they are ordinary drafts.
+
 **Instagram is offered once a post has a photo** (`web._platform_choices`), and a
 post ticked for it without one is refused before it is sent: Instagram takes
 nothing else.

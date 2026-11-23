@@ -98,6 +98,8 @@ def _iso_utc(dt: datetime) -> str:
 
 def payload_for(post: PublishedPost) -> dict[str, Any]:
     """What the droplet's POST /api/curator/posts takes for this post."""
+    from curator import ab  # here: curator.ab imports this module
+
     article = post.article
     if article is None:
         raise EditRejected("The article this post was about has been pruned.")
@@ -130,6 +132,8 @@ def payload_for(post: PublishedPost) -> dict[str, Any]:
         **({"auto_thread": True} if shape["auto"] and not parts else {}),
         **({"thread_numbered": True} if shape["numbered"] else {}),
         **({"thread_link": "last"} if link and shape["link"] == "last" else {}),
+        # One version of an A/B test: the posting app files it into the test named by ref.
+        **({"ab": ab_note} if (ab_note := ab.handoff(post)) else {}),
     }
 
 

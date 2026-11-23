@@ -208,6 +208,29 @@
           <button type="submit" formaction="/posts/{{ post.id }}/schedule" name="when" value="{{ key }}" class="btn btn-ghost btn-sm" formnovalidate>{{ label }}</button>
           {% endfor %}
         </fieldset>
+        {% if post.ab %}
+        <fieldset class="schedule wide ab-pair">
+          <legend>A/B test: this is version {{ post.ab.label }} <span class="muted">— {{ post.ab.description }}</span></legend>
+          <p class="small muted">Its twin is <a href="#p{{ post.ab.twin_id }}">post #{{ post.ab.twin_id }}</a>{% if post.ab.expectation %}; you expect: {{ post.ab.expectation }}{% endif %}.
+            Schedule both together: the first at the time picked above, the other some hours later. Which version goes first alternates from test to test.</p>
+          <label>Hours between them <input type="number" name="ab_gap_hours" min="1" max="48" value="{{ ab_gap }}"></label>
+          <button type="submit" formaction="/posts/{{ post.id }}/ab/schedule" name="when" value="exact" class="btn btn-sm">Schedule both from the time above</button>
+          {% for key, label in quick_picks.items() %}
+          <button type="submit" formaction="/posts/{{ post.id }}/ab/schedule" name="when" value="{{ key }}" class="btn btn-ghost btn-sm" formnovalidate>Both from {{ label|lower }}</button>
+          {% endfor %}
+        </fieldset>
+        {% else %}
+        <details class="ab-make wide">
+          <summary>Make an A/B test <span class="muted">— post a second version that differs in one thing</span></summary>
+          <p class="small muted">Tick one platform. For a photo, meme or hashtag test this draft is B (with it) and the other version, A, is made without.
+            For a wording test this draft is A and the drafting model writes B in the style you pick; read and edit it before sending.</p>
+          <label>What it tests <select name="ab_change">{% for key, label in ab_changes.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
+          <label>How to reword it (wording tests) <select name="ab_style">{% for key, s in ab_styles.items() %}<option value="{{ key }}">{{ s[0] }}</option>{% endfor %}</select></label>
+          <label class="wide">What do you expect, and why? <textarea name="ab_expectation" rows="2" maxlength="2000"></textarea></label>
+          <label class="wide">Test name <span class="muted">(optional)</span> <input type="text" name="ab_name" maxlength="200"></label>
+          <button type="submit" formaction="/posts/{{ post.id }}/ab" class="btn btn-sm">Make the other version</button>
+        </details>
+        {% endif %}
       </form>
       <details class="rate">
         <summary>Reject</summary>

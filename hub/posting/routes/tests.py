@@ -12,18 +12,19 @@ from collections import defaultdict
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import form_values
+from app.config import settings
 from app.database import get_db
 from app.models import PostTest, PostTestMember, PublishedPost
 from app.redirects import see_other
 from app.security import require_login
 from app.templating import templates
 from app.timeutils import utcnow
-from services import ab_tests
+from services import ab_tests, ab_wording, ollama
 from services.platforms import registry
 
 router = APIRouter(tags=["tests"])
@@ -247,3 +248,37 @@ async def delete_test(test_id: int, db: AsyncSession = Depends(get_db), _user: s
         await db.delete(test)
         await db.commit()
     return see_other("/tests", message="Test deleted. Its posts are untouched.")
+
+
+# --- Version B's wording, from Ollama on the operator's PC --------------------------------------
+
+
+@router.get("/api/ab/models")
+async def ab_models(_user: str = Depends(require_login)):
+    """The models Ollama has, for the picker beside "Write B for me"."""
+    try:
+        names = await ollama.models()
+    except ollama.OllamaUnavailable as exc:
+        return JSONResponse({"error": str(exc)}, status_code=503)
+    return {"models": names, "default": settings.ollama_model if settings.ollama_model in names else None}
+
+
+@router.post("/api/ab/rewrite")
+async def ab_rewrite(request: Request, _user: str = Depends(require_login)):
+    """Version B's text in the chosen style. Nothing is saved: the page puts it in B's box."""
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "That request could not be read."}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "That request could not be read."}, status_code=400)
+    try:
+        text, model = await ab_wording.rewrite(
+            str(body.get("text") or "")[:5000], str(body.get("style") or ""),
+            platform=str(body.get("platform") or "") or None, model=str(body.get("model") or "") or None,
+        )
+    except ollama.OllamaUnavailable as exc:
+        return JSONResponse({"error": str(exc)}, status_code=503)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return {"text": text, "model": model, "style": ab_wording.label(str(body.get("style")))}

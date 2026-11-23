@@ -1378,6 +1378,19 @@ its own copies of the photos (`post_edit._copy_upload`): the first to go out del
 second goes `ab_gap_hours` later (4 by default, 1-48), and **which goes first alternates**, counted
 over earlier button and curator tests, so the second slot's handicap falls on A and B equally.
 
+**Version B's wording can be written by Ollama on the operator's PC** (`services/ollama.py`, the one
+client; `services/ab_wording.py`; `OLLAMA_URL` / `OLLAMA_MODEL`, blank hides the button). Asked only
+when "Write B for me" is pressed, never on a schedule, so a PC that is off costs nothing until then and
+then says so at once (a short connect timeout; `num_predict` always sent, the curator's lesson). The
+operator picks a style (`STYLES`) and a model from Ollama's own list (embedding models left out; a model
+picked by name is that model or an error, never quietly another). **What must not change is checked in
+code** (`ab_wording.problems`): every address, `[link n]` marker, hashtag, @mention and number is still
+there and the text fits the platform; one correction round naming what was wrong, then a plain refusal
+-- never a silent patch, since the operator approves B. The page fills B's box and nothing is saved
+until Schedule; the style and model ride in hidden fields set only when the model wrote B, and become
+B's description ("new wording: as a question (written by gemma3:12b)") so tests can be pooled by style.
+The app container reaches the PC through `egress`, like the platforms.
+
 ## News curator
 
 **The curator lives in DataSpotting/CC-news-curator and runs on the operator's

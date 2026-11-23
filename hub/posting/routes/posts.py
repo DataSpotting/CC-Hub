@@ -33,10 +33,12 @@ from app.templating import templates
 from app.timeutils import format_local, format_local_input, parse_local_input, utcnow
 from app.uploads import UploadRejected, discard, save_upload
 from services import (
+    ab_wording,
     automation_service,
     content_builder,
     image_service,
     library,
+    ollama,
     posting_service,
     quote_service,
     settings_service,
@@ -383,6 +385,8 @@ async def compose_page(
         "compose.html",
         {
             "ab_kinds": _ab_kinds(),
+            "ab_styles": {k: v[0] for k, v in ab_wording.STYLES.items()},
+            "ollama_on": ollama.configured(),
             "platforms": platform_cards,
             "authors": authors,
             "error": error,
@@ -919,6 +923,13 @@ async def _create_ab_test(db, form, *, platforms, custom_text, headline, options
                                      platform_options=platform_options, b_text=str(form.get("ab_text") or ""))
     except ab_tests.TestError as exc:
         return fail(str(exc))
+    style = str(form.get("ab_style") or "")
+    if kind == "wording" and style in ab_wording.STYLES:
+        # Which kind of rewrite B was, so tests can later be pooled by it.
+        b.description = f"new wording: {ab_wording.label(style).lower()}"
+        written_by = str(form.get("ab_model") or "").strip()[:80]
+        if written_by:
+            b.description += f" (written by {written_by})"
     for version in (a, b):
         thread = version.options.get("thread")
         problems, _notes = _shaping_notes(

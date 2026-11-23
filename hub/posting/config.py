@@ -77,6 +77,16 @@ class Settings(BaseSettings):
     #: GIPHY's content rating ceiling: g, pg, pg-13 or r.
     giphy_rating: str = "pg-13"
 
+    #: Ollama on the operator's PC (http://192.168.1.77:11434), for A/B wording and meme ideas.
+    #: Only asked when a button is pressed; blank hides those buttons. The model is the one picked
+    #: first on the page; any model Ollama lists can be chosen there.
+    ollama_url: str = ""
+    ollama_model: str = ""
+    #: Connecting gets a short timeout -- a PC that is off never refuses, it just does not
+    #: answer -- and only the answer itself the long one.
+    ollama_connect_seconds: float = 8.0
+    ollama_timeout_seconds: float = 120.0
+
     # --- Media ---
     media_root: Path = PROJECT_ROOT / "media"
     max_upload_mb: int = 25

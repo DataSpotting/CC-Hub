@@ -217,6 +217,18 @@
         <label for="ab_text">Version B's wording <span class="muted">(only for a wording test)</span></label>
         <textarea id="ab_text" name="ab_text" rows="3" maxlength="5000" placeholder="The same post, worded differently: a stronger first line, a question, shorter…"></textarea>
         <p class="hint">For a wording test the message above is A and this is B. Change the wording only: the same facts, links and photos.</p>
+        {% if ollama_on %}
+        <div class="field-row" id="ab-writer">
+          <div class="field"><label for="ab_style_pick">How to reword it</label>
+            <select id="ab_style_pick">{% for k, label in ab_styles.items() %}<option value="{{ k }}">{{ label }}</option>{% endfor %}</select></div>
+          <div class="field"><label for="ab_model_pick">Model on your PC</label>
+            <select id="ab_model_pick"><option value="">Loading the list…</option></select></div>
+          <div class="field"><label>&nbsp;</label><button type="button" class="btn" id="ab-write">Write B for me</button></div>
+        </div>
+        <input type="hidden" name="ab_style" id="ab_style">
+        <input type="hidden" name="ab_model" id="ab_model">
+        <p class="hint" id="ab-write-status" aria-live="polite">Needs JavaScript. Read and edit what it writes: nothing goes out without you.</p>
+        {% endif %}
       </div>
       <div class="field"><label for="ab_expectation">What do you expect, and why?</label>
         <textarea id="ab_expectation" name="ab_expectation" rows="2" maxlength="2000" placeholder="B does better: the photo stops the scroll."></textarea></div>
@@ -456,5 +468,63 @@ const platformForm = initPlatformForm({
   textarea: textarea,
   isTyped: function () { return TYPED_TYPES.includes(typeSelect.value); },
 });
+
+// Make A/B test: version B's wording from a model on the operator's PC. Text in
+// only through .value / textContent: model output is untrusted.
+(function () {
+  const writer = document.getElementById('ab-write');
+  if (!writer) return;
+  const status = document.getElementById('ab-write-status');
+  const modelPick = document.getElementById('ab_model_pick');
+  const bBox = document.getElementById('ab_text');
+  let listed = false;
+  function say(text, bad) { status.textContent = text; status.style.color = bad ? 'var(--err)' : ''; }
+  async function listModels() {
+    if (listed) return;
+    listed = true;
+    try {
+      const answer = await fetch('/api/ab/models');
+      const data = await answer.json();
+      modelPick.textContent = '';
+      if (!answer.ok) { say(data.error || 'Ollama could not be asked.', true); listed = false; return; }
+      data.models.forEach(function (name) {
+        const option = document.createElement('option');
+        option.value = name; option.textContent = name;
+        if (name === data.default) option.selected = true;
+        modelPick.appendChild(option);
+      });
+      say('Read and edit what it writes: nothing goes out without you.');
+    } catch (err) { say('Ollama could not be asked: ' + err, true); listed = false; }
+  }
+  document.querySelector('#ab-test details').addEventListener('toggle', function (e) { if (e.target.open) listModels(); });
+  writer.addEventListener('click', async function () {
+    const ticked = document.querySelector('input[name=platforms]:checked');
+    writer.disabled = true;
+    say('Writing… a big model can take a minute.');
+    try {
+      const answer = await fetch('/api/ab/rewrite', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: document.getElementById('custom_text').value,
+          style: document.getElementById('ab_style_pick').value,
+          model: modelPick.value, platform: ticked ? ticked.value : '',
+        }),
+      });
+      const data = await answer.json();
+      if (!answer.ok) { say(data.error || 'That did not work.', true); return; }
+      bBox.value = data.text;
+      document.getElementById('ab_change').value = 'wording';
+      document.getElementById('ab_test').checked = true;
+      document.getElementById('ab_style').value = document.getElementById('ab_style_pick').value;
+      document.getElementById('ab_model').value = data.model;
+      say('Written by ' + data.model + ' (' + data.style.toLowerCase() + '). Read it and change anything before scheduling.');
+    } catch (err) { say('That did not work: ' + err, true); }
+    finally { writer.disabled = false; }
+  });
+  // Typed over by hand from empty: no longer the model's.
+  bBox.addEventListener('input', function () {
+    if (!bBox.value.trim()) { document.getElementById('ab_style').value = ''; document.getElementById('ab_model').value = ''; }
+  });
+})();
 </script>
 {% endblock %}

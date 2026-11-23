@@ -47,6 +47,14 @@ def static_url(path: str) -> str:
 
 templates.env.globals["static_url"] = static_url
 
+
+def _ollama_on() -> bool:
+    """Whether the Ollama buttons (A/B wording, meme ideas) are shown at all."""
+    return bool(settings.ollama_url.strip())
+
+
+templates.env.globals["ollama_on"] = _ollama_on
+
 # One answer to "what kind of post is this", for every list that shows it.
 templates.env.globals["kind_of_scheduled"] = post_kinds.kind_of_scheduled
 templates.env.globals["kind_of_published"] = post_kinds.kind_of_published

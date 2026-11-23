@@ -27,6 +27,16 @@
           <button type="button" class="btn btn-sm" role="tab" id="mm-tab-mine" aria-selected="false" aria-controls="mm-mine">Your library</button>
         </div>
         <div id="mm-browse" role="tabpanel" aria-labelledby="mm-tab-browse">
+          {% if ollama_on() %}
+          <details class="mm-ideas" id="mm-ideas">
+            <summary>Meme ideas from your PC's model</summary>
+            <label for="mm-ideas-text" class="small">What the post says</label>
+            <textarea id="mm-ideas-text" rows="2" maxlength="1000"></textarea>
+            <button type="button" class="btn btn-sm" id="mm-ideas-go">Suggest three</button>
+            <p class="hint" id="mm-ideas-status" aria-live="polite">Small models are hit and miss at humour: use what works, change the words, or ask again. Check a meme about real people says nothing the story does not.</p>
+            <div class="mm-ideas-list" id="mm-ideas-list"></div>
+          </details>
+          {% endif %}
           <input type="search" id="mm-search" placeholder="Search Imgflip and Memegen (e.g. drake, distracted)" aria-label="Search templates">
           <p class="hint" id="mm-browse-status"></p>
           <div class="mm-templates" id="mm-results"></div>

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 
 from app.security import require_login
@@ -57,3 +57,26 @@ async def catalog_picture(source: str, template_id: str, _user: str = Depends(re
         # The browser keeps it a day; the droplet keeps nothing.
         headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"},
     )
+
+
+@router.post("/ideas")
+async def meme_ideas(request: Request, _user: str = Depends(require_login)):
+    """Three meme ideas for the post's words, from Ollama on the PC. Nothing is kept."""
+    from services import meme_ideas as ideas_service
+    from services import ollama
+
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "That request could not be read."}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "That request could not be read."}, status_code=400)
+    try:
+        ideas, model = await ideas_service.suggest(
+            str(body.get("text") or ""), model=str(body.get("model") or "") or None
+        )
+    except ollama.OllamaUnavailable as exc:
+        return JSONResponse({"error": str(exc)}, status_code=503)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return {"ideas": ideas, "model": model}

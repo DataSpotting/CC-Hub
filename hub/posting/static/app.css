@@ -927,3 +927,11 @@ a.stat-link .go { color: var(--muted); font-size: .78rem; margin-top: .35rem; }
 .test-platform { margin: .8rem 0 1rem; }
 .test-winner td { background: color-mix(in srgb, var(--ok, #2e7d32) 10%, transparent); }
 .results-pick { display: flex; flex-wrap: wrap; gap: .5rem; align-items: flex-end; margin-top: .75rem; }
+
+/* Meme ideas from Ollama */
+.mm-ideas { margin-bottom: .6rem; }
+.mm-ideas textarea { margin: .25rem 0 .4rem; }
+.mm-ideas-list { display: grid; gap: .5rem; margin-top: .4rem; }
+.mm-idea { display: flex; gap: .6rem; align-items: flex-start; font-size: .85rem; }
+.mm-idea img { width: 72px; height: 72px; object-fit: cover; border-radius: 6px; flex: none; }
+.mm-idea button { margin-top: .3rem; }

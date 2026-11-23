@@ -683,6 +683,71 @@ function initMemeMaker() {
     }
   }
 
+  // --- Ideas from Ollama on the PC: a template and its two captions -----------
+  // Built with elements and textContent: the captions are model output.
+
+  function ideaTile(idea) {
+    const item = document.createElement('div');
+    item.className = 'mm-idea';
+    const img = document.createElement('img');
+    img.src = idea.template.thumb;
+    img.alt = idea.template.name;
+    img.loading = 'lazy';
+    img.referrerPolicy = 'no-referrer';
+    const words = document.createElement('div');
+    const name = document.createElement('strong');
+    name.textContent = idea.template.name;
+    const top = document.createElement('div');
+    top.textContent = idea.top ? 'Top: ' + idea.top : '';
+    const bottom = document.createElement('div');
+    bottom.textContent = idea.bottom ? 'Bottom: ' + idea.bottom : '';
+    const use = document.createElement('button');
+    use.type = 'button';
+    use.className = 'btn btn-sm';
+    use.textContent = 'Use this';
+    use.addEventListener('click', async function () {
+      $('mm-layout').value = 'classic';
+      await useCatalog(idea.template, 1);
+      $('mm-top').value = idea.top;
+      $('mm-bottom').value = idea.bottom;
+      ['mm-layout', 'mm-top', 'mm-bottom'].forEach(function (id) {
+        $(id).dispatchEvent(new Event(id === 'mm-layout' ? 'change' : 'input', { bubbles: true }));
+      });
+      draw();
+    });
+    words.append(name, top, bottom, use);
+    item.append(img, words);
+    return item;
+  }
+
+  if ($('mm-ideas-go')) {
+    $('mm-ideas').addEventListener('toggle', function () {
+      const box = $('mm-ideas-text');
+      const post = document.getElementById('custom_text');
+      if (this.open && !box.value.trim() && post) box.value = post.value;
+    });
+    $('mm-ideas-go').addEventListener('click', async function () {
+      const button = this;
+      const status = $('mm-ideas-status');
+      button.disabled = true;
+      status.textContent = 'Thinking… a big model can take a minute.';
+      try {
+        const response = await fetch('/api/memes/ideas', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: $('mm-ideas-text').value }),
+        });
+        const data = await response.json();
+        if (!response.ok) { status.textContent = data.error || 'That did not work.'; return; }
+        $('mm-ideas-list').replaceChildren.apply($('mm-ideas-list'), data.ideas.map(ideaTile));
+        status.textContent = 'From ' + data.model + '. Use one, change the words, or ask again.';
+      } catch (err) {
+        status.textContent = 'That did not work: ' + err;
+      } finally {
+        button.disabled = false;
+      }
+    });
+  }
+
   $('mm-search').addEventListener('input', function () {
     clearTimeout(mm.searchTimer);
     const value = this.value;

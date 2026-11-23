@@ -1091,6 +1091,17 @@ The meme font is Anton (SIL OFL, `static/fonts/anton-*.woff2`, licence beside it
 from npm's `@fontsource/anton` because GitHub downloads are blocked where this was
 built; Impact is not free to ship. It is a browser font only -- Pillow never needs it.
 
+**The meme maker can ask Ollama for ideas** (`services/meme_ideas.py`, `POST /api/memes/ideas`, "Meme ideas
+from your PC's model" atop the Browse tab, shown only with `OLLAMA_URL`). The model gets the post's words and
+a shortlist of real template names -- two-box ones only, Imgflip's first since its list is in order of
+popularity, one per name -- and answers with three ideas (template and top/bottom captions). A text model
+cannot see the pictures, so it chooses by name and what it knows of each meme; well-known templates are
+why the shortlist is the popular ones. Every idea is checked: a template not on the list is dropped, never
+matched loosely, with one retry when none is usable; captions are trimmed. "Use this" goes through the
+same `useCatalog` as browsing (the picture still comes through the checked catalog route) and fills the
+classic layout's two captions. The prompt forbids inventing facts or putting words in a real person's
+mouth, and the page says to check -- nothing is posted from here.
+
 **Several memes can be made in one go** ("Add, then make another" in the maker, `finish()` in
 `meme_maker.js`). It hands the meme to `onApply(file, more)` and leaves the dialog open with the
 picture and words as they were, so the next meme is a tweak. Opened from the curator's popup,

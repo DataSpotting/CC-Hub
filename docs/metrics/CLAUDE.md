@@ -260,3 +260,22 @@ Read-only analytics app; see README.md for the design decisions.
   VADER), common words (the channel's subject words left out) and regulars, by period and source. The
   public privacy page (website, and `docs/oauth-pages/privacy.html`) says comments are read.
 
+- **A/B tests (2026-11-27, migration 0017, `insights/abtests.py`, the A/B tests page `/tests`)**: the posting
+  app makes, compares and closes the tests (its `/tests`, `services/ab_tests.py` there: platform by platform,
+  one checkpoint for every post, day 7 by preference, per 1,000 followers); this app pools the verdicts into
+  lessons, the operator's split of jobs. Pulled from its `/api/export/tests` as the posting pull's last stream,
+  **the whole list every run**, each test replaced with its rows (`store_test`; a test gains posts, closes,
+  is left out after it is made), and one no longer listed is deleted -- only after a listing that finished.
+  A posting app without the route answers 404, which is "not there yet". Relational, no JSON: `ab_test`,
+  `ab_test_variant` (with `waiting`, posts still to go out), `ab_test_member` (`post_ref`, the posting
+  app's published post id, no foreign key since a test can name a post not pulled yet), `ab_test_result`
+  per platform ('all' for a total) and `ab_test_result_variant`. **B is the version with the change** (the
+  posting app's convention), so "the change won" means B did. Each platform's result counts once; excluded
+  and running tests count for nothing; ties are shown but not decided. **A lesson is called only from
+  `MIN_RESULTS` (10, the Posts page's rule) decided results and a two-sided sign test at or under `P_CALL`
+  (0.05)**; under that it says "too few to say" or "no clear difference yet" -- with a few hundred followers
+  most single differences are noise. The typical change is the median of B over A minus one, on per-1k where
+  the posting app compared on it, else raw interactions. Pooled by what changed, by what changed on each
+  platform, and for wording tests by the kind of rewrite (from B's description, "new wording: as a question
+  (written by …)"; a B written by hand is "own words"). "Your guesses" sets each test's written expectation
+  beside its result. The change kinds' keys are the posting app's (`CHANGE_KINDS`), a contract like the export.

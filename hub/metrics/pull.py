@@ -48,7 +48,7 @@ async def pull_posting(reread: bool = False) -> int:
     finally:
         await engine.dispose()
     print(f"posting: posts {report.posts}, readings {report.readings}, follower days {report.follower_days}, "
-          f"comments {report.comments}")
+          f"comments {report.comments}, A/B tests {report.tests}")
     for stream, why in report.stopped.items():
         print(f"posting {stream} stopped: {why}", file=sys.stderr)
     return 0 if report.ok else 1

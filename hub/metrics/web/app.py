@@ -33,7 +33,7 @@ from ..curator_client import CuratorClient, CuratorError
 from ..posting_client import PostingClient, PostingError
 from ..schedule import next_run
 from ..youtube.client import YouTubeClient, YouTubeError
-from ..insights import brief, comments as cm, emotions as insight_emotions, posts as ps, text as insight_text, youtube as yti
+from ..insights import abtests, brief, comments as cm, emotions as insight_emotions, posts as ps, text as insight_text, youtube as yti
 from . import charts, queries as q
 
 log = logging.getLogger(__name__)
@@ -690,6 +690,23 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
                     sources=sources, rows=rows, others=len(cm.others(rows)), questions=cm.questions(rows),
                     talked=cm.talked_about(rows), tone=mood, words=cm.common_words(rows), regulars=cm.regulars(rows),
                     WHERE_NAMES={"youtube": "YouTube", **{n: n.capitalize() for n in sources if n != "youtube"}})
+
+    # ---- A/B tests ------------------------------------------------------------
+
+    @app.get("/tests", response_class=HTMLResponse)
+    async def tests_page(request: Request):
+        """Lessons pooled from the posting app's A/B tests; the tests are made and closed there."""
+        async with engine.connect() as conn:
+            tests = await q.ab_tests(conn)
+        names = {p: p.capitalize() for p in {r.platform for t in tests for r in t.results}}
+        names["all"] = "All platforms"
+        return page(request, "tests.html", nav="tests", tests=tests, kinds=abtests.by_kind(tests),
+                    per_platform=abtests.by_kind_and_platform(tests, names), styles=abtests.by_style(tests),
+                    guesses=abtests.guesses(tests), running=[t for t in tests if t.status == "open"],
+                    counted=sum(1 for t in tests if t.counted), excluded=sum(1 for t in tests if t.excluded),
+                    PLATFORM_NAMES=names, MIN_RESULTS=abtests.MIN_RESULTS, P_CALL=abtests.P_CALL,
+                    result_line=abtests.result_line,
+                    posting_app_url=settings.posting_app_url.rstrip("/") if settings.posting_app_url else "")
 
     # ---- shows ----------------------------------------------------------------
 

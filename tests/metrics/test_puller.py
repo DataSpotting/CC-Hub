@@ -16,7 +16,7 @@ class FakePosting:
     """Serves the lists the real routes would, paged by after_id, filtered by since."""
 
     def __init__(self):
-        self.posts, self.engagement, self.followers, self.comments = [], [], [], []
+        self.posts, self.engagement, self.followers, self.comments, self.tests = [], [], [], [], []
         self.calls = []
 
     def transport(self):

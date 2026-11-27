@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block title %}A/B tests · CypherMetrics{% endblock %}
+{% macro pct(v) %}{% if v is none %}—{% else %}{{ "%+d"|format((v * 100)|round|int) }}%{% endif %}{% endmacro %}
+{% macro lesson_table(rows, first) %}
+<div class="table-wrap"><table>
+  <thead><tr><th>{{ first }}</th><th class="num">Tests</th><th class="num">The change won</th><th class="num">Lost</th><th class="num">Ties</th>
+    <th class="num" title="Median of B's score over A's: +40% is B 40% ahead">Typical change</th><th>What it says</th></tr></thead>
+  <tbody>{% for l in rows %}
+    <tr class="{{ 'thin' if l.verdict == 'too_few' }}">
+      <td>{{ l.label }}</td><td class="num">{{ l.tests }}</td><td class="num">{{ l.b_wins }}</td><td class="num">{{ l.a_wins }}</td>
+      <td class="num">{{ l.ties }}</td><td class="num">{{ pct(l.lift) }}</td>
+      <td class="small">
+        {% if l.verdict == "too_few" %}Too few to say: {{ l.decided }} of {{ MIN_RESULTS }} decided results.
+        {% elif l.verdict == "change_wins" %}<strong>The change wins.</strong>
+        {% elif l.verdict == "change_loses" %}<strong>The change loses.</strong>
+        {% else %}No clear difference yet.{% endif %}
+        {% if l.decided %}<span class="muted">A split like {{ l.b_wins }}–{{ l.a_wins }} comes by chance {{ (l.p_value * 100)|round|int }}% of the time.</span>{% endif %}
+      </td></tr>
+  {% endfor %}</tbody>
+</table></div>
+{% endmacro %}
+
+{% block content %}
+<div class="head">
+  <div>
+    <h1>A/B tests</h1>
+    <p class="muted small">What tends to win when one thing about a post is changed. The tests are made and closed in the posting app,
+      which compares each one's versions on the same platform, at the same age, per 1,000 followers; this page pools them.
+      B is always the version <em>with</em> the change (the photo, the link, the new wording), so “the change won” means B did.
+      {{ counted }} finished test{{ 's' if counted != 1 }} counted{% if excluded %}, {{ excluded }} left out by you{% endif %}.</p>
+  </div>
+  {% if posting_app_url %}<a class="secondary small" href="{{ posting_app_url }}/tests" rel="noopener">Tests in the posting app ↗</a>{% endif %}
+</div>
+
+{% if not tests %}
+<div class="card"><p class="muted">No A/B tests yet. Start one in the posting app (tick posts on its Results page, or Make A/B test on Compose);
+  they arrive here with the daily pull.</p></div>
+{% else %}
+
+<div class="card">
+  <h2>What tends to win</h2>
+  {% if kinds %}{{ lesson_table(kinds, "What changed") }}
+  <p class="note">Each platform's result counts once, so a test on two platforms says something twice. A lesson is called only from
+    {{ MIN_RESULTS }} decided results and a split that would come by chance less than {{ (P_CALL * 100)|int }}% of the time:
+    with a few hundred followers most single differences are noise. Greyed rows are not enough yet.</p>
+  {% else %}<p class="muted small">No finished test has a result yet. A test closes once every version has its 7-day reading.</p>{% endif %}
+</div>
+
+{% if per_platform %}
+<div class="card">
+  <h2>By platform</h2>
+  {{ lesson_table(per_platform, "What changed, where") }}
+  <p class="note">The same change can help on one platform and not another: their audiences and feeds differ.</p>
+</div>
+{% endif %}
+
+{% if styles %}
+<div class="card">
+  <h2>Wording: which kind of rewrite</h2>
+  {{ lesson_table(styles, "Version B was") }}
+  <p class="note">From wording tests only. “Own words” is a B you wrote yourself rather than one the model wrote in a chosen style.</p>
+</div>
+{% endif %}
+
+{% if guesses %}
+<div class="card">
+  <h2>Your guesses</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Test</th><th>You expected</th><th>What happened</th></tr></thead>
+    <tbody>{% for t in guesses %}
+      <tr class="{{ 'thin' if t.excluded }}"><td>{{ t.name }}<br><span class="small muted">{{ t.kind_label }}{% if t.style %} · {{ t.style }}{% endif %}{% if t.excluded %} · left out{% if t.excluded_reason %}: {{ t.excluded_reason }}{% endif %}{% endif %}</span></td>
+        <td class="small">{{ t.expectation }}</td>
+        <td class="small">{% for r in t.platform_results %}{{ result_line(r, PLATFORM_NAMES) }}<br>{% else %}<span class="muted">{{ t.note or "Nothing to compare." }}</span>{% endfor %}</td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+  <p class="note">Written before the numbers came in, so you can see how often your instinct was right.</p>
+</div>
+{% endif %}
+
+{% if running %}
+<div class="card">
+  <h2>Still running</h2>
+  <ul class="small">{% for t in running %}
+    <li>{{ t.name }} <span class="muted">({{ t.kind_label }}{% set waiting = t.versions|sum(attribute="waiting") %}{% if waiting %}; {{ waiting }} post{{ 's' if waiting != 1 }} still to go out{% endif %})</span></li>
+  {% endfor %}</ul>
+</div>
+{% endif %}
+{% endif %}
+{% endblock %}

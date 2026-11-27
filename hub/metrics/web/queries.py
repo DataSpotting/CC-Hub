@@ -563,3 +563,38 @@ async def video_comment_count(conn: AsyncConnection, item_id: int) -> int:
     """Comments from others under one video (all time)."""
     return int((await conn.execute(text(
         "SELECT COUNT(*) FROM content_comment WHERE content_item_id = :i AND is_owner = 0"), {"i": item_id})).scalar() or 0)
+
+
+async def ab_tests(conn: AsyncConnection) -> list:
+    """Every A/B test pulled from the posting app, with its versions, posts and verdict rows."""
+    from ..insights import abtests as ab
+
+    tests: dict[int, ab.Test] = {}
+    for r in await conn.execute(text("SELECT * FROM ab_test ORDER BY created_at DESC, id DESC")):
+        tests[r.id] = ab.Test(r.id, r.name, r.change_kind, r.expectation, r.status, bool(r.excluded), r.excluded_reason,
+                              r.source, r.verdict_note, r.created_at, r.closed_at)
+    if not tests:
+        return []
+    for r in await conn.execute(text("SELECT * FROM ab_test_variant ORDER BY test_id, label")):
+        if r.test_id in tests:
+            tests[r.test_id].versions.append(ab.Version(r.label, r.description, r.waiting))
+    # A post the posting pull has reached has an address to open; one it has not is still counted.
+    links = {str(r.post_ref): r.url for r in await conn.execute(text(
+        "SELECT c.post_ref, c.url FROM ab_test_member m JOIN content_item c ON c.post_ref = m.post_ref "
+        "JOIN account a ON a.id = c.account_id WHERE a.external_id LIKE 'posting:%'"))}
+    for r in await conn.execute(text("SELECT test_id, label, post_ref FROM ab_test_member ORDER BY test_id, label, post_ref")):
+        version = tests[r.test_id].version(r.label) if r.test_id in tests else None
+        if version is not None:
+            version.posts.append(links.get(str(r.post_ref)) or "")
+    results: dict[tuple[int, str], ab.Result] = {}
+    for r in await conn.execute(text("SELECT * FROM ab_test_result ORDER BY test_id, platform")):
+        if r.test_id in tests:
+            result = ab.Result(r.platform, r.checkpoint, bool(r.per_follower), r.winner, r.margin_pct)
+            results[(r.test_id, r.platform)] = result
+            tests[r.test_id].results.append(result)
+    for r in await conn.execute(text("SELECT * FROM ab_test_result_variant ORDER BY test_id, platform, label")):
+        result = results.get((r.test_id, r.platform))
+        if result is not None:
+            result.scores.append(ab.Score(r.label, r.interactions, r.followers,
+                                          float(r.per_1k) if r.per_1k is not None else None, r.views, r.comments))
+    return list(tests.values())

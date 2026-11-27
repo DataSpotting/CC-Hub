@@ -17,6 +17,9 @@ Mapping decisions:
   again (``comments_reread_days``) because a comment is read again at each checkpoint.
 - What only the analysis pages need (kind of post, Threads topic, subject, photos,
   the scheduled post id) goes in ``posting_item``, one row per post.
+- A/B tests (``ab_test`` and its rows) are read whole every run and each replaced: a test
+  gains posts, closes or is left out after it is made. One the posting app no longer lists
+  was deleted there and is deleted here, but only after a listing that finished.
 """
 from __future__ import annotations
 
@@ -28,7 +31,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from .config import Settings
@@ -60,6 +63,7 @@ class Report:
     readings: int = 0
     follower_days: int = 0
     comments: int = 0
+    tests: int = 0
     #: Why a stream stopped early, by stream; the cursor stays where it got to.
     stopped: dict[str, str] = field(default_factory=dict)
 
@@ -127,7 +131,7 @@ class Puller:
             self._source_id = await self._source(conn, SOURCE, "app")
         # Posts first: a reading is stored against the post it belongs to.
         for stream, step in (("posts", self._posts), ("engagement", self._engagement), ("followers", self._followers),
-                             ("comments", self._comments)):
+                             ("comments", self._comments), ("tests", self._tests)):
             run_id = await self._start_run(stream)
             error = None
             try:
@@ -368,6 +372,87 @@ class Puller:
             "own": bool(c.get("own")), "fetched": utc(c.get("fetched_at")) or self.now,
         })
         return True
+
+
+    # ---- A/B tests ------------------------------------------------------
+
+    async def _tests(self, report: Report) -> None:
+        """Every test, each run. A posting app without the route answers 404: "not there yet"."""
+        seen: set[int] = set()
+        try:
+            async for page in self.client.pages("tests", after_id=0):
+                async with self.engine.begin() as conn:
+                    for t in page["items"]:
+                        await store_test(conn, t, self.now)
+                        seen.add(int(t["id"]))
+                report.tests += len(page["items"])
+        except PostingError as exc:
+            if exc.status == 404:
+                log.info("The posting app has no A/B tests export yet; skipped")
+                return
+            raise
+        # The listing finished, so a test missing from it was deleted in the posting app.
+        async with self.engine.begin() as conn:
+            if seen:
+                await conn.execute(text("DELETE FROM ab_test WHERE id NOT IN :ids").bindparams(
+                    bindparam("ids", expanding=True)), {"ids": sorted(seen)})
+            else:
+                await conn.execute(text("DELETE FROM ab_test"))
+
+
+def _short(value: Any, size: int) -> str | None:
+    return (str(value)[:size] or None) if value not in (None, "") else None
+
+
+def _int(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+async def store_test(conn: AsyncConnection, t: dict[str, Any], now: datetime) -> None:
+    """One test and everything under it, replacing what was stored (the child rows cascade)."""
+    test_id = int(t["id"])
+    await conn.execute(text("DELETE FROM ab_test WHERE id = :id"), {"id": test_id})
+    verdict = t.get("verdict") if isinstance(t.get("verdict"), dict) else {}
+    await conn.execute(text(
+        "INSERT INTO ab_test (id, name, change_kind, expectation, status, excluded, excluded_reason, source, verdict_note, "
+        "created_at, closed_at, pulled_at) VALUES (:id, :name, :kind, :exp, :status, :ex, :why, :src, :note, :made, :closed, :now)"),
+        {"id": test_id, "name": _short(t.get("name"), 200) or f"Test {test_id}", "kind": _short(t.get("change_kind"), 30) or "other",
+         "exp": t.get("expectation") or None, "status": _short(t.get("status"), 20) or "open", "ex": bool(t.get("excluded")),
+         "why": _short(t.get("excluded_reason"), 300), "src": _short(t.get("source"), 20), "note": _short(verdict.get("note"), 300),
+         "made": utc(t.get("created_at")), "closed": utc(t.get("closed_at")), "now": now})
+    for v in t.get("variants") or []:
+        label = _short(v.get("label"), 5)
+        if not label:
+            continue
+        await conn.execute(text(
+            "INSERT INTO ab_test_variant (test_id, label, description, waiting) VALUES (:t, :l, :d, :w)"),
+            {"t": test_id, "l": label, "d": _short(v.get("description"), 300), "w": len(v.get("waiting_scheduled_post_ids") or [])})
+        for post_id in dict.fromkeys(v.get("published_post_ids") or []):
+            await conn.execute(text("INSERT IGNORE INTO ab_test_member (test_id, label, post_ref) VALUES (:t, :l, :r)"),
+                               {"t": test_id, "l": label, "r": str(post_id)})
+    results = list(verdict.get("platforms") or [])
+    if isinstance(verdict.get("total"), dict):
+        results.append(verdict["total"])
+    for r in results:
+        platform = _short(r.get("platform"), 50)
+        if not platform:
+            continue
+        await conn.execute(text(
+            "INSERT INTO ab_test_result (test_id, platform, checkpoint, per_follower, winner, margin_pct) "
+            "VALUES (:t, :p, :cp, :pf, :w, :m)"),
+            {"t": test_id, "p": platform, "cp": _int(r.get("checkpoint")), "pf": bool(r.get("per_follower")),
+             "w": _short(r.get("winner"), 5), "m": _int(r.get("margin_pct"))})
+        for v in r.get("variants") or []:
+            label = _short(v.get("label"), 5)
+            if not label:
+                continue
+            per_1k = v.get("per_1k")
+            await conn.execute(text(
+                "INSERT INTO ab_test_result_variant (test_id, platform, label, interactions, followers, per_1k, views, comments) "
+                "VALUES (:t, :p, :l, :i, :f, :r, :v, :c)"),
+                {"t": test_id, "p": platform, "l": label, "i": _int(v.get("interactions")), "f": _int(v.get("followers")),
+                 "r": round(float(per_1k), 2) if isinstance(per_1k, int | float) and not isinstance(per_1k, bool) else None,
+                 "v": _int(v.get("views")), "c": _int(v.get("comments"))})
 
 
 async def store_comment(conn: AsyncConnection, item_id: int, v: dict[str, Any]) -> None:

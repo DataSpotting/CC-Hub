@@ -1373,10 +1373,10 @@ writes the expected result first (`expectation`). `MAX_RUNNING_PER_PLATFORM` (2)
 address against stored posts by `link_keys` / `row_keys` (the address without its query, and id-like
 path parts; a Facebook id contributes only its post half, never the Page's, which is in every link),
 and otherwise lists the account for a year, adds what it finds as made by hand and reads the post once.
-Meta's permalinks and that matching have only run against fakes. The test page compares, which is
-analysis in this app: it is there because the metrics app could not be changed when this was built;
-`/api/export/tests` (whole list each time, tests change) hands it all over, and the pooled lessons
-belong there.
+Meta's permalinks and that matching have only run against fakes. A test's own page compares its
+versions (one test has to be readable where it is made); **pooling tests into lessons is the metrics
+app's** (its `/tests`, from `/api/export/tests`, the whole list each time since tests change), and the
+Tests page here only links to it.
 
 **Compose's Make A/B test schedules both versions** (`services/ab_variants.make_pair`,
 `posts._create_ab_test`). The operator writes the post *with* the thing tested; it is B, and A is

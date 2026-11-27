@@ -387,9 +387,8 @@ async def test_excluding_closing_reopening_and_deleting(client, session):
     assert (await session.get(PostTest, test_id)).status == "closed"
     page = (await client.get(f"/tests/{test_id}")).text
     assert "B won" in page
-    # Excluded: not on the dashboard, not in the lessons.
+    # Excluded: not on the dashboard. The lessons are the metrics app's, which leaves it out too.
     assert "Renamed" not in (await client.get("/")).text
-    assert "No finished tests yet" in (await client.get("/tests")).text
 
     await client.post(f"/tests/{test_id}/reopen")
     await session.rollback()
@@ -438,16 +437,3 @@ async def test_the_export_lists_tests_with_their_posts(client, session):
     assert [v["published_post_ids"] for v in item["variants"]] == [[a.id], [b.id]]
     assert item["verdict"]["platforms"][0]["winner"] == "B"
     assert item["expectation"] == "B wins" and item["excluded"] is False
-
-
-def test_lessons_pool_counted_tests_by_what_they_changed():
-    from app.routes.tests import pooled
-
-    def made(kind, winner, excluded=False):
-        return PostTest(name="t", change_kind=kind, status="closed", excluded=excluded,
-                        verdict={"platforms": [{"winner": winner}]})
-
-    rows = pooled([made("photo", "B"), made("photo", "B"), made("photo", "A"), made("photo", "B", True),
-                   made("wording", "tie")])
-    assert rows[0] == {"kind": "photo", "label": "Photo or no photo", "tests": 3, "wins": {"A": 1, "B": 2}, "ties": 0}
-    assert rows[1]["ties"] == 1

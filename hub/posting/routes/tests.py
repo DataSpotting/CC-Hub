@@ -44,31 +44,6 @@ def _back_to_new(ids: list[int], error: str) -> RedirectResponse:
                             status_code=303)
 
 
-def pooled(tests: list[PostTest]) -> list[dict]:
-    """Per kind of change, how often each version won, over counted closed tests.
-
-    Each platform's comparison is one result: a test on two platforms says
-    something twice. B is the changed version by convention (the button makes
-    it so), so "B won" reads as "the change won".
-    """
-    by_kind: dict[str, dict] = defaultdict(lambda: {"tests": 0, "wins": defaultdict(int), "ties": 0})
-    for test in tests:
-        if test.excluded or test.status != "closed" or not test.verdict:
-            continue
-        entry = by_kind[test.change_kind]
-        entry["tests"] += 1
-        for p in test.verdict.get("platforms", []):
-            if p.get("winner") == "tie":
-                entry["ties"] += 1
-            elif p.get("winner"):
-                entry["wins"][p["winner"]] += 1
-    return [
-        {"kind": kind, "label": ab_tests.CHANGE_KINDS.get(kind, kind), "tests": e["tests"],
-         "wins": dict(sorted(e["wins"].items())), "ties": e["ties"]}
-        for kind, e in sorted(by_kind.items(), key=lambda kv: -kv[1]["tests"])
-    ]
-
-
 @router.get("/tests", response_class=HTMLResponse)
 async def tests_page(request: Request, message: str | None = None, error: str | None = None,
                      db: AsyncSession = Depends(get_db), _user: str = Depends(require_login)):
@@ -76,7 +51,6 @@ async def tests_page(request: Request, message: str | None = None, error: str | 
     return templates.TemplateResponse(request, "tests.html", {
         "open": [t for t in tests if t.status == "open"],
         "closed": [t for t in tests if t.status == "closed"],
-        "pooled": pooled(tests),
         "kinds": ab_tests.CHANGE_KINDS,
         "summary": lambda t: ab_tests.summary_lines(t.verdict, _names()),
         "message": message, "error": error,

@@ -35,18 +35,11 @@
 </div>
 
 <div class="card" id="lessons">
-  <h2>Lessons so far</h2>
-  <p class="subtitle small">Each finished, counted test, by what it changed. B is the changed version, so “B won” reads as “the change won”.
-    A single test is an anecdote: trust a pattern only once several tests agree. The metrics app will pool these properly.</p>
-  {% if pooled %}
-  <div class="table-wrap"><table>
-    <thead><tr><th>What changed</th><th>Tests</th><th>Who won (each platform counts once)</th></tr></thead>
-    <tbody>{% for p in pooled %}<tr>
-      <td>{{ p.label }}</td><td>{{ p.tests }}</td>
-      <td class="small">{% for label, n in p.wins.items() %}{{ label }} won {{ n }}{{ ', ' if not loop.last }}{% endfor %}{% if p.ties %}{{ ', ' if p.wins }}{{ p.ties }} tie{{ 's' if p.ties != 1 }}{% endif %}{% if not p.wins and not p.ties %}<span class="muted">nothing to compare</span>{% endif %}</td>
-    </tr>{% endfor %}</tbody>
-  </table></div>
-  {% else %}<div class="empty">No finished tests yet.</div>{% endif %}
+  <h2>Lessons</h2>
+  <p class="subtitle small">What tends to win across many tests is worked out in the metrics app, which pools every finished test by what it
+    changed, by platform and by the kind of rewrite, and calls a pattern only once enough tests agree.</p>
+  {% if metrics_url %}<a class="btn btn-sm" href="{{ metrics_url }}/tests" rel="noopener">Lessons in the metrics app ↗</a>
+  {% else %}<p class="small muted">Set METRICS_URL to link to it.</p>{% endif %}
 </div>
 
 <div class="card" id="finished">

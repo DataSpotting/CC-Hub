@@ -151,8 +151,13 @@ and restart `serve`. The **Posts** page says so if either is missing.
    press **Draft a post** on. The model writes one or two factual sentences
    that end "…, according to <outlet>." A draft that leaves the outlet out is
    flagged for you rather than patched. Next to **Draft a post**, **Draft a
-   summary** has the model summarise the story for you to add your view to, and
-   **Write my own** opens a blank post for your own thoughts. Neither sends the
+   summary** reads the whole article and writes a briefing of up to 500
+   characters in the tone you pick beside it (Neutral briefing, Bottom line
+   first, Plain-spoken, or sad, angry, happy, hopeful, worried, surprised); a
+   paywalled or unreadable article says "Couldn't read full article" instead,
+   and the draft's Link box takes a gift link to try again. **Write my own**
+   opens a blank post for your own thoughts. A **style note** on the Posts page
+   holds rules every draft and summary follows. Neither sends the
    article's link, and both stay tied to the story. The story must be rated
    before either goes out; the draft has the rating fields for that.
    - **Threads:** a line of `---` starts the next post of a thread. Or tick

@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
-from curator import database
+from curator import database, fulltext
 from curator import window as score_window
 from curator.collection import (
     CROSS_STATUS_KEY,
@@ -218,6 +218,9 @@ async def run_cycle(
             report.sync = await stage("sync", lambda: sync(maker, droplet))
         if "prune" in stages and not dry_run:
             report.pruned = await stage("prune", lambda: prune_if_due(settings))
+            # Fetched article text has its own, shorter clock: the fallback for a
+            # server restarted between its six-hourly runs, or never started.
+            await stage("text prune", lambda: prune_text_if_due())
     return report
 
 
@@ -263,6 +266,27 @@ async def prune_if_due(settings: CuratorSettings, *, now: datetime | None = None
     if last and now - datetime.fromisoformat(last) < PRUNE_EVERY:
         return None
     return await run_prune(settings, now=now)
+
+
+async def run_text_prune(*, now: datetime | None = None) -> int:
+    """Clear fetched article text (``fulltext.prune_text``) and note when."""
+    now = now or utcnow()
+    async with database.sessionmaker()() as session:
+        cleared = await fulltext.prune_text(session, now=now)
+        await set_state(session, fulltext.LAST_PRUNE_KEY, {"at": now.isoformat(), "cleared": cleared})
+        await session.commit()
+    return cleared
+
+
+async def prune_text_if_due(*, now: datetime | None = None) -> int | None:
+    """Clear fetched text unless that was done, by any route, within
+    ``fulltext.PRUNE_EVERY``."""
+    now = now or utcnow()
+    async with database.sessionmaker()() as session:
+        last = (await get_state(session, fulltext.LAST_PRUNE_KEY)).get("at")
+    if last and now - datetime.fromisoformat(last) < fulltext.PRUNE_EVERY:
+        return None
+    return await run_text_prune(now=now)
 
 
 async def run_email_pull(
@@ -318,6 +342,17 @@ class CuratorScheduler:
             # each day would never prune at all.
             next_run_time=datetime.now(UTC) + timedelta(minutes=PRUNE_DELAY_MINUTES),
             id="prune",
+            max_instances=1,
+            coalesce=True,
+        )
+        # Fetched article text, on a fixed schedule: every six hours on the clock.
+        self.scheduler.add_job(
+            self.prune_text,
+            "cron",
+            hour="*/6",
+            minute=5,
+            timezone=self.settings.tz,
+            id="text-prune",
             max_instances=1,
             coalesce=True,
         )
@@ -423,3 +458,10 @@ class CuratorScheduler:
                         result.articles, result.trends, result.photos)
         except Exception:
             logger.exception("Prune failed")
+
+    async def prune_text(self) -> None:
+        try:
+            cleared = await run_text_prune()
+            logger.info("Cleared the fetched text of %d articles", cleared)
+        except Exception:
+            logger.exception("Clearing fetched article text failed")

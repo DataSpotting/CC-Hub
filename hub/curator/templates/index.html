@@ -223,7 +223,10 @@
           {% if not article.is_email %}
           <form method="post" action="/articles/{{ article.id }}/draft" class="draft-form">
             <button type="submit" name="kind" value="article" class="btn btn-ghost btn-sm" title="The model writes a post that shares the article and its link">Draft a post</button>
-            <button type="submit" name="kind" value="summary" class="btn btn-ghost btn-sm" title="The model summarises it; you add what you make of it. No link is sent.">Draft a summary</button>
+            <span class="tone-pick">
+              <button type="submit" name="kind" value="summary" class="btn btn-ghost btn-sm" title="The model reads the whole article and writes a briefing of up to 500 characters in the tone you pick. No link is sent.">Draft a summary</button>
+              {% include "_tone_select.html" %}
+            </span>
             <button type="submit" name="kind" value="commentary" class="btn btn-ghost btn-sm" title="A blank post for your own thoughts. No link is sent; the post stays tied to this story.">Write my own</button>
             {% set meme_url = compose_url("meme", words=article.title, text=article.title, link=article.url, credit=article.source.credit) %}
             {% if meme_url %}

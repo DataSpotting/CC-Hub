@@ -346,6 +346,28 @@ def ollama_timeout(settings: CuratorSettings) -> httpx.Timeout:
     return httpx.Timeout(total, connect=min(OLLAMA_CONNECT_SECONDS, total))
 
 
+#: Ollama's own context window is small (2048 tokens in older versions, 4096
+#: since) and it cuts a longer prompt silently, from the start -- the system
+#: prompt first. A summary carries the article and 20 examples, so a drafting
+#: client (``fit_context``) asks for a window that fits a long prompt. Only then,
+#: and never for scoring: a different window reloads the model, and scoring stays
+#: as repeatable as it was.
+DEFAULT_CONTEXT = 2048
+MAX_CONTEXT = 32_768
+
+
+def context_for(messages: list[dict]) -> int | None:
+    """The context window a prompt needs, or None when Ollama's default fits it.
+    About three characters a token, which overestimates for English, plus the reply."""
+    needed = sum(len(str(m.get("content") or "")) for m in messages) // 3 + MAX_REPLY_TOKENS
+    if needed <= DEFAULT_CONTEXT:
+        return None
+    size = 4096
+    while size < needed and size < MAX_CONTEXT:
+        size *= 2
+    return size
+
+
 class OllamaClient:
     def __init__(self, client: httpx.AsyncClient, settings: CuratorSettings) -> None:
         self.client = client
@@ -353,6 +375,8 @@ class OllamaClient:
         self.url = f"{settings.ollama_url}/api/chat"
         self.model = settings.ollama_model
         self.timeout = ollama_timeout(settings)
+        #: Ask for a context window that fits a long prompt (drafting only).
+        self.fit_context = False
 
     async def chat(self, messages: list[dict], schema: dict) -> str:
         payload = {
@@ -362,7 +386,8 @@ class OllamaClient:
             "stream": False,
             # Scoring is a judgement, not creative writing: the same article
             # should get the same score twice.
-            "options": {"temperature": 0, "num_predict": MAX_REPLY_TOKENS},
+            "options": {"temperature": 0, "num_predict": MAX_REPLY_TOKENS,
+                        **({"num_ctx": ctx} if self.fit_context and (ctx := context_for(messages)) else {})},
         }
         try:
             response = await self.client.post(self.url, json=payload, timeout=self.timeout)

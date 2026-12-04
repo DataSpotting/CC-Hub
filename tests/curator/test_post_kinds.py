@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import select
 
-from curator import drafting, posting, threads
+from curator import drafting, fulltext, posting, threads
 from curator.models import ArticleRating, PublishedPost
 from curator.tests import test_posts_page
 from curator.tests.conftest import make_article, make_source
@@ -99,11 +99,15 @@ async def test_write_my_own_and_summaries_can_be_made_alongside_the_article_post
     article_id = article.id
     seen = []
 
-    async def fake_write(ollama, article, credit, budget, examples, kind="article"):
+    async def fake_write(ollama, article, credit, budget, examples, kind="article", **_):
         seen.append(kind)
         return drafting.DraftReply(headline="Fed holds", text="The Fed held, according to Reuters."), []
 
+    async def fake_text(session, client, article, link=None, **_):
+        return "The article's own text."
+
     monkeypatch.setattr(drafting, "write_draft", fake_write)
+    monkeypatch.setattr(fulltext, "text_for", fake_text)
     for kind in ("article", "summary", "commentary", "commentary"):
         response = await web.post(f"/articles/{article_id}/draft", data={"kind": kind}, headers=LOCAL)
         assert response.status_code == 303
@@ -128,17 +132,19 @@ def test_summary_and_article_prompts_differ():
     article = SimpleNamespace(title="T", summary="S", content=None)
     article_prompt = drafting.build_messages(article, "Reuters", 200, [])[0]["content"]
     summary_prompt = drafting.build_messages(article, "Reuters", 200, [], "summary")[0]["content"]
-    assert "commentary" in summary_prompt and "commentary" not in article_prompt
-    assert "according to Reuters" in summary_prompt
+    assert "never as a list" in summary_prompt and "list" not in article_prompt
+    assert "according to Reuters" in summary_prompt and "At most 200 characters" in summary_prompt
 
 
 async def test_examples_come_from_the_same_kind_of_post(session):
     for kind, text in ((None, "Old article post."), ("summary", "A summary.\n---\nMy view.")):
         post = await _draft(session, text=text, kind=kind, title=f"Story {kind}")
         post.status = "posted"
+        post.tone = "neutral" if kind else None
     await session.commit()
     assert await drafting.approved_examples(session) == ["Old article post."]
     assert await drafting.approved_examples(session, "summary") == ["A summary.\n\nMy view."]
+    assert await drafting.approved_examples(session, "summary", "angry") == [], "only the same tone"
 
 
 async def test_instagram_is_offered_once_there_is_a_photo_and_needs_one(web, session, droplet):

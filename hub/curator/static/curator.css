@@ -197,6 +197,11 @@ input.num { width: 5.5rem; }
 .draft-edit { display: flex; flex-wrap: wrap; gap: .6rem; align-items: flex-end; margin-top: .4rem; }
 .draft-edit textarea { width: 100%; }
 .draft-form { margin: 0 0 .3rem; }
+/* The summary button and its tone sit together, as one choice. */
+.tone-pick { display: inline-flex; gap: .25rem; align-items: center; }
+.tone-pick select { font-size: .85em; padding: .1rem .2rem; }
+.style-note { margin: 0 0 1rem; }
+.style-note textarea { width: 100%; box-sizing: border-box; }
 fieldset.platforms { flex: 1 1 100%; border: 1px solid var(--border); border-radius: var(--radius);
   padding: .4rem .7rem; display: flex; flex-direction: column; gap: .2rem; }
 fieldset.platforms legend { font-size: .82rem; color: var(--muted); }

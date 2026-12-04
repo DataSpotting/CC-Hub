@@ -132,6 +132,8 @@ def payload_for(post: PublishedPost) -> dict[str, Any]:
         **({"auto_thread": True} if shape["auto"] and not parts else {}),
         **({"thread_numbered": True} if shape["numbered"] else {}),
         **({"thread_link": "last"} if link and shape["link"] == "last" else {}),
+        # A summary's tone (curator.tones): the posting app keeps it for the metrics app.
+        **({"summary_tone": post.tone} if post_kind(post) == "summary" and post.tone else {}),
         # One version of an A/B test: the posting app files it into the test named by ref.
         **({"ab": ab_note} if (ab_note := ab.handoff(post)) else {}),
     }

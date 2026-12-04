@@ -72,6 +72,8 @@ def _post(post: PublishedPost, rating: ArticleRating | None, outlets: dict[int, 
         "id": post.id,
         "droplet_post_id": post.droplet_post_id,
         "kind": post_kind(post),  # article (shares the link), summary, commentary
+        # A summary's tone key (curator.tones), None otherwise or from before tones.
+        "summary_tone": post.tone if post_kind(post) == "summary" else None,
         "status": post.status,
         "approved_at": _iso(post.approved_at),
         "posted_at": _iso(post.posted_at),

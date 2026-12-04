@@ -23,6 +23,18 @@
   </nav>
 </div>
 
+{% if tab == 'drafts' %}
+<details class="style-note">
+  <summary>Your style note <span class="muted">— {{ 'rules every draft and summary follows' if style_note else 'none yet: add rules the model should always follow' }}</span></summary>
+  <form method="post" action="/settings/style-note">
+    <p class="small muted">Plain rules in your own words, one per line, e.g. "Say Texans, not residents", "Never 'slams' or 'blasts'", "End on what happens next".
+      They go into every draft and summary prompt, beside your 20 most recent approved posts of the same kind (and, for a summary, the same tone).</p>
+    <textarea name="style_note" rows="5" maxlength="{{ max_style_note }}">{{ style_note }}</textarea>
+    <button type="submit" class="btn btn-sm">Save the style note</button>
+  </form>
+</details>
+{% endif %}
+
 {% if not cards %}
 <div class="empty"><p>Nothing here.</p></div>
 {% endif %}
@@ -35,7 +47,7 @@
     <div class="article-body">
       <p class="meta">
         <span class="tag status-{{ post.status }}">{{ 'Sending…' if post.status == 'sending' else post.status }}</span>
-        {% if card.kind != 'article' %}<span class="tag">{{ 'summary + commentary' if card.kind == 'summary' else 'commentary' }}</span>{% endif %}
+        {% if card.kind != 'article' %}<span class="tag">{{ 'summary' if card.kind == 'summary' else 'commentary' }}{% if card.kind == 'summary' and tone_label(post.tone) %} · {{ tone_label(post.tone) }}{% endif %}</span>{% endif %}
         {% if card.parts or card.thread.auto %}<span class="tag">thread</span>{% endif %}
         {% if article %}
         · <a href="{{ article.url }}" target="_blank" rel="noopener noreferrer">{{ article.title }}</a>
@@ -58,8 +70,11 @@
             {% endfor %}
           </select>
           <span class="muted" data-when-kind="article">The link to the article goes with the post.</span>
-          <span class="muted" data-when-kind="summary">No link is sent. Redraft writes a summary; add what you make of it after.</span>
+          <span class="muted" data-when-kind="summary">No link is sent. Redraft reads the whole article and writes a briefing of up to 500 characters.</span>
           <span class="muted" data-when-kind="commentary">No link is sent: your own words, still tied to this story and its rating.</span>
+        </label>
+        <label class="wide" data-when-kind="summary">Tone <span class="muted">— Redraft and Try other models write it in this one</span>
+          {% set selected_tone = post.tone %}{% include "_tone_select.html" %}
         </label>
         <label class="wide">Post text <span class="muted">— each platform's count is on the right below: the text plus the link where the link sits in the post. A line of <code>---</code> starts the next post of a thread. Paste a photo here to attach it.</span>
           <textarea name="text" rows="{{ 8 if card.parts else 4 }}" maxlength="5000" required data-post-text>{{ post.text or '' }}</textarea>
@@ -76,7 +91,7 @@
           </ol>
           {% endif %}
         </div>
-        <label class="wide" data-when-kind="article">Link <span class="muted">— the article's own address, or a gift link from your subscription. Blank uses the article's.</span>
+        <label class="wide" data-when-kind="article summary">Link <span class="muted" data-when-kind="article">— the article's own address, or a gift link from your subscription. Blank uses the article's.</span><span class="muted" data-when-kind="summary">— where the summary reads the article from: its own address or a gift link. Not sent with the post. Blank uses the article's.</span>
           <input type="url" name="link" maxlength="2048" value="{{ post.link or '' }}" placeholder="{{ post.article.url if post.article else '' }}" data-post-link>
         </label>
         <label class="wide">More links <span class="muted">— one per line, optional. Type <code>[link 1]</code> (the article), <code>[link 2]</code>... in the text where each goes; any you don't place close the post. The article keeps its preview card. Threads takes no link in a thread's first post.</span>

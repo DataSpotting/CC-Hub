@@ -244,8 +244,12 @@ document.querySelectorAll('details.model-trial').forEach(function (box) {
       ui.status.textContent = ' writing… ' + Math.round((performance.now() - started) / 1000) + 's';
     }, 1000);
     try {
+      // A summary is tried in the tone picked on the draft, saved or not.
+      const toneBox = box.closest('form') && box.closest('form').querySelector('select[name="tone"]');
+      const params = new URLSearchParams({ model: model });
+      if (toneBox) params.set('tone', toneBox.value);
       const response = await fetch(box.dataset.trialUrl, {
-        method: 'POST', body: new URLSearchParams({ model: model }), signal: signal,
+        method: 'POST', body: params, signal: signal,
         headers: { 'Accept': 'application/json' },
       });
       const data = await response.json().catch(function () { return { error: 'Unexpected answer.' }; });

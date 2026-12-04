@@ -307,7 +307,8 @@ empty `/api/generate` with `keep_alive: 0` per loaded model), because Ollama kee
 do not both fit, loads the next partly onto the CPU -- slow and an unfair test (the likely cause of gemma's 37s per
 article in the first comparison). It also unloads a model scoring or drafting was using, which reloads on its next use. A trial shares `drafting.prepare_draft` (kind, platforms, link, length budget)
 and `write_draft` with the real draft so the two cannot drift; it never resolves a Google News link
-over the network. The route refuses a model not in Ollama's list, commentary, and non-drafts. **This
+over the network for an article post. A summary's trial reads the article (`fulltext.text_for`, kept
+for the next model) in the tone picked on the draft, saved or not. The route refuses a model not in Ollama's list, commentary, and non-drafts. **This
 is the one Posts feature that needs JavaScript**: results arriving as they finish cannot be a plain
 form post. Model output is untrusted text and goes in only through `textContent`.
 
@@ -485,9 +486,9 @@ prompt yet: they are the training data, waiting for the training.
 
 **A post is one of three kinds** (`published_posts.kind`, `models.POST_KINDS`; None
 reads as `article`). `article` shares the story with its link, as before. `summary`
-is the model's summary (`build_messages(kind="summary")`, budget less
-`COMMENTARY_ROOM` for what the operator adds) and `commentary` is a blank post the
-operator writes (`drafting.blank_post`, no model); neither sends a link (`link: null`
+is the model's briefing of the whole article in a chosen tone (below; it replaced the
+old two-sentence summary-plus-commentary, and keeps the kind so those posts stay tied
+to their stories) and `commentary` is a blank post the operator writes (`drafting.blank_post`, no model); neither sends a link (`link: null`
 in the hand-off), and both keep `article_id`, so the story's numbers and rating stay
 tied to it. The operator's ask: a link-free post cannot be sent until the story is
 rated (`posting.check_ready_to_send`). Every draft shows the rating fields, whatever
@@ -495,7 +496,59 @@ its kind and even once the story is rated (the operator's ask: rating is worth d
 from wherever the story is open) -- the same append-only `rate_article`, required
 only for the link-free kinds. Only one `article` post per story;
 summaries and commentary as many as wanted. `approved_examples` reads only the same
-kind, so commentary never teaches an article post to have opinions.
+kind, so commentary never teaches an article post to have opinions -- and for a summary
+only the same tone.
+
+**A summary is a briefing of the whole article, in a tone the operator picks**
+(`drafting.summary_system`, `curator/tones.py`, `curator/fulltext.py`, the operator's
+design, 2026-12-04). Connected prose of at most `SUMMARY_MAX` (500) characters, the way
+an aide briefs a CEO or a politician -- never a list of highlights -- whatever the
+platforms: where one allows less (Bluesky's 300) the draft is made `thread.auto`, so it
+goes out as a thread (the operator's choice; revisit if it reads badly). **Tones** are
+three styles (Neutral briefing, the default; Bottom line first; Plain-spoken) and six
+emotions (sad, angry, happy, hopeful, worried, surprised); an emotion is the account's
+voice, and the prompt says the facts and the outlet's credit stay neutral. The key is
+`published_posts.tone`, handed over as `summary_tone` and exported; **the posting app has
+the same list under the same keys** (`services/summary_tones.py` there). Add a tone,
+never rename a key. The tone is not pre-picked from the rating's feelings (the operator
+declined). **Checked in code** (`summary_problems`): the draft checks, plus no list lines
+or "Key points:", and no number the article does not give; one correction round, then a
+note, never a patch. **The article is read in full first** (`fulltext.text_for`): from
+the post's Link box (shown for summaries too, labelled as where it is read from; never
+sent), else the article's address, a Google News link traded for the article's own.
+**Anything less than the whole article is an error starting "Couldn't read full
+article"** (the operator's wording), never a summary of a headline: a 401/402/403/451, a
+page marked not free (JSON-LD `isAccessibleForFree`) or showing a subscription notice
+with under `PAYWALL_TRUST` characters, or under `MIN_TEXT` at all -- and the model is
+asked `complete` as a backstop, since a teaser can pass those. A new summary that cannot
+be read is still made, empty, with the reason as its note, so its Link box can take a
+gift link for Redraft. **Only public addresses are fetched**, every redirect checked
+(`fulltext.is_public`, the posting app's rule for Bluesky cards): the text becomes a
+public post, so a link must not reach the home network. Extraction is the standard
+library (`html.parser`: JSON-LD `articleBody`, else the `<p>`s of `<article>`, else all
+`<p>`s, never nav/header/footer/aside/figure), so Windows gains nothing to compile.
+Newsletters stay private: never summarised or posted.
+
+**The fetched text is kept briefly** (`Article.full_text`, deferred, with `full_text_url`
+-- the address *asked for*, so a second tone needs no trip to Google -- and
+`full_text_at`). A failure is never kept, so a pasted link is tried at once. **It is
+cleared on a fixed schedule**: a cron job every six hours on the clock
+(`CuratorScheduler.prune_text`), plus the `prune` stage of every cycle when the last
+clearing (`app_state` `last_text_prune`, any route) is six hours old
+(`jobs.prune_text_if_due`) -- the operator's "defence" for a restarted server or a PC that
+never ran `serve`. Each clearing drops text fetched over `KEEP_FOR` (an hour) ago, so a
+drafting session in progress keeps its text and nothing outlives about seven hours.
+
+**The operator's voice: 20 examples and a style note.** `EXAMPLE_POSTS` is 20 (the
+operator's number, from 3): the most recent approved posts of the same kind, and for a
+summary the same tone, so summaries start with none and learn as they are approved. The
+**style note** (Posts page, `app_state` `style_note`, `drafting.style_note`) is the
+operator's own rules in plain words, put in every draft and summary prompt. A long prompt
+would be cut by Ollama's small default context, silently and from the start, so a
+drafting client (`OllamaClient.fit_context`, set by `draft_client` and the trial route)
+sends `num_ctx` sized to the prompt (`scoring.context_for`, powers of two from 4096 to
+32768) -- never for scoring, which stays as repeatable as it was, since a different window
+reloads the model.
 
 **A thread is "---" lines in the text, not a column of parts** (`curator/threads.py`).
 The draft box stays one textarea that reads naturally, and the hand-off sends the

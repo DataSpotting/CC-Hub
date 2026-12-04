@@ -1,0 +1,10 @@
+{# The summary's tone: three styles, six emotions (curator/tones.py). `selected_tone` may be set by the includer. #}
+<select name="tone" aria-label="Tone of the summary" title="The tone the summary is written in">
+  {% for group, choices in TONE_GROUPS %}
+  <optgroup label="{{ group }}">
+    {% for key, choice in choices.items() %}
+    <option value="{{ key }}" {{ 'selected' if key == (selected_tone or DEFAULT_TONE) }}>{{ choice[0] }}</option>
+    {% endfor %}
+  </optgroup>
+  {% endfor %}
+</select>

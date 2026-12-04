@@ -16,6 +16,11 @@ decided in code so it is predictable:
 
 A draft over the budget is kept, not truncated, with a note saying by how
 much; cutting a sentence mid-way would put words in the outlet's mouth.
+
+A **summary** is different in what it reads and how long it is: the article's
+full text (``curator.fulltext``), written as a briefing of up to
+``SUMMARY_MAX`` characters in a tone the operator picks (``curator.tones``),
+and checked for list lines and numbers the article does not give.
 """
 
 from __future__ import annotations
@@ -29,10 +34,11 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+import httpx
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator import links, threads
+from curator import fulltext, links, threads, tones
 from curator.collection import get_state, set_state
 from curator.config import CuratorSettings
 from curator.models import (
@@ -74,11 +80,15 @@ LINK_SEPARATOR = 2
 UNCAPPED_TARGET = 400
 FALLBACK_TAG = "News"
 FALLBACK_TOPIC = "News"
-EXAMPLE_POSTS = 3
-#: Characters a summary leaves for the operator's commentary after it; a
-#: post that runs over becomes a thread where a platform threads.
-COMMENTARY_ROOM = 100
-MIN_SUMMARY = 120
+#: Approved posts put in each prompt as examples of the operator's voice (the
+#: operator's number: a larger sample than the 3 it was).
+EXAMPLE_POSTS = 20
+#: A summary's length, whatever the platforms (the operator's choice): where a
+#: platform allows less (Bluesky's 300) it goes out as a thread.
+SUMMARY_MAX = 500
+#: The operator's own rules for every draft and summary, in ``app_state``.
+STYLE_NOTE_KEY = "style_note"
+MAX_STYLE_NOTE = 2_000
 
 
 # --- tags and topic ------------------------------------------------------------
@@ -91,7 +101,10 @@ def draft_client(client, settings: CuratorSettings) -> OllamaClient:
     one model per score, no second opinion), so only the words come from here.
     """
     model = (settings.draft_model or "").strip()
-    return OllamaClient(client, settings.model_copy(update={"ollama_model": model}) if model else settings)
+    ollama = OllamaClient(client, settings.model_copy(update={"ollama_model": model}) if model else settings)
+    # A summary's prompt carries the article and up to 20 examples.
+    ollama.fit_context = True
+    return ollama
 
 
 def _tag(raw: str) -> str:
@@ -220,10 +233,24 @@ REPLY_SCHEMA = {
 }
 
 
+SUMMARY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "headline": {"type": "string"},
+        "text": {"type": "string"},
+        "complete": {"type": "boolean"},
+    },
+    "required": ["headline", "text", "complete"],
+}
+
+
 @dataclass
 class DraftReply:
     headline: str
     text: str
+    #: A summary only: whether the model judged its text the whole article.
+    #: None when not asked, or not answered.
+    complete: bool | None = None
 
 
 def attribution_phrase(credit: str) -> str:
@@ -261,20 +288,50 @@ def parse_draft(raw: str) -> DraftReply | None:
     headline = str(data.get("headline") or "").strip()
     if not text:
         return None
-    return DraftReply(headline=headline[:280], text=text[:2_000])
+    complete = data.get("complete")
+    return DraftReply(headline=headline[:280], text=text[:2_000],
+                      complete=complete if isinstance(complete, bool) else None)
 
 
-async def approved_examples(session: AsyncSession, kind: str = "article") -> list[str]:
+_NUMBER = re.compile(r"\d[\d,.]*")
+_LIST_LINE = re.compile(r"^\s*(?:[-*\u2022\u2013\u2014]|\d+[.)])\s", re.MULTILINE)
+_HIGHLIGHTS = re.compile(r"\b(key (points|takeaways)|highlights)\s*:", re.IGNORECASE)
+
+
+def _numbers(text: str) -> set[str]:
+    """Numbers as written, without thousands commas or a closing full stop."""
+    return {n.rstrip(".,").replace(",", "") for n in _NUMBER.findall(text or "")} - {""}
+
+
+def summary_problems(reply: DraftReply, credit: str, budget: int, source: str) -> list[str]:
+    """A draft's problems plus a summary's own: prose, not a list, and no number
+    the article does not give."""
+    problems = draft_problems(reply, credit, budget)
+    if _LIST_LINE.search(reply.text) or _HIGHLIGHTS.search(reply.text):
+        problems.append("It must be connected sentences, not a list of points.")
+    invented = sorted(_numbers(reply.text) - _numbers(f"{source} {credit}"))
+    if invented:
+        problems.append(f"It gives numbers the article does not: {', '.join(invented)}.")
+    return problems
+
+
+async def approved_examples(
+    session: AsyncSession, kind: str = "article", tone: str | None = None
+) -> list[str]:
     """Recent posts as the operator approved them -- their edits are their voice.
 
-    Only posts of the same kind: a summary with commentary is longer and says
-    what the operator thinks, which an article post must not learn to do.
+    Only posts of the same kind: a summary says what the operator thinks, which
+    an article post must not learn to do. A summary learns only from summaries
+    in the same tone -- an angry one must not learn from a hopeful one -- which
+    also leaves out the short summaries from before tones (no tone stored).
     """
     same_kind = (
         or_(PublishedPost.kind.is_(None), PublishedPost.kind == "article")
         if kind == "article"
         else PublishedPost.kind == kind
     )
+    if kind == "summary":
+        same_kind = same_kind & (PublishedPost.tone == tones.normalise(tone))
     rows = (
         await session.scalars(
             select(PublishedPost.text)
@@ -290,18 +347,41 @@ async def approved_examples(session: AsyncSession, kind: str = "article") -> lis
     return [threads.plain(text) for text in rows if text]
 
 
+async def style_note(session: AsyncSession) -> str:
+    """The operator's own style rules, put in every draft and summary prompt."""
+    return str((await get_state(session, STYLE_NOTE_KEY)).get("text") or "").strip()
+
+
+async def save_style_note(session: AsyncSession, text: str) -> None:
+    await set_state(session, STYLE_NOTE_KEY, {"text": (text or "").strip()[:MAX_STYLE_NOTE]})
+    await session.commit()
+
+
+def summary_system(credit: str, budget: int, tone: str | None) -> str:
+    """The summary prompt: a briefing in prose, never a list of highlights."""
+    return (
+        "You brief a busy decision-maker on a news article, the way a trusted aide briefs a "
+        "chief executive or a politician. Write connected prose: three to five sentences that "
+        "flow into one another -- what happened, the context that explains it, and what it "
+        "means or what comes next. It must read as a summary of the article, never as a list "
+        "of highlights: no bullet points, no numbered points, no 'Key points' or 'Highlights', "
+        "no fragments, no line breaks, no emoji, no hashtags, no link. Use only facts the "
+        "article gives: never add a number, name, quote or claim that is not in it. Credit the "
+        f'outlet with the exact words "{attribution_phrase(credit)}". At most {budget} '
+        f"characters.\n\nTone: {tones.instruction(tone)}\n\n"
+        "Also give a short headline (under 100 characters), and say whether the text you were "
+        "given is the complete article: complete is false when it is only the opening, a "
+        "teaser, a summary card or a notice asking the reader to subscribe or sign in. "
+        "Answer in JSON."
+    )
+
+
 def build_messages(
-    article: Article, credit: str, budget: int, examples: list[str], kind: str = "article"
+    article: Article, credit: str, budget: int, examples: list[str], kind: str = "article",
+    *, tone: str | None = None, note: str = "", full_text: str | None = None,
 ) -> list[dict]:
     if kind == "summary":
-        system = (
-            "You summarise a news story for a social media post. In two or three "
-            "plain, factual sentences say what happened and why it matters -- no "
-            "opinion, no hype, no emoji, no hashtags, no link: the account's editor "
-            "adds their own commentary after your summary. Credit the outlet with the "
-            f'exact words "{attribution_phrase(credit)}". Keep the text under {budget} '
-            "characters. Also give a short headline (under 100 characters). Answer in JSON."
-        )
+        system = summary_system(credit, budget, tone)
     else:
         system = (
             "You write short social media posts that share a news story. Write one or "
@@ -310,42 +390,67 @@ def build_messages(
             f'exact words "{attribution_phrase(credit)}". Keep the text under {budget} '
             "characters. Also give a short headline (under 100 characters). Answer in JSON."
         )
+    if note:
+        system += "\n\nThe editor's own style rules -- follow them:\n" + note
     if examples:
         system += (
             "\n\nPosts this account has published, as its editor approved them -- "
-            "match their tone and length:\n" + "\n".join(f"- {e}" for e in examples)
+            + ("match their voice:\n" if kind == "summary" else "match their tone and length:\n")
+            + "\n".join(f"- {e}" for e in examples)
         )
-    body = article.summary or article.content or ""
-    user = (
-        f"Title: {article.title}\n"
-        f"Outlet: {credit}\n"
-        f"Summary: {body[:MAX_ARTICLE_CHARS] or '(none)'}"
-    )
+    if kind == "summary" and full_text is not None:
+        user = f"Title: {article.title}\nOutlet: {credit}\n\nThe article:\n{full_text}"
+    else:
+        body = article.summary or article.content or ""
+        user = (
+            f"Title: {article.title}\n"
+            f"Outlet: {credit}\n"
+            f"Summary: {body[:MAX_ARTICLE_CHARS] or '(none)'}"
+        )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
 async def write_draft(
     ollama: OllamaClient, article: Article, credit: str, budget: int, examples: list[str],
-    kind: str = "article",
+    kind: str = "article", *, tone: str | None = None, note: str = "", full_text: str | None = None,
 ) -> tuple[DraftReply | None, list[str]]:
-    """The model's draft and whatever is still wrong with it after one retry."""
-    messages = build_messages(article, credit, budget, examples, kind)
-    reply = parse_draft(await ollama.chat(messages, REPLY_SCHEMA))
+    """The model's draft and whatever is still wrong with it after one retry.
+
+    A summary is written from ``full_text`` and raises ArticleUnreadable when the
+    model says that text is not the whole article -- a teaser the code's own
+    checks let through."""
+    messages = build_messages(article, credit, budget, examples, kind,
+                              tone=tone, note=note, full_text=full_text)
+    summary = kind == "summary"
+    schema = SUMMARY_SCHEMA if summary else REPLY_SCHEMA
+    source = f"{article.title} {full_text or ''}"
+
+    def problems_of(reply: DraftReply) -> list[str]:
+        return summary_problems(reply, credit, budget, source) if summary else draft_problems(reply, credit, budget)
+
+    reply = parse_draft(await ollama.chat(messages, schema))
     if reply is None:
         return None, ["The model's reply was not usable."]
-    problems = draft_problems(reply, credit, budget)
+    if summary and reply.complete is False:
+        raise fulltext.ArticleUnreadable(
+            "the model judged the text it was given to be only part of the article (a teaser or "
+            "a paywall). Paste a gift link into the Link box, or summarise it yourself."
+        )
+    problems = problems_of(reply)
     if not problems:
         return reply, []
 
     # One correction round: say exactly what is wrong. A second miss is left
     # for the operator rather than argued with.
+    answered = {"headline": reply.headline, "text": reply.text}
+    if summary:
+        answered["complete"] = True
     messages += [
-        {"role": "assistant", "content": json.dumps({"headline": reply.headline,
-                                                     "text": reply.text})},
+        {"role": "assistant", "content": json.dumps(answered)},
         {"role": "user", "content": "Fix this and answer again: " + " ".join(problems)},
     ]
     try:
-        retry = parse_draft(await ollama.chat(messages, REPLY_SCHEMA))
+        retry = parse_draft(await ollama.chat(messages, schema))
     except (OllamaError, OllamaUnavailable) as exc:
         # The first answer is still a draft; losing it to a failed second
         # call would leave the operator nothing to fix.
@@ -353,7 +458,7 @@ async def write_draft(
         return reply, problems
     if retry is None:
         return reply, problems
-    return retry, draft_problems(retry, credit, budget)
+    return retry, problems_of(retry)
 
 
 # --- creating drafts -------------------------------------------------------------
@@ -438,8 +543,8 @@ async def prepare_draft(
         else:
             link_note = links.NEEDS_LINK_NOTE
     if kind == "summary":
-        # No link to make room for, but the operator's commentary follows.
-        budget = max(text_budget("", platforms, rules) - COMMENTARY_ROOM, MIN_SUMMARY)
+        # The same length everywhere; a platform that allows less gets a thread.
+        budget = SUMMARY_MAX
     else:
         budget = text_budget(link, platforms, rules)
     return DraftPrep(kind, platforms, credit, link, link_note, budget)
@@ -462,14 +567,23 @@ async def trial_draft(
     article: Article,
     post: PublishedPost,
     rules: dict[str, PlatformRule],
+    *,
+    tone: str | None = None,
 ) -> Trial:
-    """How ``ollama``'s model would write this draft. Writes nothing: not the
-    post, not its ``model_version``. Same prompt, examples and checks as the real
-    draft."""
+    """How ``ollama``'s model would write this draft. Writes nothing to the post:
+    not its text, not its ``model_version``. Same prompt, examples and checks as
+    the real draft. A summary needs the article's text, so a trial of one reads
+    it (kept for the next model) -- the one network trip a trial makes.
+    Raises ArticleUnreadable."""
     started = time.monotonic()
     prep = await prepare_draft(ollama.client, settings, article, rules, post=post, resolve_link=False)
-    examples = await approved_examples(session, prep.kind)
-    reply, problems = await write_draft(ollama, article, prep.credit, prep.budget, examples, prep.kind)
+    tone = tones.normalise(tone or post.tone) if prep.kind == "summary" else None
+    full = await fulltext.text_for(session, ollama.client, article, post.link) if tone else None
+    examples = await approved_examples(session, prep.kind, tone)
+    reply, problems = await write_draft(
+        ollama, article, prep.credit, prep.budget, examples, prep.kind,
+        tone=tone, note=await style_note(session), full_text=full,
+    )
     return Trial(
         model=ollama.model,
         headline=reply.headline if reply else None,
@@ -489,20 +603,50 @@ async def draft_for_article(
     *,
     post: PublishedPost | None = None,
     kind: str | None = None,
+    tone: str | None = None,
     now: datetime | None = None,
 ) -> PublishedPost:
     """Write (or rewrite) the draft for one article. Commits.
 
-    ``kind`` is "article" or "summary"; a rewrite keeps the post's own. Raises
-    OllamaUnavailable/OllamaError; the caller decides whether that stops a
-    batch.
+    ``kind`` is "article" or "summary"; a rewrite keeps the post's own. A summary
+    is written in ``tone`` (else the post's own, else neutral) from the article's
+    full text. Raises OllamaUnavailable/OllamaError; the caller decides whether
+    that stops a batch. Raises ``fulltext.ArticleUnreadable`` for a summary whose
+    article cannot be read -- after keeping the draft with the reason as its note
+    (a new summary is made empty), so the operator has the Link box to paste
+    another address into; ``post_id`` on the exception names it.
     """
-    prep = await prepare_draft(getattr(ollama, "client", None), settings, article, rules, post=post, kind=kind)
+    client = getattr(ollama, "client", None)
+    prep = await prepare_draft(client, settings, article, rules, post=post, kind=kind)
     kind, platforms, credit, link, link_note, budget = (
         prep.kind, prep.platforms, prep.credit, prep.link, prep.link_note, prep.budget,
     )
-    examples = await approved_examples(session, kind)
-    reply, problems = await write_draft(ollama, article, credit, budget, examples, kind)
+    tone = tones.normalise(tone or (post.tone if post is not None else None)) if kind == "summary" else None
+    note = await style_note(session)
+    try:
+        full = None
+        if kind == "summary":
+            if client is None:
+                async with httpx.AsyncClient() as own:
+                    full = await fulltext.text_for(session, own, article, post.link if post else None, now=now)
+            else:
+                full = await fulltext.text_for(session, client, article, post.link if post else None, now=now)
+        examples = await approved_examples(session, kind, tone)
+        reply, problems = await write_draft(ollama, article, credit, budget, examples, kind,
+                                            tone=tone, note=note, full_text=full)
+    except fulltext.ArticleUnreadable as exc:
+        if post is None:
+            post = _new_post(article, platforms, rules)
+            post.status = "draft"
+            post.text = ""
+            post.created_at = now or utcnow()
+            session.add(post)
+        post.kind = kind
+        post.tone = tone
+        post.draft_note = str(exc)[:500]
+        await session.commit()
+        exc.post_id = post.id
+        raise
     if link_note:
         problems = [link_note, *problems]
 
@@ -510,6 +654,10 @@ async def draft_for_article(
         post = _new_post(article, platforms, rules)
         session.add(post)
     post.kind = kind
+    post.tone = tone
+    if kind == "summary" and post.thread is None:
+        # Up to 500 characters everywhere: a platform that takes less threads it.
+        post.thread = {"auto": True, "numbered": False, "link": "first"}
     post.status = "draft"
     post.link = link if link != article.url else post.link
     if reply is not None or not post.text:

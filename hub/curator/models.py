@@ -188,6 +188,13 @@ class Article(Base):
     #: Email items only: what the PC said that has no column -- the one-line
     #: reason, read priority, and the topics as the PC named them.
     email_meta: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    #: The article's own text, read from its page for a summary
+    #: (``curator.fulltext``), and the address it was read from. Deferred: it can
+    #: be long and only summarising reads it. Cleared a few hours after it was
+    #: fetched (``fulltext.prune_text``) -- only a drafting session needs it.
+    full_text: Mapped[str | None] = mapped_column(Text, deferred=True)
+    full_text_url: Mapped[str | None] = mapped_column(String(2048))
+    full_text_at: Mapped[datetime | None] = mapped_column(DateTime)
 
     source: Mapped[Source] = relationship(back_populates="articles", lazy="joined")
     topic: Mapped[Topic | None] = relationship(lazy="joined")
@@ -475,6 +482,9 @@ class PublishedPost(Base):
     #: One version of an A/B test (``curator/ab.py``): the test's ``ref`` shared with its
     #: twin, this version's ``label``, ``change``, ``twin_id``... None for an ordinary post.
     ab: Mapped[dict | None] = mapped_column(JSON)
+    #: A summary's tone (``curator.tones``): the key it was last drafted in.
+    #: None for other kinds and for summaries from before tones.
+    tone: Mapped[str | None] = mapped_column(String(20))
     metrics: Mapped[dict | None] = mapped_column(JSON)
     metrics_updated_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(
@@ -488,7 +498,7 @@ class PublishedPost(Base):
 
 POST_KINDS = {
     "article": "Share the article",
-    "summary": "My summary and commentary",
+    "summary": "A summary (briefing)",
     "commentary": "Just my commentary",
 }
 

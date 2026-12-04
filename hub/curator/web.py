@@ -44,6 +44,7 @@ from curator import (
     email_feed,
     export,
     foryou,
+    fulltext,
     links,
     media,
     posting,
@@ -51,6 +52,7 @@ from curator import (
     stories,
     subreddits,
     threads,
+    tones,
 )
 from curator import articles as article_service
 from curator import bubble as bubble_view
@@ -165,6 +167,9 @@ def static_url(path: str) -> str:
 
 templates.env.globals["static_url"] = static_url
 templates.env.globals["REASON_GROUPS"] = REASON_GROUPS
+templates.env.globals["TONE_GROUPS"] = tones.GROUPS
+templates.env.globals["DEFAULT_TONE"] = tones.DEFAULT_TONE
+templates.env.globals["tone_label"] = tones.label
 templates.env.filters["local"] = format_local
 templates.env.globals["unscored_reason"] = scoring.unscored_reason
 templates.env.globals["latest_reading"] = posting.latest_reading
@@ -1278,6 +1283,8 @@ async def posts_page(request: Request, db: AsyncSession = Depends(database.get_d
             "quick_picks": QUICK_PICKS,
             "platform_names": PLATFORM_NAMES,
             "post_kinds": POST_KINDS,
+            "style_note": await drafting.style_note(db),
+            "max_style_note": drafting.MAX_STYLE_NOTE,
             "max_images": media.MAX_IMAGES,
             # The picker's floor; the server checks again, since min is advice.
             "schedule_min": format_local_input(utcnow() + posting.MIN_LEAD),
@@ -1372,6 +1379,13 @@ async def save_post(post_id: int, request: Request, db: AsyncSession = Depends(d
     return _redirect("/posts", msg="Saved.", anchor=f"p{post_id}")
 
 
+@app.post("/settings/style-note")
+async def save_style_note(request: Request, db: AsyncSession = Depends(database.get_db)):
+    """The operator's own style rules, put in every draft and summary prompt."""
+    await drafting.save_style_note(db, str((await request.form()).get("style_note") or ""))
+    return _redirect("/posts", msg="Style note saved; it goes into every draft and summary from now on.")
+
+
 @app.get("/posts/{post_id}/images/{name}")
 async def post_image(post_id: int, name: str, db: AsyncSession = Depends(database.get_db)):
     post = await _post_or_none(db, post_id)
@@ -1423,7 +1437,9 @@ async def try_model(post_id: int, request: Request, db: AsyncSession = Depends(d
         return JSONResponse({"error": "Only a draft of a story can be tried."}, status_code=404)
     if post_kind(post) == "commentary":
         return JSONResponse({"error": "Commentary is yours to write; there is no model to try."}, status_code=422)
-    model = ((await request.form()).get("model") or "").strip()
+    form = await request.form()
+    model = (form.get("model") or "").strip()
+    tone = form.get("tone") if form.get("tone") in tones.TONES else None
     settings = get_settings()
     async with make_web_client() as client:
         try:
@@ -1433,15 +1449,15 @@ async def try_model(post_id: int, request: Request, db: AsyncSession = Depends(d
             # An empty GPU before and after, so each model is tried on its own (see
             # scoring.free_gpu). The time reported is the draft's, not the unloading.
             await scoring.free_gpu(client, settings)
+            trial_client = OllamaClient(client, settings.model_copy(update={"ollama_model": model}))
+            trial_client.fit_context = True  # as the real draft's client does
             try:
                 trial = await drafting.trial_draft(
-                    db,
-                    OllamaClient(client, settings.model_copy(update={"ollama_model": model})),
-                    settings, post.article, post, await _rules(db),
+                    db, trial_client, settings, post.article, post, await _rules(db), tone=tone,
                 )
             finally:
                 await scoring.free_gpu(client, settings)
-        except (scoring.OllamaUnavailable, scoring.OllamaError) as exc:
+        except (scoring.OllamaUnavailable, scoring.OllamaError, fulltext.ArticleUnreadable) as exc:
             return JSONResponse({"model": model, "error": str(exc)})
     return JSONResponse({
         "model": trial.model, "seconds": round(trial.seconds, 1), "headline": trial.headline,
@@ -1665,8 +1681,17 @@ async def redraft_post(post_id: int, request: Request, db: AsyncSession = Depend
     if post is None or post.status != "draft" or post.article is None:
         return _redirect("/posts", error="That draft can no longer be rewritten.")
     # The button sits in the draft form: a kind just picked there is the one
-    # to draft (switching a post to a summary and pressing Redraft).
-    kind = (await request.form()).get("kind")
+    # to draft (switching a post to a summary and pressing Redraft), and the
+    # tone and link picked there are the ones to write it in and read it from.
+    form = await request.form()
+    kind = form.get("kind")
+    tone = form.get("tone") if form.get("tone") in tones.TONES else None
+    if "link" in form:
+        link = (form.get("link") or "").strip()
+        if link and normalise_url(link) is None:
+            return _redirect("/posts", error="The link must start with http:// or https://.",
+                             anchor=f"p{post_id}")
+        post.link = link[:2048] if link and link != post.article.url else None
     if kind in POST_KINDS:
         try:
             await posting.check_kind(db, post, kind)
@@ -1683,8 +1708,10 @@ async def redraft_post(post_id: int, request: Request, db: AsyncSession = Depend
         try:
             await drafting.draft_for_article(
                 db, drafting.draft_client(client, settings), settings, post.article,
-                await _rules(db), post=post,
+                await _rules(db), post=post, tone=tone,
             )
+        except fulltext.ArticleUnreadable as exc:
+            return _redirect("/posts", error=str(exc), anchor=f"p{post_id}")
         except Exception as exc:  # Ollama down, model missing, a bad answer
             return _redirect("/posts", error=f"Could not redraft: {exc}", anchor=f"p{post_id}")
     return _redirect("/posts", msg="Redrafted.", anchor=f"p{post_id}")
@@ -1755,7 +1782,9 @@ async def draft_article(article_id: int, request: Request,
     post for commentary alone. The last two can be made as often as wanted:
     a story can prompt more than one thought.
     """
-    kind = (await request.form()).get("kind") or "article"
+    form = await request.form()
+    kind = form.get("kind") or "article"
+    tone = form.get("tone") if form.get("tone") in tones.TONES else None
     if kind not in POST_KINDS:
         return _redirect("/", error="Unknown kind of post.", anchor=f"a{article_id}")
     if kind == "article":
@@ -1776,8 +1805,13 @@ async def draft_article(article_id: int, request: Request,
     async with httpx.AsyncClient() as client:
         try:
             post = await drafting.draft_for_article(
-                db, drafting.draft_client(client, settings), settings, article, await _rules(db), kind=kind
+                db, drafting.draft_client(client, settings), settings, article, await _rules(db),
+                kind=kind, tone=tone,
             )
+        except fulltext.ArticleUnreadable as exc:
+            # The summary is kept, empty, with the reason: its Link box takes
+            # another address (a gift link) for Redraft to read.
+            return _redirect("/posts", error=str(exc), anchor=f"p{getattr(exc, 'post_id', '')}")
         except Exception as exc:
             return _redirect("/", error=f"Could not draft: {exc}", anchor=f"a{article_id}")
     return _redirect("/posts", msg="Drafted.", anchor=f"p{post.id}")

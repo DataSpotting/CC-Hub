@@ -370,8 +370,9 @@ def summary_system(credit: str, budget: int, tone: str | None) -> str:
         f"characters.\n\nTone: {tones.instruction(tone)}\n\n"
         "Also give a short headline (under 100 characters), and say whether the text you were "
         "given is the complete article: complete is false when it is only the opening, a "
-        "teaser, a summary card or a notice asking the reader to subscribe or sign in. "
-        "Answer in JSON."
+        "teaser, a summary card or a notice asking the reader to subscribe or sign in. Judge "
+        "only whether the story itself is all there: page clutter, or an ending that points "
+        "elsewhere ('To learn more, visit'), does not make it incomplete. Answer in JSON."
     )
 
 

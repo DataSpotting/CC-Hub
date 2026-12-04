@@ -97,6 +97,29 @@ async def test_only_public_addresses_are_fetched_redirects_included(public):
         assert not await fulltext.is_public(url)
 
 
+def test_a_closing_pointer_to_a_link_is_left_off_so_the_article_does_not_look_cut():
+    # NASA's pages end "To learn more about NASA's Artemis program, visit:" and then
+    # the link in a line of its own, too short to keep (a real page, 2026-12-04);
+    # the pointing sentence closes a long paragraph of the article's own.
+    html = ("<article>" + "".join(f"<p>{PARAGRAPH}Paragraph {n}.</p>" for n in range(6))
+            + "<p>The team will keep testing smaller antennas. To learn more about NASA\u2019s "
+              "Artemis program, visit:</p>"
+            + '<p><a href="https://www.nasa.gov/artemis">https://www.nasa.gov/artemis</a></p></article>')
+    text = fulltext.judge(fulltext.extract(html))
+    assert text.endswith("The team will keep testing smaller antennas.") and "visit:" not in text
+    assert fulltext._without_dangling(["A whole sentence of the story.", "Read more:"]) == ["A whole sentence of the story."]
+    assert "does not make it incomplete" in drafting.summary_system("NASA", 500, "neutral")
+
+
+async def test_a_name_that_cannot_be_looked_up_says_so_rather_than_not_public(monkeypatch):
+    async def no_dns(host):
+        raise OSError(-2, "Name or service not known")
+
+    monkeypatch.setattr(fulltext, "resolve_addresses", no_dns)
+    with pytest.raises(fulltext.ArticleUnreadable, match=r"www\.nasa\.gov could not be looked up"):
+        await fulltext.fetch_text("https://www.nasa.gov/a", transport=page(lambda r: httpx.Response(200)))
+
+
 async def test_the_text_is_fetched_once_kept_and_read_from_the_pasted_link(session, public, monkeypatch):
     source = await make_source(session, "Reuters", source_type="publisher")
     article = await make_article(session, source, "Grid", url="https://news.google.com/rss/articles/AU_x")

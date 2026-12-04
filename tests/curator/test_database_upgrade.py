@@ -1,4 +1,4 @@
-"""Upgrading a database made by an older version: the retired column, and its backup."""
+"""Upgrading a database made by an older version: the retired column and table, and the backup."""
 
 from __future__ import annotations
 
@@ -144,6 +144,63 @@ def test_an_old_sqlite_is_refused_with_a_clear_message(tmp_path, monkeypatch):
     make_old_database(path)
     monkeypatch.setattr(sqlite3, "sqlite_version_info", (3, 34, 0))
     with pytest.raises(RuntimeError, match=r"needs 3\.35 or newer"):
-        database.drop_retired_columns(path)
+        database.drop_retired(path)
     assert backups(path) == []
     assert "factuality" in columns(path, "article_scores")
+
+
+def add_retired_table(path):
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE trend_subreddits (id INTEGER PRIMARY KEY, name VARCHAR(21) NOT NULL UNIQUE,"
+        " category VARCHAR(20) NOT NULL, is_active BOOLEAN NOT NULL, created_at DATETIME)"
+    )
+    conn.execute("INSERT INTO trend_subreddits (name, category, is_active) VALUES ('news', 'news', 1)")
+    conn.commit()
+    conn.close()
+
+
+def tables(path):
+    conn = sqlite3.connect(path)
+    try:
+        return {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    finally:
+        conn.close()
+
+
+async def test_the_retired_table_is_dropped_after_a_backup_that_keeps_it(tmp_path):
+    path = tmp_path / "curator.db"
+    await upgrade(path)  # a current database...
+    add_retired_table(path)  # ...that an older version left a table in
+
+    changed = await upgrade(path)
+
+    assert "trend_subreddits" not in tables(path)
+    assert any("dropped table trend_subreddits" in line for line in changed)
+    (backup,) = backups(path)
+    conn = sqlite3.connect(backup)
+    assert conn.execute("SELECT name FROM trend_subreddits").fetchall() == [("news",)]
+    conn.close()
+    assert not any("dropped" in line for line in await upgrade(path))
+    assert len(backups(path)) == 1
+
+
+async def test_only_the_named_table_is_ever_dropped(tmp_path):
+    path = tmp_path / "curator.db"
+    await upgrade(path)
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE mystery (id INTEGER PRIMARY KEY)")
+    conn.commit()
+    conn.close()
+    assert not any("dropped" in line for line in await upgrade(path))
+    assert "mystery" in tables(path)
+    assert backups(path) == []
+
+
+def test_dropping_a_table_alone_does_not_need_a_newer_sqlite(tmp_path, monkeypatch):
+    path = tmp_path / "curator.db"
+    add_retired_table(path)
+    monkeypatch.setattr(sqlite3, "sqlite_version_info", (3, 34, 0))
+    (done,) = database.drop_retired(path)
+    assert done.startswith("dropped table trend_subreddits")
+    assert "trend_subreddits" not in tables(path)

@@ -34,7 +34,7 @@ async def _world(session, now=NOW):
         "middling": await make_article(session, middling, "Powell rate cut ahead, says columnist", fetched_at=now),
         "unrated": await make_article(session, unrated, "Powell rate cut ahead, blog says", fetched_at=now),
     }
-    await _cluster(session, "Powell rate cut", ["bluesky", "reddit-news", "googlenews"], now)
+    await _cluster(session, "Powell rate cut", ["bluesky", "mastodon-links", "googlenews"], now)
     return news
 
 

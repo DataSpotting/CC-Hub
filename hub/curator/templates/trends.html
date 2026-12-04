@@ -69,44 +69,8 @@
 {% else %}
 <div class="empty">
   <p>Nothing {% if lens == 'local' %}local {% elif lens == 'news' %}in news or politics {% endif %}from the last day.</p>
-  <p class="muted">Press <em>Fetch now</em>. Platforms are chosen with TREND_SOURCES in <code>curator/.env</code>.</p>
+  <p class="muted">Press <em>Fetch now</em>. Platforms are chosen with TREND_SOURCES in <code>curator/.env</code>{% if lens == 'local' %}, and the Local tab's boards are Google News's local sections for the places in GOOGLE_NEWS_LOCAL{% endif %}.</p>
 </div>
 {% endfor %}
 {% endif %}
-
-<section class="card" id="reddit-boards">
-  <h2>Reddit boards</h2>
-  <p class="muted">Each subreddit is its own board. The type decides where it shows: news and politics together, local on its own tab, general only under Everything.</p>
-  <table class="table">
-    <tbody>
-      {% for sub in subreddits %}
-      <tr>
-        <td><strong>r/{{ sub.name }}</strong></td>
-        <td>
-          <form method="post" action="/trends/subreddits/{{ sub.id }}/update" class="inline-form">
-            <select name="category" aria-label="Type">
-              {% for c in categories %}<option value="{{ c }}" {{ 'selected' if sub.category == c }}>{{ c }}</option>{% endfor %}
-            </select>
-            <label class="check"><input type="checkbox" name="is_active" {{ 'checked' if sub.is_active }}> on</label>
-            <button type="submit" class="btn btn-ghost btn-sm">Save</button>
-          </form>
-        </td>
-        <td>
-          <form method="post" action="/trends/subreddits/{{ sub.id }}/delete"><button type="submit" class="btn btn-ghost btn-sm">Remove</button></form>
-        </td>
-      </tr>
-      {% else %}
-      <tr><td class="muted">No subreddits yet.</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  <form method="post" action="/trends/subreddits/add" class="add-form">
-    <input type="hidden" name="lens" value="{{ lens }}">
-    <label>Subreddit <input type="text" name="name" required maxlength="25" placeholder="austin"></label>
-    <label>Type
-      <select name="category">{% for c in categories %}<option value="{{ c }}">{{ c }}</option>{% endfor %}</select>
-    </label>
-    <button type="submit" class="btn btn-primary btn-sm">Add and test</button>
-  </form>
-</section>
 {% endblock %}

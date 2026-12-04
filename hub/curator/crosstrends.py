@@ -2,7 +2,7 @@
 
 Each board's list means something only next to itself, so ``trends`` keeps them
 apart. This finds the topics that appear on two or more of them -- a story on
-Bluesky, Mastodon and a news subreddit at once is bigger than one on a single
+Bluesky, Mastodon and Google News at once is bigger than one on a single
 board -- and stores each as a ``TrendCluster``.
 
 Items are embedded locally (Ollama, ``EMBED_MODEL``) and linked across boards

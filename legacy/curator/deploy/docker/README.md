@@ -58,7 +58,7 @@ nano /srv/stacks/curator/curator.env
 ```
 
 Put this in `curator.env`. Then add any other lines from your Windows
-`curator\.env` you changed, for example `NEWSAPI_KEY`, `REDDIT_USER_AGENT_NAME`,
+`curator\.env` you changed, for example `NEWSAPI_KEY`, `GOOGLE_NEWS_LOCAL`,
 `SUGGEST_THRESHOLD` and `POST_PLATFORMS`. Leave out `CURATOR_HOST`,
 `CURATOR_PORT` and `CURATOR_DB_PATH`, which compose.yaml sets. No quotes around
 values.

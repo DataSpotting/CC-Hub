@@ -15,14 +15,13 @@ from sqlalchemy import select
 
 from curator import collection, database, drafting, posting
 from curator.collection import collect_articles, search_days
-from curator.collectors.base import CollectedArticle, CollectorError
+from curator.collectors.base import CollectedArticle
 from curator.droplet import DropletClient
 from curator.models import Article, ArticleRating, PublishedPost, Source
 from curator.scoring import OllamaClient, OllamaError
 from curator.tests import test_posts_page
 from curator.tests.conftest import NOW, fixture_bytes, make_source, mock_client
 from curator.tests.fakes import FakeDroplet, ollama_json
-from curator.tests.test_features import REDDIT_JSON
 from curator.tests.test_posts_page import LOCAL, _draft, form, fresh
 from curator.tests.test_search import GOOGLE_FEED
 
@@ -220,36 +219,6 @@ async def test_a_deleted_publisher_is_not_made_again_by_the_next_search(web, ses
                                          "target": "https://spam.example/feed.xml"}, headers=LOCAL)
     session.expire_all()
     assert "Spam Daily" not in await deleted_names(session)
-
-
-async def test_reddit_asks_for_one_token_per_run(settings):
-    from curator.collectors.trend_feeds import fetch_subreddit
-
-    configured = settings.model_copy(update={"reddit_client_id": "id", "reddit_client_secret": "secret"})
-    tokens = []
-
-    def handler(request):
-        if request.url.path == "/api/v1/access_token":
-            tokens.append(1)
-            return httpx.Response(200, json={"access_token": "tok"})
-        return httpx.Response(200, json=REDDIT_JSON)
-
-    async with mock_client(handler) as client:
-        await fetch_subreddit(client, "politics", configured)
-        await fetch_subreddit(client, "news", configured)
-    assert len(tokens) == 1
-
-
-async def test_a_reddit_refusal_does_not_say_anonymous_when_an_app_was_used(settings):
-    import pytest
-
-    from curator.collectors.trend_feeds import fetch_subreddit
-
-    configured = settings.model_copy(update={"reddit_client_id": "id", "reddit_client_secret": "secret"})
-    async with mock_client(lambda r: httpx.Response(403)) as client:
-        with pytest.raises(CollectorError) as caught:
-            await fetch_subreddit(client, "politics", configured)
-    assert "anonymous" not in str(caught.value) and "app token HTTP 403" in str(caught.value)
 
 
 # --- Housekeeping and the schedule ------------------------------------------------

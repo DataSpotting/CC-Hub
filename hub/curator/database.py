@@ -37,6 +37,12 @@ DROPPED_COLUMNS: tuple[tuple[str, str], ...] = (
     # The model's own factuality guess: the outlet's outside rating replaced it.
     ("article_scores", "factuality"),
 )
+#: Tables the app no longer has, dropped the same way and for the same reason
+#: named one by one.
+DROPPED_TABLES: tuple[str, ...] = (
+    # The subreddit boards: Reddit retired its feeds in 2026 and the source went.
+    "trend_subreddits",
+)
 
 
 class Base(DeclarativeBase):
@@ -99,14 +105,15 @@ def _sqlite_file(url: str) -> Path | None:
     return Path(parsed.database)
 
 
-def drop_retired_columns(path: Path) -> list[str]:
-    """Drop the ``DROPPED_COLUMNS`` a database file still has, after backing it up.
+def drop_retired(path: Path) -> list[str]:
+    """Drop the ``DROPPED_COLUMNS`` and ``DROPPED_TABLES`` a database file still
+    has, after backing it up.
 
     A plain ``sqlite3`` connection, before the engine is used: the app is not
     running against the file yet. The backup is SQLite's own online copy, which
     is consistent even with a write-ahead log, and sits beside the database
     named ``<file>.bak-<UTC time>``. Nothing happens, and no backup is made, for
-    a file that is missing or has none of the columns.
+    a file that is missing or has none of them.
     """
     if not path.is_file():
         return []
@@ -117,9 +124,17 @@ def drop_retired_columns(path: Path) -> list[str]:
             for table, column in DROPPED_COLUMNS
             if column in {row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')}
         ]
-        if not pending:
+        tables = [
+            table
+            for table in DROPPED_TABLES
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+            ).fetchone()
+        ]
+        if not pending and not tables:
             return []
-        if sqlite3.sqlite_version_info < (3, 35, 0):
+        # Only dropping a column needs a newer SQLite; DROP TABLE is ancient.
+        if pending and sqlite3.sqlite_version_info < (3, 35, 0):
             raise RuntimeError(
                 f"This Python's SQLite is {sqlite3.sqlite_version}; dropping "
                 f"{pending[0][0]}.{pending[0][1]} needs 3.35 or newer. Install a newer "
@@ -135,6 +150,9 @@ def drop_retired_columns(path: Path) -> list[str]:
         for table, column in pending:
             conn.execute(f'ALTER TABLE "{table}" DROP COLUMN "{column}"')
             done.append(f"dropped {table}.{column} (backup: {backup.name})")
+        for table in tables:
+            conn.execute(f'DROP TABLE "{table}"')
+            done.append(f"dropped table {table} (backup: {backup.name})")
         conn.commit()
         for line in done:
             logger.warning(line)
@@ -153,7 +171,7 @@ async def init_db() -> list[str]:
     changed: list[str] = []
     path = _sqlite_file(engine().url.render_as_string(hide_password=False))
     if path is not None:
-        changed += await asyncio.to_thread(drop_retired_columns, path)
+        changed += await asyncio.to_thread(drop_retired, path)
     async with engine().begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         changed += await conn.run_sync(_upgrade_schema)

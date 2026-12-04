@@ -362,22 +362,6 @@ class Trend(Base):
     __table_args__ = (Index("ix_trends_detected_at", "detected_at"),)
 
 
-class TrendSubreddit(Base):
-    """A subreddit listed as a trending board, managed on the Trending page."""
-
-    __tablename__ = "trend_subreddits"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    #: Lower-case, without "r/".
-    name: Mapped[str] = mapped_column(String(21), unique=True, nullable=False)
-    #: "news", "politics", "local" or "general": which view the board shows in.
-    category: Mapped[str] = mapped_column(String(20), default="news", nullable=False)
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime, server_default=func.current_timestamp(), nullable=False
-    )
-
-
 class TrendCluster(Base):
     """One topic found on two or more boards in one run (``crosstrends``).
 

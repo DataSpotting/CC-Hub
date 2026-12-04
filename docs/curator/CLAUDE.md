@@ -77,12 +77,13 @@ have and the file lacks is added in place. The operator's database has been in
 use since Phase 1 and `create_all` never alters an existing table. A new column
 must be nullable or have a server default and cannot be unique or a key --
 anything else raises rather than half-applying, and needs a real migration. The
-one thing that goes the other way is `database.DROPPED_COLUMNS`: a short, named
-list of columns the app no longer has (today `article_scores.factuality`),
-dropped at startup by `drop_retired_columns` after SQLite's online backup copies
-the file to `<db>.bak-<UTC time>` beside it. Never "any column the models lack":
-a typo or an older checkout must not be able to delete data. It needs SQLite
-3.35+ (recent python.org builds bundle newer) and says so if not. A
+one thing that goes the other way is `database.DROPPED_COLUMNS` and `DROPPED_TABLES`:
+short, named lists of what the app no longer has (today `article_scores.factuality`
+and the `trend_subreddits` table), dropped at startup by `drop_retired` after SQLite's
+online backup copies the file to `<db>.bak-<UTC time>` beside it. Never "any column
+or table the models lack": a typo or an older checkout must not be able to delete
+data. Dropping a column needs SQLite 3.35+ (recent python.org builds bundle newer)
+and says so if not. A
 column added this way is NULL on old rows: `seed` fills the new fields it knows
 (attribution, a topic's hashtags and Threads topic) where they are still empty,
 never overwriting a value.
@@ -783,42 +784,31 @@ Each result becomes an `href` there before ingest sees it, so a `javascript:` ad
 search service would have run in the logged-in page; ingest's own http(s) rule came too late.
 
 **Trends are per platform, never merged** (`collectors/trend_feeds.py`, `curator/trends.py`).
-`Trend.source` is the board key (`bluesky`, `mastodon-links`, `reddit-politics`, ...);
-`category` (news / politics / general) is what the "news & politics" lens filters on and
-comes from the platform where it says (Bluesky) or from the feed (Mastodon links, Reddit
-news subs, Google News headlines are news by nature). `url` is set only for a trend that is
+`Trend.source` is the board key (`bluesky`, `mastodon-links`, `googlenews-nation`, ...);
+`category` (news / politics / local / general) is what the lenses filter on and comes from the
+platform where it says (Bluesky) or from the feed (Mastodon links and Google News headlines are
+news by nature, a Google News local section is local). `url` is set only for a trend that is
 a story or post; **those never feed `trend_boost`** (`scoring.recent_trends` requires
 `url IS NULL`) -- an article would "match" the headline it was fetched for. Each feed
-fails on its own (`trends_status.feeds`), and `TREND_SOURCES` picks them. The response
-shapes (Bluesky `getTrends`/`getTrendingTopics`, Mastodon `/api/v1/trends/*`, Reddit
-`hot.json`, Google News section RSS) are written from documentation: nothing was
-reachable here, so they have only run against fakes. **Reddit answered 403** to the first
-version (generic User-Agent, `www.reddit.com/.json`), and apps now need Reddit's approval,
-so a token is not something the operator can get. `trend_feeds._reddit` tries, in order: an
-app token (only if `REDDIT_CLIENT_ID`/`SECRET` are set), `old.reddit.com/r/<sub>/hot.json`,
-then the `.rss`, always with Reddit's own User-Agent format (`REDDIT_USER_AGENT_NAME`). If
-all refuse, the error says what each answered, and `collect_trends` reports a platform whose
-every feed failed (`Feed.group`) once, not once per subreddit. Nothing replaces it: Lemmy was
-rejected as having no scale. **On the home server the RSS works but is rate-limited by the second**:
-r/austin came back, then the next three answered 429 within a second, because each subreddit cost
-three requests back to back (hot.json, its 302 to the login page, that page's 403, then the RSS).
-So a run's subreddits share one `trend_feeds.RedditPace`: they start `REDDIT_PACE_SECONDS` (3) after
-the previous one finished; hot.json is asked without following redirects, so a 302 to `/login` is
-the refusal itself (other redirects are followed), and once JSON is refused (that, 401 or 403) it is
-not asked again that run -- later subreddits record the same answer, so the "refusing anonymous
-requests (json ..., rss ...)" message is unchanged. A 429 is waited out once per subreddit, for its
-`Retry-After` (seconds or a date, capped at 30 s, 10 s when absent), and a second 429 skips that
-subreddit until the next run with its own "asked us to slow down" message, rather than trying the
-next way in.
+fails on its own (`trends_status.feeds`), and `TREND_SOURCES` picks them; a name in it the app
+no longer knows is passed over, so an old env file cannot stop the run. The response shapes
+(Bluesky `getTrends`/`getTrendingTopics`, Mastodon `/api/v1/trends/*`, Google News section RSS)
+are written from documentation: nothing was reachable here, so they have only run against fakes.
+Views: news (news + politics), **local on its own tab** (the operator's choice, so city news
+never mixes into national news), everything, and across platforms.
 
-**Subreddits are rows, not config** (`curator/subreddits.py`, `trend_subreddits`). The Trending
-page adds (test-fetching at once, and keeping the row even if the fetch fails), retypes, switches
-off and removes them; `REDDIT_SUBREDDITS` only seeds the table once (`app_state`
-`trend_subreddits_seeded`), so a removal sticks. The operator's type (news / politics / local /
-general) is the board's category and beats whatever a parser guessed (`Feed.category_is_set`).
-`trends.boards()` hides a `reddit-*` board whose subreddit is no longer listed, but only once the
-table has been seeded. Views: news (news + politics), **local on its own tab** (the operator's
-choice, so r/austin never mixes into national news), everything, and across platforms.
+**Local boards are Google News's local sections** (`trend_feeds.google_news_local`,
+`news.google.com/rss/headlines/section/geo/<place>`), one per place in `GOOGLE_NEWS_LOCAL`
+(default Austin), keyed `googlenews-local-<place>`, fetched with the other `googlenews` boards.
+The place is used as written (only spaces tidied), since it goes into Google's address and the
+label. Only run against fakes when written.
+
+**Reddit was removed, not paused** (2026-12-04, the operator's call). Reddit ended its RSS on
+13 November 2026 (every feed answers 404 with an empty Atom "Not Found", confirmed from the
+home server), already sent anonymous JSON to its login page, closed its API to new apps on
+31 October 2026, and plans to end public API access in March 2027. Every path left is scraping,
+ruled out on the same grounds as X. The subreddit boards were the Local tab's only source, hence
+the Google News local boards. Do not bring it back without a sanctioned way in.
 
 **Topics on several boards are `TrendCluster`s** (`curator/crosstrends.py`, run at the end of the
 `trends` stage; never fatal). Each item is embedded once (`Trend.embedding`, Ollama `/api/embed`,

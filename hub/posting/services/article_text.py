@@ -96,20 +96,35 @@ async def resolve_addresses(host: str) -> list[str]:
     return [info[4][0] for info in infos]
 
 
-async def is_public(url: str) -> bool:
-    """http(s) on the usual ports, to a host whose every address is public."""
+async def why_not_public(url: str) -> str | None:
+    """Why ``url`` may not be fetched, or None: http(s) on the usual ports, to a
+    host whose every address is public. A name that cannot be looked up is said
+    as such -- reported as "not public", a DNS fault on the server read as a
+    refusal of the address."""
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname:
-        return False
+        return "its address is not a web page (http:// or https://)."
     try:
         if parts.port not in (None, 80, 443):
-            return False
+            return "its address is not a public web page (an unusual port)."
+    except ValueError:
+        return "its address is not a valid web address."
+    try:
         addresses = await resolve_addresses(parts.hostname)
-        return bool(addresses) and all(
+    except (OSError, UnicodeError):
+        return (f"{parts.hostname} could not be looked up from this server (DNS). Check the "
+                "address; if it opens in your browser, the server's DNS is at fault.")
+    try:
+        public = bool(addresses) and all(
             ipaddress.ip_address(address.split("%")[0]).is_global for address in addresses
         )
-    except (OSError, UnicodeError, ValueError):
-        return False
+    except ValueError:
+        public = False
+    return None if public else "its address is not a public web page."
+
+
+async def is_public(url: str) -> bool:
+    return await why_not_public(url) is None
 
 
 # --- Google News links --------------------------------------------------------------
@@ -287,6 +302,26 @@ class Extracted:
     title: str = ""
 
 
+#: A paragraph up to the end of its last sentence, before a closing one that
+#: ends on a colon.
+_BEFORE_POINTER = re.compile(r"(.*[.!?][\"\u201d\u2019)]?)\s+[^.!?]*:$", re.DOTALL)
+
+
+def _without_dangling(paragraphs: list[str]) -> list[str]:
+    """Without closing lines that only point at what follows ("To learn more,
+    visit:"): the link or list after them is not kept, and an article ending on a
+    colon looked cut off -- to the model too, which then called it incomplete."""
+    kept = list(paragraphs)
+    while kept and kept[-1].rstrip().endswith(":"):
+        # Only the pointing sentence goes: on NASA's pages it closes a long
+        # paragraph of the article's own text.
+        earlier = _BEFORE_POINTER.match(kept.pop().rstrip())
+        if earlier:
+            kept.append(earlier.group(1))
+            break
+    return kept
+
+
 def extract(html: str) -> Extracted:
     """The article's main text, its outlet and title, and any sign of a paywall."""
     reader = _Reader()
@@ -314,9 +349,9 @@ def extract(html: str) -> Extracted:
             owner = item.get("publisher")
             if not publisher and isinstance(owner, dict) and isinstance(owner.get("name"), str):
                 publisher = owner["name"].strip()
-    paragraphs = "\n\n".join(reader.article_paras)
+    paragraphs = "\n\n".join(_without_dangling(reader.article_paras))
     if len(paragraphs) < MIN_TEXT:
-        paragraphs = "\n\n".join(reader.all_paras)
+        paragraphs = "\n\n".join(_without_dangling(reader.all_paras))
     text = body if len(body) >= len(paragraphs) else paragraphs
     if _PAYWALL_PHRASES.search(" ".join(reader.visible)):
         signs.append("a subscription notice")
@@ -366,8 +401,9 @@ async def read(url: str, *, transport: httpx.AsyncBaseTransport | None = None) -
             headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"},
         ) as client:
             for _ in range(MAX_REDIRECTS + 1):
-                if not await is_public(url):
-                    raise ArticleUnreadable("its address is not a public web page.")
+                refused = await why_not_public(url)
+                if refused:
+                    raise ArticleUnreadable(refused)
                 async with client.stream("GET", url) as response:
                     if response.is_redirect:
                         url = urljoin(url, response.headers.get("location", ""))

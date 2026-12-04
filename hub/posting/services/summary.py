@@ -106,7 +106,9 @@ def system_prompt(outlet: str, tone: str, examples: list[str]) -> str:
         f"characters.\n\nTone: {summary_tones.instruction(tone)}\n\n"
         "Also say whether the text you were given is the complete article: complete is false "
         "when it is only the opening, a teaser, a summary card or a notice asking the reader to "
-        'subscribe or sign in. Reply as JSON: {"headline": "...", "text": "...", "complete": true}.'
+        "subscribe or sign in. Judge only whether the story itself is all there: page clutter, "
+        "or an ending that points elsewhere ('To learn more, visit'), does not make it "
+        'incomplete. Reply as JSON: {"headline": "...", "text": "...", "complete": true}.'
     )
     if examples:
         prompt += ("\n\nSummaries this account has posted in this tone -- match their voice:\n"

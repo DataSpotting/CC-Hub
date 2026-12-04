@@ -16,8 +16,6 @@ from datetime import datetime
 os.environ["NEWSAPI_KEY"] = ""
 os.environ["RUN_JOBS_IN_SERVER"] = "false"
 os.environ["APP_TIMEZONE"] = "America/Chicago"
-# No real waits between subreddits; the pacing tests give their own clock.
-os.environ["REDDIT_PACE_SECONDS"] = "0"
 
 import httpx
 import pytest

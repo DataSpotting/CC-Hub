@@ -16,7 +16,6 @@ import httpx
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator import subreddits
 from curator.collectors import gdelt, google_news, newsapi, rss, trend_feeds
 from curator.collectors.base import CollectedArticle, CollectorError
 from curator.config import CuratorSettings
@@ -272,21 +271,6 @@ async def collect_articles(
 # --- Trends ------------------------------------------------------------------
 
 
-def _failure_lines(feeds, failures) -> list[str]:
-    """One line per failure; a platform whose every feed failed (Reddit refusing
-    us) gets one line, not one per subreddit."""
-    lines: list[str] = []
-    said: set[str] = set()
-    for feed, message in failures:
-        if feed.group and all(any(f is g for f, _ in failures) for g in feeds if g.group == feed.group):
-            if feed.group not in said:
-                said.add(feed.group)
-                lines.append(f"{feed.group}: {message}")
-            continue
-        lines.append(f"{feed.label}: {message}")
-    return lines
-
-
 async def collect_trends(
     session: AsyncSession,
     client: httpx.AsyncClient,
@@ -304,9 +288,7 @@ async def collect_trends(
     total = 0
     failures: list[tuple[trend_feeds.Feed, str]] = []
     per_feed: dict[str, dict] = {}
-    # Subreddits are the operator's list in the database (seeded from the env).
-    listed = await subreddits.active(session, settings, seed=not dry_run)
-    feeds = trend_feeds.feeds_for(settings, listed)
+    feeds = trend_feeds.feeds_for(settings)
     for feed in feeds:
         try:
             trends = await feed.fetch(client)
@@ -327,13 +309,13 @@ async def collect_trends(
                     rank=trend.rank,
                     volume=trend.volume,
                     detected_at=now,
-                    category=feed.category if feed.category_is_set else (trend.category or feed.category),
+                    category=trend.category or feed.category,
                     url=trend.url,
                     detail=(trend.detail or "")[:255] or None,
                 )
             )
 
-    error = " | ".join(_failure_lines(feeds, failures)) or None
+    error = " | ".join(f"{feed.label}: {message}" for feed, message in failures) or None
     if not dry_run:
         await set_state(
             session,

@@ -63,7 +63,6 @@ FALLBACK_LIMITS: dict[str, int | None] = {
     "mastodon": 500,
     "facebook": None,
     "threads": 500,
-    "reddit": 40_000,
     "instagram": 2_200,
 }
 #: Mastodon counts every link as this many characters, whatever its length.

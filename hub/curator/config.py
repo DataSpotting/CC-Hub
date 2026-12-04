@@ -55,12 +55,13 @@ class CuratorSettings(BaseSettings):
     newsapi_daily_budget: int = 100
     google_trends_geo: str = "US"
     #: Which platforms' trending lists to keep, each shown apart from the rest:
-    #: google, bluesky, mastodon, reddit, googlenews.
-    trend_sources: str = "google,bluesky,mastodon,reddit,googlenews"
+    #: google, bluesky, mastodon, googlenews.
+    trend_sources: str = "google,bluesky,mastodon,googlenews"
     #: Mastodon's trends are per server; this is the one asked.
     mastodon_instance: str = "mastodon.social"
-    #: Subreddits whose hot posts are listed as a news / politics board.
-    reddit_subreddits: str = "politics,news,worldnews"
+    #: Places whose Google News local section is a board on the Local tab
+    #: (comma-separated, as Google names them: "Austin"). Blank for none.
+    google_news_local: str = "Austin"
     #: Local model that turns a trend into a vector, to find the same topic on
     #: several boards (`ollama pull nomic-embed-text`).
     embed_model: str = "nomic-embed-text"
@@ -72,15 +73,6 @@ class CuratorSettings(BaseSettings):
     #: into the copy from the better-rated outlet (``curator.stories``). Tune it
     #: with ``python -m curator stories --dry-run``.
     story_match_threshold: float = 0.85
-    #: Reddit refuses anonymous requests that do not say who is asking, in its
-    #: own format: "<platform>:<app>:<version> (by /u/<name>)". Your Reddit name.
-    reddit_user_agent_name: str = ""
-    #: Seconds between subreddits in a trends run. Reddit rate-limits anonymous
-    #: readers by the second, and answered 429 to subreddits fetched back to back.
-    reddit_pace_seconds: float = 3.0
-    #: Only if Reddit ever grants an app: the app-only token flow is then used.
-    reddit_client_id: str = ""
-    reddit_client_secret: str = ""
 
     # --- Ollama ---
     ollama_url: str = "http://localhost:11434"
@@ -215,8 +207,15 @@ class CuratorSettings(BaseSettings):
         return _names(self.trend_sources)
 
     @property
-    def subreddits(self) -> list[str]:
-        return [n for n in _names(self.reddit_subreddits) if n.replace("_", "").isalnum()]
+    def local_places(self) -> list[str]:
+        """As written, not lowercased: the name goes into Google's address and the label."""
+        seen: list[str] = []
+        for part in (self.google_news_local or "").split(","):
+            place = " ".join(part.split())
+            # A place with no letters or digits would have an empty board key.
+            if re.search(r"[A-Za-z0-9]", place) and place.lower() not in {p.lower() for p in seen}:
+                seen.append(place)
+        return seen
 
     @property
     def default_platforms(self) -> list[str]:

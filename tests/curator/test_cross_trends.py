@@ -1,4 +1,4 @@
-"""Reddit boards kept in the app, the Local view, and topics trending on several boards."""
+"""The Local view, and topics trending on several boards."""
 
 from __future__ import annotations
 
@@ -6,13 +6,10 @@ import json
 from datetime import timedelta
 
 import httpx
-import pytest
-from sqlalchemy import select
 
-from curator import crosstrends, subreddits
+from curator import crosstrends
 from curator import trends as trend_service
-from curator import web as web_module
-from curator.models import Trend, TrendCluster, TrendSubreddit
+from curator.models import Trend, TrendCluster
 from curator.scoring import trend_boost_for
 from curator.tests.conftest import NOW, make_article, make_source, mock_client
 
@@ -24,104 +21,20 @@ def _trend(source, name, rank=1, category="news", url=None, **kw):
                  detected_at=kw.pop("detected_at", NOW), **kw)
 
 
-# --- Subreddits managed in the app ------------------------------------------
+# --- The Local view --------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("raw", "clean"), [("r/Austin", "austin"), ("/r/Texas/", "texas"), ("  News_Hub ", "news_hub")])
-def test_subreddit_names_are_cleaned(raw, clean):
-    assert subreddits.clean_name(raw) == clean
-
-
-@pytest.mark.parametrize("raw", ["", "a", "has space", "x" * 22, "bad-name", "r/"])
-def test_bad_subreddit_names_are_refused(raw):
-    with pytest.raises(subreddits.SubredditRejected):
-        subreddits.clean_name(raw)
-
-
-async def test_the_table_is_seeded_once_with_austin_as_local(session, settings):
-    first = await subreddits.active(session, settings)
-    assert ("austin", "local") in first and ("politics", "politics") in first and ("news", "news") in first
-    # Removing one sticks: the env list only seeds.
-    row = await session.scalar(select(TrendSubreddit).where(TrendSubreddit.name == "news"))
-    await session.delete(row)
-    await session.commit()
-    assert "news" not in {n for n, _ in await subreddits.active(session, settings)}
-
-
-async def test_add_update_remove_subreddits_on_the_page(web, session, monkeypatch):
-    found = []
-
-    def handler(request):
-        found.append(request.url.path)
-        return httpx.Response(200, json={"data": {"children": [
-            {"data": {"title": "Traffic on I-35", "permalink": "/r/atx/c/1", "score": 5}}]}})
-
-    monkeypatch.setattr(web_module, "make_web_client", lambda: mock_client(handler))
-    added = await web.post("/trends/subreddits/add", headers=LOCAL, data={"name": "r/ATX", "category": "local"})
-    assert "Added+r%2Fatx" in added.headers["location"] and "1+posts+found" in added.headers["location"]
-    await session.rollback()
-    row = await session.scalar(select(TrendSubreddit).where(TrendSubreddit.name == "atx"))
-    assert row.category == "local"
-    assert "/r/atx/hot.json" in found
-
-    duplicate = await web.post("/trends/subreddits/add", headers=LOCAL, data={"name": "atx", "category": "news"})
-    assert "already+listed" in duplicate.headers["location"]
-    bad = await web.post("/trends/subreddits/add", headers=LOCAL, data={"name": "no way", "category": "news"})
-    assert "2-21+letters" in bad.headers["location"]
-
-    await web.post(f"/trends/subreddits/{row.id}/update", headers=LOCAL, data={"category": "general"})
-    await session.rollback()
-    row = await session.scalar(select(TrendSubreddit).where(TrendSubreddit.name == "atx"))
-    assert (row.category, row.is_active) == ("general", False)  # unticked box = off
-
-    await web.post(f"/trends/subreddits/{row.id}/delete", headers=LOCAL)
-    await session.rollback()
-    assert await session.scalar(select(TrendSubreddit).where(TrendSubreddit.name == "atx")) is None
-
-
-async def test_a_failed_test_fetch_still_keeps_the_subreddit(web, session, monkeypatch):
-    monkeypatch.setattr(web_module, "make_web_client", lambda: mock_client(lambda r: httpx.Response(403)))
-    response = await web.post("/trends/subreddits/add", headers=LOCAL, data={"name": "texas", "category": "local"})
-    assert "fetching+it+failed" in response.headers["location"]
-    await session.rollback()
-    assert await session.scalar(select(TrendSubreddit.id).where(TrendSubreddit.name == "texas"))
-
-
-async def test_removed_subreddit_boards_vanish_at_once_and_local_has_its_own_view(session, settings):
-    await subreddits.active(session, settings)  # seeded
+async def test_local_boards_have_their_own_view(session):
     session.add_all([
-        _trend("reddit-austin", "Rodeo road closures", category="local"),
-        _trend("reddit-politics", "Senate vote", category="politics"),
-        _trend("reddit-gone", "Old board", category="news"),
+        _trend("googlenews-local-austin", "Rodeo road closures", category="local"),
+        _trend("googlenews-nation", "Senate vote", category="politics"),
         _trend("bluesky", "Cat video", category="general"),
     ])
     await session.commit()
-    assert {b.key for b in await trend_service.boards(session, lens="local", now=NOW)} == {"reddit-austin"}
-    assert {b.key for b in await trend_service.boards(session, lens="news", now=NOW)} == {"reddit-politics"}
+    assert {b.key for b in await trend_service.boards(session, lens="local", now=NOW)} == {"googlenews-local-austin"}
+    assert {b.key for b in await trend_service.boards(session, lens="news", now=NOW)} == {"googlenews-nation"}
     everything = {b.key for b in await trend_service.boards(session, lens="all", now=NOW)}
-    assert everything == {"reddit-austin", "reddit-politics", "bluesky"}  # reddit-gone is not listed
-
-
-async def test_collection_uses_the_database_list(session, settings):
-    from curator.collection import collect_trends
-
-    settings = settings.model_copy(update={"trend_sources": "reddit"})
-    session.add_all([TrendSubreddit(name="austin", category="local"),
-                     TrendSubreddit(name="off", category="news", is_active=False)])
-    from curator.models import AppState
-    session.add(AppState(key=subreddits.SEEDED_KEY, value={"seeded": True}))
-    await session.commit()
-    seen = []
-
-    def handler(request):
-        seen.append(request.url.path)
-        return httpx.Response(200, json={"data": {"children": [{"data": {"title": "Road closed", "permalink": "/r/austin/c/1"}}]}})
-
-    async with mock_client(handler) as client:
-        count, error = await collect_trends(session, client, settings, now=NOW)
-    assert (count, error) == (1, None) and seen == ["/r/austin/hot.json"]
-    row = await session.scalar(select(Trend))
-    assert (row.source, row.category) == ("reddit-austin", "local")
+    assert everything == {"googlenews-local-austin", "googlenews-nation", "bluesky"}
 
 
 # --- Finding the same topic on several boards --------------------------------
@@ -153,9 +66,9 @@ async def _boards(session):
     session.add_all([
         _trend("bluesky", "Powell speaks on rates", 1, "general"),
         _trend("bluesky", "Cat video goes viral", 2, "general"),
-        _trend("reddit-news", "Fed chair Powell hints at a cut", 3, "news", url="https://r/1"),
+        _trend("googlenews-world", "Fed chair Powell hints at a cut", 3, "news", url="https://g/2"),
         _trend("mastodon-tags", "#Powell", 1, "general"),
-        _trend("reddit-austin", "Rodeo parking", 1, "local"),
+        _trend("googlenews-local-austin", "Rodeo parking", 1, "local"),
         _trend("googlenews-nation", "Jobs report out Friday", 4, "news", url="https://g/1"),
     ])
     await session.commit()
@@ -184,7 +97,7 @@ async def test_clusters_are_built_named_checked_and_ranked(session, settings):
     assert (report.method, report.clusters) == ("embedding", 1)
     (cluster,) = await trend_service.clusters(session, now=NOW)
     assert cluster.label == "Powell and the rate cut"
-    assert sorted(cluster.boards) == ["bluesky", "mastodon-tags", "reddit-news"] and cluster.platforms == 3
+    assert sorted(cluster.boards) == ["bluesky", "googlenews-world", "mastodon-tags"] and cluster.platforms == 3
     assert {i.name for i in cluster.items} == {"Powell speaks on rates", "Fed chair Powell hints at a cut", "#Powell"}
     # One embedding call per run, and each item is embedded only once.
     assert calls["embed"] == 1
@@ -238,8 +151,8 @@ async def test_without_the_embedding_model_it_falls_back_to_words_and_says_so(se
 
 
 async def test_wider_topics_rank_first_and_one_board_is_not_a_cluster(session):
-    for label, boards, platforms in [("Narrow", ["reddit-news", "reddit-politics"], 1),
-                                     ("Wide", ["bluesky", "mastodon-tags", "reddit-news"], 3),
+    for label, boards, platforms in [("Narrow", ["googlenews-nation", "googlenews-world"], 1),
+                                     ("Wide", ["bluesky", "mastodon-tags", "googlenews-nation"], 3),
                                      ("Lone", ["bluesky"], 1)]:
         members = []
         for b in boards:
@@ -272,12 +185,12 @@ async def test_articles_matching_a_wide_topic_get_a_badge_and_the_sidebar_lists_
     source = await make_source(session, "Reuters")
     await make_article(session, source, "Powell signals a rate cut")
     await make_article(session, source, "Unrelated gardening tips")
-    t1, t2 = _trend("bluesky", "Powell speaks", 1), _trend("reddit-news", "Powell on rates", 2)
+    t1, t2 = _trend("bluesky", "Powell speaks", 1), _trend("googlenews-nation", "Powell on rates", 2)
     session.add_all([t1, t2])
     await session.flush()
     from curator.timeutils import utcnow
 
-    session.add(TrendCluster(detected_at=utcnow(), label="Powell rate cut", boards=["bluesky", "reddit-news"],
+    session.add(TrendCluster(detected_at=utcnow(), label="Powell rate cut", boards=["bluesky", "googlenews-nation"],
                              platforms=2, members=[t1.id, t2.id], score=2200))
     await session.commit()
     page = (await web.get("/?days=0")).text
@@ -285,4 +198,3 @@ async def test_articles_matching_a_wide_topic_get_a_badge_and_the_sidebar_lists_
     assert page.count("trending on 2 boards") == 1  # only the matching article
     across = (await web.get("/trends?lens=across")).text
     assert "On 2 boards across 2 platforms" in across and "Powell speaks" in across
-    assert "Reddit boards" in (await web.get("/trends")).text

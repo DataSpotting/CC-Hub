@@ -2,18 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
-from email.utils import format_datetime
+from datetime import timedelta
 
 import httpx
-import pytest
 from sqlalchemy import func, select
 
 from curator import web as web_module
 from curator.articles import ArticleFilters, list_articles, rate_article
 from curator.collection import collect_trends, get_state
 from curator.collectors import trend_feeds
-from curator.collectors.base import CollectorError
 from curator.models import (
     Article,
     ArticleScore,
@@ -215,16 +212,6 @@ def test_mastodon_links_are_news_and_tags_are_not():
     assert tag.name == "#caturday" and tag.category == "general"
 
 
-def test_reddit_skips_stickies_and_marks_politics():
-    body = {"data": {"children": [
-        {"data": {"title": "Pinned", "stickied": True}},
-        {"data": {"title": "Vote passes", "permalink": "/r/politics/c/1", "score": 5}},
-    ]}}
-    (t,) = trend_feeds.parse_reddit(body, "politics")
-    assert (t.category, t.detail, t.url) == ("politics", "r/politics", "https://www.reddit.com/r/politics/c/1")
-    assert trend_feeds.parse_reddit(body, "news")[0].category == "news"
-
-
 async def test_each_platform_is_stored_apart_and_one_failing_does_not_stop_the_rest(session, settings):
     settings = settings.model_copy(update={
         "trend_sources": "bluesky,mastodon", "mastodon_instance": "mastodon.example"})
@@ -251,7 +238,7 @@ async def test_each_platform_is_stored_apart_and_one_failing_does_not_stop_the_r
 async def test_boards_keep_platforms_apart_and_the_news_lens_filters(session):
     for source, name, category, rank in [
         ("bluesky", "Senate vote", "politics", 1), ("bluesky", "Cat video", "general", 2),
-        ("mastodon-tags", "#caturday", "general", 1), ("reddit-news", "Storm hits", "news", 1),
+        ("mastodon-tags", "#caturday", "general", 1), ("googlenews-nation", "Storm hits", "news", 1),
     ]:
         session.add(Trend(source=source, name=name, rank=rank, category=category, detected_at=NOW))
     session.add(Trend(source="bluesky", name="Stale", rank=1, category="news",
@@ -260,11 +247,11 @@ async def test_boards_keep_platforms_apart_and_the_news_lens_filters(session):
 
     news = await boards(session, lens="news", now=NOW)
     assert {b.key: [t.name for t in b.items] for b in news} == {
-        "bluesky": ["Senate vote"], "reddit-news": ["Storm hits"]}
+        "bluesky": ["Senate vote"], "googlenews-nation": ["Storm hits"]}
     assert next(b for b in news if b.key == "bluesky").hidden == 1
 
     everything = await boards(session, now=NOW)
-    assert {b.key for b in everything} == {"bluesky", "mastodon-tags", "reddit-news"}
+    assert {b.key for b in everything} == {"bluesky", "mastodon-tags", "googlenews-nation"}
     # News boards come ahead of hashtags.
     assert everything[-1].key == "mastodon-tags"
 
@@ -273,8 +260,8 @@ async def test_story_trends_do_not_feed_the_score_boost(session):
     from curator.scoring import recent_trends
 
     session.add(Trend(source="google", name="jerome powell", rank=1, detected_at=NOW))
-    session.add(Trend(source="reddit-news", name="Some headline words here", rank=1,
-                      url="https://r/x", detected_at=NOW))
+    session.add(Trend(source="googlenews-nation", name="Some headline words here", rank=1,
+                      url="https://news.example/x", detected_at=NOW))
     await session.commit()
     assert [t.name for t in await recent_trends(session, NOW)] == ["jerome powell"]
 
@@ -289,6 +276,51 @@ async def test_trends_page_and_lens(web, session):
     assert "Senate vote" in news.text and "#caturday" not in news.text
     everything = await web.get("/trends?lens=all")
     assert "#caturday" in everything.text
+
+
+# --- Local news: Google News's local sections ----------------------------------
+
+LOCAL_FEED = b"""<?xml version="1.0"?><rss version="2.0"><channel><title>Austin</title>
+<item><title>Council votes on budget - KUT</title><link>https://news.google.com/rss/articles/abc</link>
+<source url="https://www.kut.org">KUT</source></item></channel></rss>"""
+
+
+def test_local_places_are_read_as_written_once_each(settings):
+    many = settings.model_copy(update={"google_news_local": " Austin , san  antonio, austin,, -- "})
+    assert many.local_places == ["Austin", "san antonio"]
+    assert settings.model_copy(update={"google_news_local": ""}).local_places == []
+
+
+async def test_a_local_place_is_its_own_board_on_the_local_tab(session, settings):
+    settings = settings.model_copy(update={"trend_sources": "googlenews", "google_news_local": "San Antonio"})
+    asked = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.raw_path.decode())
+        return httpx.Response(200, content=LOCAL_FEED)
+
+    async with mock_client(handler) as client:
+        count, error = await collect_trends(session, client, settings, now=NOW)
+    assert (count, error) == (3, None)  # the U.S. and World front pages, then the place
+    assert any(path.startswith("/rss/headlines/section/geo/San%20Antonio?") for path in asked)
+
+    (local,) = await boards(session, lens="local", now=NOW)
+    assert local.key == "googlenews-local-san-antonio"
+    assert local.label == "Google News · San Antonio local news"
+    assert [(t.name, t.category, t.detail) for t in local.items] == [("Council votes on budget", "local", "KUT")]
+    # Local stays out of the national news view.
+    assert "googlenews-local-san-antonio" not in {b.key for b in await boards(session, lens="news", now=NOW)}
+
+
+async def test_a_platform_name_the_app_no_longer_knows_is_passed_over(session, settings):
+    settings = settings.model_copy(update={"trend_sources": "retired,bluesky"})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"trends": [{"displayName": "Senate vote", "category": "politics"}]})
+
+    async with mock_client(handler) as client:
+        count, error = await collect_trends(session, client, settings, now=NOW)
+    assert (count, error) == (1, None)
 
 
 # --- Memes and quote cards, made in the posting app --------------------------
@@ -323,218 +355,3 @@ async def test_articles_offer_the_meme_and_card_makers_when_a_droplet_is_set(web
     page = (await web.get("/?days=0")).text
     assert "https://posts.example.com/compose?open=meme" in page.replace("&amp;", "&")
     assert "open=card" in page
-
-
-# --- Reddit without a token --------------------------------------------------
-
-REDDIT_JSON = {"data": {"children": [{"data": {"title": "Vote passes", "permalink": "/r/politics/c/1", "score": 9}}]}}
-REDDIT_RSS = b"""<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>hot</title>
-<entry><title>From the feed</title><link href="https://www.reddit.com/r/politics/comments/1/x/"/></entry></feed>"""
-
-
-def test_reddit_user_agent_uses_reddits_format(settings):
-    from curator.collectors.trend_feeds import reddit_user_agent
-
-    named = settings.model_copy(update={"reddit_user_agent_name": "/u/sam_s"})
-    assert reddit_user_agent(named) == "python:news-curator:0.1 (by /u/sam_s)"
-    assert "by /u/" not in reddit_user_agent(settings)
-    assert "usern" in reddit_user_agent(settings.model_copy(update={"reddit_user_agent_name": "usern"}))
-
-
-async def test_reddit_falls_back_from_json_to_rss(settings):
-    from curator.collectors.trend_feeds import fetch_subreddit as _reddit
-
-    seen = []
-
-    def handler(request):
-        seen.append((request.url.host, request.headers["user-agent"]))
-        if request.url.host == "old.reddit.com":
-            return httpx.Response(403)
-        return httpx.Response(200, content=REDDIT_RSS)
-
-    async with mock_client(handler) as client:
-        (post,) = await _reddit(client, "politics", settings)
-    assert (post.name, post.category, post.detail) == ("From the feed", "politics", "r/politics")
-    assert [h for h, _ in seen] == ["old.reddit.com", "www.reddit.com"]
-    assert all(agent.startswith("python:news-curator") for _, agent in seen)
-
-
-async def test_reddit_json_is_used_when_it_works(settings):
-    from curator.collectors.trend_feeds import fetch_subreddit as _reddit
-
-    async with mock_client(lambda r: httpx.Response(200, json=REDDIT_JSON)) as client:
-        (post,) = await _reddit(client, "politics", settings)
-    assert post.volume == 9
-
-
-async def test_reddit_blocking_is_reported_once_for_all_subreddits(session, settings):
-    settings = settings.model_copy(update={"trend_sources": "reddit,bluesky"})
-
-    def handler(request):
-        if request.url.host == "public.api.bsky.app":
-            return httpx.Response(200, json={"trends": [{"displayName": "Senate vote", "category": "politics"}]})
-        return httpx.Response(403)
-
-    async with mock_client(handler) as client:
-        count, error = await collect_trends(session, client, settings, now=NOW)
-    assert count == 1
-    assert error.count("refusing anonymous requests") == 1 and "json HTTP 403, rss HTTP 403" in error
-    assert "r/news" not in error
-    # Each subreddit is still recorded on its own.
-    status = await get_state(session, "trends_status")
-    assert status["feeds"]["reddit-news"]["error"] and status["feeds"]["bluesky"]["error"] is None
-
-
-async def test_reddit_uses_an_app_token_only_when_configured(settings):
-    from curator.collectors.trend_feeds import fetch_subreddit as _reddit
-
-    configured = settings.model_copy(update={"reddit_client_id": "id", "reddit_client_secret": "secret"})
-    hosts = []
-
-    def handler(request):
-        hosts.append(request.url.host)
-        if request.url.path == "/api/v1/access_token":
-            return httpx.Response(200, json={"access_token": "tok"})
-        assert request.headers["authorization"] == "bearer tok"
-        return httpx.Response(200, json=REDDIT_JSON)
-
-    async with mock_client(handler) as client:
-        await _reddit(client, "politics", configured)
-    assert hosts == ["www.reddit.com", "oauth.reddit.com"]
-
-
-# --- Reddit's pace ------------------------------------------------------------
-
-
-class _Clock:
-    """A clock that moves only when slept on, or by hand."""
-
-    def __init__(self):
-        self.now = 100.0
-        self.slept: list[float] = []
-
-    async def sleep(self, seconds):
-        self.slept.append(round(seconds, 3))
-        self.now += seconds
-
-    def __call__(self):
-        return self.now
-
-
-#: Held here: one test swaps the module's name for a factory of these.
-_RedditPace = trend_feeds.RedditPace
-
-
-def _paced(clock, gap=3.0):
-    return _RedditPace(gap, sleep=clock.sleep, clock=clock)
-
-
-async def test_subreddits_wait_their_turn_and_json_is_not_asked_after_a_refusal(settings, monkeypatch):
-    from curator.collectors import trend_feeds
-
-    clock = _Clock()
-    monkeypatch.setattr(trend_feeds, "RedditPace", lambda gap: _paced(clock, gap))
-    seen = []
-
-    def handler(request):
-        seen.append(f"{request.url.host}{request.url.path}")
-        clock.now += 0.5  # each answer takes a moment
-        if request.url.host == "old.reddit.com":
-            # How Reddit refuses JSON: off to the login page, which would answer 403.
-            return httpx.Response(302, headers={"location": "https://www.reddit.com/login/?dest=x"})
-        return httpx.Response(200, content=REDDIT_RSS)
-
-    paced = settings.model_copy(update={"trend_sources": "reddit", "reddit_pace_seconds": 3})
-    feeds = trend_feeds.feeds_for(paced, [("austin", "local"), ("news", "news"), ("politics", "politics")])
-    async with mock_client(handler) as client:
-        for feed in feeds:
-            assert await feed.fetch(client)
-            clock.now += 1  # storing the board takes a second
-    assert seen == [
-        "old.reddit.com/r/austin/hot.json", "www.reddit.com/r/austin/hot/.rss",
-        "www.reddit.com/r/news/hot/.rss", "www.reddit.com/r/politics/hot/.rss",
-    ]
-    # Three seconds from the end of one subreddit to the start of the next,
-    # less the time that passed anyway.
-    assert clock.slept == [2.0, 2.0]
-
-
-async def test_a_refused_run_still_says_what_reddit_answered(settings):
-    from curator.collectors.trend_feeds import fetch_subreddit
-
-    clock = _Clock()
-    pace = _paced(clock)
-
-    def handler(request):
-        if request.url.host == "old.reddit.com":
-            return httpx.Response(302, headers={"location": "/login/?dest=x"})
-        return httpx.Response(403)
-
-    async with mock_client(handler) as client:
-        for sub in ("news", "politics"):
-            with pytest.raises(CollectorError) as refused:
-                await fetch_subreddit(client, sub, settings, pace)
-            assert "refusing anonymous requests (json HTTP 302 to the login page, rss HTTP 403)" in str(refused.value)
-
-
-async def test_a_redirect_elsewhere_is_followed(settings):
-    from curator.collectors.trend_feeds import fetch_subreddit
-
-    def handler(request):
-        if request.url.path == "/r/politics/hot.json":
-            return httpx.Response(301, headers={"location": "/r/Politics/hot.json?limit=40"})
-        return httpx.Response(200, json=REDDIT_JSON)
-
-    async with mock_client(handler) as client:
-        (post,) = await fetch_subreddit(client, "politics", settings, _paced(_Clock()))
-    assert post.volume == 9
-
-
-async def test_a_429_is_waited_out_once_then_the_subreddit_waits_for_the_next_run(settings):
-    from curator.collectors.trend_feeds import fetch_subreddit
-
-    clock = _Clock()
-    seen = []
-
-    def handler(request):
-        seen.append(request.url.host)
-        if request.url.host == "old.reddit.com":
-            return httpx.Response(403)
-        return httpx.Response(429, headers={"retry-after": "7"})
-
-    async with mock_client(handler) as client:
-        with pytest.raises(CollectorError) as slowed:
-            await fetch_subreddit(client, "news", settings, _paced(clock))
-    assert "slow down" in str(slowed.value) and "waiting 7s" in str(slowed.value)
-    assert clock.slept == [7.0]
-    assert seen == ["old.reddit.com", "www.reddit.com", "www.reddit.com"]
-
-
-async def test_a_429_that_clears_after_the_wait_is_fine_and_long_waits_are_capped(settings):
-    from curator.collectors.trend_feeds import RETRY_AFTER_CAP, fetch_subreddit
-
-    clock = _Clock()
-    answers = [httpx.Response(429, headers={"retry-after": "600"}), httpx.Response(200, content=REDDIT_RSS)]
-
-    def handler(request):
-        if request.url.host == "old.reddit.com":
-            return httpx.Response(403)
-        return answers.pop(0)
-
-    async with mock_client(handler) as client:
-        (post,) = await fetch_subreddit(client, "politics", settings, _paced(clock))
-    assert post.name == "From the feed"
-    assert clock.slept == [RETRY_AFTER_CAP]
-
-
-def test_retry_after_reads_seconds_or_a_date():
-    from curator.collectors.trend_feeds import RETRY_AFTER_DEFAULT, retry_after
-
-    def answer(value):
-        return httpx.Response(429, headers={"retry-after": value} if value is not None else {})
-
-    assert retry_after(answer("12")) == 12
-    assert retry_after(answer(None)) == RETRY_AFTER_DEFAULT
-    assert retry_after(answer("soon")) == RETRY_AFTER_DEFAULT
-    later = format_datetime(datetime.now(UTC) + timedelta(seconds=20), usegmt=True)
-    assert 15 <= retry_after(answer(later)) <= 20

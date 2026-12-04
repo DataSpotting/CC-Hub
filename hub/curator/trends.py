@@ -2,7 +2,7 @@
 
 Never merged. Each board is the newest batch that platform gave (within a
 day), in the platform's own order, because a rank on Bluesky and a rank on
-Reddit are not the same kind of number.
+Mastodon are not the same kind of number.
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ from datetime import datetime, timedelta
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator import subreddits
 from curator.collectors.trend_feeds import LOCAL, NEWS_CATEGORIES, label_for
 from curator.models import Trend, TrendCluster
 from curator.timeutils import utcnow
@@ -51,12 +50,10 @@ async def boards(
     ``lens`` is "news" (news and politics), "local" or "all" (the default). A
     lens drops a board with nothing left in it.
     ``errors`` is the ``feeds`` mapping of the collection status, to show a
-    platform that is failing. A subreddit removed on the Trending page is
-    hidden at once rather than lingering until its last batch is a day old.
+    platform that is failing.
     """
     now = now or utcnow()
     wanted = LENSES.get(lens or "all")
-    listed = await subreddits.known_names(session)
     latest = dict(
         (
             await session.execute(
@@ -67,8 +64,6 @@ async def boards(
     result: list[Board] = []
     for key, detected_at in sorted(latest.items()):
         if detected_at < now - FRESH:
-            continue
-        if key.startswith("reddit-") and listed is not None and key[7:] not in listed:
             continue
         rows = list(
             (

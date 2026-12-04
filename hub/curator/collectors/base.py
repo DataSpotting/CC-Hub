@@ -35,5 +35,5 @@ class CollectedTrend:
     category: str | None = None
     #: Where to read it, for platforms whose trend is a story or a post.
     url: str | None = None
-    #: Who it came from: the outlet, the subreddit.
+    #: Who it came from: the outlet.
     detail: str | None = None

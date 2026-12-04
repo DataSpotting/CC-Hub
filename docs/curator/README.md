@@ -286,10 +286,10 @@ look at that page after the first run and fix or switch off any that fail.
   takes it (or a gift link from a subscription).
 - **Trending** is kept per platform, never merged (`/trends`, and a news &
   politics panel beside the articles): Bluesky's trending topics (it tags each
-  with a category), Mastodon's shared news links and hashtags, the hot posts of
-  r/politics, r/news and r/worldnews, Google News's top U.S. and World stories,
-  and Google Trends' searches. The page opens on *News & politics* and has an
-  *Everything* view. Choose platforms with `TREND_SOURCES`. Only search-term
+  with a category), Mastodon's shared news links and hashtags, Google News's top
+  U.S. and World stories, and Google Trends' searches. The page opens on *News &
+  politics* and has *Local* and *Everything* views. Choose platforms with
+  `TREND_SOURCES`. Only search-term
   lists (Google, Bluesky, hashtags) feed the score's trend boost; stories and
   posts are listed but not counted. None of these was reachable where this was
   written, so check each list on your PC, and a platform that fails says so on
@@ -303,12 +303,11 @@ use a bigger one. Try models on your own articles with `score --compare`, and on
 any draft card on the Posts page: tick installed models and watch each one's version appear as it
 finishes; **Use this one** fills the draft's box (press Save to keep it).
 
-## Trending widely and Reddit boards
+## Local news and trending widely
 
-- **Reddit boards are managed in the app** (Trending page, *Reddit boards*): add a subreddit
-  (it is test-fetched at once), give it a type, switch it off or remove it. Types are news,
-  politics, local and general; local boards (r/austin comes with it) get their own **Local**
-  tab and stay out of *News & politics*. `REDDIT_SUBREDDITS` only seeds the list the first time.
+- **Local** has its own tab, kept out of *News & politics*: one board per place in
+  `GOOGLE_NEWS_LOCAL` (Austin by default; comma-separate several), each Google News's local
+  section for that place. It comes with `googlenews` in `TREND_SOURCES`.
 - **Across platforms** shows topics that turn up on two or more boards. Items are embedded with
   a small local model (`ollama pull nomic-embed-text`), linked when alike enough
   (`CROSS_MATCH_THRESHOLD`) and your chat model names each group and drops members that are
@@ -317,6 +316,13 @@ finishes; **Use this one** fills the draft's box (press Save to keep it).
   per-platform boxes on the Articles page, a badge on matching article cards, and the full
   trend boost in an article's score (three or more boards, `WIDE_TREND_BOARDS`; two get less).
 - X/Twitter is not included: its trends API is paid and scraping it is blocked.
+- **Reddit was retired in December 2026.** Reddit ended its RSS feeds on 13 November 2026
+  (every feed now answers 404 "Not Found"), had already sent anonymous JSON requests to its
+  login page, and closed its API to new apps on 31 October 2026, with the rest of public API
+  access due to end in March 2027. With no way in left that is not scraping, its boards were
+  removed and the Local tab moved to Google News. The `trend_subreddits` table is dropped at
+  start-up, after a backup beside the database. An old `TREND_SOURCES` that still lists
+  `reddit` is fine (the name is passed over), and leftover `REDDIT_*` settings are ignored.
 
 ## Finding things
 

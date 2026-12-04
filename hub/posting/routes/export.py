@@ -148,7 +148,14 @@ def _post(row: PublishedPost, options: dict | None = None) -> dict[str, Any]:
         "link_urls": _link_urls(row, options),
         # The outlet a curator post credits ("according to ..."); None for any other post.
         "news_source": _news_source(options),
+        # A summary's tone key (services/summary_tones.py), from Compose or the curator; None otherwise.
+        "summary_tone": _summary_tone(options),
     }
+
+
+def _summary_tone(options: dict | None) -> str | None:
+    tone = (options or {}).get("summary_tone")
+    return tone if isinstance(tone, str) and tone else None
 
 
 def _news_source(options: dict | None) -> str | None:

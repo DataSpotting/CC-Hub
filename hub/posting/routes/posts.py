@@ -34,6 +34,7 @@ from app.timeutils import format_local, format_local_input, parse_local_input, u
 from app.uploads import UploadRejected, discard, save_upload
 from services import (
     ab_wording,
+    article_text,
     automation_service,
     content_builder,
     image_service,
@@ -42,6 +43,8 @@ from services import (
     posting_service,
     quote_service,
     settings_service,
+    summary,
+    summary_tones,
     thread_marks,
 )
 from services.platforms import registry
@@ -162,6 +165,35 @@ async def _render_card(source: Path, options: dict, output: Path) -> image_servi
         return await asyncio.to_thread(
             image_service.render_custom_card_sync, source, options, output
         )
+
+
+@router.post("/api/compose/summarise")
+async def compose_summarise(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(require_login),
+):
+    """A briefing of the article at ``url`` in ``tone``, written by Ollama on the
+    operator's PC. Nothing is saved: the page puts it in the message box."""
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "That request could not be read."}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "That request could not be read."}, status_code=400)
+    try:
+        result = await summary.summarise(
+            db, str(body.get("url") or "")[:2048], str(body.get("tone") or "") or None,
+            model=str(body.get("model") or "") or None,
+        )
+    except article_text.ArticleUnreadable as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
+    except ollama.OllamaUnavailable as exc:
+        return JSONResponse({"error": str(exc)}, status_code=503)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return {"text": result.text, "model": result.model, "tone": result.tone,
+            "tone_label": summary_tones.label(result.tone), "outlet": result.outlet, "url": result.url}
 
 
 @router.post("/api/compose/card-preview")
@@ -387,6 +419,8 @@ async def compose_page(
             "ab_kinds": _ab_kinds(),
             "ab_styles": {k: v[0] for k, v in ab_wording.STYLES.items()},
             "ollama_on": ollama.configured(),
+            "tone_groups": summary_tones.GROUPS,
+            "default_tone": summary_tones.DEFAULT_TONE,
             "platforms": platform_cards,
             "authors": authors,
             "error": error,
@@ -789,6 +823,10 @@ async def create_post(
             options["hashtags"] = tags
     if content_type == "custom_text" and thread is None and form.get("auto_thread") == "on":
         options["auto_thread"] = True
+    if content_type == "custom_text" and form.get("summary_tone") in summary_tones.TONES:
+        # Set by "Summarise this link" only when the model wrote the message, so the
+        # metrics app can compare tones (the curator's summaries carry it too).
+        options["summary_tone"] = form.get("summary_tone")
     if content_type == "custom_text":
         try:
             links = read_links(form)
@@ -930,6 +968,9 @@ async def _create_ab_test(db, form, *, platforms, custom_text, headline, options
         written_by = str(form.get("ab_model") or "").strip()[:80]
         if written_by:
             b.description += f" (written by {written_by})"
+    if kind == "wording":
+        # B's words are not the summary: only A keeps its tone.
+        b.options = {k: v for k, v in b.options.items() if k != "summary_tone"}
     for version in (a, b):
         thread = version.options.get("thread")
         problems, _notes = _shaping_notes(

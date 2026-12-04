@@ -37,7 +37,7 @@ from app.models import EngagementSnapshot, PostLog, PostTest, PublishedPost, Sch
 from app.security import require_curator_token
 from app.timeutils import utcnow
 from app.uploads import UploadRejected, save_upload
-from services import post_check, posting_service
+from services import post_check, posting_service, summary_tones
 from services.content_builder import (
     TOPIC_FORBIDDEN,
     extras_for,
@@ -141,6 +141,10 @@ class CuratorPost(BaseModel):
     #: In a thread, the link on the "first" post or at the end of the "last".
     thread_link: Literal["first", "last"] = "first"
     ab: CuratorAB | None = None
+    #: A summary's tone, as the curator's ``curator/tones.py`` names it (the same keys
+    #: as ``services/summary_tones.py``). An unknown key is dropped, not refused: it
+    #: only labels the post for the metrics app.
+    summary_tone: str | None = Field(default=None, max_length=20)
     validate_only: bool = False
 
     def link_or_none(self) -> str | None:
@@ -403,6 +407,8 @@ async def create_post(body: CuratorPost, db: AsyncSession = Depends(get_db)):
     if body.topic:
         options["topic"] = body.topic
     options["news"] = {"link": link, "source": body.source}
+    if body.summary_tone in summary_tones.TONES:
+        options["summary_tone"] = body.summary_tone
     parts = [p.strip() for p in body.thread if p and p.strip()]
     if len(parts) >= 2:
         options["thread"] = {"parts": parts, "numbered": body.thread_numbered}

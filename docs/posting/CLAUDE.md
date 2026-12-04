@@ -1102,6 +1102,33 @@ same `useCatalog` as browsing (the picture still comes through the checked catal
 classic layout's two captions. The prompt forbids inventing facts or putting words in a real person's
 mouth, and the page says to check -- nothing is posted from here.
 
+**Compose's "Summarise this link" writes a briefing of an article in a tone the operator
+picks** (`services/summary.py`, `services/article_text.py`, `services/summary_tones.py`,
+`POST /api/compose/summarise`, the operator's design, 2026-12-04; the curator's Draft a summary
+follows the same rules in its own code). Connected prose of at most 500 characters, the way an
+aide briefs a CEO or a politician -- never a list of highlights -- crediting "according to <the
+outlet>" (the page's `og:site_name`, JSON-LD publisher, else the host). **Tones**: three styles
+(Neutral briefing, the default; Bottom line first; Plain-spoken) and six emotions (sad, angry,
+happy, hopeful, worried, surprised); an emotion is the account's voice, the facts and the credit
+stay neutral. **The keys are the curator's** (`curator/tones.py`): a curator summary arrives with
+`summary_tone`, Compose stores the same key in `options.summary_tone` (only when the model wrote
+the message: a hidden field the page clears if the box is emptied), and the export sends it as
+`summary_tone` for the metrics app. Add a tone in both apps, never rename a key; an unknown key is
+dropped, not refused, since it only labels the post. In a wording A/B test only A keeps the tone.
+**The article is read in full first**: a Google News link traded for the article's own (a copy of
+the curator's `links.py`), every hop checked to be a public address (as for Bluesky's cards: the
+text becomes a post, so a link must not reach the home network), the text pulled out with the
+standard library. **Anything less than the whole article is an error starting "Couldn't read full
+article"** (the operator's wording; 422): a 401/402/403/451, a page marked not free or showing a
+subscription notice with little text, too little text at all, or the model answering `complete:
+false` -- a backstop for a teaser the code let through. **Checked in code** (`summary.problems`):
+the credit, no link, hashtag or list line, no number the article does not give, 500 characters;
+one correction round, then a refusal, never a patch, as for A/B wording. The 20 most recent posts
+in the same tone (Compose's or the curator's) go in the prompt as the operator's voice, and a long
+prompt asks Ollama for a context window that fits (`ollama.context_for`: its default cuts a long
+prompt silently, from the start). Nothing is stored but the tone; the button is in a fold under the
+message box, shown only with `OLLAMA_URL`. The curator's style note is the curator's alone.
+
 **Several memes can be made in one go** ("Add, then make another" in the maker, `finish()` in
 `meme_maker.js`). It hands the meme to `onApply(file, more)` and leaves the dialog open with the
 picture and words as they were, so the next meme is a tweak. Opened from the curator's popup,
@@ -1457,6 +1484,9 @@ the end of the last post ahead of its tags (`link_placement` "thread_last"): no 
 or comment then. Where the post fits in one, `thread_link` changes nothing.
 `/platforms` reports `supports_threads`, and every check now returns `thread` per
 platform, so the curator can say how many posts it makes.
+
+**A curator summary carries its tone** (`CuratorPost.summary_tone`, kept as
+`options.summary_tone`; see Compose's "Summarise this link" above for the shared keys).
 
 **A curator hand-off can be one version of an A/B test** (`CuratorPost.ab`: `ref`, `label`,
 `change`, `name`, `description`, `expectation`). Both versions carry the same `ref`, which is the test's

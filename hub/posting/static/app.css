@@ -935,3 +935,8 @@ a.stat-link .go { color: var(--muted); font-size: .78rem; margin-top: .35rem; }
 .mm-idea { display: flex; gap: .6rem; align-items: flex-start; font-size: .85rem; }
 .mm-idea img { width: 72px; height: 72px; object-fit: cover; border-radius: 6px; flex: none; }
 .mm-idea button { margin-top: .3rem; }
+
+/* Compose's "Summarise this link": a fold under the message box. */
+.summarise { margin: 0 0 1rem; }
+.summarise > summary { cursor: pointer; font-weight: 600; }
+.summarise .field-row { align-items: flex-end; flex-wrap: wrap; }

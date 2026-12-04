@@ -82,15 +82,39 @@ async def pick_model(wanted: str | None, transport=None) -> str:
     return installed[0]
 
 
+#: Ollama's own context window is small (2048 tokens in older versions) and it
+#: cuts a longer prompt silently, from the start -- the instructions first. A
+#: summary carries the article and up to 20 examples, so a long prompt asks for a
+#: window that fits it (the curator's ``scoring.context_for``).
+DEFAULT_CONTEXT = 2048
+MAX_CONTEXT = 32_768
+
+
+def context_for(messages: list[dict[str, str]]) -> int | None:
+    """The context window a prompt needs, or None when Ollama's default fits it.
+    About three characters a token, which overestimates for English, plus the reply."""
+    needed = sum(len(str(m.get("content") or "")) for m in messages) // 3 + MAX_REPLY_TOKENS
+    if needed <= DEFAULT_CONTEXT:
+        return None
+    size = 4096
+    while size < needed and size < MAX_CONTEXT:
+        size *= 2
+    return size
+
+
 async def chat_json(model: str, messages: list[dict[str, str]], schema: dict[str, Any],
-                    transport: httpx.AsyncBaseTransport | None = None) -> dict[str, Any]:
+                    transport: httpx.AsyncBaseTransport | None = None, *,
+                    temperature: float = 0.8) -> dict[str, Any]:
     """One chat turn asked for JSON in ``schema``; the reply parsed, or OllamaUnavailable."""
+    options: dict[str, Any] = {"num_predict": MAX_REPLY_TOKENS, "temperature": temperature}
+    if ctx := context_for(messages):
+        options["num_ctx"] = ctx
     body = {
         "model": model,
         "messages": messages,
         "stream": False,
         "format": schema,
-        "options": {"num_predict": MAX_REPLY_TOKENS, "temperature": 0.8},
+        "options": options,
     }
     try:
         async with _client(None, transport) as client:

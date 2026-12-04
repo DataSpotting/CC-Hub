@@ -94,6 +94,28 @@
         <textarea id="custom_text" name="custom_text"
                   placeholder="What do you want to say?">{{ prefill.text }}</textarea>
       </div>
+      {% if ollama_on %}
+      <details class="summarise" id="summarise">
+        <summary>Summarise this link <span class="muted">&mdash; a briefing of the article, up to 500 characters, in the tone you pick</span></summary>
+        <div class="field-row">
+          <div class="field"><label for="summary_url">Article address</label>
+            <input type="url" id="summary_url" maxlength="2048" placeholder="https://..." value="{{ prefill.link }}"></div>
+          <div class="field"><label for="summary_tone_pick">Tone</label>
+            <select id="summary_tone_pick">
+              {% for group, choices in tone_groups %}
+              <optgroup label="{{ group }}">
+                {% for key, choice in choices.items() %}<option value="{{ key }}" {{ 'selected' if key == default_tone }}>{{ choice[0] }}</option>{% endfor %}
+              </optgroup>
+              {% endfor %}
+            </select></div>
+          <div class="field"><label for="summary_model_pick">Model on your PC</label>
+            <select id="summary_model_pick"><option value="">Loading the list…</option></select></div>
+          <div class="field"><label>&nbsp;</label><button type="button" class="btn" id="summarise-run">Summarise this link</button></div>
+        </div>
+        <p class="hint" id="summarise-status" aria-live="polite">Needs JavaScript. The model reads the whole article first; a paywalled one says "Couldn't read full article". It fills the message box: read and edit it, nothing goes out without you. The link is not added; put it in Links if you want it with the post.</p>
+        <input type="hidden" name="summary_tone" id="summary_tone">
+      </details>
+      {% endif %}
     </div>
 
     <div data-when-type="custom_text">
@@ -468,6 +490,60 @@ const platformForm = initPlatformForm({
   textarea: textarea,
   isTyped: function () { return TYPED_TYPES.includes(typeSelect.value); },
 });
+
+// Summarise this link: a briefing from a model on the operator's PC. Text in only
+// through .value / textContent: model output is untrusted.
+(function () {
+  const run = document.getElementById('summarise-run');
+  if (!run) return;
+  const status = document.getElementById('summarise-status');
+  const modelPick = document.getElementById('summary_model_pick');
+  const toneField = document.getElementById('summary_tone');
+  let listed = false;
+  function say(text, bad) { status.textContent = text; status.style.color = bad ? 'var(--err)' : ''; }
+  async function listModels() {
+    if (listed) return;
+    listed = true;
+    try {
+      const answer = await fetch('/api/ab/models');
+      const data = await answer.json();
+      modelPick.textContent = '';
+      if (!answer.ok) { say(data.error || 'Ollama could not be asked.', true); listed = false; return; }
+      data.models.forEach(function (name) {
+        const option = document.createElement('option');
+        option.value = name; option.textContent = name;
+        if (name === data.default) option.selected = true;
+        modelPick.appendChild(option);
+      });
+    } catch (err) { say('Ollama could not be asked: ' + err, true); listed = false; }
+  }
+  document.getElementById('summarise').addEventListener('toggle', function (e) { if (e.target.open) listModels(); });
+  run.addEventListener('click', async function () {
+    const url = document.getElementById('summary_url').value.trim();
+    if (!url) { say('Give the article\'s address first.', true); return; }
+    if (textarea.value.trim() && !confirm('Replace what is in the message box with the summary?')) return;
+    run.disabled = true;
+    say('Reading the article and writing… a big model can take a minute.');
+    try {
+      const answer = await fetch('/api/compose/summarise', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: url, tone: document.getElementById('summary_tone_pick').value, model: modelPick.value }),
+      });
+      const data = await answer.json().catch(function () { return { error: 'Unexpected answer.' }; });
+      if (!answer.ok || data.error) { say(data.error || 'That did not work.', true); return; }
+      textarea.value = data.text;
+      toneField.value = data.tone;
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      say('Written by ' + data.model + ' (' + data.tone_label.toLowerCase() + ', ' + data.text.length +
+          ' characters) from ' + data.outlet + '. Read it and change anything before posting.');
+    } catch (err) { say('That did not work: ' + err, true); }
+    finally { run.disabled = false; }
+  });
+  // Cleared, or replaced wholesale: no longer the model's summary.
+  textarea.addEventListener('input', function () {
+    if (!textarea.value.trim()) toneField.value = '';
+  });
+})();
 
 // Make A/B test: version B's wording from a model on the operator's PC. Text in
 // only through .value / textContent: model output is untrusted.

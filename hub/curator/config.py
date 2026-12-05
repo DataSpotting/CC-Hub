@@ -126,6 +126,12 @@ class CuratorSettings(BaseSettings):
     #: feed's own: never the login, ``CURATOR_API_TOKEN`` or ``METRICS_API_TOKEN``.
     email_feed_url: str = ""
     email_feed_token: str = ""
+    #: The PC's page reader (``pagereader/``), e.g. http://192.168.1.77:11435: a real
+    #: Chrome there reads an article for a summary when a site refuses this app or
+    #: sends too little (``curator/pcreader.py``). Blank: never asked. The token is
+    #: the reader's own, the same value as READER_TOKEN on the PC.
+    reader_url: str = ""
+    reader_token: str = ""
     #: The PC's topic names the curator does not have, and the curator topic each
     #: stands in for: "Their Name=Our Topic, Another=Ours". Blank: only an exact
     #: name sets a topic, and anything else leaves the item without one.
@@ -181,7 +187,7 @@ class CuratorSettings(BaseSettings):
             self.curator_data_dir = self.curator_db_path.parent
         return self
 
-    @field_validator("ollama_url", "droplet_url", "droplet_public_url", "metrics_url")
+    @field_validator("ollama_url", "droplet_url", "droplet_public_url", "metrics_url", "reader_url")
     @classmethod
     def _strip_trailing_slash(cls, value: str) -> str:
         return value.strip().rstrip("/")

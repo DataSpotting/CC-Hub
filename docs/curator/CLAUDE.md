@@ -10,7 +10,7 @@ below.
 ```bash
 python -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m pytest          # SQLite in temp dirs; no services needed
-.venv/bin/ruff check curator
+.venv/bin/ruff check curator pagereader
 .venv/bin/python -m curator serve   # http://127.0.0.1:8001
 ```
 
@@ -530,6 +530,30 @@ public post, so a link must not reach the home network. Extraction is the standa
 library (`html.parser`: JSON-LD `articleBody`, else the `<p>`s of `<article>`, else all
 `<p>`s, never nav/header/footer/aside/figure), so Windows gains nothing to compile.
 Newsletters stay private: never summarised or posted.
+
+**A page a site will only show a browser is read by the PC's Chrome** (`pagereader/`, the
+operator's decision, 2026-12-05). The Atlantic answered the server 403 for a gift link, and
+again with browser headers, while the PC's own Chrome read it whole: the block judges more
+than headers. The operator pays for it and chose a real browser over pasting text; a headless
+browser in the server image was ruled out (a gigabyte, and likelier to be caught).
+`fulltext.fetch_text` asks the reader (`curator/pcreader.py`, `READER_URL` / `READER_TOKEN`;
+blank never asks) only after its own request was refused (401/402/403/451, 429/503, a dropped
+connection, a timeout) or its text failed `judge` -- `ArticleUnreadable.browser_may_help` --
+never for a 404, a non-HTML page or an address that is not public, and only for a summary,
+since nothing else fetches full text. What comes back goes through the same `extract` and
+`judge`. Every error says whether the PC was asked and why it could not help. **The reader is
+its own package, never imported by the curator** (its own `requirements-reader.txt`, FastAPI and
+Playwright, run on the PC with `python -m pagereader serve`, started at logon by
+`start-reader.cmd` under `pythonw`, which logs to `%LOCALAPPDATA%\PageReader\reader.log` because
+there is no console): the server image gains nothing. It drives the *installed* Chrome
+(`channel="chrome"`) with its own profile, where the operator logs in to subscriptions once
+(`pagereader login`), in a real window placed off-screen -- headed, because headless is what
+bot checks look for. **It must never become a way into the home network**: a bearer token, the
+firewall letting in only the server, the page itself checked public (`guard.why_not_public`),
+and inside Chrome every request the page makes routed through `guard.RequestGuard` (public
+hosts only, per host once per page), with service workers blocked (their requests skip routing)
+and WebSockets refused. One page at a time (one profile), 75 seconds at most. The posting app's
+"Summarise this link" asks the same reader the same way.
 
 **The fetched text is kept briefly** (`Article.full_text`, deferred, with `full_text_url`
 -- the address *asked for*, so a second tone needs no trip to Google -- and

@@ -44,8 +44,9 @@ import httpx
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator import links
+from curator import links, pcreader
 from curator.collectors.base import USER_AGENT
+from curator.config import CuratorSettings, get_settings
 from curator.models import Article
 from curator.timeutils import utcnow
 
@@ -57,6 +58,8 @@ MAX_REDIRECTS = 5
 MAX_BYTES = 3_000_000
 #: Less text than this is a teaser, a paywall or a page drawn by JavaScript.
 MIN_TEXT = 700
+#: A site refusing the request: a paywall, or a block on anything but a person's browser.
+REFUSED = (401, 402, 403, 451)
 #: A page that says it is not free, or shows a subscription notice, is only
 #: believed to be whole when it gives at least this much.
 PAYWALL_TRUST = 2_500
@@ -84,9 +87,12 @@ _PAYWALL_PHRASES = re.compile(
 class ArticleUnreadable(Exception):
     """The article's full text could not be had. The message says why."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, *, browser_may_help: bool = False) -> None:
         super().__init__(f"{UNREADABLE}: {reason}")
         self.reason = reason
+        #: A real browser on the PC might do better: the site refused this app, or
+        #: sent too little. Not for an address that is not public, a 404 or a PDF.
+        self.browser_may_help = browser_may_help
 
 
 # --- extracting the text --------------------------------------------------------
@@ -307,23 +313,66 @@ async def _get_public(client: httpx.AsyncClient, url: str):
     raise ArticleUnreadable("the page redirected too many times.")
 
 
-async def fetch_text(url: str, *, transport: httpx.AsyncBaseTransport | None = None) -> str:
-    """The article's main text at ``url``. Raises ArticleUnreadable."""
+#: What to do when nothing else can read it; said only where the PC was not asked.
+YOURSELF = " Paste a gift link into the Link box, or summarise it yourself."
+
+
+async def fetch_text(url: str, *, transport: httpx.AsyncBaseTransport | None = None,
+                     settings: CuratorSettings | None = None) -> str:
+    """The article's main text at ``url``: fetched here, and when the site refuses
+    this app or sends too little, read by the PC's Chrome (``curator.pcreader``)
+    if one is set up. Raises ArticleUnreadable."""
+    try:
+        return await _fetch_here(url, transport)
+    except ArticleUnreadable as here:
+        settings = settings or get_settings()
+        if not here.browser_may_help or not pcreader.configured(settings):
+            if here.browser_may_help and not here.reason.endswith("yourself."):
+                raise ArticleUnreadable(here.reason + YOURSELF) from None
+            raise
+        failed_here = here.reason
+    try:
+        page = await pcreader.read(url, settings, transport=transport)
+    except pcreader.ReaderUnavailable as exc:
+        raise ArticleUnreadable(
+            f"{_sentence(failed_here)} The PC's page reader was asked too, but {exc}" + YOURSELF
+        ) from None
+    if page.status in REFUSED:
+        raise ArticleUnreadable(
+            f"the site refused the server and the PC's Chrome too (HTTP {page.status}). If it "
+            "is a subscription, log in to it in the reader's Chrome (python -m pagereader "
+            "login on the PC)." + YOURSELF
+        )
+    try:
+        return judge(extract(page.html))
+    except ArticleUnreadable as there:
+        raise ArticleUnreadable(f"read through the PC's Chrome, {there.reason}") from None
+
+
+def _sentence(reason: str) -> str:
+    """A reason as a sentence of its own, without the advice it ends with here."""
+    reason = reason.split(" Paste ")[0].strip()
+    return reason[:1].upper() + reason[1:].rstrip(".") + "."
+
+
+async def _fetch_here(url: str, transport: httpx.AsyncBaseTransport | None) -> str:
+    """The article's main text, fetched by this app itself. Raises ArticleUnreadable."""
     try:
         async with httpx.AsyncClient(
             timeout=TIMEOUT, follow_redirects=False, transport=transport,
             headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"},
         ) as client, _get_public(client, url) as response:
             status = response.status_code
-            if status in (401, 402, 403, 451):
+            if status in REFUSED:
                 raise ArticleUnreadable(
                     f"the site refused (HTTP {status}) -- a paywall, or a block on automated "
-                    "reading. Paste a gift link into the Link box, or summarise it yourself."
+                    "reading.", browser_may_help=True,
                 )
             if status == 404:
                 raise ArticleUnreadable("the page was not found (HTTP 404).")
             if status >= 400:
-                raise ArticleUnreadable(f"the site answered HTTP {status}.")
+                raise ArticleUnreadable(f"the site answered HTTP {status}.",
+                                        browser_may_help=status in (429, 503))
             kind = response.headers.get("content-type", "").lower()
             if kind and "html" not in kind:
                 raise ArticleUnreadable(f"it is not a web page ({kind.split(';')[0]}).")
@@ -334,10 +383,16 @@ async def fetch_text(url: str, *, transport: httpx.AsyncBaseTransport | None = N
                     break
             html = raw.decode(response.charset_encoding or "utf-8", errors="replace")
     except httpx.TimeoutException as exc:
-        raise ArticleUnreadable("the site did not answer in time.") from exc
+        raise ArticleUnreadable("the site did not answer in time.", browser_may_help=True) from exc
     except httpx.HTTPError as exc:
-        raise ArticleUnreadable(f"the page could not be fetched ({exc.__class__.__name__}).") from exc
-    return judge(extract(html))
+        # Some blocks cut the connection rather than answer.
+        raise ArticleUnreadable(f"the page could not be fetched ({exc.__class__.__name__}).",
+                                browser_may_help=True) from exc
+    try:
+        return judge(extract(html))
+    except ArticleUnreadable as short:
+        short.browser_may_help = True
+        raise
 
 
 async def address_to_read(client: httpx.AsyncClient, article: Article, link: str | None) -> str:

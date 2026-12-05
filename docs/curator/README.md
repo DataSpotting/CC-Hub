@@ -155,7 +155,10 @@ and restart `serve`. The **Posts** page says so if either is missing.
    characters in the tone you pick beside it (Neutral briefing, Bottom line
    first, Plain-spoken, or sad, angry, happy, hopeful, worried, surprised); a
    paywalled or unreadable article says "Couldn't read full article" instead,
-   and the draft's Link box takes a gift link to try again. **Write my own**
+   and the draft's Link box takes a gift link to try again. A site that shows
+   its articles only to a browser (The Atlantic) is read by the **page reader**
+   on your PC, a real Chrome logged in to your subscriptions
+   (`pagereader/README.md`). **Write my own**
    opens a blank post for your own thoughts. A **style note** on the Posts page
    holds rules every draft and summary follows. Neither sends the
    article's link, and both stay tied to the story. The story must be rated
@@ -378,7 +381,7 @@ that file while `serve` is stopped. Rated and posted articles, and ones ticked
 
 ```bash
 python -m pytest          # curator/tests, SQLite in temp dirs; no services needed
-ruff check curator
+ruff check curator pagereader
 ```
 
 The original design documents are in [`docs/`](docs/); where this code

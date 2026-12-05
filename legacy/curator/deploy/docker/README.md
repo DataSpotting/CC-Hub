@@ -93,6 +93,11 @@ DROPLET_PUBLIC_URL=https://post.cypherreport.com
 CURATOR_API_TOKEN=<the same value as in the posting app's settings>
 # The metrics dashboard, linked from the header with the posting app (blank hides it)
 METRICS_URL=http://192.168.1.208:8002
+
+# The PC's page reader, for articles a site will only show a browser
+# (pagereader/README.md). Blank: summaries read pages from here only.
+READER_URL=http://192.168.1.77:11435
+READER_TOKEN=
 ```
 
 ## 3. Build, and make the password
@@ -157,6 +162,13 @@ CURATOR_ORIGIN=http://192.168.1.208:8001
 
 Then restart the posting app. The curator opens that popup at
 `DROPLET_PUBLIC_URL`, and only accepts a picture sent from there.
+
+## 7. The page reader on the PC (optional)
+
+Some sites (The Atlantic, for one) refuse the server even for a gift link but show
+the article to a real browser. The page reader runs Chrome on the PC for summaries
+of those; `pagereader/README.md` sets it up, and `READER_URL` / `READER_TOKEN` above
+point the curator at it. Without it, summaries read pages from the server only.
 
 ## Updating
 

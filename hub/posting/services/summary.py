@@ -148,7 +148,10 @@ async def summarise(db: AsyncSession, url: str, tone: str | None, *, model: str 
     ]
     # Lower than a rewrite's: a briefing keeps to the facts.
     reply = await ollama.chat_json(chosen, messages, SCHEMA, transport, temperature=0.4)
-    if reply.get("complete") is False:
+    # The model's doubt is a backstop for a teaser the code let through, and a
+    # teaser is short. Past PAYWALL_TRUST, with no paywall sign found, it was
+    # wrong: a small model called NASA's whole 5,000-character article partial.
+    if reply.get("complete") is False and len(article.text) < article_text.PAYWALL_TRUST:
         raise article_text.ArticleUnreadable(
             "the model judged the text it was given to be only part of the article (a teaser or "
             "a paywall). Try a gift link, or write the summary yourself."

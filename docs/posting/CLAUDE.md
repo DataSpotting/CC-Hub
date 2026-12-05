@@ -1121,7 +1121,8 @@ text becomes a post, so a link must not reach the home network), the text pulled
 standard library. **Anything less than the whole article is an error starting "Couldn't read full
 article"** (the operator's wording; 422): a 401/402/403/451, a page marked not free or showing a
 subscription notice with little text, too little text at all, or the model answering `complete:
-false` -- a backstop for a teaser the code let through. **Checked in code** (`summary.problems`):
+false` -- a backstop for a teaser the code let through, so heeded only under
+`PAYWALL_TRUST` characters (it called NASA's whole 5,000-character article partial). **Checked in code** (`summary.problems`):
 the credit, no link, hashtag or list line, no number the article does not give, 500 characters;
 one correction round, then a refusal, never a patch, as for A/B wording. The 20 most recent posts
 in the same tone (Compose's or the curator's) go in the prompt as the operator's voice, and a long

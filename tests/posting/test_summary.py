@@ -179,6 +179,12 @@ async def test_the_model_saying_it_got_a_teaser_is_couldnt_read(session):
     with pytest.raises(article_text.ArticleUnreadable, match="only part of the article"):
         await summary.summarise(session, "https://www.texastribune.org/grid", "neutral", model=None,
                                 transport=web([reply(GOOD, complete=False)]))
+    # A long article the code found no paywall in is summarised whatever the model thinks.
+    long_page = "<article>" + "".join(f"<p>{PARAGRAPH}Paragraph {n}.</p>" for n in range(20)) + "</article>"
+    result = await summary.summarise(session, "https://www.texastribune.org/grid", "neutral", model=None,
+                                     transport=web([reply(GOOD.replace("The Texas Tribune", "texastribune.org"),
+                                                          complete=False)], page=long_page))
+    assert result.outlet == "texastribune.org" and "98 gigawatts" in result.text
 
 
 async def test_an_invented_number_gets_one_correction_then_a_refusal(session):

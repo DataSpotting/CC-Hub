@@ -178,6 +178,7 @@ To let it in:
 ```bash
 python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 nano /srv/stacks/posting/app.env                    # CURATOR_API_TOKEN=<that value>
+docker compose stop app                             # the run copy needs the app's fixed address
 docker compose run --rm app alembic upgrade head    # adds scheduled_posts.external_ref
 docker compose up -d app
 ```
@@ -212,6 +213,7 @@ cd /srv/stacks/posting
 # Back up first (README, "Backups").
 git -C /srv/src/CC-SocialPosting pull
 docker compose build app
+docker compose stop app                             # the run copy needs the app's fixed address
 docker compose run --rm app alembic upgrade head
 docker compose up -d
 docker compose ps

@@ -242,11 +242,14 @@ cd /srv/stacks/posting
 # back up first (above)
 git -C /srv/src/CC-SocialPosting pull
 docker compose build app
+docker compose stop app
 docker compose run --rm app alembic upgrade head
 docker compose up -d
 ```
 
-`up -d` recreates the app; pending posts are rebuilt from the database at
+`stop app` comes first because the app has a fixed address on `web`: a
+`run` copy asks for the same one, and while the app holds it Docker refuses
+with "Address already in use". `up -d` then recreates the app; pending posts are rebuilt from the database at
 startup, and the 30-second stop period lets a post mid-send finish first. The
 base images change only when their pinned tag and digest in `Dockerfile` or
 `compose.yaml` are changed on purpose.

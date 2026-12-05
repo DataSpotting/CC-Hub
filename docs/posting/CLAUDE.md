@@ -58,6 +58,8 @@ first, every visitor would arrive as cloudflared and the login limits would lock
 everyone out together; without the second, anyone on `posting-api` could name
 their own address. The app has a fixed address too, because nginx resolves
 `app` once at start and a recreated container would otherwise move away from it.
+The cost: `docker compose run app ...` asks for the same address, so it fails with
+"Address already in use" while the app runs -- stop the app first (the Updating steps do).
 
 **`proxy_set_header` follows the `add_header` rule**: a location with any of its
 own inherits none of the server's. `deploy/docker/nginx.conf` sets them all at

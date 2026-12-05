@@ -8,7 +8,7 @@ same server, reached inside Docker at `http://posting-app:8080` on the
 
 | On the server | What |
 |---|---|
-| `/srv/stacks/curator/app` | this repository (the compose file is in `deploy/docker`) |
+| `/srv/src/CC-NewsCurator` | this repository (the compose file is in `deploy/docker`), beside the posting app's `/srv/src/CC-SocialPosting` |
 | `/srv/stacks/curator/curator.env` | the settings, secrets included |
 | `/srv/data/curator` | `/data` in the container: `curator.db`, `media/`, `ratings/` |
 
@@ -22,7 +22,15 @@ posting app.
 Every page needs the password, because other machines on the network (AI agents
 on the PC among them) can reach it.
 
-All commands below run on the server unless marked **PC**.
+All commands below run on the server unless marked **PC**. The repository is
+owned by root, hence `sudo git`; put `sudo` before `docker` too if your user is
+not in the `docker` group.
+
+Not sure which copy the running curator was built from? Docker remembers:
+
+```bash
+sudo docker ps --filter label=com.docker.compose.project=curator --format '{{.Names}}  {{.Label "com.docker.compose.project.working_dir"}}'
+```
 
 ## 1. Ollama on the PC
 
@@ -47,9 +55,10 @@ From the server, `curl http://192.168.1.77:11434/api/tags` should list your mode
 ## 2. The code, the data folder and the settings
 
 ```bash
+sudo git clone https://github.com/DataSpotting/CC-NewsCurator.git /srv/src/CC-NewsCurator
+
 sudo mkdir -p /srv/stacks/curator
 sudo chown "$USER": /srv/stacks/curator
-git clone https://github.com/DataSpotting/CC-NewsCurator.git /srv/stacks/curator/app
 
 sudo install -d -o 10001 -g 10001 -m 750 /srv/data/curator
 
@@ -89,7 +98,7 @@ METRICS_URL=http://192.168.1.208:8002
 ## 3. Build, and make the password
 
 ```bash
-cd /srv/stacks/curator/app/deploy/docker
+cd /srv/src/CC-NewsCurator/deploy/docker
 docker compose build
 docker compose run --rm curator python -m curator hash-password
 ```
@@ -128,7 +137,7 @@ Starting fresh instead? Skip this step, and after step 5 run
 ## 5. Start it
 
 ```bash
-cd /srv/stacks/curator/app/deploy/docker
+cd /srv/src/CC-NewsCurator/deploy/docker
 docker compose up -d
 docker compose ps                 # "healthy" after a minute
 docker compose logs -f curator    # Ctrl+C to stop following
@@ -152,13 +161,16 @@ Then restart the posting app. The curator opens that popup at
 ## Updating
 
 ```bash
-cd /srv/stacks/curator/app
-git pull
-cd deploy/docker
+sudo git -C /srv/src/CC-NewsCurator pull
+cd /srv/src/CC-NewsCurator/deploy/docker
 docker compose up -d --build
+docker compose ps                 # "healthy" after a minute
 ```
 
-The database is upgraded in place on start-up, as on Windows.
+The database is upgraded in place on start-up, as on Windows, so there is no
+migration step (unlike the posting app's `alembic upgrade head`). The service is
+called `curator`, not `app`. "Already up to date" from the pull does not mean the
+running container is: it is only rebuilt by `--build`.
 
 ## Backups
 
@@ -167,12 +179,12 @@ SQLite's own backup, then copies `/srv/data/curator/backup-copy.db` off the
 server:
 
 ```bash
-cd /srv/stacks/curator/app/deploy/docker
+cd /srv/src/CC-NewsCurator/deploy/docker
 docker compose exec -T curator python -c "import sqlite3; s=sqlite3.connect('/data/curator.db'); d=sqlite3.connect('/data/backup-copy.db'); s.backup(d); d.close(); s.close()"
 ```
 
 From any other folder, add
-`-f /srv/stacks/curator/app/deploy/docker/compose.yaml` after `docker compose`.
+`-f /srv/src/CC-NewsCurator/deploy/docker/compose.yaml` after `docker compose`.
 Back up `/srv/data/curator/media` and `/srv/data/curator/ratings` as they are.
 
 ## Other commands

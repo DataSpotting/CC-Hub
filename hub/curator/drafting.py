@@ -431,7 +431,14 @@ async def write_draft(
     reply = parse_draft(await ollama.chat(messages, schema))
     if reply is None:
         return None, ["The model's reply was not usable."]
-    if summary and reply.complete is False:
+    if summary and reply.complete is False and len(full_text or "") >= fulltext.PAYWALL_TRUST:
+        # The model's doubt is a backstop for a teaser the code let through, and
+        # a teaser is short. Past PAYWALL_TRUST, with no paywall sign found, it
+        # was wrong: a small model called NASA's whole 5,000-character article
+        # partial even with the "visit:" ending gone (2026-12-05).
+        logger.info("The model doubted a %d-character article was whole; summarising it anyway.",
+                    len(full_text or ""))
+    elif summary and reply.complete is False:
         raise fulltext.ArticleUnreadable(
             "the model judged the text it was given to be only part of the article (a teaser or "
             "a paywall). Paste a gift link into the Link box, or summarise it yourself."

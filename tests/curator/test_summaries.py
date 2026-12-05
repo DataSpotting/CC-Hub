@@ -246,6 +246,13 @@ async def test_the_model_saying_it_got_a_teaser_is_couldnt_read(session):
     with pytest.raises(fulltext.ArticleUnreadable, match="only part of the article"):
         await drafting.write_draft(FakeOllama(reply(GOOD, complete=False)), article, "Reuters", 500, [],
                                    "summary", tone="neutral", full_text=PARAGRAPH * 3)
+    # A long article the code found no paywall in is summarised whatever the model
+    # thinks: it called NASA's whole 5,000-character article partial.
+    long_text = PARAGRAPH * 20
+    assert len(long_text) >= fulltext.PAYWALL_TRUST
+    text, problems = await drafting.write_draft(FakeOllama(reply(GOOD, complete=False)), article, "Reuters",
+                                                500, [], "summary", tone="neutral", full_text=long_text)
+    assert text.text == GOOD and problems == []
 
 
 async def test_an_invented_number_gets_one_correction_round(session):

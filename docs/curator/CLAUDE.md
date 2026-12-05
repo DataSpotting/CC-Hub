@@ -521,7 +521,8 @@ sent), else the article's address, a Google News link traded for the article's o
 article"** (the operator's wording), never a summary of a headline: a 401/402/403/451, a
 page marked not free (JSON-LD `isAccessibleForFree`) or showing a subscription notice
 with under `PAYWALL_TRUST` characters, or under `MIN_TEXT` at all -- and the model is
-asked `complete` as a backstop, since a teaser can pass those. A new summary that cannot
+asked `complete` as a backstop, since a teaser can pass those -- heeded only
+under `PAYWALL_TRUST` characters: it called NASA's whole 5,000-character article partial. A new summary that cannot
 be read is still made, empty, with the reason as its note, so its Link box can take a
 gift link for Redraft. **Only public addresses are fetched**, every redirect checked
 (`fulltext.is_public`, the posting app's rule for Bluesky cards): the text becomes a

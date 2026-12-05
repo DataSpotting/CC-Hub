@@ -547,7 +547,8 @@ Playwright, run on the PC with `python -m pagereader serve`, started at logon by
 `start-reader.cmd` under `pythonw`, which logs to `%LOCALAPPDATA%\PageReader\reader.log` because
 there is no console): the server image gains nothing. It drives the *installed* Chrome
 (`channel="chrome"`) with its own profile, where the operator logs in to subscriptions once
-(`pagereader login`), in a real window placed off-screen -- headed, because headless is what
+(`pagereader login`, which starts plain Chrome on that profile: Google's sign-in refuses a
+browser Playwright drives), in a real window placed off-screen -- headed, because headless is what
 bot checks look for. **It must never become a way into the home network**: a bearer token, the
 firewall letting in only the server, the page itself checked public (`guard.why_not_public`),
 and inside Chrome every request the page makes routed through `guard.RequestGuard` (public

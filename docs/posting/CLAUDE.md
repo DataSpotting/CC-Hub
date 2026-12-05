@@ -1129,6 +1129,15 @@ in the same tone (Compose's or the curator's) go in the prompt as the operator's
 prompt asks Ollama for a context window that fits (`ollama.context_for`: its default cuts a long
 prompt silently, from the start). Nothing is stored but the tone; the button is in a fold under the
 message box, shown only with `OLLAMA_URL`. The curator's style note is the curator's alone.
+**A site that shows its articles only to a browser is read by the PC's Chrome**
+(`services/page_reader.py`, `READER_URL` / `READER_TOKEN`; blank never asks). The reader itself
+lives in the curator's repository (`pagereader/`, its CLAUDE.md says why and how it is locked
+down): The Atlantic answered 403 for a gift link, browser headers or not, while the PC's Chrome
+read it whole. `article_text.read` asks it only after its own request was refused, cut off or
+came back short (`ArticleUnreadable.browser_may_help`) -- never for a 404, a non-HTML page or an
+address that is not public -- and what comes back goes through the same `extract` and `judge`.
+Every error says whether the PC was asked and why it could not help. The app reaches the PC
+through `egress`, like Ollama.
 
 **Several memes can be made in one go** ("Add, then make another" in the maker, `finish()` in
 `meme_maker.js`). It hands the meme to `onApply(file, more)` and leaves the dialog open with the

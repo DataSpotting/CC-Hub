@@ -86,6 +86,12 @@ class Settings(BaseSettings):
     #: answer -- and only the answer itself the long one.
     ollama_connect_seconds: float = 8.0
     ollama_timeout_seconds: float = 120.0
+    #: The PC's page reader (the curator's ``pagereader/``), e.g. http://192.168.1.77:11435:
+    #: a real Chrome there reads an article for "Summarise this link" when a site refuses
+    #: this app or sends too little (``services/page_reader.py``). Blank: never asked.
+    #: The token is the reader's own, READER_TOKEN on the PC.
+    reader_url: str = ""
+    reader_token: str = ""
 
     # --- Media ---
     media_root: Path = PROJECT_ROOT / "media"

@@ -633,47 +633,57 @@ async def test_a_process_without_the_lock_does_not_reclaim(session, scheduler):
 
 
 def test_the_lock_name_is_scoped_to_the_database(monkeypatch):
-    """GET_LOCK names are server-wide, so staging must not lock production."""
+    """The lock's name says which database's scheduler holds it."""
     from hub.posting.services import scheduler_service as module
 
     monkeypatch.setattr(
-        module.settings, "database_url", "mysql+asyncmy://u:p@h:3307/prod_db"
+        module.settings, "database_url", "postgresql+asyncpg://u:p@h:5432/prod_db"
     )
     assert module.scheduler_lock_name() == "smp-scheduler:prod_db"
 
     monkeypatch.setattr(
-        module.settings, "database_url", "mysql+asyncmy://u:p@h:3307/staging_db"
+        module.settings, "database_url", "postgresql+asyncpg://u:p@h:5432/staging_db"
     )
     assert module.scheduler_lock_name() == "smp-scheduler:staging_db"
     assert len(module.scheduler_lock_name()) <= 64
 
 
-async def test_the_lock_session_is_not_left_to_time_out(session, scheduler):
-    """The connection holding the lock outlives the server's idle timeout.
+async def test_the_lock_connection_is_not_left_to_time_out(session, scheduler):
+    """The connection holding the lock is never closed for sitting idle.
 
     The lock lives and dies with its connection, and that connection then sits
-    idle for as long as the process runs -- past wait_timeout, which is 8 hours
-    by default and lower on plenty of hosts. Timed out, the lock is released
-    with nothing to say so, and a second scheduler could take it and reclaim
-    posts the first one is mid-send.
+    idle for as long as the process runs. If the server closed idle sessions,
+    the lock would go with nothing to say so, and a second scheduler could take
+    it and reclaim posts the first one is mid-send.
     """
-    from hub.posting.services.scheduler_service import LOCK_SESSION_TIMEOUT_SECONDS
-
     try:
         assert await scheduler._acquire_lock() is True
         held = (
-            await scheduler._lock_session.execute(text("SELECT @@SESSION.wait_timeout"))
+            await scheduler._lock_conn.execute(text("SHOW idle_session_timeout"))
         ).scalar_one()
-        assert held == LOCK_SESSION_TIMEOUT_SECONDS
+        assert held == "0"
+        state = (
+            await session.execute(
+                text("SELECT state FROM pg_stat_activity WHERE pid = :pid"),
+                {"pid": await _lock_pid(scheduler)},
+            )
+        ).scalar_one()
+        assert state == "idle", "the lock connection was left inside a transaction"
     finally:
         await scheduler._release_lock()
 
 
-async def test_a_lock_lost_under_us_is_noticed(session, scheduler):
-    """A long timeout is not a guarantee, so the hold is re-checked.
+async def _lock_pid(scheduler) -> int:
+    pid = (await scheduler._lock_conn.execute(text("SELECT pg_backend_pid()"))).scalar_one()
+    await scheduler._lock_conn.commit()
+    return pid
 
-    A MySQL restart, a dropped connection or an admin's KILL all release the
-    lock, and GET_LOCK gives no notification. Believing it still holds a lock
+
+async def test_a_lock_lost_under_us_is_noticed(session, scheduler):
+    """A kept connection is not a guarantee, so the hold is re-checked.
+
+    A database restart, a dropped connection or an admin's pg_terminate_backend
+    all release the lock, with no notification. Believing it still holds a lock
     it lost is worse than never taking one: the reclaim guard switches itself
     off silently.
     """
@@ -682,14 +692,12 @@ async def test_a_lock_lost_under_us_is_noticed(session, scheduler):
         assert await scheduler._acquire_lock() is True
         assert await scheduler._verify_lock() is True
 
-        connection_id = (
-            await scheduler._lock_session.execute(text("SELECT CONNECTION_ID()"))
-        ).scalar_one()
-        await session.execute(text(f"KILL {connection_id}"))
+        pid = await _lock_pid(scheduler)
+        await session.execute(text("SELECT pg_terminate_backend(:pid)"), {"pid": pid})
         await session.commit()
 
         assert await scheduler._verify_lock() is False, "lost the lock without noticing"
-        assert scheduler._lock_session is None, "a dead session was kept"
+        assert scheduler._lock_conn is None, "a dead connection was kept"
         assert await other._acquire_lock() is True, "the lock was never really released"
     finally:
         await scheduler._release_lock()
@@ -704,16 +712,14 @@ async def test_the_refill_retakes_a_lock_it_lost(session, scheduler):
     """
     try:
         assert await scheduler._acquire_lock() is True
-        connection_id = (
-            await scheduler._lock_session.execute(text("SELECT CONNECTION_ID()"))
-        ).scalar_one()
-        await session.execute(text(f"KILL {connection_id}"))
+        pid = await _lock_pid(scheduler)
+        await session.execute(text("SELECT pg_terminate_backend(:pid)"), {"pid": pid})
         await session.commit()
         assert await scheduler._verify_lock() is False
 
         await scheduler._refill_job()
 
-        assert scheduler._lock_session is not None, "the refill did not retake the lock"
+        assert scheduler._lock_conn is not None, "the refill did not retake the lock"
         assert await scheduler._verify_lock() is True
     finally:
         await scheduler._release_lock()

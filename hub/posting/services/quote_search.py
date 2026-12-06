@@ -115,7 +115,12 @@ def _match(term: str, search: Search) -> ColumnElement[bool]:
         _folded(func.coalesce(Quote.source, "")),
         _folded(func.coalesce(Author.field, "")),
     )
-    clauses = [column.like(pattern, escape=_ESCAPE) for column in columns]
+    # unaccent + ILIKE: MySQL's utf8mb4_unicode_ci matched regardless of case
+    # and accents ("cafe" found "Café"), and the search is built on that.
+    clauses = [
+        func.unaccent(column).ilike(func.unaccent(pattern), escape=_ESCAPE)
+        for column in columns
+    ]
 
     quote_id = search.ids.get(term)
     if quote_id is not None:

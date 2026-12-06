@@ -200,6 +200,19 @@ async def test_an_existing_author_is_reused_not_duplicated(session):
     assert sorted(names) == ["MLK", "Socrates"]
 
 
+async def test_an_existing_author_is_found_whatever_the_capitals(session):
+    # authors.name is CITEXT, as MySQL's collation was case-insensitive: one
+    # author however a file spells them, never a clash on the unique name.
+    session.add(Author(name="Socrates"))
+    await session.commit()
+
+    report = await import_csv(session, b"Quote,Author\nKnow thyself.,SOCRATES\n")
+
+    assert report.authors_created == 0 and report.created == 1
+    names = (await session.execute(select(Author.name))).scalars().all()
+    assert names == ["Socrates"]
+
+
 # --- the author field ---
 
 

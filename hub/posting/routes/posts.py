@@ -291,7 +291,7 @@ async def _preview_quote(db: AsyncSession, form) -> Quote | None:
             ),
             author_fields=tuple(str(f) for f in getlist("author_fields") if f),
         )
-        query = query.where(*pool.conditions()).order_by(func.rand()).limit(1)
+        query = query.where(*pool.conditions()).order_by(func.random()).limit(1)
     return (await db.execute(query)).unique().scalars().first()
 
 
@@ -1079,12 +1079,14 @@ async def cancel_post(
     # UPDATE, so it either waits for this and finds the post cancelled, or got
     # there first and this sees 'processing'. A post mid-send is not cancelled
     # -- its photos were being deleted while Meta fetched them, and the send's
-    # own result then overwrote 'cancelled' anyway.
+    # own result then overwrote 'cancelled' anyway. FOR UPDATE OF the post
+    # alone: its quote and video are joined in, and PostgreSQL refuses to
+    # lock the nullable side of an outer join.
     await db.rollback()
     post = await db.scalar(
         select(ScheduledPost)
         .where(ScheduledPost.id == post_id)
-        .with_for_update()
+        .with_for_update(of=ScheduledPost)
         .execution_options(populate_existing=True)
     )
     if post is None:

@@ -317,14 +317,15 @@ async def execute_post(
     async with _send_lock():
         # Drop whatever this session already read before it got the lock.
         #
-        # InnoDB is REPEATABLE READ, so a session's first read fixes a view of
-        # the database that the rest of its transaction keeps seeing. _fire
-        # loads its post -- that read -- and only then waits here, so by the
-        # time it runs, the send it was queued behind has committed a
-        # last_posted the waiting session's view is too old to contain. The
-        # rotation then reads the pool as it was before any of it was used and
-        # picks the same quote again. Serialising the sends does not help on
-        # its own; the waiter has to start a new transaction to see them.
+        # Under MySQL (InnoDB, REPEATABLE READ) a session's first read fixed a
+        # view of the database that the rest of its transaction kept seeing.
+        # _fire loads its post -- that read -- and only then waits here, so by
+        # the time it ran, the send it was queued behind had committed a
+        # last_posted the waiting session's view was too old to contain, and
+        # the rotation picked the same quote again. PostgreSQL's default, READ
+        # COMMITTED, takes a fresh view per statement, so this is no longer
+        # needed there; it stays so the rotation is right under any isolation
+        # level the database is set to.
         #
         # commit() rather than rollback(): both end the transaction, but
         # rollback() expires every loaded instance, and the next attribute read

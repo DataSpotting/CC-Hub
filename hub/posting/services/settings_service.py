@@ -232,7 +232,7 @@ class QuoteAutomation:
         elif len(self.recurrence) > MAX_RECURRENCE_LENGTH:
             # Defence in depth: no combination the form can produce reaches
             # this now that the column is wide enough. It exists so that
-            # raising MAX_SLOTS again is caught here rather than by MySQL.
+            # raising MAX_SLOTS again is caught here rather than by the database.
             problems.append(
                 "That schedule is too long to store. Use fewer time slots, or "
                 "fewer days of the month."

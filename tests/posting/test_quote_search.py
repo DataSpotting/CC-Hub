@@ -125,6 +125,16 @@ async def test_apostrophes_match_either_way(client, pool):
     assert total(await client.get("/quotes", params={"q": "well-known"})) == 1  # and dashes
 
 
+
+async def test_case_and_accents_are_ignored(client, pool, session):
+    # MySQL's utf8mb4_unicode_ci did this, and the search was built on it;
+    # PostgreSQL does it through ILIKE and unaccent.
+    session.add(Quote(text="Meet me at the Café.", author_id=pool["change"].author_id))
+    await session.commit()
+    assert total(await client.get("/quotes", params={"q": "cafe"})) == 1
+    assert total(await client.get("/quotes", params={"q": "CAFÉ"})) == 1
+    assert total(await client.get("/quotes", params={"q": "MARCUS"})) == 3
+
 async def test_percent_and_underscore_are_literal(client, pool):
     assert total(await client.get("/quotes", params={"q": "100%"})) == 1  # not 1000
     assert total(await client.get("/quotes", params={"q": "a_b"})) == 1  # not axb

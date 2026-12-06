@@ -188,7 +188,7 @@ async def quotes_page(
         order = {
             "most_posted": (times.desc(), Quote.id.desc()),
             "least_posted": (times.asc(), Quote.id.desc()),
-            "recently_posted": (history.c.last.desc(), Quote.id.desc()),
+            "recently_posted": (history.c.last.desc().nulls_last(), Quote.id.desc()),
         }[sort]
         list_query = list_query.outerjoin(history, history.c.quote_id == Quote.id)
     order = order or (Quote.id.desc(),)

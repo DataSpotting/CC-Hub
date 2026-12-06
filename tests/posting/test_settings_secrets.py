@@ -17,7 +17,7 @@ from hub.posting.config import Settings
 from hub.posting.security import hash_password
 
 ROOT = Path(__file__).resolve().parents[2]
-URL_WITHOUT_PASSWORD = "mysql+asyncmy://smp@mysql:3306/social_media_posting"
+URL_WITHOUT_PASSWORD = "postgresql+asyncpg://hub@postgres:5432/hub"
 AWKWARD = "p@ss$w%41rd/x?y#z:q \\'\"!&*"
 
 
@@ -30,22 +30,22 @@ def test_database_password_survives_every_url_character():
     url = make_url(s.database_url)
     assert url.password == AWKWARD
     assert (url.username, url.host, url.port, url.database) == (
-        "smp", "mysql", 3306, "social_media_posting"
+        "hub", "postgres", 5432, "hub"
     )
     # The scheduler's lock name reads the database name off the end of the URL.
-    assert s.database_url.rsplit("/", 1)[-1] == "social_media_posting"
+    assert s.database_url.rsplit("/", 1)[-1] == "hub"
 
 
 def test_database_password_replaces_one_in_the_url():
     s = settings(
-        database_url="mysql+asyncmy://smp:old@mysql:3306/social_media_posting",
+        database_url="postgresql+asyncpg://hub:old@postgres:5432/hub",
         database_password="new@one",
     )
     assert make_url(s.database_url).password == "new@one"
 
 
 def test_no_database_password_leaves_the_url_alone():
-    url = "mysql+asyncmy://smp:devpass@127.0.0.1:3307/social_media_posting"
+    url = "postgresql+asyncpg://hub:devpass@127.0.0.1:5433/hub"
     assert settings(database_url=url, database_password="").database_url == url
 
 

@@ -1,9 +1,8 @@
 """Test fixtures.
 
-Tests run against a real MySQL/MariaDB database, not SQLite: the rotation
-query uses RAND(), the schema uses native ENUMs and JSON, and the scheduler's
-claim relies on MySQL's UPDATE semantics. None of that is exercised faithfully
-by SQLite.
+Tests run against a real PostgreSQL database, not SQLite: the scheduler's
+claim relies on UPDATE row locking, the lock on advisory locks, and the schema
+on JSONB, CITEXT and unaccent. None of that is exercised faithfully by SQLite.
 
 The test database is separate from the development one, so a run never touches
 real data.
@@ -28,12 +27,18 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 # Point settings at the test database before anything imports them.
-TEST_DB_NAME = os.environ.get("TEST_DB_NAME", "social_media_posting_test")
+TEST_DB_NAME = os.environ.get("TEST_DB_NAME", "hub_posting_test")
 _dev_url = os.environ.get(
-    "DATABASE_URL", "mysql+asyncmy://smp:devpass@127.0.0.1:3307/social_media_posting"
+    "DATABASE_URL", "postgresql+asyncpg://hub:devpass@127.0.0.1:5433/hub"
 )
 SERVER_URL = _dev_url.rsplit("/", 1)[0] + "/"
 TEST_DATABASE_URL = SERVER_URL + TEST_DB_NAME
+#: CREATE and DROP DATABASE need a connection to some other database.
+ADMIN_URL = SERVER_URL + "postgres"
+
+#: What the Alembic baseline creates; the schema needs CITEXT and the quote
+#: search unaccent.
+EXTENSIONS = ("citext", "unaccent", "vector")
 
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ.setdefault("DRY_RUN", "true")
@@ -52,27 +57,24 @@ from hub.posting.database import Base  # noqa: E402
 
 
 async def _build_schema() -> None:
-    admin = create_async_engine(SERVER_URL, isolation_level="AUTOCOMMIT")
+    admin = create_async_engine(ADMIN_URL, isolation_level="AUTOCOMMIT")
     async with admin.connect() as conn:
-        await conn.execute(text(f"DROP DATABASE IF EXISTS {TEST_DB_NAME}"))
-        await conn.execute(
-            text(
-                f"CREATE DATABASE {TEST_DB_NAME} "
-                "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
-            )
-        )
+        await conn.execute(text(f"DROP DATABASE IF EXISTS {TEST_DB_NAME} WITH (FORCE)"))
+        await conn.execute(text(f"CREATE DATABASE {TEST_DB_NAME} ENCODING 'UTF8'"))
     await admin.dispose()
 
     engine = create_async_engine(TEST_DATABASE_URL)
     async with engine.begin() as conn:
+        for name in EXTENSIONS:
+            await conn.execute(text(f"CREATE EXTENSION IF NOT EXISTS {name}"))
         await conn.run_sync(Base.metadata.create_all)
     await engine.dispose()
 
 
 async def _drop_database() -> None:
-    admin = create_async_engine(SERVER_URL, isolation_level="AUTOCOMMIT")
+    admin = create_async_engine(ADMIN_URL, isolation_level="AUTOCOMMIT")
     async with admin.connect() as conn:
-        await conn.execute(text(f"DROP DATABASE IF EXISTS {TEST_DB_NAME}"))
+        await conn.execute(text(f"DROP DATABASE IF EXISTS {TEST_DB_NAME} WITH (FORCE)"))
     await admin.dispose()
 
 
@@ -132,16 +134,15 @@ async def session(engine) -> AsyncIterator:
     Rows are deleted rather than rolled back because the code under test
     commits -- the scheduler's claim has to be visible to other connections.
 
-    DELETE, not TRUNCATE, and no AUTO_INCREMENT reset: both of those are DDL in
-    MySQL and force an implicit commit, which breaks out of this transaction
-    mid-loop and leaves the connection out of sync. Tests therefore must not
-    assume specific row ids.
+    One TRUNCATE of every table: transactional on PostgreSQL (MySQL's was
+    DDL that committed mid-cleanup, hence the old DELETE loop). Ids are
+    deliberately not restarted: the scheduler is process-wide and keeps jobs
+    named by post id from earlier tests, so a reused id finds another test's
+    job. Tests must not assume specific row ids.
     """
+    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
     async with engine.begin() as conn:
-        await conn.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
-        for table in reversed(Base.metadata.sorted_tables):
-            await conn.execute(text(f"DELETE FROM {table.name}"))
-        await conn.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
+        await conn.execute(text(f"TRUNCATE {tables} CASCADE"))
 
     maker = async_sessionmaker(bind=engine, expire_on_commit=False)
     async with maker() as s:

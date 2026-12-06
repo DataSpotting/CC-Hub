@@ -216,7 +216,7 @@ async def search(
     """Photos whose name has every word of ``query``, most recently added or
     used first, and how many match in all."""
     conditions = [
-        LibraryPhoto.name.like(f"%{_escape_like(word)}%", escape="\\")
+        LibraryPhoto.name.ilike(f"%{_escape_like(word)}%", escape="\\")
         for word in (query or "").split()[:10]
     ]
     total = (

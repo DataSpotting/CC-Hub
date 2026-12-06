@@ -120,7 +120,7 @@ async def select_quote(
             Quote.last_posted.asc(),
             # Break ties randomly so equal candidates do not always resolve
             # to the lowest id.
-            func.rand(),
+            func.random(),
         )
         .limit(1)
     )
@@ -272,7 +272,7 @@ async def select_author_image(
                 AuthorImage.last_used.is_(None).desc(),
                 AuthorImage.last_used.asc(),
                 AuthorImage.times_used.asc(),
-                func.rand(),
+                func.random(),
             )
             .limit(1)
         )

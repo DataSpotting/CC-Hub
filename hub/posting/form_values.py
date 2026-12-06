@@ -17,7 +17,8 @@ import math
 import re
 from datetime import date, datetime
 
-#: The largest value a MySQL INT column holds; ids and counts never exceed it.
+#: The largest value an INT column holds (PostgreSQL's integer, as MySQL's
+#: INT before it); ids and counts never exceed it.
 MAX_INT = 2_147_483_647
 #: Dates outside these years are not ones this app schedules or filters on,
 #: and keep day arithmetic and time-zone conversion well inside datetime's range.

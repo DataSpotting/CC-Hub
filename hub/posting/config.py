@@ -27,9 +27,7 @@ class Settings(BaseSettings):
     )
 
     # --- Database ---
-    database_url: str = (
-        "mysql+asyncmy://smp:devpass@127.0.0.1:3307/social_media_posting"
-    )
+    database_url: str = "postgresql+asyncpg://hub:devpass@127.0.0.1:5433/hub"
     #: The database password on its own, put into DATABASE_URL here with the
     #: URL's own escaping. Typed into the URL itself, an @ ends the password
     #: and a % starts an escape, so a password with either fails to connect.

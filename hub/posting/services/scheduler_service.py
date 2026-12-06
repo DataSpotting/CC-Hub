@@ -30,7 +30,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 from sqlalchemy import select, text, update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from hub.posting.config import settings
 from hub.posting.database import SessionLocal
@@ -61,12 +61,10 @@ SERIES_HANDED_ON = "series_handed_on"
 #: systemd unit's TimeoutStopSec=30, after which systemd sends SIGKILL.
 SHUTDOWN_DRAIN_SECONDS = 20.0
 
-#: Idle timeout for the connection holding the scheduler lock. MySQL's default
-#: wait_timeout is 8 hours, and that connection is used once and then sits
-#: idle -- so the lock was being released by the server while the process that
-#: took it carried on believing it held it. A week is longer than any uptime
-#: between restarts; _verify_lock() covers the rest.
-LOCK_SESSION_TIMEOUT_SECONDS = 604800
+#: First key of the scheduler's advisory lock; the second is a hash of
+#: scheduler_lock_name(). Any fixed number does, as long as nothing else in the
+#: database takes advisory locks under it ("SMP" in ASCII).
+LOCK_CLASS_KEY = 0x534D50
 
 #: The least the refill may look ahead, whatever SCHEDULER_HORIZON_HOURS says.
 #: The refill is daily in local time, so on the night the clocks go back the
@@ -77,11 +75,11 @@ MIN_HORIZON_HOURS = 26
 
 
 def scheduler_lock_name() -> str:
-    """Name of the MySQL advisory lock that marks the live scheduler.
+    """Name of the advisory lock that marks the live scheduler.
 
-    GET_LOCK names are server-wide, not per-database, so the database name is
-    part of it -- otherwise a staging and a production app sharing one MySQL
-    server would lock each other out.
+    PostgreSQL already scopes advisory locks to one database; the database
+    name is kept in the name anyway (it was needed under MySQL, whose GET_LOCK
+    names were server-wide), so a log line says which app's lock it is.
     """
     database = settings.database_url.rsplit("/", 1)[-1].split("?", 1)[0]
     return f"smp-scheduler:{database}"[:64]
@@ -114,7 +112,7 @@ class SchedulerService:
         #: Posts currently being sent, so shutdown can wait for them.
         self._in_flight: set[asyncio.Task] = set()
         #: Held open for the life of the process; see _acquire_lock.
-        self._lock_session: AsyncSession | None = None
+        self._lock_conn: AsyncConnection | None = None
 
     # --- Lifecycle ---
 
@@ -190,72 +188,95 @@ class SchedulerService:
         cannot even start -- the port already taken -- still reached the
         reclaim and handed a mid-send post back to 'pending'.
 
-        A MySQL advisory lock rather than a pidfile because the database
-        already knows when a process dies: the lock is tied to the connection
-        and the server drops it when the socket does, so a SIGKILLed scheduler
-        leaves nothing to clean up. The session is kept open for exactly that
-        reason -- close it and the lock goes with it.
+        An advisory lock rather than a pidfile because the database already
+        knows when a process dies: a session-level advisory lock belongs to
+        the connection, and PostgreSQL drops it when the connection goes, so a
+        SIGKILLed scheduler leaves nothing to clean up. The connection is kept
+        open for exactly that reason -- close it and the lock goes with it.
+
+        A connection of its own, not a session: a session hands its connection
+        back to the pool on commit, and the lock would go with it to whatever
+        request took that connection next. The transaction is committed at once
+        (the lock outlives it), so the connection never sits "idle in
+        transaction" for the life of the process.
 
         Not acquiring is not fatal. The scheduler still runs; it just does not
         reclaim, which leaves the guarantee that held before the reclaim
         existed: claim() is a conditional UPDATE, so only one process can fire
         any given post.
         """
-        session = SessionLocal()
+        # SessionLocal's engine, not database.engine: the tests point
+        # SessionLocal at their own database and the lock must follow it.
+        engine = SessionLocal.kw["bind"]
         try:
-            # Before taking it: the server must not time this connection out
-            # from under us while it sits idle holding the lock.
-            await session.execute(
-                text(f"SET SESSION wait_timeout = {LOCK_SESSION_TIMEOUT_SECONDS}")
-            )
-            held = (
-                await session.execute(
-                    text("SELECT GET_LOCK(:name, 0)"),
-                    {"name": scheduler_lock_name()},
-                )
-            ).scalar_one()
+            conn = await engine.connect()
         except Exception:
             logger.exception("Could not take the scheduler lock; skipping reclaim")
-            await session.close()
+            return False
+        try:
+            # The server must never close this connection for sitting idle:
+            # the lock would go with it. Off is PostgreSQL's default, but a
+            # server or role setting could change that.
+            await conn.execute(text("SET idle_session_timeout = 0"))
+            held = (
+                await conn.execute(
+                    text("SELECT pg_try_advisory_lock(:k1, hashtext(:name))"),
+                    {"k1": LOCK_CLASS_KEY, "name": scheduler_lock_name()},
+                )
+            ).scalar_one()
+            await conn.commit()
+        except Exception:
+            logger.exception("Could not take the scheduler lock; skipping reclaim")
+            await conn.close()
             return False
 
-        if held != 1:
+        if not held:
             logger.error(
                 "Another process holds %s, so this one will not reclaim posts "
                 "left mid-send. Two schedulers are running; that is not what "
                 "this app is built for -- see the systemd unit.",
                 scheduler_lock_name(),
             )
-            await session.close()
+            await conn.close()
             return False
 
-        self._lock_session = session
+        self._lock_conn = conn
         return True
 
     async def _verify_lock(self) -> bool:
         """Check the lock is still ours, and say so loudly if it is not.
 
-        A long wait_timeout is not a guarantee: a MySQL restart, a killed
-        connection or an admin's KILL all drop it, and GET_LOCK gives no
-        notification. Without this the process goes on believing it holds a
-        lock it lost, which is worse than never having taken one -- it is the
-        reclaim guard silently switching itself off.
+        A connection kept open is not a guarantee: a database restart, a
+        dropped network or an admin's pg_terminate_backend all end it, and the
+        lock goes with it without a word. Without this the process goes on
+        believing it holds a lock it lost, which is worse than never having
+        taken one -- it is the reclaim guard silently switching itself off.
         """
-        if self._lock_session is None:
+        if self._lock_conn is None:
             return False
 
         try:
+            # The two-key form is stored as classid / objid / objsubid = 2,
+            # objid being the second key's 32 bits read as an unsigned oid.
             ours = (
-                await self._lock_session.execute(
-                    text("SELECT IS_USED_LOCK(:name) = CONNECTION_ID()"),
-                    {"name": scheduler_lock_name()},
+                await self._lock_conn.execute(
+                    text(
+                        "SELECT EXISTS (SELECT 1 FROM pg_locks"
+                        " WHERE locktype = 'advisory' AND granted"
+                        " AND pid = pg_backend_pid() AND objsubid = 2"
+                        " AND classid = CAST(:k1 AS oid)"
+                        " AND objid = CAST(hashtext(:name)::bigint"
+                        " & 4294967295 AS oid))"
+                    ),
+                    {"k1": LOCK_CLASS_KEY, "name": scheduler_lock_name()},
                 )
             ).scalar_one()
+            await self._lock_conn.commit()
         except Exception:
             logger.exception("Lost the connection holding the scheduler lock")
             ours = None
 
-        if ours == 1:
+        if ours:
             return True
 
         logger.error(
@@ -263,30 +284,32 @@ class SchedulerService:
             "left mid-send will not be reclaimed until it is taken again.",
             scheduler_lock_name(),
         )
-        await self._discard_lock_session()
+        await self._discard_lock_conn()
         return False
 
-    async def _discard_lock_session(self) -> None:
-        if self._lock_session is None:
+    async def _discard_lock_conn(self) -> None:
+        if self._lock_conn is None:
             return
         try:
-            await self._lock_session.close()
+            await self._lock_conn.close()
         except Exception:  # pragma: no cover - the connection may be gone
-            logger.warning("Could not close the lock session cleanly.")
+            logger.warning("Could not close the lock connection cleanly.")
         finally:
-            self._lock_session = None
+            self._lock_conn = None
 
     async def _release_lock(self) -> None:
-        if self._lock_session is None:
+        if self._lock_conn is None:
             return
         try:
-            await self._lock_session.execute(
-                text("SELECT RELEASE_LOCK(:name)"), {"name": scheduler_lock_name()}
+            await self._lock_conn.execute(
+                text("SELECT pg_advisory_unlock(:k1, hashtext(:name))"),
+                {"k1": LOCK_CLASS_KEY, "name": scheduler_lock_name()},
             )
+            await self._lock_conn.commit()
         except Exception:  # pragma: no cover - the connection may already be gone
             logger.warning("Could not release the scheduler lock cleanly.")
         finally:
-            await self._discard_lock_session()
+            await self._discard_lock_conn()
 
     async def _drain(self, timeout: float = SHUTDOWN_DRAIN_SECONDS) -> None:
         """Let posts that are mid-send finish before the process goes away.
@@ -581,7 +604,7 @@ class SchedulerService:
         #
         # Not conditioned on already holding one. _verify_lock discards the
         # session it just found dead, and a startup that lost the race never
-        # had one -- both leave _lock_session None, which is precisely when
+        # had one -- both leave _lock_conn None, which is precisely when
         # there is something to retake. _acquire_lock is a no-op that returns
         # False if another process still holds it.
         if not await self._verify_lock():

@@ -30,6 +30,7 @@ from datetime import date, datetime
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     Enum,
@@ -42,15 +43,22 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.mysql import JSON, LONGTEXT
+
+# JSONB, not json: it sorts object keys much as MySQL's JSON type did, so
+# what the app reads back is unchanged, and it supports containment queries.
+from sqlalchemy.dialects.postgresql import CITEXT, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from hub.posting.database import Base
 
 # --- Enumerations -----------------------------------------------------------
+#
+# Stored as VARCHAR with a CHECK constraint, not as PostgreSQL enum types:
+# a new value is then a constraint change, never an ALTER TYPE.
 
 QuoteStatus = Enum(
-    "active", "archived", "inactive", name="quote_status", native_enum=True
+    "active", "archived", "inactive", name="quote_status", native_enum=False,
+    create_constraint=True
 )
 
 VideoStatus = Enum(
@@ -60,7 +68,8 @@ VideoStatus = Enum(
     "ready_to_post",
     "posted",
     name="video_status",
-    native_enum=True,
+    native_enum=False,
+    create_constraint=True,
 )
 
 PostSource = Enum(
@@ -69,7 +78,8 @@ PostSource = Enum(
     "video",
     "news_curator",
     name="post_source",
-    native_enum=True,
+    native_enum=False,
+    create_constraint=True,
 )
 
 ContentType = Enum(
@@ -81,7 +91,8 @@ ContentType = Enum(
     "image",
     "custom_card",
     name="content_type",
-    native_enum=True,
+    native_enum=False,
+    create_constraint=True,
 )
 
 PostStatus = Enum(
@@ -93,7 +104,8 @@ PostStatus = Enum(
     "cancelled",
     "skipped",
     name="post_status",
-    native_enum=True,
+    native_enum=False,
+    create_constraint=True,
 )
 
 LogStatus = Enum(
@@ -102,7 +114,8 @@ LogStatus = Enum(
     "rate_limited",
     "invalid_content",
     name="log_status",
-    native_enum=True,
+    native_enum=False,
+    create_constraint=True,
 )
 
 
@@ -138,7 +151,10 @@ class Author(Base):
     __tablename__ = "authors"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    name: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
+    #: CITEXT: one author whatever the capitals, as MySQL's collation had it --
+    #: adding a quote for "albert einstein" finds "Albert Einstein". The
+    #: 255 limit is a CHECK because CITEXT has no length.
+    name: Mapped[str] = mapped_column(CITEXT, unique=True, nullable=False)
     biography: Mapped[str | None] = mapped_column(Text)
     #: One of AUTHOR_FIELDS, or NULL when it is not known. Not an ENUM: adding
     #: a category should not need a migration.
@@ -158,7 +174,10 @@ class Author(Base):
     )
     quotes: Mapped[list["Quote"]] = relationship(back_populates="author")
 
-    __table_args__ = (Index("ix_authors_name", "name"),)
+    __table_args__ = (
+        Index("ix_authors_name", "name"),
+        CheckConstraint("char_length(name) <= 255", name="ck_authors_name_length"),
+    )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<Author {self.id} {self.name!r}>"
@@ -210,7 +229,7 @@ class Quote(Base):
     __tablename__ = "quotes"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    text: Mapped[str] = mapped_column(LONGTEXT, nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
     #: Length of ``text``, stored so the Quotes page can filter on it with an
     #: index and a bulk prune of overlong quotes is a plain WHERE. Never set it
     #: directly: ``_sync_char_count`` keeps it in step with every write.
@@ -249,7 +268,6 @@ class Quote(Base):
         Index("ix_quotes_char_count", "char_count"),
         # Composite index matching the rotation query's ORDER BY.
         Index("ix_quotes_rotation", "status", "last_posted", "times_posted"),
-        Index("ft_quotes_text", "text", mysql_prefix="FULLTEXT"),
     )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
@@ -314,7 +332,7 @@ class QuoteSchedule(Base):
     enabled: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="0", nullable=False
     )
-    config: Mapped[dict] = mapped_column(JSON, nullable=False)
+    config: Mapped[dict] = mapped_column(JSONB, nullable=False)
     #: Posts that went out since it was last turned on; "after N posts" ends on it.
     posts_sent: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0", nullable=False
@@ -344,13 +362,13 @@ class ScheduledPost(Base):
 
     quote_id: Mapped[int | None] = mapped_column(ForeignKey("quotes.id"))
     video_id: Mapped[int | None] = mapped_column(ForeignKey("videos.id"))
-    custom_text: Mapped[str | None] = mapped_column(LONGTEXT)
+    custom_text: Mapped[str | None] = mapped_column(Text)
     custom_headline: Mapped[str | None] = mapped_column(String(280))
 
     # {"bluesky": {}, "reddit": {"subreddit": "quotes"}} -- see module docstring.
-    platforms: Mapped[dict] = mapped_column(JSON, nullable=False)
+    platforms: Mapped[dict] = mapped_column(JSONB, nullable=False)
     # Free-form extras: image preset, author filter for recurring series, etc.
-    options: Mapped[dict | None] = mapped_column(JSON)
+    options: Mapped[dict | None] = mapped_column(JSONB)
 
     scheduled_time: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     # Cron expression or @slots/@every pattern. Non-null marks this row as the
@@ -370,7 +388,7 @@ class ScheduledPost(Base):
     )
     posted_at: Mapped[datetime | None] = mapped_column(DateTime)
     # Also carries the reason when status is 'skipped'.
-    error_message: Mapped[str | None] = mapped_column(LONGTEXT)
+    error_message: Mapped[str | None] = mapped_column(Text)
     retry_count: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0", nullable=False
     )
@@ -429,15 +447,15 @@ class ApiCredential(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     platform: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
-    access_token: Mapped[str | None] = mapped_column(LONGTEXT)
-    refresh_token: Mapped[str | None] = mapped_column(LONGTEXT)
+    access_token: Mapped[str | None] = mapped_column(Text)
+    refresh_token: Mapped[str | None] = mapped_column(Text)
     token_expiry: Mapped[datetime | None] = mapped_column(DateTime)
     consumer_key: Mapped[str | None] = mapped_column(String(500))
     consumer_secret: Mapped[str | None] = mapped_column(String(500))
     api_key: Mapped[str | None] = mapped_column(String(500))
     api_secret: Mapped[str | None] = mapped_column(String(500))
     # Non-secret settings (handle, username, user agent). Secrets never go here.
-    other_config: Mapped[dict | None] = mapped_column(JSON)
+    other_config: Mapped[dict | None] = mapped_column(JSONB)
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="1", nullable=False
     )
@@ -476,7 +494,7 @@ class AppSetting(Base):
     __tablename__ = "app_settings"
 
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
-    value: Mapped[dict | None] = mapped_column(JSON)
+    value: Mapped[dict | None] = mapped_column(JSONB)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime,
         server_default=func.current_timestamp(),
@@ -501,8 +519,8 @@ class PostLog(Base):
     post_external_id: Mapped[str | None] = mapped_column(String(500))
     status: Mapped[str] = mapped_column(LogStatus, nullable=False)
     http_status_code: Mapped[int | None] = mapped_column(Integer)
-    error_message: Mapped[str | None] = mapped_column(LONGTEXT)
-    response_json: Mapped[str | None] = mapped_column(LONGTEXT)
+    error_message: Mapped[str | None] = mapped_column(Text)
+    response_json: Mapped[str | None] = mapped_column(Text)
     attempt_number: Mapped[int] = mapped_column(
         Integer, default=1, server_default="1", nullable=False
     )
@@ -580,11 +598,11 @@ class PublishedPost(Base):
     quote_id: Mapped[int | None] = mapped_column(
         ForeignKey("quotes.id", ondelete="SET NULL")
     )
-    quote_text: Mapped[str | None] = mapped_column(LONGTEXT)
+    quote_text: Mapped[str | None] = mapped_column(Text)
     author_name: Mapped[str | None] = mapped_column(String(255))
     author_field: Mapped[str | None] = mapped_column(String(40))
     #: The text this platform actually received, after hashtag fitting.
-    text_sent: Mapped[str | None] = mapped_column(LONGTEXT)
+    text_sent: Mapped[str | None] = mapped_column(Text)
     hashtags_sent: Mapped[str | None] = mapped_column(String(500))
     topic: Mapped[str | None] = mapped_column(String(100))
     image_count: Mapped[int] = mapped_column(
@@ -599,7 +617,7 @@ class PublishedPost(Base):
     )
     attribution: Mapped[str | None] = mapped_column(String(200))
 
-    extra: Mapped[dict | None] = mapped_column(JSON)
+    extra: Mapped[dict | None] = mapped_column(JSONB)
 
     __table_args__ = (
         UniqueConstraint("platform", "external_id", name="uq_published_platform_external"),
@@ -676,7 +694,7 @@ class EngagementSnapshot(Base):
     quotes: Mapped[int | None] = mapped_column(Integer)
     views: Mapped[int | None] = mapped_column(Integer)
     saves: Mapped[int | None] = mapped_column(Integer)
-    extra: Mapped[dict | None] = mapped_column(JSON)
+    extra: Mapped[dict | None] = mapped_column(JSONB)
 
     __table_args__ = (
         Index("ix_engagement_post_time", "published_post_id", "fetched_at"),
@@ -784,7 +802,7 @@ class PostTest(Base):
     external_ref: Mapped[str | None] = mapped_column(String(64), unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     closed_at: Mapped[datetime | None] = mapped_column(DateTime)
-    verdict: Mapped[dict | None] = mapped_column(JSON)
+    verdict: Mapped[dict | None] = mapped_column(JSONB)
 
     variants: Mapped[list[PostTestVariant]] = relationship(
         back_populates="test", cascade="all, delete-orphan", order_by="PostTestVariant.label"

@@ -27,6 +27,10 @@ engine = create_async_engine(
     pool_size=5,
     max_overflow=5,
     pool_recycle=1800,
+    # Every datetime in the database is naive UTC. CURRENT_TIMESTAMP defaults
+    # are computed in the session's zone, so the session must be UTC or a
+    # server_default would store local wall-clock time beside UTC from Python.
+    connect_args={"server_settings": {"timezone": "UTC"}},
 )
 
 SessionLocal = async_sessionmaker(

@@ -150,7 +150,9 @@ async def test_sorting_by_times_posted(client, pool):
     assert least.index("Quote E") < least.index("Quote B") < least.index("Quote A")
 
     recent = names(await client.get("/quotes", params={"sort": "recently_posted"}))
-    assert recent.index("Quote A") < recent.index("Quote B")
+    # Never posted last, as MySQL put NULLs at the end of a descending sort
+    # (PostgreSQL puts them first unless told otherwise).
+    assert recent.index("Quote A") < recent.index("Quote B") < recent.index("Quote E")
 
 
 async def test_the_history_column_counts_posts_not_platforms(client, pool):

@@ -219,10 +219,10 @@ async def test_each_platform_outcome_is_durable_before_the_next_is_tried(
     would be rolled back by exactly the failure that causes the re-attempt.
     """
     post = await make_post(session)
-    # Spy on whichever platform goes second. Not a fixed name: MySQL's JSON
-    # type re-orders object keys on the way back out (shorter first), so a
-    # post written as {bluesky, reddit} is read, and fanned out, as
-    # {reddit, bluesky}.
+    # Spy on whichever platform goes second. Not a fixed name: JSONB, as
+    # MySQL's JSON did, re-orders object keys on the way back out (shorter
+    # first), so a post written as {bluesky, reddit} is read, and fanned out,
+    # as {reddit, bluesky}.
     first, second = list(posting_service.normalise_platforms(post.platforms))
     spy = SpyAdapter(second)
     spy.post_id = post.id

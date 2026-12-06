@@ -207,8 +207,11 @@ async def import_csv(
             if candidate in AUTHOR_FIELDS:
                 author_field[name] = candidate
 
+    # Keyed case-folded: authors.name is CITEXT, so the IN below finds
+    # "Albert Einstein" for a file's "albert einstein", and a lookup by the
+    # file's own spelling would miss it and then collide on the unique name.
     existing_authors = {
-        author.name: author
+        author.name.casefold(): author
         for author in (
             await session.execute(
                 select(Author).where(Author.name.in_(list(by_author)))
@@ -233,7 +236,7 @@ async def import_csv(
 
     if preview_only:
         for name, entries in by_author.items():
-            author = existing_authors.get(name)
+            author = existing_authors.get(name.casefold())
             seen: set[str] = set()
             for text, _source in entries:
                 key = (author.id, text) if author else None
@@ -249,7 +252,7 @@ async def import_csv(
 
     pending: list[Quote] = []
     for name, entries in by_author.items():
-        author = existing_authors.get(name)
+        author = existing_authors.get(name.casefold())
         if author is None:
             author = await quote_service.get_or_create_author(session, name)
             report.authors_created += 1

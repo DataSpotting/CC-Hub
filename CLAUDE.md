@@ -8,11 +8,11 @@ touching a part, mapping its paths with the table below.
 
 ## Where this stands
 
-**Phase 1 is done: one repository, one package layout, nothing else changed.** The three parts
-still run as they did before the merge, each with its own database: posting and metrics on
-MySQL, the curator on SQLite. They still talk over HTTP (`/api/curator/*`, `/api/export/*`), and
-each still has its own login, settings and entry point. Next is phase 2 (PostgreSQL, one schema),
-then one process, then the HTTP calls between parts replaced by direct calls.
+**Phase 1 is done (one repository, one package layout) and phase 2a: posting runs on
+PostgreSQL.** The curator is still on SQLite and metrics on MySQL; phase 2b moves them into the
+same PostgreSQL database. The parts still talk over HTTP (`/api/curator/*`, `/api/export/*`),
+and each still has its own login, settings and entry point. After phase 2 comes one process,
+then the HTTP calls between parts replaced by direct calls.
 
 **The original repositories are never touched**: DataSpotting/CC-SocialPosting,
 CC-NewsCurator, CC-CypherMetrics and CC-CyWebsite (the operator's rule). CC-Hub was built from
@@ -56,14 +56,29 @@ Path anchors that moved with the code:
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt ruff==0.17.6
 .venv/bin/python -m pytest tests/curator      # SQLite in temp dirs; no services
 .venv/bin/python -m pytest tests/metrics      # starts its own throwaway mysqld if one is installed
-.venv/bin/python -m pytest tests/posting      # needs MySQL on 127.0.0.1:3307, user smp/devpass
+.venv/bin/python -m pytest tests/posting      # needs PostgreSQL on 127.0.0.1:5433, user hub/devpass
 .venv/bin/ruff check hub/posting hub/curator scripts/posting tests/curator migrations
 ```
 
 Run the suites one part at a time; each has its own `conftest.py` and database.
 
+The posting suite creates and drops `hub_posting_test` itself (`TEST_DB_NAME`), with the
+`citext`, `unaccent` and `vector` extensions, on the server `DATABASE_URL` names (default
+`postgresql+asyncpg://hub:devpass@127.0.0.1:5433/hub`). The role must be allowed to create
+databases and extensions. Production will be `pgvector/pgvector:pg17`; Claude's cloud container
+had PostgreSQL 16 plus `postgresql-16-pgvector`, and posting uses nothing that differs between
+the two. A scratch server there:
+
+```bash
+P=/usr/lib/postgresql/16/bin; D=/var/lib/postgresql-hubtest/data
+mkdir -p $D && chown -R postgres: /var/lib/postgresql-hubtest
+su postgres -c "$P/initdb -D $D -U hub --auth=trust"      # once
+su postgres -c "$P/pg_ctl -D $D -l /var/lib/postgresql-hubtest/log -o '-p 5433 -k /tmp -c listen_addresses=127.0.0.1' start"
+```
+
 **Test results when the repository was assembled (2026-12-06; Python 3.13, MySQL 8.0.46):**
-- Posting: 1,548 passed.
+- Posting: 1,548 passed on MySQL; after the move, 1,552 on PostgreSQL 16.15 (the four new ones
+  pin the MySQL behaviours listed below).
 - Curator: 688 passed.
 - Metrics: 209 passed and 6 failed. **The same 6 fail in the untouched CC-CypherMetrics on the
   same setup, so they predate the merge.** Likely causes, not yet confirmed:
@@ -91,6 +106,45 @@ metrics app needed (2.12, 2.0.41). SQLAlchemy stays on 2.0, because 2.1 changes 
 curator's suite passes on it, with one harmless "Event loop is closed" warning from that
 version's worker thread. Both go away with the move to PostgreSQL. asyncpraw 8 drops the cap,
 but it is a major upgrade of the Reddit code, so it gets a change of its own.
+
+## Posting on PostgreSQL (phase 2a)
+
+`docs/posting/CLAUDE.md` still describes MySQL in places; where it does, this wins. Each
+MySQL behaviour the app relied on was kept, and the new tests that pin them are named:
+- **The scheduler's lock** is a session-level advisory lock, `pg_try_advisory_lock(LOCK_CLASS_KEY,
+  hashtext(name))`, on one connection kept for the life of the process (`_acquire_lock`), with
+  `idle_session_timeout = 0` on it in place of MySQL's `wait_timeout`. `_verify_lock` asks
+  `pg_locks` whether this backend still holds it and re-takes it if not, exactly as before. The
+  reasons in the posting notes ("Only the process holding the MySQL advisory lock reclaims",
+  "The lock session sets its own `wait_timeout`") all still apply.
+- **Author names compare without regard to case** (`authors.name` is CITEXT, with a CHECK for the
+  old 255 limit), as MySQL's collation did: a quote for "albert einstein" goes to "Albert
+  Einstein". The CSV import looks existing authors up case-folded for the same reason.
+- **Quote search ignores case and accents** (`unaccent(...) ILIKE unaccent(...)`), as
+  `utf8mb4_unicode_ci` did. The typographic folding is unchanged.
+- **Never-posted quotes sort last** under Quotes' "Recently posted" (`nulls_last()`): PostgreSQL
+  puts NULLs first in a descending sort, MySQL last. Every other sort on a nullable column was
+  checked; the rotation already ordered `last_posted IS NULL` explicitly.
+- **JSON is JSONB**, which re-orders object keys (shorter first) as MySQL's JSON did; the curator
+  route's photo check uses JSONB containment (`.contains([...])`) for `JSON_CONTAINS`.
+- **The six enums are VARCHAR with a CHECK** (`native_enum=False, create_constraint=True`), so a
+  new value is a migration that rewrites one constraint, never `ALTER TYPE`.
+- **Row locks name the post** (`with_for_update(of=ScheduledPost)`): its quote and video are
+  joined in, and PostgreSQL will not lock the nullable side of an outer join.
+- **The session's time zone is UTC** (`database.py`, `server_settings`), so `CURRENT_TIMESTAMP`
+  defaults stay naive UTC like every other datetime.
+- `ON DUPLICATE KEY UPDATE` is `ON CONFLICT ... DO UPDATE` (comments), `RAND()` is `random()`.
+  FULLTEXT on quotes is gone; the search never used it.
+- **Isolation**: PostgreSQL's READ COMMITTED takes a fresh view per statement, so the send's
+  "commit to refresh" in `execute_post` is no longer needed; it stays, harmless, so the rotation
+  is right at any isolation level.
+- **Alembic starts again** from one baseline, `migrations/versions/0001_pg_baseline.py`, generated
+  from the models; it also creates the three extensions. The MySQL chain is kept in
+  `legacy/posting/migrations/` for reference. Data arrives by import (phase 6), not by replaying
+  migrations. `scripts/posting/init_db.py` creates the extensions too, and stamps the baseline.
+- **Tests** clean up with one `TRUNCATE ... CASCADE` (transactional here; MySQL's was DDL).
+  Ids are not restarted: the in-memory scheduler keeps jobs named by post id across tests, and a
+  reused id found another test's job.
 
 ## Decided by the operator (2026-12-06)
 

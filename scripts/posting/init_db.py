@@ -6,8 +6,8 @@ The schema is then stamped as current, so Alembic takes over from here:
     alembic upgrade head
 
 Usage:
-    python scripts/init_db.py           # create missing tables
-    python scripts/init_db.py --drop    # DESTRUCTIVE: drop everything first
+    python scripts/posting/init_db.py           # create missing tables
+    python scripts/posting/init_db.py --drop    # DESTRUCTIVE: drop everything first
 """
 
 from __future__ import annotations
@@ -18,6 +18,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from sqlalchemy import text
 
 from hub.posting import models  # noqa: F401  (import registers the models)
 from hub.posting.config import settings
@@ -39,6 +41,10 @@ async def main(drop: bool) -> int:
             if drop:
                 print("Dropping all tables...")
                 await conn.run_sync(Base.metadata.drop_all)
+            # The schema needs citext and unaccent before its tables, as the
+            # Alembic baseline creates them; vector is for the curator's tables.
+            for name in ("citext", "unaccent", "vector"):
+                await conn.execute(text(f"CREATE EXTENSION IF NOT EXISTS {name}"))
             print("Creating tables...")
             await conn.run_sync(Base.metadata.create_all)
 

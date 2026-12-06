@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from sqlalchemy import or_, select
-from sqlalchemy.dialects.mysql import insert as mysql_insert
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -345,11 +345,13 @@ async def read_comments(
                 "author_name": (c.author_name or None) and str(c.author_name)[:255],
                 "text": c.text, "posted_at": c.posted_at, "likes": c.likes, "own": c.own, "fetched_at": now,
             }
-            statement = mysql_insert(PostComment).values(**values)
-            await session.execute(statement.on_duplicate_key_update(
-                text=statement.inserted.text, likes=statement.inserted.likes, own=statement.inserted.own,
-                author_name=statement.inserted.author_name, fetched_at=statement.inserted.fetched_at,
-                published_post_id=statement.inserted.published_post_id))
+            statement = pg_insert(PostComment).values(**values)
+            await session.execute(statement.on_conflict_do_update(
+                constraint="uq_post_comments_platform_external",
+                set_={"text": statement.excluded.text, "likes": statement.excluded.likes,
+                      "own": statement.excluded.own, "author_name": statement.excluded.author_name,
+                      "fetched_at": statement.excluded.fetched_at,
+                      "published_post_id": statement.excluded.published_post_id}))
         row = await session.get(PublishedPost, row_id)
         if row is not None and "comments_error" in (row.extra or {}):
             row.extra = {k: v for k, v in row.extra.items() if k != "comments_error"}

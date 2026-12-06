@@ -152,6 +152,23 @@ async def test_get_or_create_author_is_idempotent(session):
     assert first.id == second.id
 
 
+async def test_an_author_is_found_whatever_the_capitals(session):
+    first = await quote_service.get_or_create_author(session, "Repeated Name")
+    await session.commit()
+    second = await quote_service.get_or_create_author(session, "repeated NAME")
+    assert first.id == second.id
+
+
+async def test_an_author_name_over_255_characters_is_refused_by_the_database(session):
+    from sqlalchemy.exc import IntegrityError
+
+    from hub.posting.models import Author
+
+    session.add(Author(name="x" * 256))
+    with pytest.raises(IntegrityError):
+        await session.commit()
+
+
 # --- length-aware selection ---
 #
 # An imported scrape runs to hundreds of characters. Without a cap the

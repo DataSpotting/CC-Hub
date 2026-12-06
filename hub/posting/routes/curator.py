@@ -14,7 +14,6 @@ platform's own way of counting characters.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import shutil
 import uuid
@@ -26,7 +25,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -208,8 +207,9 @@ def resolve_time(raw: datetime | None, now: datetime) -> tuple[datetime | None, 
     Naive input is read as UTC (the curator sends UTC); aware input is
     converted. Missing or within a minute of now is now.
     """
-    # Whole seconds: MySQL's DATETIME rounds microseconds, which can put
-    # "now" half a second into the future.
+    # Whole seconds: MySQL's DATETIME rounded microseconds, which could put
+    # "now" half a second into the future. PostgreSQL keeps them, but times
+    # stay whole seconds, like the rows imported from MySQL.
     current = now.replace(microsecond=0)
     if raw is None:
         return current, None
@@ -270,7 +270,7 @@ async def _own_copies(db: AsyncSession, images: list[Path]) -> list[Path]:
     for path in images:
         taken = await db.scalar(
             select(ScheduledPost.id)
-            .where(func.json_contains(ScheduledPost.options, json.dumps(str(path)), "$.image_paths"))
+            .where(ScheduledPost.options["image_paths"].contains([str(path)]))
             .limit(1)
         )
         if taken is None:

@@ -52,6 +52,9 @@ async def _build_schema() -> None:
     await admin.dispose()
     engine = create_async_engine(TEST_DATABASE_URL)
     async with engine.begin() as conn:
+        # Headline and trend embeddings are pgvector columns (the baseline migration
+        # creates the extension in a real database).
+        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         await conn.run_sync(database.Base.metadata.create_all)
     await engine.dispose()
 

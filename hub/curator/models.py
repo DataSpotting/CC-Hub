@@ -23,6 +23,7 @@ JSON is JSONB, as in the posting app.
 
 from __future__ import annotations
 
+from array import array
 from datetime import datetime
 
 from sqlalchemy import (
@@ -32,7 +33,6 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
-    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -41,6 +41,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from hub.core.vector import Vector
 from hub.curator.database import Base
 
 #: rss and newsapi are fetched. A publisher is a name NewsAPI credited an
@@ -160,9 +161,9 @@ class Article(Base):
     score_error: Mapped[str | None] = mapped_column(Text)
     score_error_kind: Mapped[str | None] = mapped_column(String(10))
     score_failed_at: Mapped[datetime | None] = mapped_column(DateTime)
-    #: The headline's embedding (``curator.stories``), float32 bytes: kept so a
-    #: headline is embedded once, and small enough to keep for every article.
-    title_embedding: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    #: The headline's embedding (``curator.stories``), a pgvector ``vector``: kept so a
+    #: headline is embedded once, and compared in SQL (``foryou``).
+    title_embedding: Mapped[array | None] = mapped_column(Vector, deferred=True)
     #: "For you" (``curator.foryou``): this article's place among the week's,
     #: 0-100, by how much it resembles what the operator liked. NULL outside the
     #: feed (rated, posted, older, a duplicate) or before there are enough ratings.
@@ -361,7 +362,7 @@ class Trend(Base):
     url: Mapped[str | None] = mapped_column(String(2048))
     detail: Mapped[str | None] = mapped_column(String(255))
     #: The text's embedding (``crosstrends``), kept so an item is embedded once.
-    embedding: Mapped[list | None] = mapped_column(JSONB)
+    embedding: Mapped[array | None] = mapped_column(Vector)
 
     __table_args__ = (Index("ix_curator_trends_detected_at", "detected_at"),)
 

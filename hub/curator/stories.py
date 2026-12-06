@@ -33,6 +33,7 @@ import httpx
 from sqlalchemy import exists, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from hub.core.vector import from_text
 from hub.curator.config import CuratorSettings
 from hub.curator.models import (
     EMAIL_SOURCE,
@@ -103,16 +104,14 @@ class _Item:
     vector: array | None
 
 
-def pack_vector(vector) -> bytes:
-    return array("f", vector).tobytes()
+def pack_vector(vector) -> array:
+    """A vector as the ``title_embedding`` column takes it (pgvector, ``hub.core.vector``)."""
+    return array("f", vector)
 
 
-def unpack_vector(blob: bytes | None) -> array | None:
-    if not blob:
-        return None
-    vector = array("f")
-    vector.frombytes(blob)
-    return vector
+def unpack_vector(value) -> array | None:
+    """The column's value as ``array('f')``; None for no embedding."""
+    return from_text(value) if value is not None and len(value) else None
 
 
 async def _window(session: AsyncSession, since: datetime) -> list[_Item]:

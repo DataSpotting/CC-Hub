@@ -23,7 +23,9 @@ from dataclasses import dataclass
 from datetime import datetime
 
 import httpx
+from sqlalchemy import Float, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from hub.curator import trends as trend_service
 from hub.curator.collectors.base import USER_AGENT
@@ -144,6 +146,24 @@ def _group_vectors(boards: list[str], vectors: list[list[float]], threshold: flo
     return _group(len(boards), linked)
 
 
+async def linked_in_sql(session: AsyncSession, items: list[Trend], threshold: float) -> list[list[int]]:
+    """``group_by_vectors`` with the comparing done by PostgreSQL (pgvector): every pair of
+    stored items on different boards whose embeddings are at least ``threshold`` alike, in
+    one self-join, then the same grouping. Vectors of another length (another
+    ``EMBED_MODEL``) are never linked."""
+    index = {item.id: n for n, item in enumerate(items)}
+    a, b = aliased(Trend), aliased(Trend)
+    rows = await session.execute(
+        select(a.id, b.id).join(b, a.id < b.id).where(
+            a.id.in_(index), b.id.in_(index), a.source != b.source,
+            func.vector_dims(a.embedding) == func.vector_dims(b.embedding),
+            a.embedding.op("<#>", return_type=Float)(b.embedding) <= -threshold,
+        )
+    )
+    pairs = {(index[x], index[y]) for x, y in rows}
+    return _group(len(items), lambda i, j: (i, j) in pairs)
+
+
 def group_by_words(items: list[Trend]) -> list[list[int]]:
     """The fallback: two significant words in common (or one long one that is
     the whole of a short name), the rule ``scoring.trend_boost_for`` uses."""
@@ -246,12 +266,9 @@ async def build_clusters(
             for item, vector in zip(chunk, await embed_texts(client, settings, [_text(i) for i in chunk]), strict=True):
                 item.embedding = vector
             await session.commit()
-        # Every pair of items is compared: hundreds of thousands of dot
-        # products, seconds of pure Python. Off the event loop, so the page
-        # (served by the same process) does not freeze while it runs.
-        groups = await asyncio.to_thread(
-            _group_vectors, boards_of, [i.embedding for i in items], settings.cross_match_threshold
-        )
+        # Every pair of items is compared -- hundreds of thousands of inner products --
+        # by PostgreSQL, not in Python.
+        groups = await linked_in_sql(session, items, settings.cross_match_threshold)
     except EmbedUnavailable as exc:
         report.method = "words"
         report.note = f"Matched by shared words only: {exc}"

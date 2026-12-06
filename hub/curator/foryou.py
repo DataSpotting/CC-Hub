@@ -12,11 +12,16 @@ Dislikes pull similar articles down as they arrive.
 An average is the right model while ratings are few and one-sided. Logistic
 regression is the upgrade once they are in the hundreds and include dislikes;
 ``evaluate`` says how well this one does, so the switch is a measured one.
+
+**The week is scored in PostgreSQL** (pgvector, ``hub.core.vector``): the background is the
+pool's ``avg(title_embedding)``, and each article's score is three inner products in one
+query, so the ~14,000 headlines of a week never leave the database. Only the rated articles
+(a few hundred) and the best matches named in "Because you liked ..." are read into Python.
+A headline embedded by another ``EMBED_MODEL`` (a different length) is left out, not failed on.
 """
 
 from __future__ import annotations
 
-import asyncio
 import bisect
 import logging
 import math
@@ -27,9 +32,10 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 
 import httpx
-from sqlalchemy import exists, select, update
+from sqlalchemy import Float, exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from hub.core.vector import Vector, from_text, same_size
 from hub.curator.articles import FOR_YOU_POOL_DAYS, latest_rating_id
 from hub.curator.collection import get_state, set_state
 from hub.curator.config import CuratorSettings
@@ -80,6 +86,8 @@ class _Item:
     #: What gets embedded, when it is not the headline alone: an email item's
     #: title is often vague, so its summary goes with it.
     text: str | None = None
+    #: The pool's: whether it has an embedding (its vector stays in the database).
+    embedded: bool = False
 
 
 def embed_text(title: str, summary: str | None, is_email: bool) -> str | None:
@@ -195,22 +203,6 @@ def _place(score: float, ordered_pool: list[float]) -> float:
     return 100.0 * bisect.bisect_left(ordered_pool, score) / max(len(ordered_pool), 1)
 
 
-def _rank(rated: list[_Item], pool: list[_Item], now: datetime):
-    """The slow part, run in a worker thread: the taste, every pool article's
-    place, and the liked article each of the best matches most resembles."""
-    taste = build_taste(rated, [item.vector for item in pool], now)
-    places = percentiles([taste_score(item.vector, taste) for item in pool])
-    liked = [item for item in rated if item.vector is not None and INTEREST_WEIGHT.get(item.interest, 0) > 0]
-    because: dict[int, int] = {}
-    best = sorted(range(len(pool)), key=places.__getitem__, reverse=True)[:EXPLAIN_TOP]
-    for index in (i for i in best if places[i] >= EXPLAIN_FROM):
-        vector = pool[index].vector
-        nearest = max(liked, key=lambda item: _dot(vector, item.vector), default=None)
-        if nearest is not None:
-            because[pool[index].id] = nearest.id
-    return taste, places, because
-
-
 # --- Reading and writing ----------------------------------------------------
 
 
@@ -233,30 +225,98 @@ async def _rated(session: AsyncSession) -> list[_Item]:
     ]
 
 
-async def _pool(session: AsyncSession, now: datetime) -> list[_Item]:
+def _in_pool(now: datetime) -> list:
     """What the feed can offer: this week's originals not yet rated or posted."""
     rated = exists().where(ArticleRating.article_id == Article.id)
     posted = exists().where(PublishedPost.article_id == Article.id)
+    return [
+        Article.duplicate_of_id.is_(None),
+        Article.fetched_at >= now - timedelta(days=POOL_DAYS),
+        ~rated,
+        ~posted,
+    ]
+
+
+async def _pool(session: AsyncSession, now: datetime) -> list[_Item]:
+    """The pool's articles, without their vectors: those are compared in SQL."""
     rows = (
         await session.execute(
-            select(Article.id, Article.title, Article.title_embedding,
+            select(Article.id, Article.title, Article.title_embedding.is_not(None).label("embedded"),
                    Article.for_you_best, Article.for_you_because,
                    Article.summary, Source.source_type)
             .join(Source, Source.id == Article.source_id)
-            .where(
-                Article.duplicate_of_id.is_(None),
-                Article.fetched_at >= now - timedelta(days=POOL_DAYS),
-                ~rated,
-                ~posted,
-            )
+            .where(*_in_pool(now))
         )
     ).all()
     return [
-        _Item(row.id, row.title, unpack_vector(row.title_embedding),
-              best=row.for_you_best, because=row.for_you_because,
-              text=embed_text(row.title, row.summary, row.source_type == EMAIL_SOURCE))
+        _Item(row.id, row.title, None, best=row.for_you_best, because=row.for_you_because,
+              text=embed_text(row.title, row.summary, row.source_type == EMAIL_SOURCE),
+              embedded=bool(row.embedded))
         for row in rows
     ]
+
+
+def _unit(vector) -> array | None:
+    if vector is None:
+        return None
+    norm = math.sqrt(sum(x * x for x in vector))
+    return array("f", (x / norm for x in vector)) if norm else None
+
+
+async def _background(session: AsyncSession, now: datetime, size: int) -> array | None:
+    """The week's news as a whole: the pool's average direction, worked out in SQL."""
+    mean = await session.scalar(
+        select(func.avg(Article.title_embedding, type_=Vector()))
+        .where(*_in_pool(now), func.vector_dims(Article.title_embedding) == size)
+    )
+    return _unit(from_text(mean))
+
+
+async def _pool_scores(session: AsyncSession, taste: Taste, now: datetime) -> list[tuple[int, float]]:
+    """(id, ``taste_score``) for every pool article with an embedding, scored in SQL."""
+    column = Article.title_embedding
+    score = column.inner_product(taste.liked)
+    if taste.background is not None:
+        score = score - column.inner_product(taste.background)
+    if taste.disliked is not None:
+        score = score - DISLIKE_PULL * column.inner_product(taste.disliked)
+    rows = await session.execute(
+        select(Article.id, score.cast(Float)).where(*_in_pool(now), same_size(column, taste.liked))
+    )
+    return [(row[0], float(row[1])) for row in rows]
+
+
+async def _because(session: AsyncSession, ids: list[int], liked: list[_Item]) -> dict[int, int]:
+    """The liked article each of these best matches most resembles."""
+    if not ids or not liked:
+        return {}
+    rows = await session.execute(select(Article.id, Article.title_embedding).where(Article.id.in_(ids)))
+    because: dict[int, int] = {}
+    for article_id, raw in rows:
+        vector = from_text(raw)
+        if vector is None:
+            continue
+        nearest = max((item for item in liked if len(item.vector) == len(vector)),
+                      key=lambda item: _dot(vector, item.vector), default=None)
+        if nearest is not None:
+            because[article_id] = nearest.id
+    return because
+
+
+async def _rank(session: AsyncSession, rated: list[_Item], now: datetime):
+    """The taste, every pool article's place, and the liked article each of the best
+    matches most resembles."""
+    liked = [item for item in rated if item.vector is not None and INTEREST_WEIGHT.get(item.interest, 0) > 0]
+    size = len(liked[0].vector)
+    rated = [item for item in rated if item.vector is not None and len(item.vector) == size]
+    taste = build_taste(rated, [], now)
+    taste.background = await _background(session, now, size)
+    scores = await _pool_scores(session, taste, now)
+    places = percentiles([score for _id, score in scores])
+    best = sorted(range(len(scores)), key=places.__getitem__, reverse=True)[:EXPLAIN_TOP]
+    shown = [scores[i][0] for i in best if places[i] >= EXPLAIN_FROM]
+    because = await _because(session, shown, [i for i in liked if len(i.vector) == size])
+    return taste, [(article_id, place) for (article_id, _s), place in zip(scores, places, strict=True)], because
 
 
 async def _embed_missing(
@@ -267,12 +327,13 @@ async def _embed_missing(
     # Imported here: crosstrends imports scoring, which imports stories.
     from hub.curator.crosstrends import EMBED_BATCH, embed_texts
 
-    todo = [item for item in items if item.vector is None]
+    todo = [item for item in items if item.vector is None and not item.embedded]
     for start in range(0, len(todo), EMBED_BATCH):
         chunk = todo[start : start + EMBED_BATCH]
         vectors = await embed_texts(client, settings, [item.text or item.title for item in chunk])
         for item, vector in zip(chunk, vectors, strict=True):
             item.vector = array("f", vector)
+            item.embedded = True
         await session.execute(
             update(Article),
             [{"id": item.id, "title_embedding": pack_vector(item.vector)} for item in chunk],
@@ -312,7 +373,7 @@ async def refresh(
         await session.rollback()
 
     usable = [item for item in rated if item.vector is not None]
-    ranked = [item for item in pool if item.vector is not None]
+    ranked = {item.id: item for item in pool if item.embedded}
     report.rated = len(usable)
     report.liked = sum(1 for item in usable if INTEREST_WEIGHT.get(item.interest, 0) > 0)
     report.disliked = sum(1 for item in usable if INTEREST_WEIGHT.get(item.interest, 0) < 0)
@@ -327,13 +388,15 @@ async def refresh(
     elif not ranked:
         report.state = "empty"
     else:
-        _, places, because = await asyncio.to_thread(_rank, usable, ranked, now)
-        await session.execute(
-            update(Article),
-            [_match_row(item, round(place, 1), because.get(item.id))
-             for item, place in zip(ranked, places, strict=True)],
-        )
-        report.ranked = len(ranked)
+        _, places, because = await _rank(session, usable, now)
+        if places:
+            await session.execute(
+                update(Article),
+                # Only articles read as this run's pool: one gathered since is ranked next time.
+                [_match_row(ranked[article_id], round(place, 1), because.get(article_id))
+                 for article_id, place in places if article_id in ranked],
+            )
+        report.ranked = len(places)
     await set_state(session, STATUS_KEY, {**asdict(report), "at": now.isoformat()})
     await session.commit()
     return report
@@ -372,7 +435,7 @@ async def evaluate(session: AsyncSession, *, now: datetime | None = None) -> Acc
     """
     now = now or utcnow()
     rated = [item for item in await _rated(session) if item.vector is not None]
-    pool = [item for item in await _pool(session, now) if item.vector is not None]
+    pool = [item for item in await _pool(session, now) if item.embedded]
     liked = sorted(
         (item for item in rated if INTEREST_WEIGHT.get(item.interest, 0) > 0),
         key=lambda item: item.rated_at or now,
@@ -390,12 +453,15 @@ async def evaluate(session: AsyncSession, *, now: datetime | None = None) -> Acc
     held_ids = {item.id for item in held}
     train = [item for item in rated if item.id not in held_ids]
 
-    def work():
-        taste = build_taste(train, [item.vector for item in pool], now)
-        ordered = sorted(taste_score(item.vector, taste) for item in pool)
-        return [(item.title, _place(taste_score(item.vector, taste), ordered)) for item in held]
-
-    report.rows = await asyncio.to_thread(work)
+    size = len(held[0].vector)
+    taste = build_taste([item for item in train if len(item.vector) == size], [], now)
+    taste.background = await _background(session, now, size)
+    if taste.liked is None:
+        report.note = "The liked ratings left after holding some out have no embeddings."
+        return report
+    ordered = sorted(score for _id, score in await _pool_scores(session, taste, now))
+    report.rows = [(item.title, _place(taste_score(item.vector, taste), ordered))
+                   for item in held if len(item.vector) == size]
     report.held_out = len(held)
     report.trained_on = len(train)
     report.median = statistics.median(place for _, place in report.rows)

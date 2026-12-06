@@ -10,15 +10,20 @@ import asyncio
 from logging.config import fileConfig
 
 from alembic import context
+from sqlalchemy.dialects.postgresql.base import ischema_names
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 from sqlalchemy.pool import NullPool
 
+from hub.core.vector import Vector
 from hub.curator import models as curator_models  # noqa: F401  (registers its tables)
 from hub.curator.database import Base as CuratorBase
 from hub.posting import models  # noqa: F401  (import registers the models)
 from hub.posting.config import settings
 from hub.posting.database import Base
+
+# Reflection names pgvector's type, so ``alembic check`` sees a vector column as one.
+ischema_names["vector"] = Vector
 
 config = context.config
 # Doubled because alembic's config is a ConfigParser, which reads % as the start

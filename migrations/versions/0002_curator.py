@@ -17,6 +17,8 @@ from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
+from hub.core.vector import Vector
+
 revision: str = '0002_curator'
 down_revision: Union[str, None] = '0001_pg_baseline'
 branch_labels: Union[str, Sequence[str], None] = None
@@ -99,7 +101,7 @@ def upgrade() -> None:
     sa.Column('category', sa.String(length=20), nullable=True),
     sa.Column('url', sa.String(length=2048), nullable=True),
     sa.Column('detail', sa.String(length=255), nullable=True),
-    sa.Column('embedding', postgresql.JSONB(astext_type=sa.Text()), nullable=True),
+    sa.Column('embedding', Vector(), nullable=True),
     sa.PrimaryKeyConstraint('id')
     )
     op.create_index('ix_curator_trends_detected_at', 'curator_trends', ['detected_at'], unique=False)
@@ -138,7 +140,7 @@ def upgrade() -> None:
     sa.Column('score_error', sa.Text(), nullable=True),
     sa.Column('score_error_kind', sa.String(length=10), nullable=True),
     sa.Column('score_failed_at', sa.DateTime(), nullable=True),
-    sa.Column('title_embedding', sa.LargeBinary(), nullable=True),
+    sa.Column('title_embedding', Vector(), nullable=True),
     sa.Column('for_you', sa.Float(), nullable=True),
     sa.Column('for_you_because', sa.Integer(), nullable=True),
     sa.Column('for_you_best', sa.Float(), nullable=True),

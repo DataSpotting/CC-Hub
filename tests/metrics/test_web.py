@@ -9,8 +9,9 @@ from sqlalchemy import text
 from hub.metrics import auth, vault
 from hub.metrics.config import Settings
 from hub.metrics.db import make_engine
+from hub.metrics.web import app as web_app
 from hub.metrics.web.app import create_app
-from tests.metrics.dashboard_seed import LAST_DAY, seed
+from tests.metrics.dashboard_seed import LAST_DAY, NOW, seed
 
 PASSWORD = "correct horse battery staple"
 HASH = auth.hash_password(PASSWORD)
@@ -48,7 +49,10 @@ def fake_posting(request):
 
 
 @pytest.fixture
-async def site(migrated):
+async def site(migrated, monkeypatch):
+    # The pages count "the last 28 days" back from today; the seed's days end on LAST_DAY,
+    # so today is the seed's. Read from the real clock these pages went empty a month on.
+    monkeypatch.setattr(web_app, "now_utc", lambda: NOW)
     s = web_settings(migrated)
     seeded = seed(s)
     engine = make_engine(s)

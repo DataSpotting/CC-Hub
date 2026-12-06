@@ -2,14 +2,14 @@
 import math
 from datetime import date, datetime, timedelta
 
-from hub.metrics.db import connect
+from tests.metrics.syncdb import SyncDB
 
 LAST_DAY = date(2026, 10, 30)
 NOW = datetime(2026, 10, 31, 3, 0)
 
 
 def seed(settings, days: int = 400) -> dict:
-    conn = connect(settings=settings)
+    conn = SyncDB(settings)
     cur = conn.cursor()
 
     def one(sql, *args):

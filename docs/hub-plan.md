@@ -132,7 +132,7 @@ What keeping them separate costs:
   - keeps ids;
   - resets sequences;
   - converts embeddings;
-  - prefixes tables `curator_` and `metrics_` (both posting and the curator have `published_posts`);
+  - prefixes the curator's tables `curator_` (both posting and the curator have `published_posts`) and puts the metrics tables in the `metrics` schema;
   - moves curator media to `MEDIA_ROOT/curator/`.
 
   It only **reads** the backups. The old databases are never written to.
@@ -179,7 +179,7 @@ Phase 1 only. The goal is a working CC-Hub repo with the three histories and the
    - Write one merged CLAUDE.md that keeps every rule that still holds.
 2. **Postgres and one schema.**
    - Port posting first, until its ~990 tests pass.
-   - Add the curator and metrics tables, prefixed.
+   - Add the curator tables, prefixed `curator_`, and the metrics tables in a `metrics` schema. **Done 2026-12-06** (CLAUDE.md, phases 2a and 2b).
    - Port their SQL.
    - Move all suites onto the shared `conftest.py`.
 3. **One process.**

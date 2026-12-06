@@ -107,7 +107,7 @@ async def playlists(conn: AsyncConnection, account_id: int) -> list:
     return (await conn.execute(text(
         "SELECT p.id, p.title, p.item_count, p.show_id, "
         "  (SELECT COUNT(*) FROM youtube_playlist_item i WHERE i.playlist_id = p.id) videos "
-        "FROM youtube_playlist p WHERE p.account_id = :a ORDER BY p.title"), {"a": account_id})).all()
+        "FROM youtube_playlist p WHERE p.account_id = :a ORDER BY p.title NULLS FIRST"), {"a": account_id})).all()
 
 
 async def description_tags(conn: AsyncConnection, account_id: int, limit: int = 30) -> list[tuple[str, int]]:
@@ -127,8 +127,8 @@ async def save(conn: AsyncConnection, name: str, hashtag: str | None, playlist_i
                editing: int | None = None) -> int:
     values = {"n": name.strip(), "h": hashtag, "t": now}
     if editing is None:
-        show_id = (await conn.execute(text("INSERT INTO youtube_show (name, hashtag, updated_at) VALUES (:n, :h, :t)"),
-                                      values)).lastrowid
+        show_id = (await conn.execute(text("INSERT INTO youtube_show (name, hashtag, updated_at) VALUES (:n, :h, :t) RETURNING id"),
+                                      values)).scalar_one()
     else:
         show_id = editing
         await conn.execute(text("UPDATE youtube_show SET name = :n, hashtag = :h, updated_at = :t WHERE id = :id"),

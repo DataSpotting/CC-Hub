@@ -119,8 +119,8 @@ async def test_timing_uses_each_posts_day_7_reading_one_row_per_post_and_says_wh
         one_platform, _, _ = await ps.load_timing(conn, until, TZ, None, "bluesky")
         assert len(one_platform) == 7 and all(r.platforms == ("bluesky",) for r in one_platform)
     async with engine.begin() as conn:  # a post whose day-7 reading is not in yet is left out, and said so
-        await conn.execute(sql("DELETE s FROM item_snapshot s JOIN content_item c ON c.id = s.content_item_id "
-                               "WHERE c.external_id = 'bluesky-0' AND s.checkpoint = 7"))
+        await conn.execute(sql("DELETE FROM item_snapshot s USING content_item c WHERE c.id = s.content_item_id "
+                               "AND c.external_id = 'bluesky-0' AND s.checkpoint = 7"))
     async with engine.connect() as conn:
         rows, raw, left_out = await ps.load_timing(conn, until, TZ, None)
         assert left_out == 21 and len(rows) == 7  # the other platforms' copies still carry that post
@@ -242,8 +242,8 @@ async def test_timing_compares_each_post_with_its_platform_at_the_same_checkpoin
     _, _, engine, _ = site
     async with engine.begin() as conn:
         # An old post the history load read once, at 30 days, with a big 30-day number.
-        await conn.execute(sql("UPDATE item_snapshot s JOIN content_item c ON c.id = s.content_item_id "
-                               "SET s.checkpoint = 30, s.likes = s.likes * 10 WHERE c.external_id = 'bluesky-11' AND s.checkpoint = 7"))
+        await conn.execute(sql("UPDATE item_snapshot s SET checkpoint = 30, likes = s.likes * 10 FROM content_item c "
+                               "WHERE c.id = s.content_item_id AND c.external_id = 'bluesky-11' AND s.checkpoint = 7"))
     async with engine.connect() as conn:
         rows, _, _ = await ps.load_timing(conn, datetime(2027, 1, 1), TZ, None, "bluesky")
     # Its only 30-day reading has no other 30-day readings before it: no usual, so it is not judged

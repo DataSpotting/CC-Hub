@@ -1,43 +1,24 @@
-"""Connections. The metrics app is the only writer to this database.
+"""Connections. The metrics app is the only writer to its tables.
 
-Two drivers on purpose: migrations are a short synchronous command-line step
-(pymysql), while the web app and the pullers are async like the other two apps
-(SQLAlchemy + asyncmy).
+They are in their own PostgreSQL schema in the hub's database; each connection's
+``search_path`` names it first, so the hand-written SQL needs no prefix. ``public``
+follows it for the extensions (citext's comparison operators are found through
+the path: without it a citext column would compare as plain text).
 """
 from __future__ import annotations
 
-import pymysql
-from sqlalchemy import URL
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from .config import Settings, get_settings
 
 
-def connect(database: str | None = None, autocommit: bool = True, settings: Settings | None = None):
-    s = settings or get_settings()
-    return pymysql.connect(
-        host=s.metrics_db_host,
-        port=s.metrics_db_port,
-        user=s.metrics_db_user,
-        password=s.metrics_db_password,
-        database=database if database is not None else s.metrics_db_name,
-        charset="utf8mb4",
-        autocommit=autocommit,
-    )
-
-
-def async_url(s: Settings) -> URL:
-    # URL.create escapes the password; a string URL would not.
-    return URL.create(
-        "mysql+asyncmy",
-        username=s.metrics_db_user,
-        password=s.metrics_db_password,
-        host=s.metrics_db_host,
-        port=s.metrics_db_port,
-        database=s.metrics_db_name,
-        query={"charset": "utf8mb4"},
-    )
+def server_settings(s: Settings) -> dict[str, str]:
+    # Every datetime stored is naive UTC, as before; the session's zone is UTC so
+    # now() and CURRENT_TIMESTAMP agree with it.
+    return {"timezone": "UTC", "search_path": f"{s.metrics_db_schema}, public"}
 
 
 def make_engine(settings: Settings | None = None) -> AsyncEngine:
-    return create_async_engine(async_url(settings or get_settings()), pool_pre_ping=True)
+    s = settings or get_settings()
+    return create_async_engine(s.database_url, pool_pre_ping=True,
+                               connect_args={"server_settings": server_settings(s)})

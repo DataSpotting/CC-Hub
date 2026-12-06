@@ -28,7 +28,7 @@ import logging
 import re
 import uuid
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import bindparam, text
@@ -93,7 +93,7 @@ class Puller:
         row = (await conn.execute(text("SELECT id FROM source WHERE name = :n"), {"n": name})).first()
         if row:
             return row[0]
-        return (await conn.execute(text("INSERT INTO source (name, kind) VALUES (:n, :k)"), {"n": name, "k": kind})).lastrowid
+        return (await conn.execute(text("INSERT INTO source (name, kind) VALUES (:n, :k) RETURNING id"), {"n": name, "k": kind})).scalar_one()
 
     async def _account(self, conn: AsyncConnection, platform: str) -> int:
         if platform in self._accounts:
@@ -102,8 +102,8 @@ class Puller:
         key = {"s": source_id, "e": f"posting:{platform}"}
         row = (await conn.execute(text("SELECT id FROM account WHERE source_id = :s AND external_id = :e"), key)).first()
         account_id = row[0] if row else (
-            await conn.execute(text("INSERT INTO account (source_id, external_id) VALUES (:s, :e)"), key)
-        ).lastrowid
+            await conn.execute(text("INSERT INTO account (source_id, external_id) VALUES (:s, :e) RETURNING id"), key)
+        ).scalar_one()
         self._accounts[platform] = account_id
         return account_id
 
@@ -118,7 +118,7 @@ class Puller:
         await conn.execute(
             text(
                 "INSERT INTO pull_cursor (source_id, stream, after_id, updated_at) VALUES (:s, :t, :a, :now) "
-                "ON DUPLICATE KEY UPDATE after_id = GREATEST(after_id, :a), updated_at = :now"
+                "ON CONFLICT (source_id, stream) DO UPDATE SET after_id = GREATEST(pull_cursor.after_id, :a), updated_at = :now"
             ),
             {"s": self._source_id, "t": stream, "a": after_id, "now": self.now},
         )
@@ -154,9 +154,9 @@ class Puller:
     async def _start_run(self, stream: str) -> int:
         async with self.engine.begin() as conn:
             return (await conn.execute(
-                text("INSERT INTO reading_run (source_id, batch_key, started_at) VALUES (:s, :k, :now)"),
+                text("INSERT INTO reading_run (source_id, batch_key, started_at) VALUES (:s, :k, :now) RETURNING id"),
                 {"s": self._source_id, "k": f"{stream}:{self.now.isoformat()}:{uuid.uuid4().hex[:8]}", "now": self.now},
-            )).lastrowid
+            )).scalar_one()
 
     async def _finish_run(self, run_id: int, error: str | None) -> None:
         async with self.engine.begin() as conn:
@@ -191,7 +191,7 @@ class Puller:
             text(
                 "INSERT INTO content_item (account_id, kind, external_id, url, published_at, post_ref, availability, origin) "
                 "VALUES (:a, :kind, :ext, :url, :at, :ref, :avail, :origin) "
-                "ON DUPLICATE KEY UPDATE kind = :kind, url = :url, published_at = :at, "
+                "ON CONFLICT (account_id, external_id) DO UPDATE SET kind = :kind, url = :url, published_at = :at, "
                 "post_ref = :ref, availability = :avail, origin = :origin"
             ),
             {
@@ -225,7 +225,7 @@ class Puller:
                 "INSERT INTO posting_item (content_item_id, content_type, kind_key, kind_label, topic, author_field, "
                 "image_count, scheduled_post_id, author_name, card_preset, card_theme, card_layout, link_count, link_placement, news_source) "
                 "VALUES (:i, :ct, :kk, :kl, :tp, :af, :ic, :sp, :an, :cp, :cth, :cl, :lc, :lp, :ns) "
-                "ON DUPLICATE KEY UPDATE content_type = :ct, kind_key = :kk, kind_label = :kl, topic = :tp, "
+                "ON CONFLICT (content_item_id) DO UPDATE SET content_type = :ct, kind_key = :kk, kind_label = :kl, topic = :tp, "
                 "author_field = :af, image_count = :ic, scheduled_post_id = :sp, author_name = :an, card_preset = :cp, "
                 "card_theme = :cth, card_layout = :cl, link_count = :lc, link_placement = :lp, news_source = :ns"
             ),
@@ -241,7 +241,7 @@ class Puller:
             await conn.execute(
                 text(
                     "INSERT INTO content_text (content_item_id, kind, body, body_hash, fetched_at) "
-                    "VALUES (:i, 'sent', :b, :h, :now) ON DUPLICATE KEY UPDATE fetched_at = fetched_at"
+                    "VALUES (:i, 'sent', :b, :h, :now) ON CONFLICT DO NOTHING"
                 ),
                 {"i": item_id, "b": body, "h": hashlib.sha256(body.encode()).hexdigest(), "now": self.now},
             )
@@ -286,9 +286,9 @@ class Puller:
                 ":hl, :hr, :hc, :hq, :hs) "
                 # A reading never changes once taken; only what older pulls did not keep (reach, a
                 # thread's opening post) is filled in when it is read again.
-                "ON DUPLICATE KEY UPDATE reach = COALESCE(:reach, reach), head_likes = COALESCE(:hl, head_likes), "
-                "head_reposts = COALESCE(:hr, head_reposts), head_comments = COALESCE(:hc, head_comments), "
-                "head_quotes = COALESCE(:hq, head_quotes), head_saves = COALESCE(:hs, head_saves)"
+                "ON CONFLICT (source_ref) DO UPDATE SET reach = COALESCE(:reach, item_snapshot.reach), head_likes = COALESCE(:hl, item_snapshot.head_likes), "
+                "head_reposts = COALESCE(:hr, item_snapshot.head_reposts), head_comments = COALESCE(:hc, item_snapshot.head_comments), "
+                "head_quotes = COALESCE(:hq, item_snapshot.head_quotes), head_saves = COALESCE(:hs, item_snapshot.head_saves)"
             ),
             {
                 "hl": head.get("likes"), "hr": head.get("reposts"), "hc": head.get("replies"),
@@ -315,9 +315,9 @@ class Puller:
                         await conn.execute(
                             text(
                                 "INSERT INTO account_snapshot (account_id, taken_at, reading_date, followers) "
-                                "VALUES (:a, :at, :d, :n) ON DUPLICATE KEY UPDATE followers = :n, taken_at = :at"
+                                "VALUES (:a, :at, :d, :n) ON CONFLICT (account_id, reading_date) DO UPDATE SET followers = :n, taken_at = :at"
                             ),
-                            {"a": account_id, "at": utc(f["taken_at"]), "d": f["day"], "n": f["followers"]},
+                            {"a": account_id, "at": utc(f["taken_at"]), "d": date.fromisoformat(f["day"]), "n": f["followers"]},
                         )
                     if remember and page["items"]:
                         await self._save_cursor(conn, "followers", page["next_after_id"])
@@ -428,7 +428,7 @@ async def store_test(conn: AsyncConnection, t: dict[str, Any], now: datetime) ->
             "INSERT INTO ab_test_variant (test_id, label, description, waiting) VALUES (:t, :l, :d, :w)"),
             {"t": test_id, "l": label, "d": _short(v.get("description"), 300), "w": len(v.get("waiting_scheduled_post_ids") or [])})
         for post_id in dict.fromkeys(v.get("published_post_ids") or []):
-            await conn.execute(text("INSERT IGNORE INTO ab_test_member (test_id, label, post_ref) VALUES (:t, :l, :r)"),
+            await conn.execute(text("INSERT INTO ab_test_member (test_id, label, post_ref) VALUES (:t, :l, :r) ON CONFLICT DO NOTHING"),
                                {"t": test_id, "l": label, "r": str(post_id)})
     results = list(verdict.get("platforms") or [])
     if isinstance(verdict.get("total"), dict):
@@ -460,6 +460,6 @@ async def store_comment(conn: AsyncConnection, item_id: int, v: dict[str, Any]) 
     await conn.execute(text(
         "INSERT INTO content_comment (content_item_id, external_id, parent_external_id, author_handle, author_name, body, "
         "published_at, likes, is_owner, fetched_at) VALUES (:i, :ext, :parent, :handle, :name, :body, :at, :likes, :own, :fetched) "
-        "ON DUPLICATE KEY UPDATE parent_external_id = :parent, author_handle = :handle, author_name = :name, body = :body, "
+        "ON CONFLICT (content_item_id, external_id) DO UPDATE SET parent_external_id = :parent, author_handle = :handle, author_name = :name, body = :body, "
         "published_at = :at, likes = :likes, is_owner = :own, fetched_at = :fetched"), {"i": item_id, **v})
 

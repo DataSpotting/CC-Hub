@@ -1,10 +1,11 @@
 """Comments: pulled from the posting app's export and from YouTube, and the Comments page."""
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import text
 
 from hub.metrics.insights import comments as cm
+from tests.metrics.dashboard_seed import NOW as SEED_NOW
 from tests.metrics.test_puller import FakePosting, post, rows
 from tests.metrics.test_puller import run as run_posting
 from tests.metrics.test_web import login, site  # noqa: F401 (the fixture)
@@ -125,8 +126,8 @@ async def test_the_comments_page_shows_questions_escaped(site):  # noqa: F811
         for ext, body, own, parent in (("q1", "Is this <b>true</b>?", 0, None), ("r1", "Yes", 1, "q1"), ("x1", "Nice one", 0, None)):
             await conn.execute(text(
                 "INSERT INTO content_comment (content_item_id, external_id, parent_external_id, author_handle, body, published_at, "
-                "is_owner, fetched_at) VALUES (:i, :e, :p, 'fan', :b, UTC_TIMESTAMP(), :o, UTC_TIMESTAMP())"),
-                {"i": item, "e": ext, "p": parent, "b": body, "o": own})
+                "is_owner, fetched_at) VALUES (:i, :e, :p, 'fan', :b, :at, :o, :at)"),
+                {"i": item, "e": ext, "p": parent, "b": body, "o": own, "at": SEED_NOW - timedelta(hours=2)})
     page = (await client.get("/comments?period=7")).text
     assert "Is this &lt;b&gt;true&lt;/b&gt;?" in page and "<b>true</b>" not in page
     assert "2 comments from others" in page and "Most talked about" in page and ">yes<" in page

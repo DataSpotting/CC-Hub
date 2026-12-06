@@ -1,8 +1,7 @@
 """Settings, from the environment or a .env file in the working folder.
 
 Same shape as the other two apps (pydantic-settings), so the operator edits an
-env file and recreates the container. Names stay METRICS_DB_* as in
-.env.example. Anything that changes at run time (the YouTube refresh token)
+env file and recreates the container. Anything that changes at run time (the YouTube refresh token)
 does not belong here; it will live in the database.
 """
 from __future__ import annotations
@@ -32,13 +31,11 @@ class Settings(BaseSettings):
     #: After a failed pull, try again this often until one succeeds.
     pull_retry_minutes: int = 60
 
-    # --- Metrics database. The password is its own field, never part of a URL,
-    # where an @ or % in it would break the address (the posting app's lesson).
-    metrics_db_host: str = "127.0.0.1"
-    metrics_db_port: int = 3306
-    metrics_db_user: str = "metrics"
-    metrics_db_password: str = ""
-    metrics_db_name: str = "cypher_metrics"
+    # --- Database. The hub's one PostgreSQL database, the same DATABASE_URL as the
+    # posting app and the curator; the metrics tables are in a schema of their own
+    # (hub/metrics/schema.py says why). The tests give each test its own schema.
+    database_url: str = "postgresql+asyncpg://hub:devpass@127.0.0.1:5433/hub"
+    metrics_db_schema: str = "metrics"
 
     # --- YouTube. Blank turns the YouTube pull off. The refresh token comes from
     # scripts/youtube_auth.py (run once on your own computer); treat all three
@@ -106,6 +103,13 @@ class Settings(BaseSettings):
         except (ZoneInfoNotFoundError, ValueError) as exc:
             raise ValueError(f"APP_TIMEZONE {value!r} is not a valid IANA name") from exc
         return value
+
+    @field_validator("metrics_db_schema")
+    @classmethod
+    def _valid_schema(cls, value: str) -> str:
+        from .schema import valid_name
+
+        return valid_name(value)
 
     @field_validator("pull_time")
     @classmethod

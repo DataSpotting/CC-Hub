@@ -351,12 +351,12 @@ async def youtube_video(conn: AsyncConnection, account_id: int, key: str) -> dic
     curve_at = await latest_with("youtube_retention_point")
     sources = (await conn.execute(text(
         "SELECT source_type, views, watch_time_minutes FROM traffic_snapshot WHERE item_snapshot_id = :s AND referrer = '' "
-        "ORDER BY views DESC"), {"s": sources_at})).all() if sources_at else []
+        "ORDER BY views DESC NULLS LAST"), {"s": sources_at})).all() if sources_at else []
     sites = (await conn.execute(text(
-        "SELECT referrer, views FROM traffic_snapshot WHERE item_snapshot_id = :s AND referrer <> '' ORDER BY views DESC LIMIT 25"),
+        "SELECT referrer, views FROM traffic_snapshot WHERE item_snapshot_id = :s AND referrer <> '' ORDER BY views DESC NULLS LAST LIMIT 25"),
         {"s": sites_at})).all() if sites_at else []
     terms = (await conn.execute(text(
-        "SELECT term, views FROM search_term_snapshot WHERE item_snapshot_id = :s ORDER BY views DESC LIMIT 25"),
+        "SELECT term, views FROM search_term_snapshot WHERE item_snapshot_id = :s ORDER BY views DESC NULLS LAST LIMIT 25"),
         {"s": terms_at})).all() if terms_at else []
     curve = (await conn.execute(text(
         "SELECT elapsed_ratio, audience_watch_ratio, relative_retention_performance FROM youtube_retention_point "
@@ -384,7 +384,7 @@ async def video_metrics(conn: AsyncConnection, account_id: int) -> list[dict[str
         "  SUM(y.watch_time_minutes) minutes, SUM(y.subscribers_gained) gained, SUM(y.subscribers_lost) lost, "
         "  SUM(CASE WHEN y.average_view_percentage IS NOT NULL THEN y.average_view_percentage * i.views END) "
         "    / NULLIF(SUM(CASE WHEN y.average_view_percentage IS NOT NULL THEN i.views END), 0) avp, "
-        "  SUM(CASE WHEN i.reading_date < DATE_ADD(DATE(c.published_at), INTERVAL 28 DAY) THEN i.views END) views_28, "
+        "  SUM(CASE WHEN i.reading_date < CAST(c.published_at AS date) + 28 THEN i.views END) views_28, "
         f"  {_REACH} "
         "FROM content_item c LEFT JOIN item_snapshot i ON i.content_item_id = c.id AND i.basis = 'daily' "
         "LEFT JOIN youtube_item_snapshot y ON y.item_snapshot_id = i.id "
@@ -462,7 +462,7 @@ async def pull_status(conn: AsyncConnection) -> dict[str, Any]:
     runs: dict[str, list[Any]] = {}
     for name in ("posting", "youtube", "curator"):
         runs[name] = (await conn.execute(text(
-            "SELECT SUBSTRING_INDEX(r.batch_key, ':', 1) step, r.status, r.started_at, r.finished_at, r.error "
+            "SELECT split_part(r.batch_key, ':', 1) step, r.status, r.started_at, r.finished_at, r.error "
             "FROM reading_run r JOIN source s ON s.id = r.source_id WHERE s.name = :n ORDER BY r.id DESC LIMIT 12"),
             {"n": name})).all()
     requests = (await conn.execute(text(
@@ -499,7 +499,7 @@ async def video_shares(conn: AsyncConnection, video_id: str, tz) -> list[dict[st
         "JOIN content_item c ON c.id = l.content_item_id JOIN account a ON a.id = c.account_id "
         "JOIN source s ON s.id = a.source_id "
         "WHERE l.video_id = :v AND c.availability = 'public' AND c.external_id NOT LIKE 'dryrun-%' "
-        "ORDER BY c.published_at, c.id"), {"v": video_id})).all()
+        "ORDER BY c.published_at NULLS FIRST, c.id"), {"v": video_id})).all()
     days: dict[date, dict[str, Any]] = {}
     for r in rows:
         day = to_local(r.published_at, tz).date()
@@ -570,7 +570,7 @@ async def ab_tests(conn: AsyncConnection) -> list:
     from ..insights import abtests as ab
 
     tests: dict[int, ab.Test] = {}
-    for r in await conn.execute(text("SELECT * FROM ab_test ORDER BY created_at DESC, id DESC")):
+    for r in await conn.execute(text("SELECT * FROM ab_test ORDER BY created_at DESC NULLS LAST, id DESC")):
         tests[r.id] = ab.Test(r.id, r.name, r.change_kind, r.expectation, r.status, bool(r.excluded), r.excluded_reason,
                               r.source, r.verdict_note, r.created_at, r.closed_at)
     if not tests:

@@ -105,7 +105,7 @@ async def save(engine: AsyncEngine, settings: Settings, values: dict[str, str], 
         for row in rows:
             await conn.execute(text(
                 "INSERT INTO app_secret (name, ciphertext, fingerprint, length, updated_at) VALUES (:n, :c, :f, :l, :t) "
-                "ON DUPLICATE KEY UPDATE ciphertext = :c, fingerprint = :f, length = :l, updated_at = :t"), row)
+                "ON CONFLICT (name) DO UPDATE SET ciphertext = :c, fingerprint = :f, length = :l, updated_at = :t"), row)
 
 
 async def forget(engine: AsyncEngine, names: list[str]) -> None:

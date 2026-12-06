@@ -29,8 +29,8 @@ async def reread_posting(engine) -> None:
     from sqlalchemy import text
 
     async with engine.begin() as conn:
-        await conn.execute(text("DELETE c FROM pull_cursor c JOIN source s ON s.id = c.source_id "
-                                "WHERE s.name = 'posting' AND c.stream IN ('posts', 'engagement')"))
+        await conn.execute(text("DELETE FROM pull_cursor c USING source s WHERE s.id = c.source_id "
+                                "AND s.name = 'posting' AND c.stream IN ('posts', 'engagement')"))
 
 
 async def pull_posting(reread: bool = False) -> int:

@@ -1,4 +1,4 @@
-"""The long-running process: migrate, then pull once a day.
+"""The long-running process: check the tables are there, then pull once a day.
 
 ``cypher-metrics-run`` is what the container runs. The dashboard is a process of
 its own (``hub.metrics.web``, a second container), so neither can take the other
@@ -19,11 +19,11 @@ from pathlib import Path
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from . import migrate, vault
+from . import schema, vault
 from .config import Settings, get_settings
 from .curator_client import CuratorClient, CuratorError
 from .curator_puller import CuratorPuller
-from .db import connect, make_engine
+from .db import make_engine
 from .health import HEARTBEAT_FILE
 from .posting_client import PostingClient, PostingError
 from .puller import COMPLETE, Puller
@@ -167,13 +167,8 @@ async def current_settings(engine: AsyncEngine, settings: Settings) -> Settings:
 
 async def serve(settings: Settings | None = None) -> None:
     settings = settings or get_settings()
-    conn = connect(settings=settings)
-    try:
-        applied = migrate.migrate(conn)
-    finally:
-        conn.close()
-    log.info("Migrations: %s", ", ".join(applied) if applied else "up to date")
     engine = make_engine(settings)
+    await schema.check(engine, settings.metrics_db_schema)
     beat = asyncio.create_task(_beat())
     try:
         await mark_interrupted(engine)

@@ -192,14 +192,14 @@ class YouTubePuller:
         row = (await conn.execute(text("SELECT id FROM source WHERE name = :n"), {"n": SOURCE})).first()
         if row:
             return row[0]
-        return (await conn.execute(text("INSERT INTO source (name, kind) VALUES (:n, 'video')"), {"n": SOURCE})).lastrowid
+        return (await conn.execute(text("INSERT INTO source (name, kind) VALUES (:n, 'video') RETURNING id"), {"n": SOURCE})).scalar_one()
 
     async def _start_run(self, step: str) -> int:
         async with self.engine.begin() as conn:
             return (await conn.execute(
-                text("INSERT INTO reading_run (source_id, batch_key, started_at) VALUES (:s, :k, :now)"),
+                text("INSERT INTO reading_run (source_id, batch_key, started_at) VALUES (:s, :k, :now) RETURNING id"),
                 {"s": self._source_id, "k": f"{step}:{self.now.isoformat()}:{uuid.uuid4().hex[:8]}", "now": self.now},
-            )).lastrowid
+            )).scalar_one()
 
     async def _finish_run(self, run_id: int, error: str | None) -> None:
         async with self.engine.begin() as conn:
@@ -220,7 +220,7 @@ class YouTubePuller:
         await conn.execute(
             text(
                 "INSERT INTO pull_cursor (source_id, stream, after_id, updated_at) VALUES (:s, :t, :a, :now) "
-                "ON DUPLICATE KEY UPDATE after_id = GREATEST(after_id, :a), updated_at = :now"
+                "ON CONFLICT (source_id, stream) DO UPDATE SET after_id = GREATEST(pull_cursor.after_id, :a), updated_at = :now"
             ),
             {"s": self._source_id, "t": stream, "a": after_id, "now": self.now},
         )
@@ -275,14 +275,14 @@ class YouTubePuller:
                                    {"h": (snippet.get("title") or "")[:255] or None, "id": self.account_id})
             else:
                 self.account_id = (await conn.execute(
-                    text("INSERT INTO account (source_id, external_id, handle) VALUES (:s, :e, :h)"),
-                    {**key, "h": (snippet.get("title") or "")[:255] or None})).lastrowid
+                    text("INSERT INTO account (source_id, external_id, handle) VALUES (:s, :e, :h) RETURNING id"),
+                    {**key, "h": (snippet.get("title") or "")[:255] or None})).scalar_one()
             # A hidden subscriber count is not sent: NULL, never 0.
             subscribers = None if stats.get("hiddenSubscriberCount") else count(stats.get("subscriberCount"))
             await conn.execute(
                 text(
                     "INSERT INTO account_snapshot (account_id, taken_at, reading_date, followers, posts_count) "
-                    "VALUES (:a, :at, :d, :f, :p) ON DUPLICATE KEY UPDATE taken_at = :at, followers = :f, posts_count = :p"
+                    "VALUES (:a, :at, :d, :f, :p) ON CONFLICT (account_id, reading_date) DO UPDATE SET taken_at = :at, followers = :f, posts_count = :p"
                 ),
                 {"a": self.account_id, "at": self.now, "d": self.today, "f": subscribers, "p": count(stats.get("videoCount"))},
             )
@@ -348,7 +348,7 @@ class YouTubePuller:
         await conn.execute(text(
             "INSERT INTO content_item (account_id, kind, external_id, title, url, published_at, duration_seconds, availability, origin) "
             "VALUES (:a, 'video', :e, :title, :url, :pub, :dur, :avail, 'manual') "
-            "ON DUPLICATE KEY UPDATE title = :title, url = :url, published_at = :pub, duration_seconds = :dur, availability = :avail"
+            "ON CONFLICT (account_id, external_id) DO UPDATE SET title = :title, url = :url, published_at = :pub, duration_seconds = :dur, availability = :avail"
         ), params)
         row = (await conn.execute(text("SELECT id, kind FROM content_item WHERE account_id = :a AND external_id = :e"), params)).one()
         item_id, kind = row
@@ -363,7 +363,7 @@ class YouTubePuller:
         await conn.execute(text(
             "INSERT INTO item_snapshot (content_item_id, taken_at, basis, source_ref, views, likes, comments) "
             "VALUES (:i, :at, 'cumulative', :ref, :views, :likes, :comments) "
-            "ON DUPLICATE KEY UPDATE taken_at = :at, views = :views, likes = :likes, comments = :comments"
+            "ON CONFLICT (source_ref) DO UPDATE SET taken_at = :at, views = :views, likes = :likes, comments = :comments"
         ), {"i": item_id, "at": self.now, "ref": self._stats_ref(key), "views": views,
             "likes": count(stats.get("likeCount")), "comments": count(stats.get("commentCount"))})
         description = snippet.get("description")
@@ -371,7 +371,7 @@ class YouTubePuller:
             if body:
                 await conn.execute(text(
                     "INSERT INTO content_text (content_item_id, kind, body, body_hash, fetched_at) "
-                    "VALUES (:i, :k, :b, :h, :now) ON DUPLICATE KEY UPDATE fetched_at = fetched_at"
+                    "VALUES (:i, :k, :b, :h, :now) ON CONFLICT DO NOTHING"
                 ), {"i": item_id, "k": kind_name, "b": body, "h": hashlib.sha256(body.encode()).hexdigest(), "now": self.now})
 
     def _stats_ref(self, key: str) -> str:
@@ -482,7 +482,8 @@ class YouTubePuller:
         video = self.videos.get(str(r.get("video")))
         if video is None:
             return False  # a video the listing did not show (private, say); not ours to guess at
-        day = r["day"]
+        # Google sends the day as text; asyncpg binds a date column only from a date.
+        day = date.fromisoformat(str(r["day"]))
 
         def num(name: str) -> int | None:
             value = r.get(name)
@@ -492,14 +493,14 @@ class YouTubePuller:
         await conn.execute(text(
             "INSERT INTO item_snapshot (content_item_id, taken_at, reading_date, basis, views, likes, comments, shares) "
             "VALUES (:i, :at, :d, 'daily', :views, :likes, :comments, :shares) "
-            "ON DUPLICATE KEY UPDATE taken_at = :at, basis = 'daily', views = :views, likes = :likes, comments = :comments, shares = :shares"
+            "ON CONFLICT (content_item_id, reading_date) DO UPDATE SET taken_at = :at, basis = 'daily', views = :views, likes = :likes, comments = :comments, shares = :shares"
         ), {**key, "at": self.now, "views": num("views"), "likes": num("likes"), "comments": num("comments"), "shares": num("shares")})
         snapshot_id = (await conn.execute(text(
             "SELECT id FROM item_snapshot WHERE content_item_id = :i AND reading_date = :d"), key)).scalar_one()
         await conn.execute(text(
             "INSERT INTO youtube_item_snapshot (item_snapshot_id, watch_time_minutes, average_view_duration, average_view_percentage, "
             "subscribers_gained, subscribers_lost) VALUES (:s, :w, :dur, :pct, :g, :l) "
-            "ON DUPLICATE KEY UPDATE watch_time_minutes = :w, average_view_duration = :dur, average_view_percentage = :pct, "
+            "ON CONFLICT (item_snapshot_id) DO UPDATE SET watch_time_minutes = :w, average_view_duration = :dur, average_view_percentage = :pct, "
             "subscribers_gained = :g, subscribers_lost = :l"
         ), {"s": snapshot_id, "w": rounded(r.get("estimatedMinutesWatched"), 2), "dur": num("averageViewDuration"),
             "pct": rounded(r.get("averageViewPercentage"), 2), "g": num("subscribersGained"), "l": num("subscribersLost")})
@@ -577,20 +578,20 @@ class YouTubePuller:
             for kind, referrer, views, minutes in traffic:
                 await conn.execute(text(
                     "INSERT INTO traffic_snapshot (item_snapshot_id, source_type, referrer, views, watch_time_minutes) "
-                    "VALUES (:s, :k, :r, :v, :m) ON DUPLICATE KEY UPDATE views = views + :v, watch_time_minutes = watch_time_minutes + :m"
+                    "VALUES (:s, :k, :r, :v, :m) ON CONFLICT (item_snapshot_id, source_type, referrer) DO UPDATE SET views = traffic_snapshot.views + :v, watch_time_minutes = traffic_snapshot.watch_time_minutes + :m"
                 ), {"s": sid, "k": kind[:50], "r": referrer, "v": views, "m": rounded(minutes, 2)})
             if terms is not FAILED:
                 await conn.execute(text("DELETE FROM search_term_snapshot WHERE item_snapshot_id = :s"), {"s": sid})
                 for term, views in terms:
                     await conn.execute(text(
                         "INSERT INTO search_term_snapshot (item_snapshot_id, term, views) VALUES (:s, :t, :v) "
-                        "ON DUPLICATE KEY UPDATE views = views + :v"), {"s": sid, "t": str(term)[:255], "v": views})
+                        "ON CONFLICT (item_snapshot_id, term) DO UPDATE SET views = search_term_snapshot.views + :v"), {"s": sid, "t": str(term)[:255], "v": views})
             if curve is not FAILED and curve is not None:
                 await conn.execute(text("DELETE FROM youtube_retention_point WHERE item_snapshot_id = :s"), {"s": sid})
                 for ratio, watch, relative in curve:
                     await conn.execute(text(
                         "INSERT INTO youtube_retention_point (item_snapshot_id, elapsed_ratio, audience_watch_ratio, "
-                        "relative_retention_performance) VALUES (:s, :e, :w, :r) ON DUPLICATE KEY UPDATE "
+                        "relative_retention_performance) VALUES (:s, :e, :w, :r) ON CONFLICT (item_snapshot_id, elapsed_ratio) DO UPDATE SET "
                         "audience_watch_ratio = :w, relative_retention_performance = :r"
                     ), {"s": sid, "e": Decimal(str(round(float(ratio), 2))), "w": rounded(watch, 5), "r": rounded(relative, 5)})
         if failures:
@@ -632,7 +633,7 @@ class YouTubePuller:
                 snippet = pl.get("snippet") or {}
                 await conn.execute(text(
                     "INSERT INTO youtube_playlist (id, account_id, title, item_count, updated_at) VALUES (:id, :a, :t, :n, :now) "
-                    "ON DUPLICATE KEY UPDATE title = :t, item_count = :n, updated_at = :now"),
+                    "ON CONFLICT (id) DO UPDATE SET title = :t, item_count = :n, updated_at = :now"),
                     {"id": pl["id"], "a": self.account_id, "t": (snippet.get("title") or "")[:255] or None,
                      "n": count((pl.get("contentDetails") or {}).get("itemCount")), "now": self.now})
                 await conn.execute(text("DELETE FROM youtube_playlist_item WHERE playlist_id = :p"), {"p": pl["id"]})
@@ -680,7 +681,7 @@ class YouTubePuller:
             async with self.engine.begin() as conn:
                 await conn.execute(text(
                     "INSERT INTO youtube_report_job (report_type_id, job_id, created_at) VALUES (:t, :j, :now) "
-                    "ON DUPLICATE KEY UPDATE job_id = :j"), {"t": reporting.REACH_REPORT, "j": job_id, "now": self.now})
+                    "ON CONFLICT (report_type_id) DO UPDATE SET job_id = :j"), {"t": reporting.REACH_REPORT, "j": job_id, "now": self.now})
             if made:
                 log.info("YouTube reach: asked Google for the daily reach report; the first arrives within a day or two")
         async with self.engine.connect() as conn:
@@ -726,13 +727,13 @@ class YouTubePuller:
         key = {"i": item_id, "d": day}
         await conn.execute(text(
             "INSERT INTO item_snapshot (content_item_id, taken_at, reading_date, basis, impressions) "
-            "VALUES (:i, :at, :d, 'daily', :imp) ON DUPLICATE KEY UPDATE impressions = :imp"),
+            "VALUES (:i, :at, :d, 'daily', :imp) ON CONFLICT (content_item_id, reading_date) DO UPDATE SET impressions = :imp"),
             {**key, "at": self.now, "imp": reach.impressions})
         snapshot_id = (await conn.execute(text(
             "SELECT id FROM item_snapshot WHERE content_item_id = :i AND reading_date = :d"), key)).scalar_one()
         await conn.execute(text(
             "INSERT INTO youtube_item_snapshot (item_snapshot_id, impressions_ctr) VALUES (:s, :c) "
-            "ON DUPLICATE KEY UPDATE impressions_ctr = :c"), {"s": snapshot_id, "c": rounded(reach.ctr, 6)})
+            "ON CONFLICT (item_snapshot_id) DO UPDATE SET impressions_ctr = :c"), {"s": snapshot_id, "c": rounded(reach.ctr, 6)})
 
     # ---- comments ---------------------------------------------------------
 

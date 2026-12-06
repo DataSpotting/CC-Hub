@@ -55,9 +55,9 @@ class CuratorPuller:
         report = CuratorReport()
         async with self.engine.begin() as conn:
             source_id = (await conn.execute(text("SELECT id FROM source WHERE name = :n"), {"n": SOURCE})).scalar_one()
-            run_id = (await conn.execute(text("INSERT INTO reading_run (source_id, batch_key, started_at) VALUES (:s, :k, :now)"),
+            run_id = (await conn.execute(text("INSERT INTO reading_run (source_id, batch_key, started_at) VALUES (:s, :k, :now) RETURNING id"),
                                          {"s": source_id, "k": f"posts:{self.now.isoformat()}:{uuid.uuid4().hex[:8]}",
-                                          "now": self.now})).lastrowid
+                                          "now": self.now})).scalar_one()
         error = None
         try:
             async for page in self.client.pages("posts"):
@@ -77,7 +77,7 @@ class CuratorPuller:
             if report.ok:
                 await conn.execute(text(
                     "INSERT INTO pull_cursor (source_id, stream, after_id, updated_at) VALUES (:s, :t, 0, :now) "
-                    "ON DUPLICATE KEY UPDATE updated_at = :now"), {"s": source_id, "t": COMPLETE, "now": self.now})
+                    "ON CONFLICT (source_id, stream) DO UPDATE SET updated_at = :now"), {"s": source_id, "t": COMPLETE, "now": self.now})
         return report
 
     async def _post(self, conn, p: dict[str, Any]) -> None:
@@ -101,7 +101,7 @@ class CuratorPuller:
         update = ", ".join(f"{c} = :{n}" for c, n in zip(columns[1:], names[1:], strict=True))
         await conn.execute(text(
             f"INSERT INTO curator_post ({', '.join(columns)}) VALUES ({', '.join(':' + n for n in names)}) "
-            f"ON DUPLICATE KEY UPDATE {update}"), values)
+            f"ON CONFLICT (scheduled_post_id) DO UPDATE SET {update}"), values)
         await conn.execute(text("DELETE FROM curator_rating_reason WHERE scheduled_post_id = :sp"), {"sp": values["sp"]})
         for reason in dict.fromkeys(r.strip()[:100] for r in rating.get("reasons") or [] if isinstance(r, str) and r.strip()):
             await conn.execute(text("INSERT INTO curator_rating_reason (scheduled_post_id, reason) VALUES (:sp, :r)"),

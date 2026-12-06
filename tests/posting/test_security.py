@@ -7,7 +7,7 @@ import base64
 import pytest
 from itsdangerous import URLSafeTimedSerializer
 
-from app.security import (
+from hub.posting.security import (
     _SESSION_SALT,
     decrypt_secret,
     encrypt_secret,
@@ -111,7 +111,7 @@ def test_a_token_signed_with_another_secret_is_rejected():
 
 
 def test_a_new_password_ends_every_session(monkeypatch):
-    from app import security
+    from hub.posting import security
 
     token = issue_session_token()
     monkeypatch.setattr(security.settings, "admin_password_hash", hash_password("a new one"))
@@ -125,7 +125,7 @@ def test_garbage_is_rejected():
 
 
 def test_an_expired_token_is_rejected(monkeypatch):
-    from app import security
+    from hub.posting import security
 
     monkeypatch.setattr(security.settings, "session_max_age_seconds", -1)
     assert read_session_token(issue_session_token()) is None
@@ -150,7 +150,7 @@ def test_an_expired_token_is_rejected(monkeypatch):
     ],
 )
 def test_hostile_next_urls_collapse_to_root(hostile):
-    from app.routes.auth import _safe_next
+    from hub.posting.routes.auth import _safe_next
 
     assert _safe_next(hostile) == "/"
 
@@ -159,7 +159,7 @@ def test_hostile_next_urls_collapse_to_root(hostile):
     "safe", ["/", "/quotes", "/compose?type=quote", "/settings#bluesky"]
 )
 def test_local_paths_are_preserved(safe):
-    from app.routes.auth import _safe_next
+    from hub.posting.routes.auth import _safe_next
 
     assert _safe_next(safe) == safe
 
@@ -174,7 +174,7 @@ def test_local_paths_are_preserved(safe):
 def test_media_paths_cannot_escape_their_root(tmp_path, escape):
     from fastapi import HTTPException
 
-    from app.routes.media import _resolve
+    from hub.posting.routes.media import _resolve
 
     (tmp_path / "inside.txt").write_text("fine")
 
@@ -184,7 +184,7 @@ def test_media_paths_cannot_escape_their_root(tmp_path, escape):
 
 
 def test_media_serves_a_file_inside_the_root(tmp_path):
-    from app.routes.media import _resolve
+    from hub.posting.routes.media import _resolve
 
     target = tmp_path / "card.png"
     target.write_bytes(b"png")
@@ -209,7 +209,7 @@ class _Clock:
 
 @pytest.fixture
 def throttle_settings(monkeypatch):
-    from app import security
+    from hub.posting import security
 
     monkeypatch.setattr(security.settings, "login_max_attempts", 3)
     monkeypatch.setattr(security.settings, "login_lockout_seconds", 60)
@@ -217,7 +217,7 @@ def throttle_settings(monkeypatch):
 
 
 def test_failures_below_the_limit_do_not_lock(throttle_settings):
-    from app.security import LoginThrottle
+    from hub.posting.security import LoginThrottle
 
     throttle = LoginThrottle(now=_Clock())
     for _ in range(2):
@@ -226,7 +226,7 @@ def test_failures_below_the_limit_do_not_lock(throttle_settings):
 
 
 def test_the_limit_locks_the_client_out(throttle_settings):
-    from app.security import LoginThrottle
+    from hub.posting.security import LoginThrottle
 
     throttle = LoginThrottle(now=_Clock())
     for _ in range(3):
@@ -237,7 +237,7 @@ def test_the_limit_locks_the_client_out(throttle_settings):
 
 
 def test_the_lockout_lifts_as_the_window_slides(throttle_settings):
-    from app.security import LoginThrottle
+    from hub.posting.security import LoginThrottle
 
     clock = _Clock()
     throttle = LoginThrottle(now=clock)
@@ -250,7 +250,7 @@ def test_the_lockout_lifts_as_the_window_slides(throttle_settings):
 
 
 def test_one_clients_failures_do_not_lock_another(throttle_settings):
-    from app.security import LoginThrottle
+    from hub.posting.security import LoginThrottle
 
     throttle = LoginThrottle(now=_Clock())
     for _ in range(3):
@@ -261,7 +261,7 @@ def test_one_clients_failures_do_not_lock_another(throttle_settings):
 
 
 def test_a_successful_login_clears_the_count(throttle_settings):
-    from app.security import LoginThrottle
+    from hub.posting.security import LoginThrottle
 
     throttle = LoginThrottle(now=_Clock())
     for _ in range(3):
@@ -274,7 +274,7 @@ def test_a_successful_login_clears_the_count(throttle_settings):
 def test_many_addresses_together_hit_the_overall_limit(throttle_settings):
     """A guesser spreading tries over many addresses stays under the per-address
     limit everywhere; the overall one stops it all the same."""
-    from app.security import LoginThrottle
+    from hub.posting.security import LoginThrottle
 
     clock = _Clock()
     throttle = LoginThrottle(now=clock)
@@ -291,7 +291,7 @@ def test_many_addresses_together_hit_the_overall_limit(throttle_settings):
 
 
 def test_the_overall_wait_lasts_until_one_failure_leaves_the_window(throttle_settings):
-    from app.security import LoginThrottle
+    from hub.posting.security import LoginThrottle
 
     clock = _Clock()
     throttle = LoginThrottle(now=clock)
@@ -305,7 +305,7 @@ def test_the_overall_wait_lasts_until_one_failure_leaves_the_window(throttle_set
 
 def test_stale_clients_are_forgotten_rather_than_accumulating(throttle_settings):
     """One entry per address, kept forever, is a slow leak on a 1 GB droplet."""
-    from app.security import LoginThrottle
+    from hub.posting.security import LoginThrottle
 
     clock = _Clock()
     throttle = LoginThrottle(now=clock)

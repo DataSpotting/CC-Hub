@@ -1,7 +1,7 @@
 """The collect -> trends -> score -> draft -> sync cycle, and its schedule.
 
 Inside ``serve`` the cycle runs on an interval; from Task Scheduler or a
-terminal it is ``python -m curator all``. Both call ``run_cycle``. A cycle
+terminal it is ``python -m hub.curator all``. Both call ``run_cycle``. A cycle
 missed while the PC slept is not made up: the next one collects whatever is
 new since, so nothing is lost by skipping.
 
@@ -20,9 +20,9 @@ from datetime import UTC, datetime, timedelta
 import httpx
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
-from curator import database, fulltext
-from curator import window as score_window
-from curator.collection import (
+from hub.curator import database, fulltext
+from hub.curator import window as score_window
+from hub.curator.collection import (
     CROSS_STATUS_KEY,
     CollectionReport,
     collect_articles,
@@ -30,23 +30,23 @@ from curator.collection import (
     get_state,
     set_state,
 )
-from curator.config import CuratorSettings
-from curator.crosstrends import CrossReport, build_clusters
-from curator.drafting import DraftReport, draft_client, draft_pending, platform_rules
-from curator.droplet import DropletClient, DropletError
-from curator.email_feed import collect_email
-from curator.foryou import ForYouReport
-from curator.foryou import refresh as refresh_for_you
-from curator.housekeeping import PruneResult, prune
-from curator.posting import SyncReport, sync
-from curator.scoring import (
+from hub.curator.config import CuratorSettings
+from hub.curator.crosstrends import CrossReport, build_clusters
+from hub.curator.drafting import DraftReport, draft_client, draft_pending, platform_rules
+from hub.curator.droplet import DropletClient, DropletError
+from hub.curator.email_feed import collect_email
+from hub.curator.foryou import ForYouReport
+from hub.curator.foryou import refresh as refresh_for_you
+from hub.curator.housekeeping import PruneResult, prune
+from hub.curator.posting import SyncReport, sync
+from hub.curator.scoring import (
     OllamaClient,
     ScoringReport,
     ollama_answers,
     score_pending,
     scoring_status,
 )
-from curator.timeutils import utcnow
+from hub.curator.timeutils import utcnow
 
 #: "foryou" follows "score": it ranks what scoring and folding just settled.
 #: "prune" is last and runs only when the last prune is a day old, so a PC that

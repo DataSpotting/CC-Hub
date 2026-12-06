@@ -18,8 +18,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from curator.collectors.base import USER_AGENT
-from curator.config import CuratorSettings
+from hub.curator.collectors.base import USER_AGENT
+from hub.curator.config import CuratorSettings
 
 CONNECT_SECONDS = 5.0
 #: The reader allows a page 75 seconds; this waits a little longer for its answer.

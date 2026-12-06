@@ -10,8 +10,8 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from PIL import Image
 
-from services import wikipedia_images
-from services.wikipedia_images import NoFreeImage, is_free_licence
+from hub.posting.services import wikipedia_images
+from hub.posting.services.wikipedia_images import NoFreeImage, is_free_licence
 
 
 def _jpeg() -> bytes:
@@ -120,8 +120,8 @@ async def test_an_oversized_download_is_removed(tmp_path):
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch):
-    from app import main as app_main
-    from app import security
+    from hub.posting import main as app_main
+    from hub.posting import security
 
     async def noop():
         return None
@@ -146,8 +146,8 @@ async def test_the_route_stores_the_photo_and_refuses_a_repeat(
 ):
     from sqlalchemy import select
 
-    from app.models import AuthorImage
-    from app.routes import quotes as quotes_route
+    from hub.posting.models import AuthorImage
+    from hub.posting.routes import quotes as quotes_route
 
     author_id = author.id  # read before any rollback expires the instance
     monkeypatch.setattr(quotes_route.settings, "media_root", tmp_path)
@@ -170,7 +170,7 @@ async def test_the_route_stores_the_photo_and_refuses_a_repeat(
 
 
 async def test_the_route_reports_a_non_free_photo(client, author, tmp_path, monkeypatch):
-    from app.routes import quotes as quotes_route
+    from hub.posting.routes import quotes as quotes_route
 
     monkeypatch.setattr(quotes_route.settings, "media_root", tmp_path)
     monkeypatch.setattr(
@@ -190,7 +190,7 @@ async def test_the_route_reports_a_non_free_photo(client, author, tmp_path, monk
 async def test_import_author_photo_stores_the_licence_and_credit(
     session, author, tmp_path, monkeypatch
 ):
-    from app.models import AuthorImage
+    from hub.posting.models import AuthorImage
 
     monkeypatch.setattr(wikipedia_images.settings, "media_root", tmp_path)
 
@@ -209,7 +209,7 @@ async def test_import_author_photo_stores_the_licence_and_credit(
 def select_images(author_id):
     from sqlalchemy import select
 
-    from app.models import AuthorImage
+    from hub.posting.models import AuthorImage
 
     return select(AuthorImage).where(AuthorImage.author_id == author_id)
 

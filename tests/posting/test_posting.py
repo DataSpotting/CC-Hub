@@ -5,11 +5,11 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import func, select
 
-from app.models import PostLog, Quote, ScheduledPost
-from app.timeutils import utcnow
-from services import posting_service
-from services.platforms.base import PlatformError, PostContent, PostResult
-from services.platforms.dryrun import DryRunAdapter
+from hub.posting.models import PostLog, Quote, ScheduledPost
+from hub.posting.services import posting_service
+from hub.posting.services.platforms.base import PlatformError, PostContent, PostResult
+from hub.posting.services.platforms.dryrun import DryRunAdapter
+from hub.posting.timeutils import utcnow
 
 
 class FailingAdapter(DryRunAdapter):
@@ -196,7 +196,7 @@ class SpyAdapter(DryRunAdapter):
         self.committed_before: int | None = None
 
     async def post(self, content: PostContent, options=None) -> PostResult:
-        import app.database as database
+        import hub.posting.database as database
 
         async with database.SessionLocal() as other:
             self.committed_before = (
@@ -366,8 +366,8 @@ async def test_a_retry_after_a_partial_failure_counts_once_and_resends_the_same_
     photo in the rotation -- a different card from the one already out."""
     from PIL import Image
 
-    from app.config import settings
-    from app.models import AuthorImage, PublishedPost
+    from hub.posting.config import settings
+    from hub.posting.models import AuthorImage, PublishedPost
 
     images = []
     for name in ("one.jpg", "two.jpg"):
@@ -429,8 +429,8 @@ async def test_plain_quote_post_carries_an_attached_photo(session, quotes, tmp_p
     sent from its public copy, which is what lets Instagram and Threads take it."""
     from PIL import Image
 
-    from app.config import settings
-    from services.content_builder import build_content, public_image_path
+    from hub.posting.config import settings
+    from hub.posting.services.content_builder import build_content, public_image_path
 
     monkeypatch.setattr(settings, "media_root", tmp_path)
     image = tmp_path / "uploads" / "author.png"
@@ -468,9 +468,9 @@ async def test_a_mastodon_post_flows_through_the_whole_pipeline(session, monkeyp
     real adapter over dry run, and one post_log row coming back."""
     import httpx
 
-    from app.models import ApiCredential
-    from app.security import encrypt_secret
-    from services.platforms import mastodon, registry
+    from hub.posting.models import ApiCredential
+    from hub.posting.security import encrypt_secret
+    from hub.posting.services.platforms import mastodon, registry
 
     monkeypatch.setattr(registry.settings, "dry_run", False)
 
@@ -530,7 +530,7 @@ def test_a_headline_never_exceeds_the_limit(author_length):
     300-character cap, rejected as invalid content. authors.name is 255, which
     keeps the budget positive today; this does not rely on that.
     """
-    from services.content_builder import _quote_headline
+    from hub.posting.services.content_builder import _quote_headline
 
     author = "A" * author_length if author_length else None
     headline = _quote_headline("B" * 500, author)
@@ -539,7 +539,7 @@ def test_a_headline_never_exceeds_the_limit(author_length):
 
 
 def test_a_headline_still_trims_on_a_word_boundary():
-    from services.content_builder import _quote_headline
+    from hub.posting.services.content_builder import _quote_headline
 
     text = "The quick brown fox jumps over the lazy dog. " * 20
     headline = _quote_headline(text, "Aesop")

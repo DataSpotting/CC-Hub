@@ -30,23 +30,29 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import form_values
-from app.config import settings
-from app.database import get_db
-from app.models import EngagementSnapshot, PostLog, PostTest, PublishedPost, ScheduledPost
-from app.security import require_curator_token
-from app.timeutils import utcnow
-from app.uploads import UploadRejected, save_upload
-from services import post_check, posting_service, summary_tones
-from services.content_builder import (
+from hub.posting import form_values
+from hub.posting.config import settings
+from hub.posting.database import get_db
+from hub.posting.models import (
+    EngagementSnapshot,
+    PostLog,
+    PostTest,
+    PublishedPost,
+    ScheduledPost,
+)
+from hub.posting.security import require_curator_token
+from hub.posting.services import post_check, posting_service, summary_tones
+from hub.posting.services.content_builder import (
     TOPIC_FORBIDDEN,
     extras_for,
     part_meta,
     thread_options,
 )
-from services.platforms import registry
-from services.platforms.base import PostContent
-from services.scheduler_service import scheduler_service
+from hub.posting.services.platforms import registry
+from hub.posting.services.platforms.base import PostContent
+from hub.posting.services.scheduler_service import scheduler_service
+from hub.posting.timeutils import utcnow
+from hub.posting.uploads import UploadRejected, save_upload
 
 logger = logging.getLogger(__name__)
 router = APIRouter(
@@ -467,7 +473,7 @@ async def create_post(body: CuratorPost, db: AsyncSession = Depends(get_db)):
 
 async def _ab_problem(db: AsyncSession, body: CuratorPost) -> str | None:
     """Why this version cannot be filed into its test, before anything is made."""
-    from services import ab_tests
+    from hub.posting.services import ab_tests
 
     if len(body.platforms) != 1:
         return "An A/B test goes to one platform, so both versions reach the same followers."
@@ -482,7 +488,7 @@ async def _ab_problem(db: AsyncSession, body: CuratorPost) -> str | None:
 
 async def _join_test(db: AsyncSession, ab: CuratorAB, post_id: int) -> None:
     """File the post into its test, making the test if this is the first version."""
-    from services import ab_tests
+    from hub.posting.services import ab_tests
 
     test = await db.scalar(select(PostTest.id).where(PostTest.external_ref == ab.ref))
     if test is None:

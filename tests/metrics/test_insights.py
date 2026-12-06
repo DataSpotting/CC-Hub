@@ -4,8 +4,9 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import text as sql
 
-from cypher_metrics.insights import emotions, posts as ps, text
-from test_web import login, scalar, site  # noqa: F401  (site is a fixture)
+from hub.metrics.insights import emotions, text
+from hub.metrics.insights import posts as ps
+from tests.metrics.test_web import login, scalar, site  # noqa: F401  (site is a fixture)
 
 TZ = ZoneInfo("America/Chicago")
 

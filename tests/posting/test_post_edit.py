@@ -11,9 +11,9 @@ from httpx import ASGITransport, AsyncClient
 from PIL import Image
 from sqlalchemy import select
 
-from app.config import settings
-from app.models import PostLog, ScheduledPost
-from app.timeutils import format_local_input, utcnow
+from hub.posting.config import settings
+from hub.posting.models import PostLog, ScheduledPost
+from hub.posting.timeutils import format_local_input, utcnow
 
 
 @pytest.fixture
@@ -26,7 +26,7 @@ def media(tmp_path, monkeypatch):
 @pytest.fixture
 def registered(monkeypatch):
     """The scheduler's register/unregister calls, recorded instead of run."""
-    from services.scheduler_service import scheduler_service
+    from hub.posting.services.scheduler_service import scheduler_service
 
     calls: dict[str, list] = {"register": [], "unregister": []}
     monkeypatch.setattr(
@@ -40,8 +40,8 @@ def registered(monkeypatch):
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch, registered):
-    from app import main as app_main
-    from app import security
+    from hub.posting import main as app_main
+    from hub.posting import security
 
     async def noop():
         return None
@@ -285,7 +285,7 @@ async def test_a_curator_post_check_uses_its_own_link_and_photos(client, session
 
 
 async def test_the_curator_reads_back_the_edited_wording(client, session, monkeypatch):
-    from app.config import settings as app_settings
+    from hub.posting.config import settings as app_settings
 
     monkeypatch.setattr(app_settings, "curator_api_token", "tok")
     post = await _curator_post(session)
@@ -346,7 +346,7 @@ async def test_an_image_edit_keeps_ticked_photos_and_drops_the_rest(client, sess
         session, content_type="image", custom_text=None, options={"image_paths": [first, second]}
     )
     # A copy from an earlier, failed attempt: it names photo one at position 0.
-    from services.content_builder import public_image_path
+    from hub.posting.services.content_builder import public_image_path
 
     stale = public_image_path(post.id, 0)
     _photo(stale)
@@ -665,8 +665,8 @@ async def test_an_edit_whose_photos_changed_meanwhile_is_refused(client, session
     """The kept photos are positions in the list read before the lock. If
     another save reordered it in between, those positions name other photos --
     so the save is refused rather than keeping the wrong ones."""
-    from app.database import SessionLocal
-    from app.routes import post_edit
+    from hub.posting.database import SessionLocal
+    from hub.posting.routes import post_edit
 
     first = _photo(media / "uploads" / "one.jpg")
     second = _photo(media / "uploads" / "two.jpg")

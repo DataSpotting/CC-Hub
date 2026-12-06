@@ -6,11 +6,14 @@ from pathlib import Path
 import httpx
 import pytest
 
-from cypher_metrics.config import Settings
-from cypher_metrics.youtube.client import (
-    QuotaExceeded, YouTubeApiError, YouTubeAuthError, YouTubeClient,
+from hub.metrics.config import Settings
+from hub.metrics.youtube.client import (
+    QuotaExceeded,
+    YouTubeApiError,
+    YouTubeAuthError,
+    YouTubeClient,
 )
-from cypher_metrics.youtube.probe import run_diagnosis, run_probe
+from hub.metrics.youtube.probe import run_diagnosis, run_probe
 
 SECRET = "client-secret-DO-NOT-LEAK"
 REFRESH = "refresh-token-DO-NOT-LEAK"
@@ -130,7 +133,7 @@ async def test_the_probe_uses_an_old_video_for_the_single_video_reports():
 
 
 def _auth_script():
-    path = Path(__file__).resolve().parent.parent / "scripts" / "youtube_auth.py"
+    path = Path(__file__).resolve().parents[2] / "scripts" / "metrics" / "youtube_auth.py"
     spec = importlib.util.spec_from_file_location("youtube_auth", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -167,7 +170,7 @@ async def test_round_two_asks_each_question_and_never_prints_a_secret():
 
 
 async def test_a_server_error_is_retried_then_told_with_what_was_asked(monkeypatch):
-    from cypher_metrics.youtube import client as client_module
+    from hub.metrics.youtube import client as client_module
 
     monkeypatch.setattr(client_module, "RETRY_DELAYS", (0.0, 0.0))
     g = FakeGoogle()
@@ -194,7 +197,7 @@ async def test_a_server_error_is_retried_then_told_with_what_was_asked(monkeypat
 
 
 async def test_a_refusal_is_not_retried(monkeypatch):
-    from cypher_metrics.youtube import client as client_module
+    from hub.metrics.youtube import client as client_module
 
     monkeypatch.setattr(client_module, "RETRY_DELAYS", (0.0, 0.0))
     g = FakeGoogle()

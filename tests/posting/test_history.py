@@ -4,12 +4,12 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
-from app.models import EngagementSnapshot, PublishedPost
-from app.timeutils import utcnow
-from services import engagement_service as eng
-from services import history_service as hist
-from services.platforms.base import PlatformError, RemotePost
-from tests.test_engagement import FakeAdapter, client  # noqa: F401  (client is a fixture)
+from hub.posting.models import EngagementSnapshot, PublishedPost
+from hub.posting.services import engagement_service as eng
+from hub.posting.services import history_service as hist
+from hub.posting.services.platforms.base import PlatformError, RemotePost
+from hub.posting.timeutils import utcnow
+from tests.posting.test_engagement import FakeAdapter, client  # noqa: F401  (client is a fixture)
 
 DAY = timedelta(days=1)
 

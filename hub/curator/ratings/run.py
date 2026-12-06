@@ -9,12 +9,12 @@ from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator.collection import get_state, set_state
-from curator.ratings import PROVIDERS
-from curator.ratings.report import Summary, summarise
-from curator.ratings.rows import ParseResult
-from curator.ratings.store import StoreResult, upsert_rows
-from curator.timeutils import utcnow
+from hub.curator.collection import get_state, set_state
+from hub.curator.ratings import PROVIDERS
+from hub.curator.ratings.report import Summary, summarise
+from hub.curator.ratings.rows import ParseResult
+from hub.curator.ratings.store import StoreResult, upsert_rows
+from hub.curator.timeutils import utcnow
 
 #: A provider's ratings change slowly and are pulled from a rate-limited source,
 #: so a second import inside this window needs ``--force``. Slightly under a
@@ -42,7 +42,7 @@ def state_key(provider: str) -> str:
 
 def ratings_dir() -> Path:
     """Where downloaded rating files are kept: ``ratings`` in the data folder."""
-    from curator.config import get_settings
+    from hub.curator.config import get_settings
 
     return get_settings().curator_data_dir / "ratings"
 

@@ -12,7 +12,11 @@ from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+# The repository root: where .env and media/ live, as they did before the
+# posting app moved into hub/posting/.
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+# The posting package itself, which carries its templates/ and static/.
+PACKAGE_DIR = Path(__file__).resolve().parent
 
 
 class Settings(BaseSettings):

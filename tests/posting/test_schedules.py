@@ -10,11 +10,16 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
-from app.models import Author, Quote, QuoteSchedule, ScheduledPost
-from app.timeutils import local_day_start, to_local, utcnow
-from services import automation_service, calendar_service, quote_service, schedule_clash
-from services.quote_service import QuotePool
-from services.settings_service import QuoteAutomation, automation_to_dict
+from hub.posting.models import Author, Quote, QuoteSchedule, ScheduledPost
+from hub.posting.services import (
+    automation_service,
+    calendar_service,
+    quote_service,
+    schedule_clash,
+)
+from hub.posting.services.quote_service import QuotePool
+from hub.posting.services.settings_service import QuoteAutomation, automation_to_dict
+from hub.posting.timeutils import local_day_start, to_local, utcnow
 
 #: A Tuesday morning, local. The pure tests count every run from it and never
 #: read the clock, so it does not matter whether it is past.
@@ -151,7 +156,7 @@ async def test_it_turns_itself_off_after_its_number_of_posts(session):
 
 
 async def test_the_scheduler_stops_the_series_at_its_end(session):
-    from services.scheduler_service import SchedulerService
+    from hub.posting.services.scheduler_service import SchedulerService
 
     config = QuoteAutomation(enabled=True, slots=["09:00"], platforms={"bluesky": {}}, end_kind="posts", end_posts=1)
     schedule = await automation_service.save(session, config)
@@ -167,7 +172,7 @@ async def test_the_scheduler_stops_the_series_at_its_end(session):
 
 
 async def test_a_successor_keeps_its_schedule(session):
-    from services.scheduler_service import SchedulerService
+    from hub.posting.services.scheduler_service import SchedulerService
 
     schedule = await automation_service.save(session, QuoteAutomation(enabled=True, platforms={"bluesky": {}}))
     head = await automation_service.apply(session, schedule)
@@ -262,7 +267,7 @@ def test_different_days_at_the_same_time_do_not_clash():
 
 @pytest.fixture(autouse=True)
 def no_scheduler(monkeypatch):
-    from services.scheduler_service import scheduler_service
+    from hub.posting.services.scheduler_service import scheduler_service
 
     monkeypatch.setattr(scheduler_service, "register", lambda *a, **k: None)
     monkeypatch.setattr(scheduler_service, "unregister", lambda *a, **k: None)
@@ -270,7 +275,7 @@ def no_scheduler(monkeypatch):
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch):
-    from app import main, security
+    from hub.posting import main, security
 
     async def noop():
         return None
@@ -396,7 +401,7 @@ async def test_a_schedule_running_low_warns(client, session):
 
 
 def test_the_author_list_reads_as_words():
-    from app.routes.automation import _who
+    from hub.posting.routes.automation import _who
 
     names = {1: "Seneca", 2: "Epictetus"}
     assert _who(QuoteAutomation(), names) == "Every author"

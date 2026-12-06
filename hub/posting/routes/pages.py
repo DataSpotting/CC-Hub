@@ -10,15 +10,13 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
-from app.database import get_db
-from app.models import PostLog, Quote, ScheduledPost
-from app.routes import automation as automation_routes
-from app.routes import results as results_routes
-from app.routes.calendar_view import active_posts, finished_posts
-from app.security import require_login
-from app.templating import templates
-from app.timeutils import to_local, utcnow
-from services import (
+from hub.posting.database import get_db
+from hub.posting.models import PostLog, Quote, ScheduledPost
+from hub.posting.routes import automation as automation_routes
+from hub.posting.routes import results as results_routes
+from hub.posting.routes.calendar_view import active_posts, finished_posts
+from hub.posting.security import require_login
+from hub.posting.services import (
     ab_tests,
     automation_service,
     calendar_service,
@@ -27,9 +25,11 @@ from services import (
     settings_service,
     token_refresh,
 )
-from services.platforms import registry
-from services.posting_service import normalise_platforms
-from services.scheduler_service import scheduler_service
+from hub.posting.services.platforms import registry
+from hub.posting.services.posting_service import normalise_platforms
+from hub.posting.services.scheduler_service import scheduler_service
+from hub.posting.templating import templates
+from hub.posting.timeutils import to_local, utcnow
 
 router = APIRouter(tags=["pages"])
 

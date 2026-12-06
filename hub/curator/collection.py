@@ -16,12 +16,12 @@ import httpx
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator.collectors import gdelt, google_news, newsapi, rss, trend_feeds
-from curator.collectors.base import CollectedArticle, CollectorError
-from curator.config import CuratorSettings
-from curator.ingest import IngestResult, store_articles
-from curator.models import AppState, Source, Trend, TrendCluster
-from curator.timeutils import utcnow
+from hub.curator.collectors import gdelt, google_news, newsapi, rss, trend_feeds
+from hub.curator.collectors.base import CollectedArticle, CollectorError
+from hub.curator.config import CuratorSettings
+from hub.curator.ingest import IngestResult, store_articles
+from hub.curator.models import AppState, Source, Trend, TrendCluster
+from hub.curator.timeutils import utcnow
 
 logger = logging.getLogger(__name__)
 

@@ -10,10 +10,10 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
-from app.models import AccountSnapshot, PostLog, ScheduledPost
-from services import engagement_service as eng
-from services.platforms import bluesky, facebook, instagram, mastodon, threads
-from services.platforms.base import PlatformError
+from hub.posting.models import AccountSnapshot, PostLog, ScheduledPost
+from hub.posting.services import engagement_service as eng
+from hub.posting.services.platforms import bluesky, facebook, instagram, mastodon, threads
+from hub.posting.services.platforms.base import PlatformError
 
 # A fixed Monday noon in New York (UTC-4): nothing here reads the real clock.
 NOW = datetime(2026, 6, 15, 16, 0)
@@ -21,8 +21,8 @@ DAY = timedelta(days=1)
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch):
-    from app import main as app_main
-    from app import security
+    from hub.posting import main as app_main
+    from hub.posting import security
 
     async def noop():
         return None
@@ -113,8 +113,8 @@ async def test_the_analytics_page_is_gone(client):
 
 
 def test_every_adapter_that_reads_numbers_can_say_followers():
-    from services.platforms import registry
-    from services.platforms.base import PlatformAdapter
+    from hub.posting.services.platforms import registry
+    from hub.posting.services.platforms.base import PlatformAdapter
 
     for name, cls in registry.ADAPTERS.items():
         if getattr(cls, "supports_metrics", False):

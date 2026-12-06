@@ -6,17 +6,17 @@ import httpx
 import pytest
 from sqlalchemy import func, select
 
-from curator.collection import (
+from hub.curator.collection import (
     NEWSAPI_USAGE_KEY,
     collect_articles,
     collect_trends,
     get_state,
     set_state,
 )
-from curator.collectors import google_trends, newsapi, rss
-from curator.collectors.base import CollectorError
-from curator.models import Article, Trend
-from curator.tests.conftest import NOW, fixture_bytes, make_source, mock_client
+from hub.curator.collectors import google_trends, newsapi, rss
+from hub.curator.collectors.base import CollectorError
+from hub.curator.models import Article, Trend
+from tests.curator.conftest import NOW, fixture_bytes, make_source, mock_client
 
 
 def test_parse_feed_reads_items_and_drops_linkless():

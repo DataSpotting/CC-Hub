@@ -21,14 +21,14 @@ from __future__ import annotations
 import math
 from collections import Counter
 
-from curator.ratings.normalise import (
+from hub.curator.ratings.normalise import (
     clean,
     mbfc_lean_score,
     mbfc_reliability_score,
     name_key,
     outlet_domain,
 )
-from curator.ratings.rows import ParseResult, RatingRow
+from hub.curator.ratings.rows import ParseResult, RatingRow
 
 PROVIDER = "mbfc"
 

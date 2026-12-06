@@ -16,9 +16,9 @@ import copy
 import re
 from dataclasses import dataclass
 
-from services.ab_tests import TestError
-from services.platforms import registry
-from services.posting_service import LINK_MARKER, link_placement_for
+from hub.posting.services.ab_tests import TestError
+from hub.posting.services.platforms import registry
+from hub.posting.services.posting_service import LINK_MARKER, link_placement_for
 
 #: What the button can change, in the order the form offers them.
 BUTTON_KINDS = ("photo", "meme", "link", "link_placement", "hashtags", "thread", "wording")
@@ -149,7 +149,7 @@ def make_pair(
 
 
 def test_name(kind: str, text: str | None) -> str:
-    from services.ab_tests import CHANGE_KINDS
+    from hub.posting.services.ab_tests import CHANGE_KINDS
 
     words = " ".join((text or "").split()[:6])
     return f"{CHANGE_KINDS[kind]}: {words}" if words else CHANGE_KINDS[kind]

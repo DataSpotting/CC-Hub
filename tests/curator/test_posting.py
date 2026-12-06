@@ -7,11 +7,11 @@ import uuid
 import pytest
 from sqlalchemy import func, select, text
 
-from curator import database, drafting, posting
-from curator.models import ArticleRating, ArticleScore, PublishedPost, Topic
-from curator.scoring import OllamaClient
-from curator.tests.conftest import NOW, make_article, make_source, mock_client
-from curator.tests.fakes import FakeDroplet, ollama_json
+from hub.curator import database, drafting, posting
+from hub.curator.models import ArticleRating, ArticleScore, PublishedPost, Topic
+from hub.curator.scoring import OllamaClient
+from tests.curator.conftest import NOW, make_article, make_source, mock_client
+from tests.curator.fakes import FakeDroplet, ollama_json
 
 
 @pytest.fixture
@@ -399,8 +399,8 @@ async def test_upgrade_adds_new_columns_to_a_phase_one_database(tmp_path):
 
 
 async def test_seed_fills_new_fields_on_old_rows_without_overwriting(session, settings):
-    from curator.models import Source
-    from curator.seed import seed
+    from hub.curator.models import Source
+    from hub.curator.seed import seed
 
     session.add(Source(name="NPR World", source_type="rss", config={"url": "https://x.test/f"},
                        credibility=0.9, is_active=True))

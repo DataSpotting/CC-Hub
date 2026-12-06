@@ -24,15 +24,19 @@ from sqlalchemy import func, select, update
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AuthorImage, PostLog, PublishedPost, Quote, ScheduledPost
-from app.timeutils import utcnow
-from app.uploads import discard
-from services import hashtags, thread_split
-from services.content_builder import ContentUnavailable, build_content, copy_variants
-from services.hashtags import fit_hashtags
-from services.platforms import registry
-from services.platforms.base import PlatformError, PostContent, PostResult
-from services.platforms.dryrun import DryRunAdapter
+from hub.posting.models import AuthorImage, PostLog, PublishedPost, Quote, ScheduledPost
+from hub.posting.services import hashtags, thread_split
+from hub.posting.services.content_builder import (
+    ContentUnavailable,
+    build_content,
+    copy_variants,
+)
+from hub.posting.services.hashtags import fit_hashtags
+from hub.posting.services.platforms import registry
+from hub.posting.services.platforms.base import PlatformError, PostContent, PostResult
+from hub.posting.services.platforms.dryrun import DryRunAdapter
+from hub.posting.timeutils import utcnow
+from hub.posting.uploads import discard
 
 logger = logging.getLogger(__name__)
 
@@ -621,7 +625,7 @@ async def _finish(
     # of its own (clear_post_media); a restart that loses the job is caught by
     # sweep_posted_media at the next startup.
     if has_media:
-        from services.scheduler_service import scheduler_service
+        from hub.posting.services.scheduler_service import scheduler_service
 
         scheduler_service.schedule_media_cleanup(post_id)
 

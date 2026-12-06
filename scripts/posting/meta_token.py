@@ -36,10 +36,10 @@ import os
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from services.platforms import facebook, threads
-from services.platforms.base import PlatformError
+from hub.posting.services.platforms import facebook, threads
+from hub.posting.services.platforms.base import PlatformError
 
 
 async def run(app_id: str, app_secret: str, user_token: str) -> int:

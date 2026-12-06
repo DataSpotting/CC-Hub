@@ -9,19 +9,19 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from app.models import PostComment, PublishedPost
-from app.timeutils import utcnow
-from services import engagement_service as eng
-from services.platforms import bluesky, facebook, instagram, mastodon, threads
-from services.platforms.base import (
+from hub.posting.models import PostComment, PublishedPost
+from hub.posting.services import engagement_service as eng
+from hub.posting.services.platforms import bluesky, facebook, instagram, mastodon, threads
+from hub.posting.services.platforms.base import (
     MAX_COMMENTS,
     Metrics,
     PlatformError,
     PostGone,
     RemoteComment,
 )
-from tests.test_engagement import FakeAdapter, _mock, _published
-from tests.test_export import AUTH, client  # noqa: F401 (the fixture)
+from hub.posting.timeutils import utcnow
+from tests.posting.test_engagement import FakeAdapter, _mock, _published
+from tests.posting.test_export import AUTH, client  # noqa: F401 (the fixture)
 
 DAY = timedelta(days=1)
 

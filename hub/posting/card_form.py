@@ -7,7 +7,7 @@ style is validated -- in strict mode, so bad input is a message on the form.
 
 from __future__ import annotations
 
-from services import image_service
+from hub.posting.services import image_service
 
 #: Style key -> form field.
 _FIELDS = {

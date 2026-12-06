@@ -9,14 +9,18 @@ from httpx import ASGITransport, AsyncClient
 from PIL import Image
 from sqlalchemy import select
 
-from app.config import settings
-from app.models import ScheduledPost
-from app.timeutils import utcnow
-from services import image_service, posting_service
-from services.content_builder import ContentUnavailable, build_content, public_image_path
-from services.platforms import instagram
-from services.platforms.base import PostContent
-from services.platforms.instagram import InstagramAdapter
+from hub.posting.config import settings
+from hub.posting.models import ScheduledPost
+from hub.posting.services import image_service, posting_service
+from hub.posting.services.content_builder import (
+    ContentUnavailable,
+    build_content,
+    public_image_path,
+)
+from hub.posting.services.platforms import instagram
+from hub.posting.services.platforms.base import PostContent
+from hub.posting.services.platforms.instagram import InstagramAdapter
+from hub.posting.timeutils import utcnow
 
 
 @pytest.fixture(autouse=True)
@@ -188,7 +192,7 @@ async def test_instagram_posts_a_cropped_copy_of_an_out_of_range_photo(monkeypat
 
 
 def _cleanup_job(post_id: int):
-    from services.scheduler_service import MEDIA_JOB_PREFIX, scheduler_service
+    from hub.posting.services.scheduler_service import MEDIA_JOB_PREFIX, scheduler_service
 
     return scheduler_service.scheduler.get_job(f"{MEDIA_JOB_PREFIX}{post_id}")
 
@@ -196,7 +200,7 @@ def _cleanup_job(post_id: int):
 async def test_files_are_deleted_a_minute_after_the_post_has_gone_out(session, tmp_path):
     from datetime import timedelta
 
-    from app.timeutils import aware_utcnow
+    from hub.posting.timeutils import aware_utcnow
 
     source = _photo(tmp_path / "upload.jpg")
     post = await _image_post(session, source)
@@ -282,7 +286,7 @@ async def test_the_startup_sweep_catches_a_lost_delete_job(session, tmp_path):
 async def test_files_are_kept_for_a_retry_when_the_post_did_not_fully_go_out(
     session, tmp_path, monkeypatch
 ):
-    from tests.test_posting import FailingAdapter
+    from tests.posting.test_posting import FailingAdapter
 
     source = _photo(tmp_path / "upload.jpg")
     post = await _image_post(session, source, platforms={"bluesky": {}, "mastodon": {}}, max_retries=0)
@@ -316,8 +320,8 @@ async def test_a_post_without_photos_has_no_files_to_clean_up(session):
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch):
-    from app import main as app_main
-    from app import security
+    from hub.posting import main as app_main
+    from hub.posting import security
 
     async def noop():
         return None
@@ -457,7 +461,7 @@ class _Recorder:
     """An adapter that only remembers what it was asked to post."""
 
     def __init__(self, name, max_images):
-        from services.platforms.dryrun import DryRunAdapter
+        from hub.posting.services.platforms.dryrun import DryRunAdapter
 
         self.inner = DryRunAdapter(None)
         self.name = name
@@ -465,14 +469,14 @@ class _Recorder:
         self.sent = None
 
     async def post(self, content, options=None):
-        from services.platforms.base import PostResult
+        from hub.posting.services.platforms.base import PostResult
 
         self.sent = list(content.image_paths)
         return PostResult(external_id=f"{self.name}-1", response={"ok": True})
 
 
 async def test_a_platform_gets_only_as_many_images_as_it_takes(session, tmp_path, monkeypatch):
-    from app.models import PostLog
+    from hub.posting.models import PostLog
 
     photos = [_photo(tmp_path / f"u{n}.jpg") for n in range(6)]
     post = await _image_post(
@@ -506,11 +510,11 @@ async def test_a_platform_gets_only_as_many_images_as_it_takes(session, tmp_path
 
 
 def test_each_platforms_image_cap():
-    from services.platforms.bluesky import BlueskyAdapter
-    from services.platforms.facebook import FacebookAdapter
-    from services.platforms.mastodon import MastodonAdapter
-    from services.platforms.reddit import RedditAdapter
-    from services.platforms.threads import ThreadsAdapter
+    from hub.posting.services.platforms.bluesky import BlueskyAdapter
+    from hub.posting.services.platforms.facebook import FacebookAdapter
+    from hub.posting.services.platforms.mastodon import MastodonAdapter
+    from hub.posting.services.platforms.reddit import RedditAdapter
+    from hub.posting.services.platforms.threads import ThreadsAdapter
 
     assert BlueskyAdapter.max_images == 4
     assert MastodonAdapter.max_images == 4
@@ -588,8 +592,8 @@ def test_instagram_validates_every_photo_not_just_the_first(monkeypatch):
 
 
 async def test_threads_posts_several_photos_as_a_carousel(monkeypatch):
-    from services.platforms import threads
-    from services.platforms.threads import ThreadsAdapter
+    from hub.posting.services.platforms import threads
+    from hub.posting.services.platforms.threads import ThreadsAdapter
 
     seen: list[dict] = []
     monkeypatch.setattr(threads, "CONTAINER_POLL_SECONDS", 0)
@@ -625,7 +629,7 @@ async def test_a_photo_on_a_text_post_passes_instagram_and_threads(
 ):
     """Before, the raw upload path was sent and both refused it: they fetch by
     URL, and only generated/ is public."""
-    from services.platforms.threads import ThreadsAdapter
+    from hub.posting.services.platforms.threads import ThreadsAdapter
 
     monkeypatch.setattr(settings, "public_base_url", "https://posts.example.com")
     source = _photo(settings.uploads_dir / "shot.png", fmt="PNG")

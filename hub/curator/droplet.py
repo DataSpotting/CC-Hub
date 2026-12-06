@@ -21,8 +21,8 @@ from urllib.parse import urlencode, urlsplit
 
 import httpx
 
-from curator import links
-from curator.config import CuratorSettings
+from hub.curator import links
+from hub.curator.config import CuratorSettings
 
 logger = logging.getLogger(__name__)
 

@@ -9,8 +9,8 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
-from app.models import Author, Quote
-from services.quote_search import escape_like, fold, parse_query
+from hub.posting.models import Author, Quote
+from hub.posting.services.quote_search import escape_like, fold, parse_query
 
 # --- the parser ---
 
@@ -52,8 +52,8 @@ def test_fold_and_escape():
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch):
-    from app import main as app_main
-    from app import security
+    from hub.posting import main as app_main
+    from hub.posting import security
 
     async def noop():
         return None

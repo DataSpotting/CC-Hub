@@ -14,8 +14,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from curator.config import CuratorSettings
-from curator.timeutils import local_to_utc
+from hub.curator.config import CuratorSettings
+from hub.curator.timeutils import local_to_utc
 
 #: The window's check runs this often, counted from its start.
 TICK = timedelta(minutes=30)

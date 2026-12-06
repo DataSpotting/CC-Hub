@@ -29,10 +29,10 @@ import asyncio
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from app.database import SessionLocal, dispose_engine
-from services import housekeeping
+from hub.posting.database import SessionLocal, dispose_engine
+from hub.posting.services import housekeeping
 
 
 async def run(args: argparse.Namespace) -> int:

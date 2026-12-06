@@ -7,10 +7,10 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
-from app.models import ScheduledPost
-from app.timeutils import format_local_input, utcnow
-from services import thread_marks
-from tests.test_threads import client  # noqa: F401  (fixture)
+from hub.posting.models import ScheduledPost
+from hub.posting.services import thread_marks
+from hub.posting.timeutils import format_local_input, utcnow
+from tests.posting.test_threads import client  # noqa: F401  (fixture)
 
 
 def test_dashes_split_the_text_whatever_the_line_breaks():

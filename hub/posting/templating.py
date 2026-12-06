@@ -10,11 +10,11 @@ import os
 
 from fastapi.templating import Jinja2Templates
 
-from app.config import PROJECT_ROOT, settings
-from app.timeutils import format_local, format_local_input, humanize_delta
-from services import post_kinds
+from hub.posting.config import PACKAGE_DIR, settings
+from hub.posting.services import post_kinds
+from hub.posting.timeutils import format_local, format_local_input, humanize_delta
 
-templates = Jinja2Templates(directory=str(PROJECT_ROOT / "templates"))
+templates = Jinja2Templates(directory=str(PACKAGE_DIR / "templates"))
 
 templates.env.filters["localtime"] = format_local
 templates.env.filters["localinput"] = format_local_input
@@ -27,7 +27,7 @@ templates.env.globals["metrics_url"] = settings.metrics_url.rstrip("/")
 templates.env.globals["curator_url"] = settings.curator_origin.rstrip("/")
 
 
-STATIC_ROOT = PROJECT_ROOT / "static"
+STATIC_ROOT = PACKAGE_DIR / "static"
 
 
 def static_url(path: str) -> str:

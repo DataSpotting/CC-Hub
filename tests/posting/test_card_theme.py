@@ -7,8 +7,13 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from PIL import Image
 
-from services import image_service, settings_service
-from services.image_service import PRESETS, hex_to_rgb, render_card_sync, rgb_to_hex
+from hub.posting.services import image_service, settings_service
+from hub.posting.services.image_service import (
+    PRESETS,
+    hex_to_rgb,
+    render_card_sync,
+    rgb_to_hex,
+)
 
 # --- hex <-> rgb ---
 
@@ -56,7 +61,7 @@ async def test_card_theme_round_trips_through_save(session):
 
 
 async def test_an_unparseable_stored_color_heals_to_the_default(session):
-    from app.models import AppSetting
+    from hub.posting.models import AppSetting
 
     session.add(
         AppSetting(
@@ -128,8 +133,8 @@ def test_render_card_sync_tints_the_photo_with_the_given_colors(tmp_path):
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch):
-    from app import main as app_main
-    from app import security
+    from hub.posting import main as app_main
+    from hub.posting import security
 
     async def noop():
         return None

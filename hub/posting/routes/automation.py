@@ -17,25 +17,23 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import card_form, form_values
-from app.database import get_db
-from app.models import AUTHOR_FIELDS, Author, Quote, QuoteSchedule, ScheduledPost
-from app.redirects import see_other
-from app.security import require_login
-from app.templating import templates
-from app.timeutils import format_local, to_local, utcnow
-from services import automation_service, quote_service, schedule_clash
-from services.platforms import registry
-from services.posting_service import normalise_platforms
-from services.quote_service import QuotePool
-from services.recurrence import (
+from hub.posting import card_form, form_values
+from hub.posting.database import get_db
+from hub.posting.models import AUTHOR_FIELDS, Author, Quote, QuoteSchedule, ScheduledPost
+from hub.posting.redirects import see_other
+from hub.posting.security import require_login
+from hub.posting.services import automation_service, quote_service, schedule_clash
+from hub.posting.services.platforms import registry
+from hub.posting.services.posting_service import normalise_platforms
+from hub.posting.services.quote_service import QuotePool
+from hub.posting.services.recurrence import (
     WEEKDAY_CODES,
     WEEKDAY_NAMES,
     describe_recurrence,
     occurrences_per_month,
 )
-from services.scheduler_service import scheduler_service
-from services.settings_service import (
+from hub.posting.services.scheduler_service import scheduler_service
+from hub.posting.services.settings_service import (
     DEFAULT_COOLDOWN_DAYS,
     MAX_END_POSTS,
     MAX_END_WEEKS,
@@ -43,6 +41,8 @@ from services.settings_service import (
     QuoteAutomation,
     normalise_slots,
 )
+from hub.posting.templating import templates
+from hub.posting.timeutils import format_local, to_local, utcnow
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["automation"])

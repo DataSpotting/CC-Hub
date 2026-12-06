@@ -17,11 +17,11 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
-from app.uploads import discard
-from services import content_builder, image_service, posting_service
-from services.platforms import registry
-from services.platforms.base import PlatformError, PostContent
+from hub.posting.config import settings
+from hub.posting.services import content_builder, image_service, posting_service
+from hub.posting.services.platforms import registry
+from hub.posting.services.platforms.base import PlatformError, PostContent
+from hub.posting.uploads import discard
 
 
 async def check_platforms(

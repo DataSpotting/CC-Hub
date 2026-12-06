@@ -12,15 +12,20 @@ from httpx import ASGITransport, AsyncClient
 from PIL import Image
 from sqlalchemy import select
 
-from app.config import settings
-from app.models import ScheduledPost
-from app.timeutils import format_local_input, utcnow
-from services import content_builder, gif_catalog, image_service, posting_service
-from services.platforms.base import PostContent, PostResult
-from services.platforms.bluesky import BlueskyAdapter
-from services.platforms.dryrun import DryRunAdapter
-from services.platforms.facebook import FacebookAdapter
-from services.platforms.mastodon import MastodonAdapter
+from hub.posting.config import settings
+from hub.posting.models import ScheduledPost
+from hub.posting.services import (
+    content_builder,
+    gif_catalog,
+    image_service,
+    posting_service,
+)
+from hub.posting.services.platforms.base import PostContent, PostResult
+from hub.posting.services.platforms.bluesky import BlueskyAdapter
+from hub.posting.services.platforms.dryrun import DryRunAdapter
+from hub.posting.services.platforms.facebook import FacebookAdapter
+from hub.posting.services.platforms.mastodon import MastodonAdapter
+from hub.posting.timeutils import format_local_input, utcnow
 
 
 def _gif_bytes(frames=3, size=(30, 30)) -> bytes:
@@ -161,8 +166,8 @@ async def test_only_a_giphy_id_is_accepted(giphy, bad):
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch):
-    from app import main as app_main
-    from app import security
+    from hub.posting import main as app_main
+    from hub.posting import security
 
     async def noop():
         return None

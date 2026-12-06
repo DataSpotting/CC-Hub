@@ -15,15 +15,15 @@ from httpx import ASGITransport, AsyncClient
 from PIL import Image
 from sqlalchemy import func, select
 
-from app import form_values
-from app.config import settings
-from app.models import ScheduledPost
-from app.timeutils import utcnow
+from hub.posting import form_values
+from hub.posting.config import settings
+from hub.posting.models import ScheduledPost
+from hub.posting.timeutils import utcnow
 
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch, tmp_path):
-    from app import main as app_main
+    from hub.posting import main as app_main
 
     async def noop():
         return None
@@ -39,7 +39,7 @@ async def client(engine, monkeypatch, tmp_path):
 
 @pytest_asyncio.fixture
 async def logged_in(client, monkeypatch):
-    from app import security
+    from hub.posting import security
 
     monkeypatch.setattr(security.settings, "admin_password_hash", security.hash_password("pw"))
     await client.post("/login", data={"password": "pw", "next": "/"})
@@ -146,7 +146,7 @@ async def test_odd_query_strings_are_not_a_500(logged_in, path):
 
 
 async def test_infinity_in_a_photo_crop_is_a_400(logged_in, session):
-    from app.models import Author, AuthorImage
+    from hub.posting.models import Author, AuthorImage
 
     author = Author(name="Somebody")
     session.add(author)

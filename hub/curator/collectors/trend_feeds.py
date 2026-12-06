@@ -24,14 +24,14 @@ from urllib.parse import quote, urlsplit
 import feedparser
 import httpx
 
-from curator.collectors import google_news, google_trends
-from curator.collectors.base import (
+from hub.curator.collectors import google_news, google_trends
+from hub.curator.collectors.base import (
     TIMEOUT_SECONDS,
     USER_AGENT,
     CollectedTrend,
     CollectorError,
 )
-from curator.config import CuratorSettings
+from hub.curator.config import CuratorSettings
 
 LIMIT = 25
 

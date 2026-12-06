@@ -32,12 +32,12 @@ from apscheduler.triggers.date import DateTrigger
 from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
-from app.database import SessionLocal
-from app.models import ScheduledPost
-from app.timeutils import aware_utcnow, to_aware_utc, utcnow
-from services import posting_service
-from services.recurrence import next_occurrence
+from hub.posting.config import settings
+from hub.posting.database import SessionLocal
+from hub.posting.models import ScheduledPost
+from hub.posting.services import posting_service
+from hub.posting.services.recurrence import next_occurrence
+from hub.posting.timeutils import aware_utcnow, to_aware_utc, utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -370,7 +370,7 @@ class SchedulerService:
     async def _read_metrics(self, published_id: int) -> None:
         """Never raises: a missed reading is taken by the next daily pass."""
         try:
-            from services import engagement_service
+            from hub.posting.services import engagement_service
 
             await engagement_service.read_one(published_id)
         except Exception:
@@ -383,7 +383,7 @@ class SchedulerService:
         its own. Imported here: it reaches the platform registry.
         """
         try:
-            from services import engagement_service
+            from hub.posting.services import engagement_service
 
             _report, later = await engagement_service.daily()
             self.schedule_metrics(later)
@@ -391,8 +391,8 @@ class SchedulerService:
             logger.exception("The engagement pass failed; posting is unaffected")
         # After the readings, so a test whose 7-day reading just came in closes today.
         try:
-            from app import database
-            from services import ab_tests
+            from hub.posting import database
+            from hub.posting.services import ab_tests
 
             async with database.SessionLocal() as session:
                 closed = await ab_tests.close_due(session, utcnow())
@@ -601,7 +601,7 @@ class SchedulerService:
         # getting a loop of its own. Imported here: token_refresh reaches the
         # platform registry, which the scheduler has no other need for.
         try:
-            from services import token_refresh
+            from hub.posting.services import token_refresh
 
             outcomes = await token_refresh.refresh_due_tokens()
             if outcomes:
@@ -744,7 +744,7 @@ class SchedulerService:
             return None
         if post.schedule_id is not None:
             # Imported here: automation_service imports this module.
-            from services import automation_service
+            from hub.posting.services import automation_service
 
             next_time = await automation_service.continue_series(session, post, sent=sent)
             if next_time is None:

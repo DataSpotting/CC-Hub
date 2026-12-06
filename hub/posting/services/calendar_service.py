@@ -18,11 +18,11 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from app.models import ScheduledPost
-from app.timeutils import local_day_start, to_local, to_utc
-from services import automation_service
-from services.posting_service import normalise_platforms
-from services.recurrence import next_occurrence
+from hub.posting.models import ScheduledPost
+from hub.posting.services import automation_service
+from hub.posting.services.posting_service import normalise_platforms
+from hub.posting.services.recurrence import next_occurrence
+from hub.posting.timeutils import local_day_start, to_local, to_utc
 
 #: Projections per series in one window. 24 slots a day for a whole month is
 #: 744, so this only stops something pathological, never a real schedule.

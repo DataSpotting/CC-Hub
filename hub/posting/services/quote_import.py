@@ -21,8 +21,8 @@ from dataclasses import dataclass, field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AUTHOR_FIELDS, Author, Quote
-from services import quote_service
+from hub.posting.models import AUTHOR_FIELDS, Author, Quote
+from hub.posting.services import quote_service
 
 logger = logging.getLogger(__name__)
 

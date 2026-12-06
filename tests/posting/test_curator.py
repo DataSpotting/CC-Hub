@@ -19,16 +19,16 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
-from app.config import settings
-from app.models import PostLog, PublishedPost, ScheduledPost
-from app.timeutils import utcnow
-from services import posting_service
-from services.platforms import facebook, threads
-from services.platforms.base import PlatformError, PostContent, PostResult
-from services.platforms.bluesky import BlueskyAdapter
-from services.platforms.dryrun import DryRunAdapter
-from services.platforms.facebook import FacebookAdapter
-from services.platforms.threads import ThreadsAdapter
+from hub.posting.config import settings
+from hub.posting.models import PostLog, PublishedPost, ScheduledPost
+from hub.posting.services import posting_service
+from hub.posting.services.platforms import facebook, threads
+from hub.posting.services.platforms.base import PlatformError, PostContent, PostResult
+from hub.posting.services.platforms.bluesky import BlueskyAdapter
+from hub.posting.services.platforms.dryrun import DryRunAdapter
+from hub.posting.services.platforms.facebook import FacebookAdapter
+from hub.posting.services.platforms.threads import ThreadsAdapter
+from hub.posting.timeutils import utcnow
 
 TOKEN = "curator-test-token-0123456789"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -43,7 +43,7 @@ DEFAULTS = {
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch):
-    from app import main as app_main
+    from hub.posting import main as app_main
 
     async def noop():
         return None
@@ -61,7 +61,7 @@ async def client(engine, monkeypatch):
 @pytest.fixture
 def registered(monkeypatch):
     """Record scheduler registrations instead of scheduling anything."""
-    from app.routes import curator as curator_routes
+    from hub.posting.routes import curator as curator_routes
 
     calls = {"register": [], "unregister": []}
     monkeypatch.setattr(
@@ -274,7 +274,7 @@ def test_link_placement_post_restores_the_in_text_link():
 
 def test_hashtags_are_fitted_after_the_link_is_placed():
     adapter = DryRunAdapter(BlueskyAdapter({}))
-    from services.platforms.bluesky import short_label
+    from hub.posting.services.platforms.bluesky import short_label
 
     # Bluesky counts a link as its short label. Room for about one short tag.
     text = "z" * (300 - len(short_label(LINK)) - 2 - 12)
@@ -500,7 +500,7 @@ def _iso(dt):
 async def test_a_post_can_be_scheduled_for_later(client, session, monkeypatch):
     from datetime import timedelta
 
-    from app.routes import curator as curator_routes
+    from hub.posting.routes import curator as curator_routes
 
     calls = []
     monkeypatch.setattr(curator_routes.scheduler_service, "register",
@@ -786,7 +786,7 @@ def _thread_content(**overrides) -> PostContent:
 
 
 def test_a_thread_s_link_goes_on_the_first_post_by_default():
-    from services.platforms.mastodon import MastodonAdapter
+    from hub.posting.services.platforms.mastodon import MastodonAdapter
 
     shaped = posting_service.shape_for_platform(_thread_content(), BlueskyAdapter({}), {})
     assert len(shaped.thread) > 1 and shaped.link_placement == "card"
@@ -916,8 +916,8 @@ async def test_two_posts_naming_one_photo_each_get_their_own_file(
 
 
 async def test_two_versions_with_one_ref_make_one_test(client, session, registered):
-    from app.models import PostTest
-    from services import ab_tests
+    from hub.posting.models import PostTest
+    from hub.posting.services import ab_tests
 
     ab = {"ref": "pair-0123456789", "change": "wording", "name": "Fed: question or statement",
           "expectation": "The question wins"}

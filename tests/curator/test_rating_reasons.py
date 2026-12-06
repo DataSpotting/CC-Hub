@@ -9,13 +9,13 @@ import pytest
 from markupsafe import escape
 from sqlalchemy import select, text
 
-from curator import posting
-from curator.articles import RatingRejected, rate_article, reasons_from, set_reasons
-from curator.models import RATING_REASONS, REASON_GROUPS, ArticleRating, PublishedPost
-from curator.scoring import build_messages, rating_examples
-from curator.tests import test_posts_page
-from curator.tests.conftest import NOW, make_article, make_source
-from curator.tests.test_posts_page import _draft, form, fresh
+from hub.curator import posting
+from hub.curator.articles import RatingRejected, rate_article, reasons_from, set_reasons
+from hub.curator.models import RATING_REASONS, REASON_GROUPS, ArticleRating, PublishedPost
+from hub.curator.scoring import build_messages, rating_examples
+from tests.curator import test_posts_page
+from tests.curator.conftest import NOW, make_article, make_source
+from tests.curator.test_posts_page import _draft, form, fresh
 
 LOCAL = {"origin": "http://127.0.0.1:8001"}
 
@@ -352,7 +352,7 @@ async def test_the_picker_opens_on_the_clean_up_list(web, session):
 
 
 def test_static_files_are_versioned_by_their_modification_time(tmp_path, monkeypatch):
-    from curator import web as web_module
+    from hub.curator import web as web_module
 
     monkeypatch.setattr(web_module, "STATIC_DIR", tmp_path)
     sheet = tmp_path / "curator.css"

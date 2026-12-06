@@ -124,7 +124,7 @@ def kind_of_scheduled(post) -> Kind:
     Thread-ness and the photo count live in its options. Imported here, not at
     the top: content_builder pulls in the whole posting stack.
     """
-    from services.content_builder import thread_options
+    from hub.posting.services.content_builder import thread_options
 
     options = post.options or {}
     return post_kind(

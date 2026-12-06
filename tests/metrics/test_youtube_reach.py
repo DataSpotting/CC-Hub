@@ -10,9 +10,9 @@ from decimal import Decimal
 import httpx
 import pytest
 
-from cypher_metrics.youtube import reporting
-from cypher_metrics.youtube.client import YouTubeError
-from test_youtube_puller import ACCESS, FakeGoogle, rows, run, video
+from hub.metrics.youtube import reporting
+from hub.metrics.youtube.client import YouTubeError
+from tests.metrics.test_youtube_puller import ACCESS, FakeGoogle, rows, run, video
 
 REPORTING = "https://youtubereporting.googleapis.com/v1"
 HEADER = "date,channel_id,video_id,subscribed_status,video_thumbnail_impressions,video_thumbnail_impressions_ctr"
@@ -160,7 +160,7 @@ async def test_a_channel_google_will_not_give_the_report_still_finishes_its_pull
 
 
 def test_a_video_has_a_click_through_rate_only_on_enough_impressions():
-    from cypher_metrics.insights import youtube as yti
+    from hub.metrics.insights import youtube as yti
 
     base = {"published": date(2026, 1, 1), "views": 500, "views_28": 400, "avp": 50.0, "likes": 5, "comments": 1,
             "shares": 0, "subs": 1, "impressions": 0, "rated": 0, "clicks": 0.0}

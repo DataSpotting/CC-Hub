@@ -2,7 +2,7 @@
 import math
 from datetime import date, datetime, timedelta
 
-from cypher_metrics.db import connect
+from hub.metrics.db import connect
 
 LAST_DAY = date(2026, 10, 30)
 NOW = datetime(2026, 10, 31, 3, 0)

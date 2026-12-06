@@ -9,8 +9,8 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
-from app.config import settings
-from services import meme_catalog, meme_ideas, ollama
+from hub.posting.config import settings
+from hub.posting.services import meme_catalog, meme_ideas, ollama
 
 
 def _template(source, tid, name, boxes=2):
@@ -92,8 +92,8 @@ async def test_captions_are_trimmed_to_size():
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch):
-    from app import main as app_main
-    from app import security
+    from hub.posting import main as app_main
+    from hub.posting import security
 
     async def noop():
         return None

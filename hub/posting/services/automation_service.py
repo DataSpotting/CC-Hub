@@ -25,17 +25,17 @@ from datetime import datetime, timedelta
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database import SessionLocal
-from app.models import QuoteSchedule, ScheduledPost
-from app.timeutils import local_day_start, to_local, utcnow
-from services.image_service import normalise_card_style
-from services.recurrence import next_occurrence
-from services.scheduler_service import scheduler_service
-from services.settings_service import (
+from hub.posting.database import SessionLocal
+from hub.posting.models import QuoteSchedule, ScheduledPost
+from hub.posting.services.image_service import normalise_card_style
+from hub.posting.services.recurrence import next_occurrence
+from hub.posting.services.scheduler_service import scheduler_service
+from hub.posting.services.settings_service import (
     QuoteAutomation,
     automation_from_dict,
     automation_to_dict,
 )
+from hub.posting.timeutils import local_day_start, to_local, utcnow
 
 logger = logging.getLogger(__name__)
 

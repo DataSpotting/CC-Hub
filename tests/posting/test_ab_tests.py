@@ -9,8 +9,8 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
-from app.config import settings
-from app.models import (
+from hub.posting.config import settings
+from hub.posting.models import (
     AccountSnapshot,
     EngagementSnapshot,
     PostComment,
@@ -19,7 +19,7 @@ from app.models import (
     PublishedPost,
     ScheduledPost,
 )
-from services import ab_tests
+from hub.posting.services import ab_tests
 
 T0 = datetime(2026, 10, 5, 9, 0)
 NOW = T0 + timedelta(days=9)
@@ -265,8 +265,8 @@ async def test_a_link_off_the_connected_platforms_is_refused(session):
 
 
 async def test_a_post_not_stored_yet_is_listed_from_the_account(session, monkeypatch):
-    from services.platforms import registry
-    from services.platforms.base import RemotePost
+    from hub.posting.services.platforms import registry
+    from hub.posting.services.platforms.base import RemotePost
 
     asked = []
 
@@ -292,7 +292,7 @@ async def test_a_post_not_stored_yet_is_listed_from_the_account(session, monkeyp
     async def no_reading(*args, **kwargs):
         return None
 
-    from services import engagement_service
+    from hub.posting.services import engagement_service
 
     monkeypatch.setitem(registry.ADAPTERS, "bluesky", FakeBluesky)
     monkeypatch.setattr(engagement_service, "read_one", no_reading)
@@ -311,8 +311,8 @@ async def test_a_post_not_stored_yet_is_listed_from_the_account(session, monkeyp
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch):
-    from app import main as app_main
-    from app import security
+    from hub.posting import main as app_main
+    from hub.posting import security
 
     async def noop():
         return None
@@ -328,7 +328,7 @@ async def client(engine, monkeypatch):
 
 
 async def test_a_test_is_started_from_ticked_results_and_shown(client, session):
-    from app.timeutils import utcnow
+    from hub.posting.timeutils import utcnow
 
     now = utcnow()
     a = await _post(session, at=now - timedelta(days=2))
@@ -400,7 +400,7 @@ async def test_excluding_closing_reopening_and_deleting(client, session):
 
 
 async def test_the_dashboard_shows_a_test_that_just_closed(client, session):
-    from app.timeutils import utcnow
+    from hub.posting.timeutils import utcnow
 
     now = utcnow()
     a = await _post(session, at=now - timedelta(days=8))

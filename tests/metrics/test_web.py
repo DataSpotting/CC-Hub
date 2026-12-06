@@ -6,11 +6,11 @@ import httpx
 import pytest
 from sqlalchemy import text
 
-from cypher_metrics import auth, vault
-from cypher_metrics.config import Settings
-from cypher_metrics.db import make_engine
-from cypher_metrics.web.app import create_app
-from dashboard_seed import LAST_DAY, seed
+from hub.metrics import auth, vault
+from hub.metrics.config import Settings
+from hub.metrics.db import make_engine
+from hub.metrics.web.app import create_app
+from tests.metrics.dashboard_seed import LAST_DAY, seed
 
 PASSWORD = "correct horse battery staple"
 HASH = auth.hash_password(PASSWORD)
@@ -247,7 +247,7 @@ async def test_a_value_with_spaces_inside_is_refused(site):
 
 
 async def test_pull_now_leaves_one_request_that_the_puller_takes_once(site):
-    from cypher_metrics.run import take_requests
+    from hub.metrics.run import take_requests
 
     client, s, engine, _ = site
     await login(client)
@@ -260,7 +260,7 @@ async def test_pull_now_leaves_one_request_that_the_puller_takes_once(site):
 
 
 async def test_the_puller_uses_a_key_saved_on_the_admin_page(site):
-    from cypher_metrics.run import current_settings
+    from hub.metrics.run import current_settings
 
     client, s, engine, _ = site
     await vault.save(engine, s, {"YOUTUBE_REFRESH_TOKEN": NEW_REFRESH}, LAST_DAY)
@@ -274,7 +274,7 @@ def test_the_setup_script_replaces_the_password_but_never_the_encryption_key():
     import importlib.util
     from pathlib import Path
 
-    spec = importlib.util.spec_from_file_location("dashboard_setup", Path(__file__).parent.parent / "scripts" / "dashboard_setup.py")
+    spec = importlib.util.spec_from_file_location("dashboard_setup", Path(__file__).resolve().parents[2] / "scripts" / "metrics" / "dashboard_setup.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     first, written = module.updated(["METRICS_DB_PASSWORD=x\n", "YOUTUBE_CLIENT_ID=y"], "scrypt:hash1")

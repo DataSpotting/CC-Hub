@@ -18,7 +18,8 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from . import emotions, posts as ps, text
+from . import emotions, text
+from . import posts as ps
 
 WEEK = timedelta(days=7)
 HISTORY_DAYS = 90

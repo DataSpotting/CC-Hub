@@ -79,9 +79,9 @@ class Settings(BaseSettings):
     curator_api_token: str = ""
     curator_timeout_seconds: float = 30.0
 
-    # --- The dashboard (``python -m cypher_metrics.web``). Made by
+    # --- The dashboard (``python -m hub.metrics.web``). Made by
     # ``scripts/dashboard_setup.py`` (run on the server); the page will not start without the first two.
-    #: scrypt hash of the dashboard password, ``scrypt:n:r:p:salt:hash`` (cypher_metrics.auth).
+    #: scrypt hash of the dashboard password, ``scrypt:n:r:p:salt:hash`` (hub.metrics.auth).
     metrics_password_hash: str = ""
     #: Signs the login cookie. A new one logs every browser out.
     metrics_session_secret: str = ""

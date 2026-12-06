@@ -9,16 +9,16 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
-from app.models import PostLog, ScheduledPost
-from app.timeutils import format_local_input, utcnow
-from services import posting_service
-from services.content_builder import build_content
-from services.platforms.base import PostContent
-from services.platforms.bluesky import BlueskyAdapter
-from services.platforms.facebook import FacebookAdapter
-from services.platforms.mastodon import MastodonAdapter
-from services.platforms.reddit import RedditAdapter
-from services.platforms.threads import ThreadsAdapter
+from hub.posting.models import PostLog, ScheduledPost
+from hub.posting.services import posting_service
+from hub.posting.services.content_builder import build_content
+from hub.posting.services.platforms.base import PostContent
+from hub.posting.services.platforms.bluesky import BlueskyAdapter
+from hub.posting.services.platforms.facebook import FacebookAdapter
+from hub.posting.services.platforms.mastodon import MastodonAdapter
+from hub.posting.services.platforms.reddit import RedditAdapter
+from hub.posting.services.platforms.threads import ThreadsAdapter
+from hub.posting.timeutils import format_local_input, utcnow
 
 NEARLY_FULL = "x" * 291  # Bluesky's 300: "\n\n#savings" is 10 more, one too many
 
@@ -133,9 +133,9 @@ async def test_an_auto_thread_post_sends_a_thread_only_where_needed(session, mon
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch):
-    from app import main as app_main
-    from app import security
-    from services.scheduler_service import scheduler_service
+    from hub.posting import main as app_main
+    from hub.posting import security
+    from hub.posting.services.scheduler_service import scheduler_service
 
     async def noop():
         return None

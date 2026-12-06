@@ -14,8 +14,8 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from PIL import Image
 
-from app.models import Author, AuthorImage
-from app.uploads import UploadRejected, save_upload
+from hub.posting.models import Author, AuthorImage
+from hub.posting.uploads import UploadRejected, save_upload
 
 PNG = b"\x89PNG\r\n\x1a\n"
 
@@ -35,9 +35,9 @@ def real_png(width: int = 8, height: int = 8, noise: bool = False) -> bytes:
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch, tmp_path):
-    from app import main as app_main
-    from app import security
-    from app.config import settings
+    from hub.posting import main as app_main
+    from hub.posting import security
+    from hub.posting.config import settings
 
     async def noop():
         return None

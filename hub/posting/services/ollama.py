@@ -13,7 +13,7 @@ from typing import Any
 
 import httpx
 
-from app.config import settings
+from hub.posting.config import settings
 
 #: Ollama generates without end by default; a model drifting inside a JSON schema
 #: then ran to the read timeout (the curator's lesson).

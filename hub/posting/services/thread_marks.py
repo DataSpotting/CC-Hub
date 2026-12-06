@@ -16,8 +16,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from services import content_builder
-from services.settings_service import parse_hashtag_list
+from hub.posting.services import content_builder
+from hub.posting.services.settings_service import parse_hashtag_list
 
 SPLIT = re.compile(r"^[ \t]*(?:-{3,}|[\u2013\u2014]+)[ \t]*$", re.MULTILINE)
 DIRECTIVE = re.compile(r"^[ \t]*@(photos?|tags?|hashtags?|topic)\b[ \t:]*(.*?)[ \t]*$", re.IGNORECASE)

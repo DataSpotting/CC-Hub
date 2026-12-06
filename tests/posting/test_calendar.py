@@ -11,9 +11,9 @@ from datetime import date, datetime, timedelta
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
-from app.models import ScheduledPost
-from app.timeutils import to_local, to_utc, utcnow
-from services import calendar_service
+from hub.posting.models import ScheduledPost
+from hub.posting.services import calendar_service
+from hub.posting.timeutils import to_local, to_utc, utcnow
 
 NOW = datetime(2025, 3, 5, 17, 0)  # 12:00 in New York, naive UTC
 
@@ -126,9 +126,9 @@ def test_a_bad_month_falls_back_to_this_one():
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch):
-    from app import main as app_main
-    from app import security
-    from services.scheduler_service import scheduler_service
+    from hub.posting import main as app_main
+    from hub.posting import security
+    from hub.posting.services.scheduler_service import scheduler_service
 
     async def noop():
         return None

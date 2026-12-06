@@ -10,17 +10,17 @@ from datetime import timedelta
 import httpx
 from sqlalchemy import func, select
 
-from curator import stories
-from curator.models import Article, ArticleRating, ArticleScore, PublishedPost
-from curator.scoring import OllamaClient, score_pending
-from curator.tests.conftest import (
+from hub.curator import stories
+from hub.curator.models import Article, ArticleRating, ArticleScore, PublishedPost
+from hub.curator.scoring import OllamaClient, score_pending
+from tests.curator.conftest import (
     NOW,
     make_article,
     make_rated_source,
     make_source,
     mock_client,
 )
-from curator.tests.test_scoring import GOOD
+from tests.curator.test_scoring import GOOD
 
 #: Headlines as the fake embedding model sees them: the Fed story three ways,
 #: close to one another; everything else points somewhere of its own.
@@ -193,7 +193,7 @@ async def test_the_page_lists_the_other_outlets_and_their_copies(web, session, s
 
 
 async def test_the_stories_command_previews_the_groups(session, settings, monkeypatch, capsys):
-    from curator import cli
+    from hub.curator import cli
 
     await _fed_story(session)
     real = httpx.AsyncClient

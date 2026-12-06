@@ -17,3 +17,8 @@ media/
 *.log
 .devserver.pid
 .devserver.log
+
+# The curator's local database, media and ratings file (hub/curator/data/).
+# Back it up; never commit it -- the MBFC file is MBFC's database.
+hub/curator/data/
+.venv-curator/

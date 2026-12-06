@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from curator.ratings.normalise import name_key, outlet_domain
+from hub.curator.ratings.normalise import name_key, outlet_domain
 
 ALIASES_PATH = Path(__file__).with_name("aliases.json")
 

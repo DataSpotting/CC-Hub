@@ -15,14 +15,14 @@ import json
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from sqlalchemy import select
 
-from app.database import SessionLocal, dispose_engine
-from app.models import PublishedPost
-from services.platforms import facebook, instagram, registry, threads
-from services.platforms.meta_graph import GRAPH_VERSION
+from hub.posting.database import SessionLocal, dispose_engine
+from hub.posting.models import PublishedPost
+from hub.posting.services.platforms import facebook, instagram, registry, threads
+from hub.posting.services.platforms.meta_graph import GRAPH_VERSION
 
 PLATFORMS = ("facebook", "instagram", "threads")
 

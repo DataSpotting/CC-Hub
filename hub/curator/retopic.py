@@ -22,15 +22,15 @@ from datetime import datetime, timedelta
 from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator.models import Article, PublishedPost, Topic
-from curator.scoring import (
+from hub.curator.models import Article, PublishedPost, Topic
+from hub.curator.scoring import (
     MAX_ARTICLE_CHARS,
     NO_TOPIC,
     OllamaClient,
     OllamaError,
     OllamaUnavailable,
 )
-from curator.timeutils import utcnow
+from hub.curator.timeutils import utcnow
 
 COMMIT_EVERY = 25
 EXAMPLES = 15

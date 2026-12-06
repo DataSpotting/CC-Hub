@@ -38,7 +38,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.models import (
+from hub.posting.models import (
     AccountSnapshot,
     EngagementSnapshot,
     PostComment,
@@ -48,7 +48,7 @@ from app.models import (
     PublishedPost,
     ScheduledPost,
 )
-from services.platforms import registry
+from hub.posting.services.platforms import registry
 
 #: What a test changes. One thing per test, or the result cannot be put down to it.
 CHANGE_KINDS: dict[str, str] = {
@@ -260,7 +260,7 @@ async def compare(
     session: AsyncSession, test: PostTest, *, prefer: int = PREFERRED_CHECKPOINT
 ) -> Comparison:
     """How each version did, platform by platform, at one checkpoint for all."""
-    from services.engagement_service import CHECKPOINTS
+    from hub.posting.services.engagement_service import CHECKPOINTS
 
     entries = await variant_posts(session, test)
     comparison = Comparison(preferred=prefer, platforms=[], waiting=sum(len(e.waiting) for e in entries))
@@ -474,7 +474,7 @@ async def add_scheduled(session: AsyncSession, test: PostTest, label: str, sched
 
 async def running_on(session: AsyncSession, platform: str, now: datetime) -> int:
     """Open tests with a post on ``platform`` going out, or gone out in the last week."""
-    from services.posting_service import normalise_platforms
+    from hub.posting.services.posting_service import normalise_platforms
 
     since = now - RUNNING_WINDOW
     running: set[int] = set(
@@ -658,7 +658,7 @@ async def find_by_link(session: AsyncSession, url: str, now: datetime, *, list_b
     A post found on the account this way is added as made by hand, exactly as the
     daily match would add it, and read once now so it has numbers to compare.
     """
-    from services import engagement_service
+    from hub.posting.services import engagement_service
 
     platform = await platform_of_link(session, url)
     rows = list(

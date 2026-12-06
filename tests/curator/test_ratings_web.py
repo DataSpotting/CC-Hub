@@ -4,18 +4,18 @@ from __future__ import annotations
 
 from sqlalchemy import select
 
-from curator.models import OutletRating, Source, SourceBridge
-from curator.ratings.link import link_source
-from curator.ratings.mbfc import parse_mbfc
-from curator.ratings.store import upsert_rows
-from curator.tests.conftest import (
+from hub.curator.models import OutletRating, Source, SourceBridge
+from hub.curator.ratings.link import link_source
+from hub.curator.ratings.mbfc import parse_mbfc
+from hub.curator.ratings.store import upsert_rows
+from tests.curator.conftest import (
     NOW,
     make_article,
     make_rated_source,
     make_source,
     rate_source,
 )
-from curator.tests.test_ratings import record
+from tests.curator.test_ratings import record
 
 ANY_TIME = "days=0"
 

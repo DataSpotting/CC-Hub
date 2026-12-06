@@ -2,10 +2,10 @@
 import pytest
 from sqlalchemy import text
 
-from cypher_metrics import shows
-from cypher_metrics.shows import Show
-from test_web import login, site  # noqa: F401 (the fixture)
-from test_youtube_puller import FakeGoogle, rows, run, video
+from hub.metrics import shows
+from hub.metrics.shows import Show
+from tests.metrics.test_web import login, site  # noqa: F401 (the fixture)
+from tests.metrics.test_youtube_puller import FakeGoogle, rows, run, video
 
 REPORT, PRAXIS, CLASH = Show(1, "Cypher Report", "CypherReport"), Show(2, "Praxis Run", "PraxisRun"), Show(3, "Cypher Clash", None)
 

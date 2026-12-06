@@ -7,10 +7,10 @@ import json
 import httpx
 from sqlalchemy import select
 
-from curator import retopic as retopic_module
-from curator.models import Article, ArticleRating, ArticleScore, PublishedPost, Topic
-from curator.scoring import OllamaClient
-from curator.tests.conftest import NOW, make_article, make_source, mock_client
+from hub.curator import retopic as retopic_module
+from hub.curator.models import Article, ArticleRating, ArticleScore, PublishedPost, Topic
+from hub.curator.scoring import OllamaClient
+from tests.curator.conftest import NOW, make_article, make_source, mock_client
 
 
 async def _topics(session):
@@ -141,7 +141,7 @@ async def test_an_unknown_topic_name_is_refused(session, settings):
 
 
 async def test_seed_adds_health_and_updates_an_unedited_science_description(session, settings):
-    from curator.seed import PREVIOUS_DESCRIPTIONS, TOPICS, seed
+    from hub.curator.seed import PREVIOUS_DESCRIPTIONS, TOPICS, seed
 
     science = next(t for t in TOPICS if t["name"] == "Science and Technology")
     session.add(Topic(name="Science and Technology", category="Science & Tech",

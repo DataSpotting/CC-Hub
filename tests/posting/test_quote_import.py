@@ -5,9 +5,14 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import func, select
 
-from app.models import Author, Quote
-from services import quote_import
-from services.quote_import import ImportProblem, import_csv, match_columns, tidy
+from hub.posting.models import Author, Quote
+from hub.posting.services import quote_import
+from hub.posting.services.quote_import import (
+    ImportProblem,
+    import_csv,
+    match_columns,
+    tidy,
+)
 
 
 def csv_bytes(text: str) -> bytes:

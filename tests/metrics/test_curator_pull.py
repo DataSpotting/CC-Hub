@@ -5,13 +5,13 @@ from datetime import datetime
 import httpx
 import pytest
 
-from cypher_metrics.config import Settings
-from cypher_metrics.curator_client import CuratorClient, CuratorError
-from cypher_metrics.curator_puller import CuratorPuller
-from cypher_metrics.db import make_engine
-from cypher_metrics.insights import text
-from test_puller import FakePosting, post, rows
-from test_puller import run as run_posting
+from hub.metrics.config import Settings
+from hub.metrics.curator_client import CuratorClient, CuratorError
+from hub.metrics.curator_puller import CuratorPuller
+from hub.metrics.db import make_engine
+from hub.metrics.insights import text
+from tests.metrics.test_puller import FakePosting, post, rows
+from tests.metrics.test_puller import run as run_posting
 
 NOW = datetime(2026, 11, 9, 12, 0)
 
@@ -105,7 +105,7 @@ async def test_the_posting_app_s_outlet_is_kept_and_the_story_joins_the_post(mig
     fake = FakeCurator()
     fake.posts = [item(1, 500)]
     await pull(migrated, fake)
-    from cypher_metrics.insights import posts as ps
+    from hub.metrics.insights import posts as ps
 
     engine = make_engine(migrated)
     try:

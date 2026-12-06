@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from app.config import settings
+from hub.posting.config import settings
 
 CONNECT_SECONDS = 5.0
 #: The reader allows a page 75 seconds; this waits a little longer for its answer.

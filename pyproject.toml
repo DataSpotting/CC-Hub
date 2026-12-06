@@ -1,9 +1,10 @@
 [tool.ruff]
 line-length = 90
 target-version = "py311"
-exclude = ["migrations/versions", ".venv"]
+exclude = ["migrations/versions", "legacy", ".venv"]
 
 [tool.ruff.lint]
+# The rules all three apps shared before the merge.
 select = [
     "E",    # pycodestyle
     "F",    # pyflakes
@@ -17,20 +18,23 @@ select = [
 ignore = [
     # Depends(...) in a default argument is the FastAPI idiom, not a bug.
     "B008",
-    # Quoted annotations are needed for the forward references in models.py.
+    # Quoted annotations are needed for the forward references in models.
     "UP037",
     # Long lines are already caught by E501 at the configured width.
     "E501",
 ]
 
+[tool.ruff.lint.isort]
+known-first-party = ["hub", "tests"]
+
 [tool.ruff.lint.per-file-ignores]
 # Scripts deliberately import after a sys.path insert.
-"scripts/*" = ["E402"]
+"scripts/**" = ["E402"]
 "migrations/env.py" = ["E402"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
-# Fixtures are function-scoped; see the note in tests/conftest.py.
+# Fixtures are function-scoped; see the note in tests/posting/conftest.py.
 asyncio_default_fixture_loop_scope = "function"
-testpaths = ["tests"]
+testpaths = ["tests/posting", "tests/curator", "tests/metrics"]
 filterwarnings = ["ignore::DeprecationWarning"]

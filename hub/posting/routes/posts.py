@@ -23,16 +23,20 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
-from app import card_form, form_values
-from app.config import settings
-from app.database import get_db
-from app.models import Author, AuthorImage, PostTest, Quote, QuoteSchedule, ScheduledPost
-from app.redirects import see_other
-from app.security import require_login
-from app.templating import templates
-from app.timeutils import format_local, format_local_input, parse_local_input, utcnow
-from app.uploads import UploadRejected, discard, save_upload
-from services import (
+from hub.posting import card_form, form_values
+from hub.posting.config import settings
+from hub.posting.database import get_db
+from hub.posting.models import (
+    Author,
+    AuthorImage,
+    PostTest,
+    Quote,
+    QuoteSchedule,
+    ScheduledPost,
+)
+from hub.posting.redirects import see_other
+from hub.posting.security import require_login
+from hub.posting.services import (
     ab_wording,
     article_text,
     automation_service,
@@ -47,10 +51,18 @@ from services import (
     summary_tones,
     thread_marks,
 )
-from services.platforms import registry
-from services.platforms.base import PlatformError, PostContent
-from services.recurrence import is_valid_recurrence, next_occurrence
-from services.scheduler_service import SERIES_HANDED_ON, scheduler_service
+from hub.posting.services.platforms import registry
+from hub.posting.services.platforms.base import PlatformError, PostContent
+from hub.posting.services.recurrence import is_valid_recurrence, next_occurrence
+from hub.posting.services.scheduler_service import SERIES_HANDED_ON, scheduler_service
+from hub.posting.templating import templates
+from hub.posting.timeutils import (
+    format_local,
+    format_local_input,
+    parse_local_input,
+    utcnow,
+)
+from hub.posting.uploads import UploadRejected, discard, save_upload
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["posts"])
@@ -509,7 +521,7 @@ def _shaping_notes(
     text: str, thread: dict | None, options: dict, platforms: dict, image_paths: list[str]
 ) -> tuple[list[str], list[str]]:
     """What each platform would refuse, and what it would quietly leave off."""
-    from services.content_builder import (
+    from hub.posting.services.content_builder import (
         extras_for,
         post_links,
         sendable_path,
@@ -935,7 +947,7 @@ async def create_post(
 
 def _ab_kinds() -> dict[str, str]:
     """What Make A/B test can change, with the labels the tests use."""
-    from services import ab_tests, ab_variants
+    from hub.posting.services import ab_tests, ab_variants
 
     return {k: ab_tests.CHANGE_KINDS[k] for k in ab_variants.BUTTON_KINDS}
 
@@ -948,8 +960,8 @@ async def _create_ab_test(db, form, *, platforms, custom_text, headline, options
     Which goes first alternates from test to test, so the second slot's handicap
     (followers who just saw the first) falls on A and B equally over time.
     """
-    from app.routes.post_edit import _copy_upload
-    from services import ab_tests, ab_variants
+    from hub.posting.routes.post_edit import _copy_upload
+    from hub.posting.services import ab_tests, ab_variants
 
     (platform, platform_options), = platforms.items()
     kind = str(form.get("ab_change") or "")

@@ -8,8 +8,8 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
-from app.config import Settings, settings
-from app.models import AccountSnapshot, EngagementSnapshot, PublishedPost
+from hub.posting.config import Settings, settings
+from hub.posting.models import AccountSnapshot, EngagementSnapshot, PublishedPost
 
 TOKEN = "metrics-test-token-0123456789"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -17,7 +17,7 @@ AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch):
-    from app import main as app_main
+    from hub.posting import main as app_main
 
     async def noop():
         return None
@@ -131,7 +131,7 @@ async def test_limit_is_bounded(client):
 
 
 async def test_posts_carry_links_recorded_or_worked_out(client, session):
-    from app.models import ScheduledPost
+    from hub.posting.models import ScheduledPost
 
     scheduled = ScheduledPost(source="manual", content_type="news_link", custom_text="see this",
                               platforms={"facebook": {}}, scheduled_time=datetime(2026, 9, 1, 9, 0), status="posted",

@@ -3,8 +3,8 @@ from datetime import date, datetime
 
 import pytest
 
-from cypher_metrics.insights import youtube as yti
-from test_web import login, site  # noqa: F401 (the fixture)
+from hub.metrics.insights import youtube as yti
+from tests.metrics.test_web import login, site  # noqa: F401 (the fixture)
 
 CURVE = [(i / 100, 1.0 - i / 200) for i in range(1, 101)]  # 99.5% at 1%, falling to 50% at the end
 

@@ -1,8 +1,8 @@
-"""Pull now: ``python -m cypher_metrics.pull [posting|youtube|curator]`` (all when no name is given).
+"""Pull now: ``python -m hub.metrics.pull [posting|youtube|curator]`` (all when no name is given).
 
-``python -m cypher_metrics.pull youtube --from 2026-07-01`` also re-reads YouTube's daily numbers from
+``python -m hub.metrics.pull youtube --from 2026-07-01`` also re-reads YouTube's daily numbers from
 that day on, for rows an earlier run could not store (the cursor never moves back).
-``python -m cypher_metrics.pull posting --reread`` reads every post and reading from the posting app
+``python -m hub.metrics.pull posting --reread`` reads every post and reading from the posting app
 again, for fields an earlier pull did not keep.
 """
 from __future__ import annotations
@@ -14,9 +14,9 @@ from datetime import date
 
 from . import vault
 from .config import get_settings
-from .db import make_engine
 from .curator_client import CuratorClient, CuratorError
 from .curator_puller import CuratorPuller
+from .db import make_engine
 from .posting_client import PostingClient, PostingError
 from .puller import Puller
 from .youtube.client import YouTubeClient, YouTubeError
@@ -93,7 +93,7 @@ async def pull_youtube(reread_from: date | None = None) -> int:
     return 0 if report.ok else 1
 
 
-USAGE = "Usage: python -m cypher_metrics.pull [posting [--reread] | youtube [--from YYYY-MM-DD] | curator]"
+USAGE = "Usage: python -m hub.metrics.pull [posting [--reread] | youtube [--from YYYY-MM-DD] | curator]"
 
 
 async def pull_once(which: str = "", reread_from: date | None = None, reread: bool = False) -> int:

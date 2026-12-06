@@ -20,13 +20,13 @@ from urllib.parse import urlencode
 import feedparser
 import httpx
 
-from curator.collectors.base import (
+from hub.curator.collectors.base import (
     TIMEOUT_SECONDS,
     USER_AGENT,
     CollectedArticle,
     CollectorError,
 )
-from curator.collectors.rss import entry_time
+from hub.curator.collectors.rss import entry_time
 
 ENDPOINT = "https://news.google.com/rss/search"
 #: Google's own search operator: only the last day.

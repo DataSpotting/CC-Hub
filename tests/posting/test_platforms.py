@@ -8,14 +8,14 @@ import httpx
 import pytest
 from PIL import Image
 
-from app.models import ApiCredential
-from app.security import encrypt_secret
-from services.platforms import mastodon, registry
-from services.platforms.base import PlatformError, PlatformField, PostContent
-from services.platforms.bluesky import BlueskyAdapter, count_graphemes
-from services.platforms.dryrun import DryRunAdapter
-from services.platforms.mastodon import MastodonAdapter
-from services.platforms.reddit import RedditAdapter
+from hub.posting.models import ApiCredential
+from hub.posting.security import encrypt_secret
+from hub.posting.services.platforms import mastodon, registry
+from hub.posting.services.platforms.base import PlatformError, PlatformField, PostContent
+from hub.posting.services.platforms.bluesky import BlueskyAdapter, count_graphemes
+from hub.posting.services.platforms.dryrun import DryRunAdapter
+from hub.posting.services.platforms.mastodon import MastodonAdapter
+from hub.posting.services.platforms.reddit import RedditAdapter
 
 
 @pytest.fixture

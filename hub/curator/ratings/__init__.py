@@ -9,9 +9,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from curator.ratings.mbfc import PROVIDER as MBFC
-from curator.ratings.mbfc import parse_mbfc
-from curator.ratings.rows import ParseResult
+from hub.curator.ratings.mbfc import PROVIDER as MBFC
+from hub.curator.ratings.mbfc import parse_mbfc
+from hub.curator.ratings.rows import ParseResult
 
 PROVIDERS: dict[str, Callable[[object], ParseResult]] = {
     MBFC: parse_mbfc,

@@ -25,13 +25,18 @@ from datetime import datetime
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator import trends as trend_service
-from curator.collectors.base import USER_AGENT
-from curator.config import CuratorSettings
-from curator.models import Trend, TrendCluster
-from curator.scoring import OllamaClient, OllamaError, OllamaUnavailable, ollama_timeout
-from curator.timeutils import utcnow
-from curator.words import tokens
+from hub.curator import trends as trend_service
+from hub.curator.collectors.base import USER_AGENT
+from hub.curator.config import CuratorSettings
+from hub.curator.models import Trend, TrendCluster
+from hub.curator.scoring import (
+    OllamaClient,
+    OllamaError,
+    OllamaUnavailable,
+    ollama_timeout,
+)
+from hub.curator.timeutils import utcnow
+from hub.curator.words import tokens
 
 logger = logging.getLogger(__name__)
 

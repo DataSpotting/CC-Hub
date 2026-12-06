@@ -7,10 +7,10 @@ import time
 
 import pytest
 
-from app.config import settings
-from app.models import ScheduledPost
-from app.timeutils import utcnow
-from services import housekeeping
+from hub.posting.config import settings
+from hub.posting.models import ScheduledPost
+from hub.posting.services import housekeeping
+from hub.posting.timeutils import utcnow
 
 DAY = 86400
 
@@ -146,7 +146,7 @@ def _load_script():
     import importlib.util
     from pathlib import Path
 
-    path = Path(__file__).resolve().parent.parent / "scripts" / "cleanup.py"
+    path = Path(__file__).resolve().parents[2] / "scripts" / "posting" / "cleanup.py"
     spec = importlib.util.spec_from_file_location("cleanup_script", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

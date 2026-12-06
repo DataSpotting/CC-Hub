@@ -10,11 +10,11 @@ from datetime import timedelta
 import httpx
 from sqlalchemy import func, select
 
-from curator import foryou
-from curator.collection import get_state
-from curator.models import Article, ArticleRating, PublishedPost
-from curator.stories import pack_vector
-from curator.tests.conftest import NOW, make_article, make_source, mock_client
+from hub.curator import foryou
+from hub.curator.collection import get_state
+from hub.curator.models import Article, ArticleRating, PublishedPost
+from hub.curator.stories import pack_vector
+from tests.curator.conftest import NOW, make_article, make_source, mock_client
 
 
 def unit(*xs: float) -> array:

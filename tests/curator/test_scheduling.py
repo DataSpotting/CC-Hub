@@ -8,17 +8,17 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from curator import posting
-from curator.droplet import DropletRejected
-from curator.models import PublishedPost
-from curator.tests.conftest import NOW, make_article, make_source
-from curator.tests.fakes import FakeDroplet
-from curator.timeutils import (
+from hub.curator import posting
+from hub.curator.droplet import DropletRejected
+from hub.curator.models import PublishedPost
+from hub.curator.timeutils import (
     format_local_input,
     local_to_utc,
     parse_local_input,
     quick_pick,
 )
+from tests.curator.conftest import NOW, make_article, make_source
+from tests.curator.fakes import FakeDroplet
 
 CHICAGO = ZoneInfo("America/Chicago")
 
@@ -227,7 +227,7 @@ async def test_cancel_returns_it_to_drafts_with_a_new_key(db, session, posting_s
 
 
 async def test_an_edit_made_on_the_droplet_becomes_the_approved_text(db, session, posting_settings):
-    from curator import drafting
+    from hub.curator import drafting
 
     post = await _post(session, scheduled_for=NOW + timedelta(hours=2), body="The model's draft.")
     post_id = post.id

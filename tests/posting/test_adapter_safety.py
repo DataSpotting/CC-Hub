@@ -11,15 +11,22 @@ import json
 import httpx
 import pytest
 
-from app.models import Author, Quote
-from services import hashtags, posting_service, quote_service
-from services.platforms import bluesky, facebook, mastodon, meta_graph, registry, threads
-from services.platforms.base import PlatformError, PostContent
-from services.platforms.bluesky import BlueskyAdapter
-from services.platforms.facebook import FacebookAdapter
-from services.platforms.mastodon import MastodonAdapter
-from services.platforms.reddit import RedditAdapter
-from services.platforms.threads import ThreadsAdapter
+from hub.posting.models import Author, Quote
+from hub.posting.services import hashtags, posting_service, quote_service
+from hub.posting.services.platforms import (
+    bluesky,
+    facebook,
+    mastodon,
+    meta_graph,
+    registry,
+    threads,
+)
+from hub.posting.services.platforms.base import PlatformError, PostContent
+from hub.posting.services.platforms.bluesky import BlueskyAdapter
+from hub.posting.services.platforms.facebook import FacebookAdapter
+from hub.posting.services.platforms.mastodon import MastodonAdapter
+from hub.posting.services.platforms.reddit import RedditAdapter
+from hub.posting.services.platforms.threads import ThreadsAdapter
 
 
 def _client(monkeypatch, module, handler, base):
@@ -307,7 +314,7 @@ async def test_a_quote_that_fits_threads_characters_but_not_its_bytes_is_not_pic
 
 
 def test_the_wrapper_bytes_match_what_is_posted():
-    from services.content_builder import format_quote_text
+    from hub.posting.services.content_builder import format_quote_text
 
     wrapped = format_quote_text("x", "A")
     assert len(wrapped.encode()) - 2 == quote_service.QUOTE_WRAPPER_BYTES

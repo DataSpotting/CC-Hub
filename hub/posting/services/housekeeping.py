@@ -28,8 +28,8 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
-from app.models import ScheduledPost
+from hub.posting.config import settings
+from hub.posting.models import ScheduledPost
 
 logger = logging.getLogger(__name__)
 

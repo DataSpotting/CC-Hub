@@ -42,7 +42,7 @@ class CuratorSettings(BaseSettings):
     #: Exact Host values ("192.168.1.208:8001") answered besides the local ones.
     #: Only with a password: they are how the page is reached from elsewhere.
     curator_allowed_hosts: str = ""
-    #: From ``python -m curator hash-password``. Blank: no login, localhost only.
+    #: From ``python -m hub.curator hash-password``. Blank: no login, localhost only.
     curator_password_hash: str = ""
     #: Signs the login cookie. Changing it logs every browser out.
     curator_session_secret: str = ""
@@ -71,7 +71,7 @@ class CuratorSettings(BaseSettings):
     wide_trend_boards: int = 3
     #: Cosine similarity at which two outlets' headlines are one story, folded
     #: into the copy from the better-rated outlet (``curator.stories``). Tune it
-    #: with ``python -m curator stories --dry-run``.
+    #: with ``python -m hub.curator stories --dry-run``.
     story_match_threshold: float = 0.85
 
     # --- Ollama ---
@@ -265,25 +265,25 @@ class CuratorSettings(BaseSettings):
         Checked when serving, not on loading: ``hash-password`` has to run with
         the very settings that are missing a hash.
         """
-        from curator.auth import valid_hash
+        from hub.curator.auth import valid_hash
 
         problems = []
         if self.login_enabled:
             if not valid_hash(self.curator_password_hash.strip()):
                 problems.append("CURATOR_PASSWORD_HASH is not one made by "
-                                "`python -m curator hash-password`.")
+                                "`python -m hub.curator hash-password`.")
             if len(self.curator_session_secret.strip()) < 32:
                 problems.append("CURATOR_SESSION_SECRET must be at least 32 characters; "
-                                "`python -m curator hash-password` prints one.")
+                                "`python -m hub.curator hash-password` prints one.")
         else:
             if self.allowed_hosts:
                 problems.append("CURATOR_ALLOWED_HOSTS opens the page to other machines, "
                                 "so it needs a login: set CURATOR_PASSWORD_HASH and "
-                                "CURATOR_SESSION_SECRET (`python -m curator hash-password`).")
+                                "CURATOR_SESSION_SECRET (`python -m hub.curator hash-password`).")
             if self.curator_host.strip().lower() not in ("127.0.0.1", "localhost", "::1"):
                 problems.append(f"CURATOR_HOST={self.curator_host} listens beyond this computer, "
                                 "so it needs a login: set CURATOR_PASSWORD_HASH and "
-                                "CURATOR_SESSION_SECRET (`python -m curator hash-password`).")
+                                "CURATOR_SESSION_SECRET (`python -m hub.curator hash-password`).")
         feed_token = self.email_feed_token.strip()
         if feed_token and feed_token in (self.curator_api_token.strip(), self.metrics_api_token.strip()):
             problems.append("EMAIL_FEED_TOKEN must be its own secret: it is the same as "

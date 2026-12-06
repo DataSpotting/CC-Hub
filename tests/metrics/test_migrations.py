@@ -1,13 +1,13 @@
 import pymysql
 import pytest
 
-from cypher_metrics import migrate
+from hub.metrics import migrate
 
 
 @pytest.fixture(scope="module")
 def conn(mysql_server):
-    from cypher_metrics.db import connect
-    from cypher_metrics.config import Settings
+    from hub.metrics.config import Settings
+    from hub.metrics.db import connect
 
     mysql_server["admin"].cursor().execute("CREATE DATABASE mig CHARACTER SET utf8mb4")
     c = connect(settings=Settings(_env_file=None, metrics_db_port=mysql_server["port"], metrics_db_user="root",

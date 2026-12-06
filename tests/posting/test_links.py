@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from services import posting_service
-from services.platforms.base import PlatformError, PostContent
-from services.platforms.bluesky import BlueskyAdapter, short_label
-from services.platforms.facebook import FacebookAdapter
-from services.platforms.mastodon import MastodonAdapter
-from services.platforms.threads import ThreadsAdapter
+from hub.posting.services import posting_service
+from hub.posting.services.platforms.base import PlatformError, PostContent
+from hub.posting.services.platforms.bluesky import BlueskyAdapter, short_label
+from hub.posting.services.platforms.facebook import FacebookAdapter
+from hub.posting.services.platforms.mastodon import MastodonAdapter
+from hub.posting.services.platforms.threads import ThreadsAdapter
 
 A = "https://www.reuters.com/markets/us/fed-holds-rates-steady-2026-10-05/"
 B = "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261005a.htm"
@@ -92,7 +92,7 @@ def test_a_closing_link_keeps_words_with_it():
 
 
 async def test_the_check_names_threads_for_a_link_in_its_first_post(session):
-    from services import post_check
+    from hub.posting.services import post_check
 
     content = PostContent(text="Read [link 1]\n\nMore.", thread=["Read [link 1]", "More."], link=A)
     verdicts = await post_check.check_platforms(
@@ -111,15 +111,15 @@ import pytest_asyncio  # noqa: E402
 from httpx import ASGITransport, AsyncClient  # noqa: E402
 from sqlalchemy import select  # noqa: E402
 
-from app.models import ScheduledPost  # noqa: E402
-from app.timeutils import format_local_input, utcnow  # noqa: E402
+from hub.posting.models import ScheduledPost  # noqa: E402
+from hub.posting.timeutils import format_local_input, utcnow  # noqa: E402
 
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch):
-    from app import main as app_main
-    from app import security
-    from services.scheduler_service import scheduler_service
+    from hub.posting import main as app_main
+    from hub.posting import security
+    from hub.posting.services.scheduler_service import scheduler_service
 
     async def noop():
         return None

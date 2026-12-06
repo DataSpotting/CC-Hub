@@ -5,9 +5,9 @@ import httpx
 import pytest
 from sqlalchemy import text
 
-from cypher_metrics.db import make_engine
-from cypher_metrics.posting_client import PostingClient, PostingError
-from cypher_metrics.puller import Puller
+from hub.metrics.db import make_engine
+from hub.metrics.posting_client import PostingClient, PostingError
+from hub.metrics.puller import Puller
 
 NOW = datetime(2026, 10, 28, 12, 0)
 
@@ -183,7 +183,7 @@ async def test_a_post_without_a_platform_id_is_kept_under_its_own_id(migrated, f
 
 
 async def test_a_complete_pull_is_marked_and_a_partial_one_is_not(migrated, fake):
-    from cypher_metrics.run import last_ok_pull
+    from hub.metrics.run import last_ok_pull
 
     fake.posts = [post(1)]
     fake.engagement = [reading(1, 99)]
@@ -208,7 +208,7 @@ async def test_the_analysis_details_and_reach_are_kept_and_filled_in_on_a_reread
     assert (await rows(migrated, "SELECT reach FROM item_snapshot")) == [(None,)]
 
     fake.engagement = [reading(1, 1, "facebook", reach=340)]  # the posting app now sends reach
-    from cypher_metrics.pull import reread_posting
+    from hub.metrics.pull import reread_posting
 
     engine = make_engine(migrated)
     try:
@@ -232,7 +232,7 @@ async def test_author_card_links_and_a_threads_opening_post_are_kept_and_filled_
                        card_preset="portrait", card_theme="#123456|#abcdef", card_layout="overlay",
                        link_count=1, link_placement="card")]
     fake.engagement = [reading(1, 1, head={"likes": 3, "reposts": 1, "replies": 0, "quotes": 0, "views": None, "saves": None})]
-    from cypher_metrics.pull import reread_posting
+    from hub.metrics.pull import reread_posting
 
     engine = make_engine(migrated)
     try:
@@ -247,7 +247,7 @@ async def test_author_card_links_and_a_threads_opening_post_are_kept_and_filled_
 
 
 async def test_youtube_videos_a_post_linked_to_are_kept_and_replaced_on_a_reread(migrated, fake):
-    from cypher_metrics.puller import youtube_ids
+    from hub.metrics.puller import youtube_ids
 
     assert youtube_ids(["https://youtu.be/dQw4w9WgXcQ?t=3", "x https://www.youtube.com/watch?feature=a&v=abcdefghijk y",
                         "https://m.youtube.com/shorts/ABCDEFGHIJK", "youtube.com/watch?v=short", "https://youtu.be/dQw4w9WgXcQ",
@@ -257,7 +257,7 @@ async def test_youtube_videos_a_post_linked_to_are_kept_and_replaced_on_a_reread
     assert sorted(await rows(migrated, "SELECT video_id FROM posting_video_link")) == [("ABCDEFGHIJK",), ("dQw4w9WgXcQ",)]
 
     fake.posts = [post(1, link_urls=["https://news.example/a"], text="no video now")]
-    from cypher_metrics.pull import reread_posting
+    from hub.metrics.pull import reread_posting
 
     engine = make_engine(migrated)
     try:

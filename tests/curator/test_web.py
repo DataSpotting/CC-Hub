@@ -5,9 +5,14 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import func, select
 
-from curator.articles import ArticleFilters, RatingRejected, list_articles, rate_article
-from curator.housekeeping import prune
-from curator.models import (
+from hub.curator.articles import (
+    ArticleFilters,
+    RatingRejected,
+    list_articles,
+    rate_article,
+)
+from hub.curator.housekeeping import prune
+from hub.curator.models import (
     Article,
     ArticleRating,
     ArticleScore,
@@ -16,8 +21,8 @@ from curator.models import (
     Topic,
     Trend,
 )
-from curator.tests.conftest import NOW, make_article, make_source
-from curator.timeutils import format_local, utcnow
+from hub.curator.timeutils import format_local, utcnow
+from tests.curator.conftest import NOW, make_article, make_source
 
 LOCAL = {"origin": "http://127.0.0.1:8001"}
 
@@ -291,7 +296,7 @@ def test_format_local_avoids_platform_specific_strftime():
 
 
 async def test_seed_is_idempotent(session, settings):
-    from curator.seed import seed
+    from hub.curator.seed import seed
 
     first = await seed(session, settings)
     second = await seed(session, settings)
@@ -306,7 +311,7 @@ async def test_seed_is_idempotent(session, settings):
 
 
 async def test_seed_turns_off_the_old_newsapi_searches(session, settings):
-    from curator.seed import seed
+    from hub.curator.seed import seed
 
     old = await make_source(session, "NewsAPI: Business", source_type="newsapi",
                             config={"query": "earnings"})
@@ -320,8 +325,8 @@ async def test_seed_turns_off_the_old_newsapi_searches(session, settings):
 
 
 async def test_seed_upgrades_untouched_descriptions_only(session, settings):
-    from curator.models import Topic
-    from curator.seed import PREVIOUS_DESCRIPTIONS, TOPICS, seed
+    from hub.curator.models import Topic
+    from hub.curator.seed import PREVIOUS_DESCRIPTIONS, TOPICS, seed
 
     session.add_all([
         Topic(name="Geopolitics", description=PREVIOUS_DESCRIPTIONS["Geopolitics"][0]),
@@ -340,7 +345,7 @@ async def test_seed_upgrades_untouched_descriptions_only(session, settings):
 
 
 async def test_the_header_links_to_the_posting_and_metrics_apps_only_when_set(web, monkeypatch):
-    from curator.config import get_settings
+    from hub.curator.config import get_settings
 
     page = (await web.get("/sources")).text
     assert "Metrics ↗" not in page

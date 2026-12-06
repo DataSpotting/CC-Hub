@@ -18,9 +18,9 @@ from urllib.parse import urlsplit
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator.models import Article, OutletRating, Source, SourceBridge
-from curator.ratings.aliases import load_aliases
-from curator.ratings.normalise import domain_of, domain_suffixes, name_key
+from hub.curator.models import Article, OutletRating, Source, SourceBridge
+from hub.curator.ratings.aliases import load_aliases
+from hub.curator.ratings.normalise import domain_of, domain_suffixes, name_key
 
 #: Google News links name Google, not the outlet; the outlet's own address
 #: only replaces them when a post is drafted.

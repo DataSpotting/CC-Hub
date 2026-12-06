@@ -38,7 +38,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from services import page_reader
+from hub.posting.services import page_reader
 
 logger = logging.getLogger(__name__)
 

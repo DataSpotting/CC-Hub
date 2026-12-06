@@ -10,11 +10,11 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from curator import drafting, export, fulltext, jobs, links, posting, scoring, tones
-from curator.collection import get_state
-from curator.models import Article, PublishedPost
-from curator.tests.conftest import NOW, make_article, make_source
-from curator.tests.test_posts_page import LOCAL, _draft, fresh
+from hub.curator import drafting, export, fulltext, jobs, links, posting, scoring, tones
+from hub.curator.collection import get_state
+from hub.curator.models import Article, PublishedPost
+from tests.curator.conftest import NOW, make_article, make_source
+from tests.curator.test_posts_page import LOCAL, _draft, fresh
 
 PARAGRAPH = ("ERCOT now expects summer peak demand to reach 98 gigawatts by 2028, driven mostly by "
              "data centers and industrial projects that want grid connections faster than power "

@@ -33,8 +33,8 @@ import httpx
 from sqlalchemy import exists, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator.config import CuratorSettings
-from curator.models import (
+from hub.curator.config import CuratorSettings
+from hub.curator.models import (
     EMAIL_SOURCE,
     Article,
     ArticleRating,
@@ -43,8 +43,8 @@ from curator.models import (
     PublishedPost,
     Source,
 )
-from curator.timeutils import utcnow
-from curator.words import tokens
+from hub.curator.timeutils import utcnow
+from hub.curator.words import tokens
 
 logger = logging.getLogger(__name__)
 
@@ -151,7 +151,7 @@ async def _embed_missing(
 ) -> None:
     """Give every item a vector, storing new ones. Raises ``EmbedUnavailable``."""
     # Imported here: crosstrends imports scoring, which calls this module.
-    from curator.crosstrends import EMBED_BATCH, embed_texts
+    from hub.curator.crosstrends import EMBED_BATCH, embed_texts
 
     todo = [item for item in items if item.vector is None]
     for start in range(0, len(todo), EMBED_BATCH):
@@ -228,7 +228,7 @@ async def fold_same_stories(
     dry_run: bool = False,
 ) -> StoryReport:
     """Fold the copies of each recent story into the best-rated one. Commits."""
-    from curator.crosstrends import EmbedUnavailable
+    from hub.curator.crosstrends import EmbedUnavailable
 
     now = now or utcnow()
     report = StoryReport()

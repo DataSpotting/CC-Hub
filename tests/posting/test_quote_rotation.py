@@ -7,9 +7,9 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
-from app.models import AuthorImage, Quote
-from app.timeutils import utcnow
-from services import quote_service
+from hub.posting.models import AuthorImage, Quote
+from hub.posting.services import quote_service
+from hub.posting.timeutils import utcnow
 
 
 async def test_picks_never_posted_quotes_first(session, quotes):
@@ -92,7 +92,7 @@ async def test_archived_quotes_are_never_picked(session, quotes):
 
 
 async def test_author_filter_is_honoured(session, quotes, author):
-    from app.models import Author
+    from hub.posting.models import Author
 
     other = Author(name="Someone Else")
     session.add(other)
@@ -161,7 +161,7 @@ async def test_get_or_create_author_is_idempotent(session):
 
 
 async def test_a_quote_too_long_for_the_target_is_not_picked(session, author):
-    from app.models import Quote
+    from hub.posting.models import Quote
 
     session.add_all(
         [
@@ -179,7 +179,7 @@ async def test_a_quote_too_long_for_the_target_is_not_picked(session, author):
 async def test_the_cap_counts_the_attribution_too(session, author):
     """What gets posted is the quote in quotation marks with "— Name" after
     it, so measuring the bare quote would let a post over the line."""
-    from app.models import Quote
+    from hub.posting.models import Quote
 
     # Bare text fits 60; wrapper plus this author's name pushes it over.
     overhead = len(author.name) + quote_service.QUOTE_WRAPPER_CHARS
@@ -192,7 +192,7 @@ async def test_the_cap_counts_the_attribution_too(session, author):
 
 async def test_no_cap_means_every_quote_stays_eligible(session, author):
     """A post with no capped platform must still reach the long quotes."""
-    from app.models import Quote
+    from hub.posting.models import Quote
 
     session.add(Quote(text="z" * 900, author_id=author.id, status="active"))
     await session.commit()
@@ -201,7 +201,7 @@ async def test_no_cap_means_every_quote_stays_eligible(session, author):
 
 
 async def test_pool_status_does_not_count_quotes_that_are_too_long(session, author):
-    from app.models import Quote
+    from hub.posting.models import Quote
 
     session.add_all(
         [
@@ -220,7 +220,7 @@ async def test_pool_status_does_not_count_quotes_that_are_too_long(session, auth
 
 
 def test_the_tightest_limit_across_platforms_wins():
-    from services.platforms import registry
+    from hub.posting.services.platforms import registry
 
     # Bluesky 300, Mastodon 500, Reddit 40,000.
     assert registry.tightest_text_limit(["bluesky", "mastodon"]) == 300

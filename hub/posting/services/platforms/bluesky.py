@@ -26,7 +26,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from services.platforms.base import (
+from hub.posting.services.platforms.base import (
     MAX_COMMENTS,
     SENT_THEN_LOST,
     CredentialsMissing,
@@ -42,7 +42,7 @@ from services.platforms.base import (
     VerifyResult,
     maybe_published,
 )
-from services.platforms.metrics_http import (
+from hub.posting.services.platforms.metrics_http import (
     MAX_PAGES,
     as_int,
     http_error,

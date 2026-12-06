@@ -44,11 +44,11 @@ import httpx
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator import links, pcreader
-from curator.collectors.base import USER_AGENT
-from curator.config import CuratorSettings, get_settings
-from curator.models import Article
-from curator.timeutils import utcnow
+from hub.curator import links, pcreader
+from hub.curator.collectors.base import USER_AGENT
+from hub.curator.config import CuratorSettings, get_settings
+from hub.curator.models import Article
+from hub.curator.timeutils import utcnow
 
 logger = logging.getLogger(__name__)
 

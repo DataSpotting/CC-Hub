@@ -9,8 +9,8 @@ from itertools import count
 import pymysql
 import pytest
 
-from cypher_metrics import migrate
-from cypher_metrics.config import Settings
+from hub.metrics import migrate
+from hub.metrics.config import Settings
 
 
 @pytest.fixture(scope="session")
@@ -67,7 +67,7 @@ def fresh_database(mysql_server):
 
 @pytest.fixture
 def migrated(fresh_database):
-    from cypher_metrics.db import connect
+    from hub.metrics.db import connect
 
     conn = connect(settings=fresh_database)
     migrate.migrate(conn)

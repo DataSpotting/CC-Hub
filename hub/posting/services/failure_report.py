@@ -13,8 +13,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.models import ScheduledPost
-from app.timeutils import to_local, utcnow
+from hub.posting.models import ScheduledPost
+from hub.posting.timeutils import to_local, utcnow
 
 FAILED_STATUSES = ("failed", "partial")
 

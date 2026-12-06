@@ -19,9 +19,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AUTHOR_FIELDS, AppSetting
-from app.timeutils import to_local, utcnow
-from services.image_service import (
+from hub.posting.models import AUTHOR_FIELDS, AppSetting
+from hub.posting.services.image_service import (
     DEFAULT_PRESET,
     GRADIENT_DIRECTIONS,
     GRADIENT_END_COLOR,
@@ -32,7 +31,7 @@ from services.image_service import (
     normalise_card_style,
     rgb_to_hex,
 )
-from services.recurrence import (
+from hub.posting.services.recurrence import (
     LAST,
     MAX_INTERVAL_DAYS,
     MAX_RECURRENCE_LENGTH,
@@ -46,6 +45,7 @@ from services.recurrence import (
     Weekdays,
     format_recurrence,
 )
+from hub.posting.timeutils import to_local, utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -411,7 +411,7 @@ async def get_quote_automation(session: AsyncSession) -> QuoteAutomation:
 
 async def default_cooldown_days(session: AsyncSession) -> int:
     """The first schedule's cooldown, for pages that need a sensible default."""
-    from app.models import QuoteSchedule
+    from hub.posting.models import QuoteSchedule
 
     stored = (
         await session.execute(select(QuoteSchedule.config).order_by(QuoteSchedule.id).limit(1))
@@ -655,7 +655,7 @@ class QuoteTags:
 def parse_hashtag_list(raw: str) -> list[str]:
     """Tags typed into one box: separated by spaces, commas or newlines, ``#``
     optional. Cleaned, de-duplicated (any case) and in the order typed."""
-    from services.hashtags import clean_tag
+    from hub.posting.services.hashtags import clean_tag
 
     seen: set[str] = set()
     tags: list[str] = []

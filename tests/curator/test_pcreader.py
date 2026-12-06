@@ -7,9 +7,9 @@ import json
 import httpx
 import pytest
 
-from curator import fulltext, pcreader
-from curator.config import get_settings
-from curator.tests.test_summaries import ARTICLE_HTML
+from hub.curator import fulltext, pcreader
+from hub.curator.config import get_settings
+from tests.curator.test_summaries import ARTICLE_HTML
 
 URL = "https://www.theatlantic.com/ideas/2026/12/x/?gift=abc"
 TOKEN = "reader-token"

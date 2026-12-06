@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from curator.config import get_settings
+from hub.curator.config import get_settings
 
 
 def utcnow() -> datetime:

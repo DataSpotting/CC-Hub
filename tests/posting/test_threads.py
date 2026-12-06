@@ -9,14 +9,14 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
-from app.models import PostLog, PublishedPost, ScheduledPost
-from app.timeutils import format_local_input, utcnow
-from services import posting_service, thread_split
-from services.platforms.base import PlatformError, PostContent, PostResult
-from services.platforms.bluesky import BlueskyAdapter
-from services.platforms.dryrun import DryRunAdapter
-from services.platforms.facebook import FacebookAdapter
-from services.platforms.threads import ThreadsAdapter
+from hub.posting.models import PostLog, PublishedPost, ScheduledPost
+from hub.posting.services import posting_service, thread_split
+from hub.posting.services.platforms.base import PlatformError, PostContent, PostResult
+from hub.posting.services.platforms.bluesky import BlueskyAdapter
+from hub.posting.services.platforms.dryrun import DryRunAdapter
+from hub.posting.services.platforms.facebook import FacebookAdapter
+from hub.posting.services.platforms.threads import ThreadsAdapter
+from hub.posting.timeutils import format_local_input, utcnow
 
 LONG = " ".join(f"Sentence number {i} says something worth reading." for i in range(1, 21))
 
@@ -219,9 +219,9 @@ async def test_a_dry_run_thread_finishes_as_a_dry_run(session, monkeypatch):
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch):
-    from app import main as app_main
-    from app import security
-    from services.scheduler_service import scheduler_service
+    from hub.posting import main as app_main
+    from hub.posting import security
+    from hub.posting.services.scheduler_service import scheduler_service
 
     async def noop():
         return None

@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 
 import httpx
 
-from curator.collectors.base import (
+from hub.curator.collectors.base import (
     TIMEOUT_SECONDS,
     USER_AGENT,
     CollectedArticle,

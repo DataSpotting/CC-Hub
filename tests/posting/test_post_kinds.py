@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from services import post_kinds as pk
+from hub.posting.services import post_kinds as pk
 
 
 def test_each_content_type_has_a_plain_label():

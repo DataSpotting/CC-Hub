@@ -5,12 +5,11 @@ import httpx
 import pytest
 from sqlalchemy import text
 
-from cypher_metrics.youtube import client as client_module
-
-from cypher_metrics.config import Settings
-from cypher_metrics.db import make_engine
-from cypher_metrics.youtube.client import YouTubeClient
-from cypher_metrics.youtube.puller import YouTubePuller, seconds
+from hub.metrics.config import Settings
+from hub.metrics.db import make_engine
+from hub.metrics.youtube import client as client_module
+from hub.metrics.youtube.client import YouTubeClient
+from hub.metrics.youtube.puller import YouTubePuller, seconds
 
 NOW = datetime(2026, 10, 30, 10, 0)
 ACCESS = "access-token-DO-NOT-LEAK"
@@ -379,7 +378,7 @@ async def test_a_momentary_server_error_is_retried_and_leaves_no_trace(migrated)
 async def test_each_retry_is_logged_with_the_request_so_a_run_that_went_through_still_shows_it(migrated, caplog):
     fake = channel()
     fake.flaky = {"video,day": 1}
-    with caplog.at_level("WARNING", logger="cypher_metrics.youtube.client"):
+    with caplog.at_level("WARNING", logger="hub.metrics.youtube.client"):
         await run(migrated, fake)
     retries = [r.getMessage() for r in caplog.records if "retry" in r.getMessage()]
     assert len(retries) == 1
@@ -469,8 +468,8 @@ async def test_a_row_the_database_refuses_is_skipped_and_named_and_the_run_goes_
 
 
 async def test_nothing_a_source_does_can_end_the_process(migrated, monkeypatch):
-    from cypher_metrics import run as run_module
-    from cypher_metrics.youtube import puller as puller_module
+    from hub.metrics import run as run_module
+    from hub.metrics.youtube import puller as puller_module
 
     async def boom(self):
         raise RuntimeError("something nobody expected")
@@ -494,7 +493,7 @@ async def test_a_looped_short_can_average_far_over_100_percent_of_itself(migrate
 
 async def test_a_refused_row_is_logged_with_what_google_sent(migrated, caplog):
     fake = FakeGoogle([video("v1", views=3, daily={"2026-10-19": [10 ** 30, 0, 0, 0, 0, 0, 0, 0, 0]})])
-    with caplog.at_level("WARNING", logger="cypher_metrics.youtube.puller"):
+    with caplog.at_level("WARNING", logger="hub.metrics.youtube.puller"):
         await run(migrated, fake)
     assert "v1 2026-10-19 not stored" in caplog.text and str(10 ** 30) in caplog.text
 
@@ -517,7 +516,7 @@ async def test_re_reading_from_a_day_fetches_a_row_an_older_run_missed_without_m
 
 
 def test_the_pull_command_takes_a_re_read_date_for_youtube_only():
-    from cypher_metrics.pull import parse
+    from hub.metrics.pull import parse
 
     assert parse([]) == ("", None, False)
     assert parse(["youtube"]) == ("youtube", None, False)

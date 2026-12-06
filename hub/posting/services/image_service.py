@@ -39,8 +39,8 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import PROJECT_ROOT, settings
-from app.models import AuthorImage, Quote
+from hub.posting.config import PACKAGE_DIR, settings
+from hub.posting.models import AuthorImage, Quote
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +59,7 @@ DEFAULT_PRESET = "square"
 #: the lookup failed, Pillow's built-in face was used at its default size 10,
 #: and a 1080px card came out with 10px text and a tofu box where the em-dash
 #: should be. See static/fonts/LICENSE-DejaVu.txt.
-FONTS_DIR = PROJECT_ROOT / "static" / "fonts"
+FONTS_DIR = PACKAGE_DIR / "static" / "fonts"
 
 FONT_CANDIDATES_BOLD = (
     str(FONTS_DIR / "DejaVuSerif-Bold.ttf"),
@@ -1373,7 +1373,7 @@ async def render_quote_card(
     preview, and for a retry, which must send the card that already went out.
     Otherwise a post takes its turn from the rotation.
     """
-    from services import quote_service, settings_service
+    from hub.posting.services import quote_service, settings_service
 
     theme = await settings_service.get_card_theme(session)
     author_name = quote.author.name if quote.author else None

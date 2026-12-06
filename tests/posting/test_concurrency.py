@@ -16,9 +16,9 @@ from PIL import Image
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.models import AuthorImage, PostLog, Quote, ScheduledPost
-from app.timeutils import utcnow
-from services import posting_service
+from hub.posting.models import AuthorImage, PostLog, Quote, ScheduledPost
+from hub.posting.services import posting_service
+from hub.posting.timeutils import utcnow
 
 pytestmark = pytest.mark.usefixtures("bind_app_sessionmaker")
 

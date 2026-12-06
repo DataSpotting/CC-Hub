@@ -19,11 +19,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from app.models import QuoteSchedule
-from app.timeutils import format_local, utcnow
-from services import automation_service
-from services.platforms import registry
-from services.settings_service import QuoteAutomation
+from hub.posting.models import QuoteSchedule
+from hub.posting.services import automation_service
+from hub.posting.services.platforms import registry
+from hub.posting.services.settings_service import QuoteAutomation
+from hub.posting.timeutils import format_local, utcnow
 
 MIN_GAP_MINUTES = 30
 HORIZON_DAYS = 366

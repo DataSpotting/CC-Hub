@@ -27,10 +27,10 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator import media, threads
-from curator.collection import get_state, set_state
-from curator.models import PublishedPost
-from curator.posting import EditRejected
+from hub.curator import media, threads
+from hub.curator.collection import get_state, set_state
+from hub.curator.models import PublishedPost
+from hub.curator.posting import EditRejected
 
 CHANGES: dict[str, str] = {
     "wording": "Wording",

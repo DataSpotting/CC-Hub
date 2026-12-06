@@ -12,7 +12,7 @@ from html.parser import HTMLParser
 
 import httpx
 
-from services.platforms.base import PlatformError
+from hub.posting.services.platforms.base import PlatformError
 
 #: How many pages of an account's posts one listing reads at most.
 MAX_PAGES = 5

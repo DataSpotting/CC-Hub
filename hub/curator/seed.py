@@ -11,9 +11,9 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator.config import CuratorSettings
-from curator.models import Source, Topic
-from curator.sources import deleted_names
+from hub.curator.config import CuratorSettings
+from hub.curator.models import Source, Topic
+from hub.curator.sources import deleted_names
 
 TOPICS: list[dict] = [
     {

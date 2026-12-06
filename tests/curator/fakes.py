@@ -120,7 +120,7 @@ class FakeDroplet:
             "bluesky": {"status": "success", "permalink": "https://bluesky.test/1"}})
 
     def client(self, settings):
-        from curator.droplet import DropletClient
+        from hub.curator.droplet import DropletClient
 
         return DropletClient(
             settings, transport=httpx.MockTransport(self.handler), sleep=self.sleep

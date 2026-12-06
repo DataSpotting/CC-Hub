@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, Form, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from app.security import (
+from hub.posting.security import (
     clear_session_cookie,
     current_user,
     issue_session_token,
@@ -17,7 +17,7 @@ from app.security import (
     set_session_cookie,
     verify_password,
 )
-from app.templating import templates
+from hub.posting.templating import templates
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["auth"])

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, time
 
-from app.config import settings
+from hub.posting.config import settings
 
 
 def utcnow() -> datetime:

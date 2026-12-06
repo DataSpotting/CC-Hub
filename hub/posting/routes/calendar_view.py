@@ -10,13 +10,13 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
-from app.database import get_db
-from app.models import Quote, ScheduledPost
-from app.security import require_login
-from app.templating import templates
-from app.timeutils import to_local, utcnow
-from services import automation_service, calendar_service, post_kinds
-from services.platforms import registry
+from hub.posting.database import get_db
+from hub.posting.models import Quote, ScheduledPost
+from hub.posting.security import require_login
+from hub.posting.services import automation_service, calendar_service, post_kinds
+from hub.posting.services.platforms import registry
+from hub.posting.templating import templates
+from hub.posting.timeutils import to_local, utcnow
 
 router = APIRouter(tags=["calendar"])
 

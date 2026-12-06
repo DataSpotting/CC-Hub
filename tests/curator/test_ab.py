@@ -9,12 +9,12 @@ from datetime import timedelta
 import httpx
 import pytest
 
-from curator import ab, media, posting
-from curator.models import PublishedPost
-from curator.posting import EditRejected
-from curator.tests.conftest import make_article, make_source
-from curator.tests.fakes import FakeDroplet
-from curator.timeutils import format_local_input, utcnow
+from hub.curator import ab, media, posting
+from hub.curator.models import PublishedPost
+from hub.curator.posting import EditRejected
+from hub.curator.timeutils import format_local_input, utcnow
+from tests.curator.conftest import make_article, make_source
+from tests.curator.fakes import FakeDroplet
 
 LOCAL = {"origin": "http://127.0.0.1:8001"}
 TEXT = "Austin rents rose 4.5% in October, according to KUT."
@@ -146,7 +146,7 @@ async def test_the_first_slot_alternates_from_pair_to_pair(session):
 
 @pytest.fixture
 def droplet(monkeypatch, settings):
-    from curator import web
+    from hub.curator import web
 
     configured = settings.model_copy(update={"droplet_url": "https://droplet.test", "curator_api_token": "tok"})
     fake = FakeDroplet()
@@ -160,7 +160,7 @@ def _form(**overrides):
 
 
 async def test_making_and_scheduling_a_pair_from_the_page(web, session, droplet):
-    from curator.web import app
+    from hub.curator.web import app
 
     post = await _draft(session, images=[_photo()])
     post_id = post.id
@@ -198,7 +198,7 @@ async def test_a_wording_twin_from_the_page_needs_ollama(web, session, monkeypat
 
 
 async def test_a_wording_twin_from_the_page(web, session, monkeypatch, ollama_on):
-    from curator import web as web_module
+    from hub.curator import web as web_module
 
     good = "Did your rent go up? Austin rents rose 4.5% in October, according to KUT."
 

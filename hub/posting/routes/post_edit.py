@@ -41,11 +41,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, lazyload
 
-from app.config import settings
-from app.database import get_db
-from app.models import Author, PostLog, Quote, ScheduledPost
-from app.redirects import see_other
-from app.routes.posts import (
+from hub.posting.config import settings
+from hub.posting.database import get_db
+from hub.posting.models import Author, PostLog, Quote, ScheduledPost
+from hub.posting.redirects import see_other
+from hub.posting.routes.posts import (
     ALLOWED_IMAGE_TYPES,
     MAX_POST_IMAGES,
     TAGGED_TYPES,
@@ -61,11 +61,8 @@ from app.routes.posts import (
     read_thread,
     thread_limits,
 )
-from app.security import require_login
-from app.templating import templates
-from app.timeutils import parse_local_input, utcnow
-from app.uploads import UploadRejected, discard, save_upload
-from services import (
+from hub.posting.security import require_login
+from hub.posting.services import (
     automation_service,
     calendar_service,
     content_builder,
@@ -75,11 +72,14 @@ from services import (
     settings_service,
     thread_marks,
 )
-from services.content_builder import copy_variants, post_links, thread_options
-from services.platforms import registry
-from services.platforms.base import PostContent
-from services.recurrence import is_valid_recurrence
-from services.scheduler_service import scheduler_service
+from hub.posting.services.content_builder import copy_variants, post_links, thread_options
+from hub.posting.services.platforms import registry
+from hub.posting.services.platforms.base import PostContent
+from hub.posting.services.recurrence import is_valid_recurrence
+from hub.posting.services.scheduler_service import scheduler_service
+from hub.posting.templating import templates
+from hub.posting.timeutils import parse_local_input, utcnow
+from hub.posting.uploads import UploadRejected, discard, save_upload
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["post-edit"])

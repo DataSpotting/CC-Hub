@@ -27,12 +27,12 @@ from typing import Any
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from curator import links, media, private, threads
-from curator.articles import RatingRejected, reasons_from
-from curator.droplet import DropletClient, DropletRejected, DropletUnavailable
-from curator.models import LIVE_STATUSES as ON_DROPLET
-from curator.models import Article, ArticleRating, PublishedPost, post_kind, post_link
-from curator.timeutils import to_naive_utc, utcnow
+from hub.curator import links, media, private, threads
+from hub.curator.articles import RatingRejected, reasons_from
+from hub.curator.droplet import DropletClient, DropletRejected, DropletUnavailable
+from hub.curator.models import LIVE_STATUSES as ON_DROPLET
+from hub.curator.models import Article, ArticleRating, PublishedPost, post_kind, post_link
+from hub.curator.timeutils import to_naive_utc, utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +98,7 @@ def _iso_utc(dt: datetime) -> str:
 
 def payload_for(post: PublishedPost) -> dict[str, Any]:
     """What the droplet's POST /api/curator/posts takes for this post."""
-    from curator import ab  # here: curator.ab imports this module
+    from hub.curator import ab  # here: curator.ab imports this module
 
     article = post.article
     if article is None:

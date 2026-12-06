@@ -8,8 +8,8 @@ from httpx import ASGITransport, AsyncClient
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch):
-    from app import main as app_main
-    from app import security
+    from hub.posting import main as app_main
+    from hub.posting import security
 
     async def noop():
         return None
@@ -63,8 +63,8 @@ async def test_jump_targets_exist_on_each_page(client, session):  # session: sta
 
 
 async def _finished_posts(session, count):
-    from app.models import ScheduledPost
-    from app.timeutils import utcnow
+    from hub.posting.models import ScheduledPost
+    from hub.posting.timeutils import utcnow
 
     for i in range(count):
         session.add(
@@ -92,8 +92,8 @@ async def test_dashboard_shows_five_finished_posts_until_asked(client, session):
 
 
 async def test_dashboard_log_is_capped_and_expands(client, session):
-    from app.models import PostLog, ScheduledPost
-    from app.timeutils import utcnow
+    from hub.posting.models import PostLog, ScheduledPost
+    from hub.posting.timeutils import utcnow
 
     post = ScheduledPost(
         content_type="custom_text", custom_text="x", platforms={"bluesky": {}},
@@ -188,7 +188,7 @@ async def test_authors_page_has_no_add_form_and_the_route_is_gone(client):
 
 
 async def _author(session, name, *, field=None, images=()):
-    from app.models import Author, AuthorImage
+    from hub.posting.models import Author, AuthorImage
 
     row = Author(name=name, field=field)
     session.add(row)
@@ -200,7 +200,7 @@ async def _author(session, name, *, field=None, images=()):
 
 
 async def test_authors_filter_by_field_photo_and_attribution(client, session):
-    from app.models import AUTHOR_FIELDS
+    from hub.posting.models import AUTHOR_FIELDS
 
     await _author(session, "Alpha Credit", field=AUTHOR_FIELDS[0], images=["CC BY-SA 4.0"])
     await _author(session, "Beta Public", field=AUTHOR_FIELDS[1], images=["Public domain"])
@@ -273,8 +273,8 @@ async def test_automation_is_two_blocks_mirroring_compose(client):
 async def test_the_photo_editor_is_on_compose_and_the_edit_page(client, session):
     from datetime import timedelta
 
-    from app.models import ScheduledPost
-    from app.timeutils import utcnow
+    from hub.posting.models import ScheduledPost
+    from hub.posting.timeutils import utcnow
 
     post = ScheduledPost(
         content_type="custom_text", custom_text="x", platforms={"bluesky": {}},
@@ -291,14 +291,13 @@ async def test_the_photo_editor_is_on_compose_and_the_edit_page(client, session)
 
 def test_the_photo_editor_builds_no_html_from_strings():
     """Its text is typed by the operator and file names come from their computer."""
+    import re
     from pathlib import Path
 
-    from app.config import PROJECT_ROOT
-
-    import re
+    from hub.posting.config import PACKAGE_DIR
 
     for name in ("image_editor.js", "meme_maker.js", "image_drop.js", "thread_editor.js", "post_extras.js"):
-        source = Path(PROJECT_ROOT, "static/js", name).read_text()
+        source = Path(PACKAGE_DIR, "static/js", name).read_text()
         assert not re.search(r"\.(innerHTML|outerHTML)\s*\+?=|insertAdjacentHTML", source), name
 
 
@@ -317,7 +316,7 @@ async def test_the_meme_maker_offers_pictures_and_text_boxes_up_front(client):
 
 
 async def test_the_header_links_to_the_metrics_app_and_the_curator_only_when_set(client, monkeypatch):
-    from app.templating import templates
+    from hub.posting.templating import templates
 
     assert "Metrics ↗" not in (await client.get("/settings")).text
     monkeypatch.setitem(templates.env.globals, "metrics_url", "http://192.168.1.208:8002")

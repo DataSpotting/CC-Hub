@@ -7,9 +7,9 @@ import json
 import httpx
 import pytest
 
-from app.config import settings
-from services import article_text, page_reader
-from tests.test_summary import ARTICLE_HTML
+from hub.posting.config import settings
+from hub.posting.services import article_text, page_reader
+from tests.posting.test_summary import ARTICLE_HTML
 
 URL = "https://www.theatlantic.com/ideas/2026/12/x/?gift=abc"
 TOKEN = "reader-token"

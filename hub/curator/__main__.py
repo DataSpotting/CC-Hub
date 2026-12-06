@@ -1,3 +1,3 @@
-from curator.cli import main
+from hub.curator.cli import main
 
 raise SystemExit(main())

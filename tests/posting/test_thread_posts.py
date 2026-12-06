@@ -10,16 +10,16 @@ from httpx import ASGITransport, AsyncClient
 from PIL import Image
 from sqlalchemy import select
 
-from app.config import settings
-from app.models import PostLog, ScheduledPost
-from app.timeutils import format_local_input, utcnow
-from services import content_builder, posting_service, thread_split
-from services.platforms.base import PostContent, PostResult
-from services.platforms.bluesky import BlueskyAdapter
-from services.platforms.dryrun import DryRunAdapter
-from services.platforms.facebook import FacebookAdapter
-from services.platforms.mastodon import MastodonAdapter
-from services.platforms.threads import ThreadsAdapter
+from hub.posting.config import settings
+from hub.posting.models import PostLog, ScheduledPost
+from hub.posting.services import content_builder, posting_service, thread_split
+from hub.posting.services.platforms.base import PostContent, PostResult
+from hub.posting.services.platforms.bluesky import BlueskyAdapter
+from hub.posting.services.platforms.dryrun import DryRunAdapter
+from hub.posting.services.platforms.facebook import FacebookAdapter
+from hub.posting.services.platforms.mastodon import MastodonAdapter
+from hub.posting.services.platforms.threads import ThreadsAdapter
+from hub.posting.timeutils import format_local_input, utcnow
 
 
 @pytest.fixture(autouse=True)
@@ -266,9 +266,9 @@ async def test_replies_are_sent_with_their_photos_and_topics(session, media, use
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch):
-    from app import main as app_main
-    from app import security
-    from services.scheduler_service import scheduler_service
+    from hub.posting import main as app_main
+    from hub.posting import security
+    from hub.posting.services.scheduler_service import scheduler_service
 
     async def noop():
         return None

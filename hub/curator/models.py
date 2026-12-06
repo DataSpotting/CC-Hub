@@ -37,7 +37,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from curator.database import Base
+from hub.curator.database import Base
 
 #: rss and newsapi are fetched. A publisher is a name NewsAPI credited an
 #: article to: it is never fetched itself, and exists to carry a credibility.

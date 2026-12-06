@@ -13,8 +13,8 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AuthorImage, PublishedPost, ScheduledPost
-from services.platforms.base import PostContent
+from hub.posting.models import AuthorImage, PublishedPost, ScheduledPost
+from hub.posting.services.platforms.base import PostContent
 
 logger = logging.getLogger(__name__)
 
@@ -193,7 +193,7 @@ def part_meta(raw: object) -> dict:
     what a stored value is read through, so old or hand-edited data cannot
     break a send.
     """
-    from services.hashtags import clean_tag
+    from hub.posting.services.hashtags import clean_tag
 
     if not isinstance(raw, dict):
         return {}
@@ -251,7 +251,7 @@ async def _public_copy(original: Path, target: Path) -> None:
     """
     import asyncio
 
-    from services import image_service
+    from hub.posting.services import image_service
 
     if not target.is_file():
         if target.suffix == ".gif":
@@ -264,7 +264,7 @@ def sendable_path(path: Path) -> Path:
     """``path`` named as it will be sent: a GIF that does not move is sent as a
     JPEG, so only an animated one keeps ``.gif``. For checks that run before
     any copy is made (Compose's notes and the curator's validation)."""
-    from services import image_service
+    from hub.posting.services import image_service
 
     path = Path(path)
     if path.suffix.lower() == ".gif" and not image_service.is_animated_gif(path):
@@ -278,7 +278,7 @@ async def _copy_target(post_id: int, index: int, original: Path) -> Path:
     made by whichever of the two exists."""
     import asyncio
 
-    from services import image_service
+    from hub.posting.services import image_service
 
     jpg, gif = public_image_path(post_id, index), public_image_path(post_id, index, gif=True)
     if original.suffix.lower() != ".gif":
@@ -331,7 +331,7 @@ def public_image_path(post_id: int, index: int = 0, *, gif: bool = False) -> Pat
     keeps the plain ``post-<id>.jpg`` a single-photo post always had. An
     animated GIF is the one photo sent as ``.gif``.
     """
-    from app.config import settings
+    from hub.posting.config import settings
 
     suffix = "" if index == 0 else f"-{index + 1}"
     return settings.generated_dir / f"post-{post_id}{suffix}{'.gif' if gif else '.jpg'}"
@@ -357,7 +357,7 @@ async def _build_custom_card_content(
     """
     import asyncio
 
-    from services import image_service, settings_service
+    from hub.posting.services import image_service, settings_service
 
     options = post.options or {}
     card = image_service.normalise_card_options(options.get("card"))
@@ -481,15 +481,15 @@ async def _build_quote_content(
     session: AsyncSession, post: ScheduledPost, side_effects: dict
 ) -> tuple[PostContent, dict]:
     """Resolve a quote post, selecting one from the rotation if needed."""
-    from services import quote_service
+    from hub.posting.services import quote_service
 
     quote = post.quote
 
     # A recurring series carries no quote until it fires: the whole point is to
     # pick a fresh one each time, respecting the cooldown.
     if quote is None:
-        from services.platforms import registry
-        from services.posting_service import normalise_platforms
+        from hub.posting.services.platforms import registry
+        from hub.posting.services.posting_service import normalise_platforms
 
         options = post.options or {}
         # Never pick something a target is certain to reject: a 700-character
@@ -521,7 +521,7 @@ async def _build_quote_content(
     image_paths: list[Path] = []
     card_alt: str | None = None
     if post.content_type == "quote_image":
-        from services import image_service
+        from hub.posting.services import image_service
 
         options = post.options or {}
         card = await image_service.render_quote_card(
@@ -555,8 +555,8 @@ async def _build_quote_content(
         # still attach their own photo the same way custom_text/news_link do.
         image_paths = await _attached_public_copies(post)
 
-    from services import settings_service
-    from services.hashtags import label_hashtag
+    from hub.posting.services import settings_service
+    from hub.posting.services.hashtags import label_hashtag
 
     # What was posted, as it was: the quote can be edited or deleted later, and
     # the history row keeps this copy.

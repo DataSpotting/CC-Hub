@@ -27,13 +27,13 @@ import asyncio
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from sqlalchemy import select
 
-from app.database import SessionLocal, dispose_engine
-from app.models import AUTHOR_FIELDS, Quote
-from services import quote_service, wikiquote
+from hub.posting.database import SessionLocal, dispose_engine
+from hub.posting.models import AUTHOR_FIELDS, Quote
+from hub.posting.services import quote_service, wikiquote
 
 
 def load_authors(path: Path) -> list[tuple[str, str]]:

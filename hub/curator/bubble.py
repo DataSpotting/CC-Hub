@@ -18,8 +18,8 @@ from datetime import datetime, timedelta
 from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator import trends
-from curator.models import (
+from hub.curator import trends
+from hub.curator.models import (
     EMAIL_SOURCE,
     Article,
     ArticleRating,
@@ -27,8 +27,8 @@ from curator.models import (
     PublishedPost,
     Source,
 )
-from curator.ratings.normalise import BAND_SCORE_RANGES
-from curator.timeutils import utcnow
+from hub.curator.ratings.normalise import BAND_SCORE_RANGES
+from hub.curator.timeutils import utcnow
 
 DAYS = 7
 #: "High" and "very high": a reliability score above the high band's floor.

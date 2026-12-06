@@ -9,11 +9,10 @@ from itertools import pairwise
 import pytest
 from sqlalchemy import select
 
-from app.config import settings
-from app.models import QuoteSchedule, ScheduledPost
-from app.timeutils import to_local, to_utc, utcnow
-from services import automation_service
-from services.recurrence import (
+from hub.posting.config import settings
+from hub.posting.models import QuoteSchedule, ScheduledPost
+from hub.posting.services import automation_service
+from hub.posting.services.recurrence import (
     MAX_RECURRENCE_LENGTH,
     EveryDay,
     describe_recurrence,
@@ -24,13 +23,14 @@ from services.recurrence import (
     parse_recurrence,
     preview_occurrences,
 )
-from services.settings_service import (
+from hub.posting.services.settings_service import (
     DEFAULT_SLOTS,
     MAX_SLOTS,
     QuoteAutomation,
     get_quote_automation,
     normalise_slots,
 )
+from hub.posting.timeutils import to_local, to_utc, utcnow
 
 
 def local_times(
@@ -618,8 +618,8 @@ def test_a_missing_anchor_falls_back_to_today():
 async def test_a_configuration_stored_before_frequencies_existed_still_loads(session):
     """The rows written by the previous version carry no frequency fields; the
     defaults have to reproduce exactly what that version scheduled."""
-    from app.models import AppSetting
-    from services.settings_service import QUOTE_AUTOMATION_KEY
+    from hub.posting.models import AppSetting
+    from hub.posting.services.settings_service import QUOTE_AUTOMATION_KEY
 
     session.add(
         AppSetting(
@@ -673,7 +673,7 @@ async def test_configuration_round_trips(session):
 
 
 async def test_a_single_author_from_before_becomes_a_list_of_one():
-    from services.settings_service import automation_from_dict
+    from hub.posting.services.settings_service import automation_from_dict
 
     assert automation_from_dict({"author_id": 7}).author_ids == [7]
     assert automation_from_dict({"author_id": None}).author_ids == []
@@ -687,8 +687,8 @@ async def test_missing_configuration_falls_back_to_defaults(session):
 async def test_an_unknown_stored_field_is_ignored(session):
     """Adding a field later must not break a database written by an older
     version, and neither must removing one."""
-    from app.models import AppSetting
-    from services.settings_service import QUOTE_AUTOMATION_KEY
+    from hub.posting.models import AppSetting
+    from hub.posting.services.settings_service import QUOTE_AUTOMATION_KEY
 
     session.add(
         AppSetting(
@@ -874,7 +874,7 @@ async def test_downtime_does_not_kill_the_managed_series(session):
     """The whole point of the managed series is that it keeps running. Before
     this, two hours of downtime across a slot ended it permanently while the
     saved configuration still said it was on."""
-    from services.scheduler_service import SchedulerService
+    from hub.posting.services.scheduler_service import SchedulerService
 
     config = QuoteAutomation(enabled=True, platforms={"bluesky": {}})
     schedule, head = await _start(session, config)
@@ -1036,8 +1036,8 @@ async def test_a_configuration_saved_with_landscape_still_loads(session):
     A config saved before that is not the operator's mistake, so the loader
     moves it to square rather than leaving the page in a validation error
     they have no control over."""
-    from app.models import AppSetting
-    from services.settings_service import QUOTE_AUTOMATION_KEY
+    from hub.posting.models import AppSetting
+    from hub.posting.services.settings_service import QUOTE_AUTOMATION_KEY
 
     session.add(
         AppSetting(

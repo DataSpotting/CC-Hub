@@ -7,11 +7,11 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
-from curator import housekeeping, jobs
-from curator.housekeeping import prune
-from curator.models import Article, ArticleRating, ArticleScore, PublishedPost
-from curator.stories import also_reported_by
-from curator.tests.conftest import NOW, make_article, make_source
+from hub.curator import housekeeping, jobs
+from hub.curator.housekeeping import prune
+from hub.curator.models import Article, ArticleRating, ArticleScore, PublishedPost
+from hub.curator.stories import also_reported_by
+from tests.curator.conftest import NOW, make_article, make_source
 
 DAYS = 10
 
@@ -151,7 +151,7 @@ async def test_an_older_database_gets_the_copy_link_index(db, tmp_path):
     # keys on, ON DELETE SET NULL): the first big prune took a minute.
     import sqlite3
 
-    from curator import database
+    from hub.curator import database
 
     path = tmp_path / "test.db"
     with sqlite3.connect(path) as con:

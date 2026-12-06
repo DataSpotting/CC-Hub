@@ -16,10 +16,10 @@ from httpx import ASGITransport, AsyncClient
 from PIL import Image, ImageStat
 from sqlalchemy import select
 
-from app.config import settings
-from app.models import AuthorImage, ScheduledPost
-from services import automation_service, image_service, settings_service
-from services.image_service import (
+from hub.posting.config import settings
+from hub.posting.models import AuthorImage, ScheduledPost
+from hub.posting.services import automation_service, image_service, settings_service
+from hub.posting.services.image_service import (
     DEFAULT_CARD_STYLE,
     _gradient,
     normalise_card_style,
@@ -369,8 +369,8 @@ async def test_the_theme_supplies_the_gradient_a_style_leaves_unset(session, quo
 
 
 async def test_a_quote_image_post_is_drawn_and_recorded_in_its_style(session, quotes):
-    from app.timeutils import utcnow
-    from services.content_builder import build_content
+    from hub.posting.services.content_builder import build_content
+    from hub.posting.timeutils import utcnow
 
     post = ScheduledPost(
         source="manual", content_type="quote_image", quote_id=quotes[0].id,
@@ -392,7 +392,7 @@ async def test_a_quote_image_post_is_drawn_and_recorded_in_its_style(session, qu
 
 
 async def test_the_theme_heals_a_bad_stored_gradient(session):
-    from app.models import AppSetting
+    from hub.posting.models import AppSetting
 
     session.add(AppSetting(key=settings_service.CARD_THEME_KEY, value={
         "shadow_hex": "#000000", "highlight_hex": "#ffffff",
@@ -427,7 +427,7 @@ def test_automation_refuses_a_bad_style():
 
 
 async def test_an_old_automation_config_loads_with_the_default_style(session):
-    from app.models import AppSetting
+    from hub.posting.models import AppSetting
 
     session.add(AppSetting(key=settings_service.QUOTE_AUTOMATION_KEY,
                            value={"enabled": False, "slots": ["09:00"]}))
@@ -441,8 +441,8 @@ async def test_an_old_automation_config_loads_with_the_default_style(session):
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch):
-    from app import main as app_main
-    from app import security
+    from hub.posting import main as app_main
+    from hub.posting import security
 
     async def noop():
         return None

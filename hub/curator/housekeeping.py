@@ -25,11 +25,11 @@ from datetime import datetime, timedelta
 from sqlalchemy import and_, delete, exists, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator import media
-from curator.collection import prune_trends
-from curator.models import Article, ArticleRating, ArticleScore, PublishedPost, Source
-from curator.scoring import SHELF_LASTING
-from curator.timeutils import utcnow
+from hub.curator import media
+from hub.curator.collection import prune_trends
+from hub.curator.models import Article, ArticleRating, ArticleScore, PublishedPost, Source
+from hub.curator.scoring import SHELF_LASTING
+from hub.curator.timeutils import utcnow
 
 #: The operator's numbers.
 COPY_DAYS = 3

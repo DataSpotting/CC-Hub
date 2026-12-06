@@ -12,11 +12,23 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
-from app.models import EngagementSnapshot, PublishedPost, ScheduledPost
-from app.timeutils import utcnow
-from services import engagement_service as eng
-from services.platforms import bluesky, facebook, instagram, mastodon, reddit, threads
-from services.platforms.base import Metrics, PlatformError, PostGone, RemotePost
+from hub.posting.models import EngagementSnapshot, PublishedPost, ScheduledPost
+from hub.posting.services import engagement_service as eng
+from hub.posting.services.platforms import (
+    bluesky,
+    facebook,
+    instagram,
+    mastodon,
+    reddit,
+    threads,
+)
+from hub.posting.services.platforms.base import (
+    Metrics,
+    PlatformError,
+    PostGone,
+    RemotePost,
+)
+from hub.posting.timeutils import utcnow
 
 DAY = timedelta(days=1)
 T0 = datetime(2026, 9, 1, 12, 0)
@@ -209,7 +221,7 @@ async def test_a_deleted_facebook_post_is_told_from_a_token_problem(monkeypatch)
 def test_a_lifetime_total_wins_over_the_daily_rows_meta_adds():
     """The shape Facebook really answered with: the reach metric twice, the
     lifetime total first and then per day."""
-    from services.platforms.meta_graph import _insight_values
+    from hub.posting.services.platforms.meta_graph import _insight_values
 
     response = httpx.Response(200, json={"data": [
         {"name": "post_media_view", "period": "lifetime", "values": [{"value": 40}]},
@@ -500,7 +512,7 @@ async def test_refresh_reads_everything_recent_as_a_refresh(session, fake):
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch):
-    from app import main, security
+    from hub.posting import main, security
 
     async def noop():
         return None
@@ -531,8 +543,8 @@ async def test_the_results_page_shows_numbers_history_and_filters(client, sessio
     assert ">40<" in html and "day 7" in html and "by hand" in html
     assert "could not be read" in html and "(#10) refused" in html
 
-    from services import settings_service
-    from services.platforms.bluesky import BlueskyAdapter
+    from hub.posting.services import settings_service
+    from hub.posting.services.platforms.bluesky import BlueskyAdapter
 
     monkeypatch.setattr(BlueskyAdapter, "has_credentials", lambda self: True)
     await settings_service._write(session, eng.STATUS_KEY, {"bluesky": {
@@ -548,7 +560,7 @@ async def test_the_results_page_shows_numbers_history_and_filters(client, sessio
 
 
 async def test_refresh_now_queues_a_background_read(client, monkeypatch):
-    from services.scheduler_service import scheduler_service
+    from hub.posting.services.scheduler_service import scheduler_service
 
     added = []
     monkeypatch.setattr(scheduler_service.scheduler, "add_job", lambda fn, *a, **k: added.append(k.get("id")))
@@ -557,8 +569,8 @@ async def test_refresh_now_queues_a_background_read(client, monkeypatch):
 
 
 async def test_the_curator_is_given_every_reading(engine, session, monkeypatch):
-    from app import main
-    from app.config import settings
+    from hub.posting import main
+    from hub.posting.config import settings
 
     monkeypatch.setattr(settings, "curator_api_token", "tok")
     post = ScheduledPost(source="news_curator", content_type="news_link", platforms={"bluesky": {}},
@@ -580,7 +592,10 @@ async def test_the_curator_is_given_every_reading(engine, session, monkeypatch):
 
 
 async def test_the_daily_pass_registers_the_readings_due_before_the_next(monkeypatch):
-    from services.scheduler_service import METRICS_JOB_PREFIX, SchedulerService
+    from hub.posting.services.scheduler_service import (
+        METRICS_JOB_PREFIX,
+        SchedulerService,
+    )
 
     when = utcnow() + timedelta(hours=5)
 
@@ -602,7 +617,7 @@ async def test_the_insights_check_prints_meta_s_own_answer(monkeypatch, capsys):
     from pathlib import Path
 
     spec = importlib.util.spec_from_file_location(
-        "check_insights", Path(__file__).resolve().parent.parent / "scripts" / "check_insights.py")
+        "check_insights", Path(__file__).resolve().parents[2] / "scripts" / "posting" / "check_insights.py")
     script = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(script)
 

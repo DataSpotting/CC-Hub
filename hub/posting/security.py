@@ -25,7 +25,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.responses import RedirectResponse
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
-from app.config import settings
+from hub.posting.config import settings
 
 logger = logging.getLogger(__name__)
 

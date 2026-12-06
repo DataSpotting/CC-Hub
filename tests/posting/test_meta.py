@@ -16,9 +16,9 @@ import httpx
 import pytest
 from PIL import Image
 
-from services.platforms import facebook, meta_graph
-from services.platforms.base import PlatformError, PostContent
-from services.platforms.facebook import FacebookAdapter
+from hub.posting.services.platforms import facebook, meta_graph
+from hub.posting.services.platforms.base import PlatformError, PostContent
+from hub.posting.services.platforms.facebook import FacebookAdapter
 
 
 @pytest.fixture
@@ -368,13 +368,13 @@ from datetime import timedelta  # noqa: E402
 
 from sqlalchemy import select  # noqa: E402
 
-from app.config import settings  # noqa: E402
-from app.models import ApiCredential  # noqa: E402
-from app.security import decrypt_secret, encrypt_secret  # noqa: E402
-from app.timeutils import utcnow  # noqa: E402
-from services import token_refresh  # noqa: E402
-from services.platforms import threads  # noqa: E402
-from services.platforms.threads import ThreadsAdapter  # noqa: E402
+from hub.posting.config import settings  # noqa: E402
+from hub.posting.models import ApiCredential  # noqa: E402
+from hub.posting.security import decrypt_secret, encrypt_secret  # noqa: E402
+from hub.posting.services import token_refresh  # noqa: E402
+from hub.posting.services.platforms import threads  # noqa: E402
+from hub.posting.services.platforms.threads import ThreadsAdapter  # noqa: E402
+from hub.posting.timeutils import utcnow  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -842,8 +842,8 @@ def test_platforms_whose_tokens_do_not_expire_have_no_status():
 
 # --- Instagram ---
 
-from services.platforms import instagram  # noqa: E402
-from services.platforms.instagram import InstagramAdapter  # noqa: E402
+from hub.posting.services.platforms import instagram  # noqa: E402
+from hub.posting.services.platforms.instagram import InstagramAdapter  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -1082,7 +1082,7 @@ def _debug_answer(**data):
 async def test_facebook_asks_meta_when_its_page_token_ends(monkeypatch):
     from datetime import datetime
 
-    from services.platforms import facebook
+    from hub.posting.services.platforms import facebook
 
     answers = iter([
         _debug_answer(expires_at=1796353806, data_access_expires_at=1798949668),
@@ -1108,8 +1108,8 @@ async def test_facebook_asks_meta_when_its_page_token_ends(monkeypatch):
 
 
 async def test_the_daily_check_stores_meta_s_answer_and_warns_in_time(session, monkeypatch):
-    from services.platforms import facebook
-    from services.platforms.base import TokenCheck
+    from hub.posting.services.platforms import facebook
+    from hub.posting.services.platforms.base import TokenCheck
 
     session.add(ApiCredential(platform="facebook", other_config={"page_id": "1"}, is_active=True))
     await session.commit()
@@ -1192,7 +1192,7 @@ async def test_an_instagram_login_token_is_renewed_and_a_facebook_one_is_checked
 async def test_settings_offers_a_check_now(monkeypatch):
     from httpx import ASGITransport, AsyncClient
 
-    from app import main, security
+    from hub.posting import main, security
 
     async def noop():
         return None
@@ -1216,7 +1216,7 @@ async def test_one_platform_raising_does_not_stop_the_others_renewing(session, m
     """Only PlatformError was caught per platform: anything else from one
     adapter -- here Instagram, which comes first -- ended the whole pass, so
     Threads went unrenewed and the token check never ran."""
-    from services.platforms import instagram
+    from hub.posting.services.platforms import instagram
 
     week_ago = (utcnow() - timedelta(days=8)).isoformat()
     session.add(ApiCredential(
@@ -1243,8 +1243,8 @@ async def test_one_platform_raising_does_not_stop_the_others_renewing(session, m
 
 
 async def test_one_platform_raising_does_not_stop_the_token_checks(session, monkeypatch):
-    from services.platforms import facebook, instagram
-    from services.platforms.base import TokenCheck
+    from hub.posting.services.platforms import facebook, instagram
+    from hub.posting.services.platforms.base import TokenCheck
 
     session.add(ApiCredential(platform="facebook", other_config={"page_id": "1"}, is_active=True))
     session.add(ApiCredential(platform="instagram", other_config={}, is_active=True))

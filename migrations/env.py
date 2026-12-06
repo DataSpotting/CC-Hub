@@ -14,9 +14,9 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 from sqlalchemy.pool import NullPool
 
-from app.config import settings
-from app.database import Base
-from app import models  # noqa: F401  (import registers the models)
+from hub.posting import models  # noqa: F401  (import registers the models)
+from hub.posting.config import settings
+from hub.posting.database import Base
 
 config = context.config
 # Doubled because alembic's config is a ConfigParser, which reads % as the start

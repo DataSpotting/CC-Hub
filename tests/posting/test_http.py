@@ -51,7 +51,7 @@ async def client(engine, monkeypatch):
     Starting a real scheduler here would register jobs against whatever is in
     the test database and fire them mid-test.
     """
-    from app import main as app_main
+    from hub.posting import main as app_main
 
     async def noop():
         return None
@@ -101,7 +101,7 @@ async def test_wrong_password_is_rejected(client):
 
 
 async def test_login_then_access(client, monkeypatch):
-    from app import security
+    from hub.posting import security
 
     monkeypatch.setattr(
         security.settings, "admin_password_hash", security.hash_password("test-pw")
@@ -117,7 +117,7 @@ async def test_login_then_access(client, monkeypatch):
 
 
 async def test_logout_clears_the_session(client, monkeypatch):
-    from app import security
+    from hub.posting import security
 
     monkeypatch.setattr(
         security.settings, "admin_password_hash", security.hash_password("test-pw")
@@ -132,7 +132,7 @@ async def test_logout_clears_the_session(client, monkeypatch):
 async def test_generated_media_is_public(client, tmp_path, monkeypatch):
     """Instagram will need to fetch card images from a public URL, so these
     are deliberately not behind the session cookie."""
-    from app.routes import media
+    from hub.posting.routes import media
 
     monkeypatch.setattr(media.settings, "media_root", tmp_path)
     generated = tmp_path / "generated"
@@ -144,7 +144,7 @@ async def test_generated_media_is_public(client, tmp_path, monkeypatch):
 
 
 async def test_author_photos_are_not_public(client, tmp_path, monkeypatch):
-    from app.routes import media
+    from hub.posting.routes import media
 
     monkeypatch.setattr(media.settings, "media_root", tmp_path)
     authors = tmp_path / "authors" / "1"
@@ -169,10 +169,10 @@ async def test_cancelling_the_managed_head_turns_the_schedule_off(
     """Cancelling just the row would leave the saved configuration saying
     "enabled" while the page showed "Off" -- and startup reconciliation would
     then quietly start it again."""
-    from app import security
-    from services import automation_service
-    from app.models import QuoteSchedule
-    from services.settings_service import QuoteAutomation
+    from hub.posting import security
+    from hub.posting.models import QuoteSchedule
+    from hub.posting.services import automation_service
+    from hub.posting.services.settings_service import QuoteAutomation
 
     monkeypatch.setattr(
         security.settings, "admin_password_hash", security.hash_password("test-pw")
@@ -198,12 +198,11 @@ async def test_cancelling_the_managed_head_turns_the_schedule_off(
 async def test_cancelling_an_ordinary_post_leaves_the_schedule_alone(
     client, session, monkeypatch
 ):
-    from app import security
-    from app.models import ScheduledPost
-    from app.timeutils import utcnow
-    from services import automation_service
-    from app.models import QuoteSchedule
-    from services.settings_service import QuoteAutomation
+    from hub.posting import security
+    from hub.posting.models import QuoteSchedule, ScheduledPost
+    from hub.posting.services import automation_service
+    from hub.posting.services.settings_service import QuoteAutomation
+    from hub.posting.timeutils import utcnow
 
     monkeypatch.setattr(
         security.settings, "admin_password_hash", security.hash_password("test-pw")
@@ -251,8 +250,8 @@ async def test_a_csv_upload_imports_through_the_real_app(client, session, monkey
     upload, the preview checkbox, and what comes back on the page."""
     from sqlalchemy import func, select
 
-    from app import security
-    from app.models import Quote
+    from hub.posting import security
+    from hub.posting.models import Quote
 
     monkeypatch.setattr(
         security.settings, "admin_password_hash", security.hash_password("test-pw")
@@ -286,7 +285,7 @@ async def test_a_csv_upload_imports_through_the_real_app(client, session, monkey
 
 
 async def test_a_csv_the_importer_cannot_read_says_why(client, monkeypatch):
-    from app import security
+    from hub.posting import security
 
     monkeypatch.setattr(
         security.settings, "admin_password_hash", security.hash_password("test-pw")
@@ -311,7 +310,7 @@ async def test_a_csv_the_importer_cannot_read_says_why(client, monkeypatch):
 
 @pytest_asyncio.fixture
 async def logged_in(client, monkeypatch):
-    from app import security
+    from hub.posting import security
 
     monkeypatch.setattr(
         security.settings, "admin_password_hash", security.hash_password("pw")
@@ -365,8 +364,8 @@ async def test_a_posted_post_cannot_be_stopped_as_if_it_were_a_series(
     logged_in, session
 ):
     """Any post id would do, so a stale button could erase real history."""
-    from app.models import ScheduledPost
-    from app.timeutils import utcnow
+    from hub.posting.models import ScheduledPost
+    from hub.posting.timeutils import utcnow
 
     post = ScheduledPost(
         source="manual",
@@ -409,9 +408,9 @@ INTERPOLATED = {
 def test_browser_built_html_escapes_every_value(template):
     from pathlib import Path
 
-    from app.config import PROJECT_ROOT
+    from hub.posting.config import PACKAGE_DIR
 
-    source = Path(PROJECT_ROOT, template).read_text()
+    source = Path(PACKAGE_DIR, template).read_text()
     assert "function esc(" in source, f"{template} has no escaper"
 
     for line in source.splitlines():
@@ -426,7 +425,7 @@ def test_browser_built_html_escapes_every_value(template):
 
 async def test_quote_text_is_returned_as_data_not_markup(logged_in, session):
     """The API is right to return the text raw; the page must escape it."""
-    from app.models import Author, Quote
+    from hub.posting.models import Author, Quote
 
     author = Author(name="Anon")
     session.add(author)
@@ -450,7 +449,7 @@ async def test_quote_text_is_returned_as_data_not_markup(logged_in, session):
 
 
 async def test_repeated_wrong_passwords_lock_the_client_out(client, monkeypatch):
-    from app import security
+    from hub.posting import security
 
     monkeypatch.setattr(
         security.settings, "admin_password_hash", security.hash_password("pw")
@@ -471,7 +470,7 @@ async def test_repeated_wrong_passwords_lock_the_client_out(client, monkeypatch)
 
 
 async def test_a_successful_login_resets_the_count(client, monkeypatch):
-    from app import security
+    from hub.posting import security
 
     monkeypatch.setattr(
         security.settings, "admin_password_hash", security.hash_password("pw")
@@ -517,9 +516,9 @@ async def test_the_retry_button_does_not_call_a_cancelled_post_a_retry(logged_in
     """
     from pathlib import Path
 
-    from app.config import PROJECT_ROOT
+    from hub.posting.config import PACKAGE_DIR
 
-    source = Path(PROJECT_ROOT, "templates/dashboard.html").read_text()
+    source = Path(PACKAGE_DIR, "templates/dashboard.html").read_text()
 
     assert "data-status=" in source, "the button cannot tell cancelled from failed"
     assert "Send anyway" in source
@@ -534,9 +533,9 @@ async def test_saving_a_new_token_restarts_the_renewal_clock(client, session, mo
     renewing on the wrong schedule, and a stale failure would keep warning."""
     from sqlalchemy import select
 
-    from app import security
-    from app.models import ApiCredential
-    from services import token_refresh
+    from hub.posting import security
+    from hub.posting.models import ApiCredential
+    from hub.posting.services import token_refresh
 
     monkeypatch.setattr(
         security.settings, "admin_password_hash", security.hash_password("test-pw")

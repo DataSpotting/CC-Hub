@@ -5,9 +5,9 @@ from __future__ import annotations
 import pytest
 from PIL import Image
 
-from app.models import AuthorImage
-from services import image_service, quote_service
-from services.image_service import PRESETS, render_card_sync
+from hub.posting.models import AuthorImage
+from hub.posting.services import image_service, quote_service
+from hub.posting.services.image_service import PRESETS, render_card_sync
 
 SHORT = "Be the change."
 MEDIUM = "Darkness cannot drive out darkness; only light can do that."

@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from curator.collectors.base import TIMEOUT_SECONDS, USER_AGENT
+from hub.curator.collectors.base import TIMEOUT_SECONDS, USER_AGENT
 
 logger = logging.getLogger(__name__)
 

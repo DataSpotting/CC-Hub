@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator.models import (
+from hub.curator.models import (
     AppState,
     Article,
     ArticleRating,
@@ -22,7 +22,7 @@ from curator.models import (
     PublishedPost,
     Source,
 )
-from curator.timeutils import utcnow
+from hub.curator.timeutils import utcnow
 
 #: Names the operator deleted. ``seed`` skips them, or the next run of it
 #: would quietly put back every source that was removed on purpose; and

@@ -13,10 +13,10 @@ import pytest
 from alembic.config import Config
 from sqlalchemy.engine import make_url
 
-from app.config import Settings
-from app.security import hash_password
+from hub.posting.config import Settings
+from hub.posting.security import hash_password
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 URL_WITHOUT_PASSWORD = "mysql+asyncmy://smp@mysql:3306/social_media_posting"
 AWKWARD = "p@ss$w%41rd/x?y#z:q \\'\"!&*"
 
@@ -85,7 +85,7 @@ def test_an_empty_hash_is_left_to_the_missing_secrets_check():
 
 @pytest.mark.parametrize("name", ["compose.yaml", "compose.restore-test.yaml"])
 def test_every_env_file_is_read_literally(name):
-    text = (ROOT / "deploy" / "docker" / name).read_text()
+    text = (ROOT / "legacy" / "posting" / "deploy" / "docker" / name).read_text()
     blocks = re.findall(r"env_file:\n((?:\s+-.*\n|\s+\w+:.*\n)+)", text)
     assert blocks, f"{name} has no env_file"
     for block in blocks:

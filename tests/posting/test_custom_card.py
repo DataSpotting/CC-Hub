@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageChops, ImageStat
 
-from services.image_service import (
+from hub.posting.services.image_service import (
     PRESETS,
     ImageRenderError,
     normalise_card_options,
@@ -168,7 +168,7 @@ def test_an_unreadable_photo_is_refused_not_replaced(tmp_path):
 
 
 def test_an_enormous_photo_is_refused(tmp_path, monkeypatch):
-    from services import image_service
+    from hub.posting.services import image_service
 
     monkeypatch.setattr(image_service, "MAX_SOURCE_PIXELS", 1000)
     with pytest.raises(ImageRenderError, match="megapixels"):

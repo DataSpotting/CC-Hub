@@ -10,10 +10,10 @@ from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app import database
-from app.config import PROJECT_ROOT, settings
-from app.database import dispose_engine
-from app.routes import (
+from hub.posting import database
+from hub.posting.config import PACKAGE_DIR, settings
+from hub.posting.database import dispose_engine
+from hub.posting.routes import (
     auth,
     automation,
     calendar_view,
@@ -31,10 +31,10 @@ from app.routes import (
     results,
     tests,
 )
-from app.security import LoginRedirect, login_redirect_response, require_login
-from services import automation_service
-from services import library as library_service
-from services.scheduler_service import scheduler_service
+from hub.posting.security import LoginRedirect, login_redirect_response, require_login
+from hub.posting.services import automation_service
+from hub.posting.services import library as library_service
+from hub.posting.services.scheduler_service import scheduler_service
 
 logging.basicConfig(
     level=getattr(logging, settings.log_level.upper(), logging.INFO),
@@ -101,7 +101,7 @@ app = FastAPI(
     openapi_url=None,
 )
 
-app.mount("/static", StaticFiles(directory=str(PROJECT_ROOT / "static")), name="static")
+app.mount("/static", StaticFiles(directory=str(PACKAGE_DIR / "static")), name="static")
 
 
 @app.exception_handler(LoginRedirect)

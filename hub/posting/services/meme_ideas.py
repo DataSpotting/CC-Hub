@@ -12,7 +12,7 @@ nothing is posted from here.
 
 from __future__ import annotations
 
-from services import meme_catalog, ollama
+from hub.posting.services import meme_catalog, ollama
 
 SHORTLIST = 120
 MAX_IDEAS = 3

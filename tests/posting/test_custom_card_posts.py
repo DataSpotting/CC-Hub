@@ -13,14 +13,18 @@ from httpx import ASGITransport, AsyncClient
 from PIL import Image
 from sqlalchemy import func, select
 
-from app.config import settings
-from app.models import PublishedPost, Quote, ScheduledPost
-from app.timeutils import utcnow
-from services import housekeeping, posting_service, settings_service
-from services.content_builder import ContentUnavailable, build_content, public_image_path
-from services.image_service import render_custom_card_sync
-from services.platforms.base import PostResult
-from services.platforms.dryrun import DryRunAdapter
+from hub.posting.config import settings
+from hub.posting.models import PublishedPost, Quote, ScheduledPost
+from hub.posting.services import housekeeping, posting_service, settings_service
+from hub.posting.services.content_builder import (
+    ContentUnavailable,
+    build_content,
+    public_image_path,
+)
+from hub.posting.services.image_service import render_custom_card_sync
+from hub.posting.services.platforms.base import PostResult
+from hub.posting.services.platforms.dryrun import DryRunAdapter
+from hub.posting.timeutils import utcnow
 
 
 @pytest.fixture(autouse=True)
@@ -32,8 +36,8 @@ def media(tmp_path, monkeypatch):
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch):
-    from app import main as app_main
-    from app import security
+    from hub.posting import main as app_main
+    from hub.posting import security
 
     async def noop():
         return None
@@ -78,7 +82,7 @@ def _file(name="p.jpg", data=None):
 
 
 async def test_the_preview_needs_a_login(engine):
-    from app import main as app_main
+    from hub.posting import main as app_main
 
     async with AsyncClient(
         transport=ASGITransport(app=app_main.app), base_url="http://testserver",
@@ -426,7 +430,7 @@ async def test_history_records_the_words_and_the_design_without_a_quote_row(sess
 
 
 async def test_files_go_after_a_full_post_and_stay_for_a_partial_one(session, media, monkeypatch):
-    from tests.test_posting import FailingAdapter
+    from tests.posting.test_posting import FailingAdapter
 
     ok = await _card_post(session, media)
     ok_id = ok.id
@@ -541,7 +545,7 @@ async def test_compose_takes_a_story_from_the_curator(client):
 async def test_a_maker_opened_by_the_curator_sends_its_picture_back_to_the_configured_origin(
     client, monkeypatch
 ):
-    from app.config import settings
+    from hub.posting.config import settings
 
     asked = {"words": "Rates", "open": "meme", "return": "1"}
     off = (await client.get("/compose", params=asked)).text

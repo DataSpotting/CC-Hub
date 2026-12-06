@@ -5,8 +5,8 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from services import wikiquote
-from services.wikiquote import ParsedQuote, parse_quotes, strip_markup
+from hub.posting.services import wikiquote
+from hub.posting.services.wikiquote import ParsedQuote, parse_quotes, strip_markup
 
 #: Shaped like a real author page: an intro, a quotes section with sourced
 #: and unsourced bullets, a sub-section, and the sections that hold other
@@ -203,7 +203,7 @@ async def test_a_non_json_response_yields_nothing(monkeypatch):
 
 
 def test_every_curated_author_has_a_field_the_database_accepts():
-    from app.models import AUTHOR_FIELDS
+    from hub.posting.models import AUTHOR_FIELDS
 
     for title, field in wikiquote.AUTHORS:
         assert field in AUTHOR_FIELDS, f"{title} has unknown field {field!r}"
@@ -226,7 +226,7 @@ def test_parsed_quotes_are_comparable():
 
 
 def test_looks_english_keeps_english_and_drops_other_languages():
-    from services.wikiquote import looks_english
+    from hub.posting.services.wikiquote import looks_english
 
     assert looks_english("The only thing we have to fear is fear itself.")
     assert looks_english("Whatever the mind can conceive and believe, it can achieve.")

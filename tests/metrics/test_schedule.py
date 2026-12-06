@@ -1,7 +1,7 @@
 from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
-from cypher_metrics.schedule import is_due, next_run
+from hub.metrics.schedule import is_due, next_run
 
 CHI = ZoneInfo("America/Chicago")
 AT = time(5, 0)
@@ -42,7 +42,7 @@ def test_a_restart_catches_up_only_when_todays_pull_is_missing():
 def test_heartbeat_health(tmp_path):
     import os
 
-    from cypher_metrics.health import healthy
+    from hub.metrics.health import healthy
 
     beat = tmp_path / "beat"
     assert not healthy(str(beat))  # no file: the loop never started
@@ -55,7 +55,7 @@ def test_heartbeat_health(tmp_path):
 async def test_the_heartbeat_is_kept_while_a_long_pull_runs(tmp_path, monkeypatch):
     import asyncio
 
-    from cypher_metrics import run as run_module
+    from hub.metrics import run as run_module
 
     beat = tmp_path / "beat"
     monkeypatch.setattr(run_module, "HEARTBEAT", beat)

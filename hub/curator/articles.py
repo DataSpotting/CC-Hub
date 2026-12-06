@@ -10,8 +10,8 @@ from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from curator.housekeeping import FOR_YOU_KEEP_FROM
-from curator.models import (
+from hub.curator.housekeeping import FOR_YOU_KEEP_FROM
+from hub.curator.models import (
     EMAIL_SOURCE,
     RATING_REASONS,
     Article,
@@ -21,9 +21,9 @@ from curator.models import (
     PublishedPost,
     Source,
 )
-from curator.ratings.normalise import BAND_SCORE_RANGES
-from curator.scoring import SHELF_LASTING
-from curator.timeutils import utcnow
+from hub.curator.ratings.normalise import BAND_SCORE_RANGES
+from hub.curator.scoring import SHELF_LASTING
+from hub.curator.timeutils import utcnow
 
 PAGE_SIZE = 50
 MAX_FEEDBACK = 4_000

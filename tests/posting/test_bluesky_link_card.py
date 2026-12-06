@@ -13,12 +13,12 @@ import httpx
 import pytest
 from PIL import Image
 
-from services import posting_service
-from services.platforms import bluesky
-from services.platforms.base import PostContent, PostResult
-from services.platforms.bluesky import CARD_SERVICE, BlueskyAdapter
-from services.platforms.facebook import FacebookAdapter
-from services.platforms.mastodon import MastodonAdapter
+from hub.posting.services import posting_service
+from hub.posting.services.platforms import bluesky
+from hub.posting.services.platforms.base import PostContent, PostResult
+from hub.posting.services.platforms.bluesky import CARD_SERVICE, BlueskyAdapter
+from hub.posting.services.platforms.facebook import FacebookAdapter
+from hub.posting.services.platforms.mastodon import MastodonAdapter
 
 LINK = "https://www.npr.org/2026/10/02/budget-deal"
 PAGE = b"""<html><head><title>Fallback title</title>

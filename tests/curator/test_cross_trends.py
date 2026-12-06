@@ -7,11 +7,11 @@ from datetime import timedelta
 
 import httpx
 
-from curator import crosstrends
-from curator import trends as trend_service
-from curator.models import Trend, TrendCluster
-from curator.scoring import trend_boost_for
-from curator.tests.conftest import NOW, make_article, make_source, mock_client
+from hub.curator import crosstrends
+from hub.curator import trends as trend_service
+from hub.curator.models import Trend, TrendCluster
+from hub.curator.scoring import trend_boost_for
+from tests.curator.conftest import NOW, make_article, make_source, mock_client
 
 LOCAL = {"origin": "http://127.0.0.1:8001"}
 
@@ -188,7 +188,7 @@ async def test_articles_matching_a_wide_topic_get_a_badge_and_the_sidebar_lists_
     t1, t2 = _trend("bluesky", "Powell speaks", 1), _trend("googlenews-nation", "Powell on rates", 2)
     session.add_all([t1, t2])
     await session.flush()
-    from curator.timeutils import utcnow
+    from hub.curator.timeutils import utcnow
 
     session.add(TrendCluster(detected_at=utcnow(), label="Powell rate cut", boards=["bluesky", "googlenews-nation"],
                              platforms=2, members=[t1.id, t2.id], score=2200))

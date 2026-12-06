@@ -11,8 +11,8 @@ import logging
 from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
 
-from app.security import require_login
-from services import gif_catalog
+from hub.posting.security import require_login
+from hub.posting.services import gif_catalog
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/gifs", tags=["gifs"])

@@ -15,14 +15,14 @@ from fastapi import APIRouter, Depends, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
-from app.database import get_db
-from app.redirects import see_other
-from app.routes.posts import ALLOWED_IMAGE_TYPES
-from app.security import require_login
-from app.templating import templates
-from app.uploads import UploadRejected, save_upload
-from services import library
+from hub.posting.config import settings
+from hub.posting.database import get_db
+from hub.posting.redirects import see_other
+from hub.posting.routes.posts import ALLOWED_IMAGE_TYPES
+from hub.posting.security import require_login
+from hub.posting.services import library
+from hub.posting.templating import templates
+from hub.posting.uploads import UploadRejected, save_upload
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["library"])

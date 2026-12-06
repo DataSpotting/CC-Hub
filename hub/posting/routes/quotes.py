@@ -12,10 +12,10 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
-from app import form_values
-from app.config import settings
-from app.database import get_db
-from app.models import (
+from hub.posting import form_values
+from hub.posting.config import settings
+from hub.posting.database import get_db
+from hub.posting.models import (
     AUTHOR_FIELDS,
     Author,
     AuthorImage,
@@ -23,12 +23,9 @@ from app.models import (
     QuoteSchedule,
     ScheduledPost,
 )
-from app.redirects import see_other
-from app.security import require_login
-from app.templating import templates
-from app.timeutils import to_utc, utcnow
-from app.uploads import UploadRejected, save_upload
-from services import (
+from hub.posting.redirects import see_other
+from hub.posting.security import require_login
+from hub.posting.services import (
     image_service,
     quote_history,
     quote_import,
@@ -37,8 +34,11 @@ from services import (
     settings_service,
     wikipedia_images,
 )
-from services.platforms import registry
-from services.scheduler_service import scheduler_service
+from hub.posting.services.platforms import registry
+from hub.posting.services.scheduler_service import scheduler_service
+from hub.posting.templating import templates
+from hub.posting.timeutils import to_utc, utcnow
+from hub.posting.uploads import UploadRejected, save_upload
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["quotes"])
@@ -803,7 +803,7 @@ async def stop_series(
 
     if post.schedule_id is not None:
         # A schedule's series: turn the schedule off, or it would restart.
-        from services import automation_service
+        from hub.posting.services import automation_service
 
         schedule = await db.get(QuoteSchedule, post.schedule_id)
         if schedule is not None:

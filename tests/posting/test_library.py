@@ -12,10 +12,10 @@ from httpx import ASGITransport, AsyncClient
 from PIL import Image
 from sqlalchemy import select
 
-from app.config import settings
-from app.models import LibraryPhoto, ScheduledPost
-from app.timeutils import format_local_input, utcnow
-from services import library, settings_service
+from hub.posting.config import settings
+from hub.posting.models import LibraryPhoto, ScheduledPost
+from hub.posting.services import library, settings_service
+from hub.posting.timeutils import format_local_input, utcnow
 
 
 @pytest.fixture(autouse=True)
@@ -27,7 +27,7 @@ def media(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_scheduler(monkeypatch):
-    from services.scheduler_service import scheduler_service
+    from hub.posting.services.scheduler_service import scheduler_service
 
     monkeypatch.setattr(scheduler_service, "register", lambda *a, **k: None)
     monkeypatch.setattr(scheduler_service, "unregister", lambda *a, **k: None)
@@ -35,7 +35,7 @@ def no_scheduler(monkeypatch):
 
 @pytest_asyncio.fixture
 async def app_main(engine, monkeypatch):
-    from app import main, security
+    from hub.posting import main, security
 
     async def noop():
         return None
@@ -292,5 +292,5 @@ async def test_the_pickers_are_on_compose_and_the_meme_maker(client):
     for needle in ('id="library-picker"', 'id="from-library"', 'name="keep_in_library"',
                    "js/library_picker.js", 'id="meme-maker"', 'id="mm-lib-search"'):
         assert needle in html, needle
-    script = (Path(__file__).parent.parent / "static" / "js" / "meme_maker.js").read_text()
+    script = (Path(__file__).resolve().parents[2] / "hub" / "posting" / "static" / "js" / "meme_maker.js").read_text()
     assert "/api/memes/templates" not in script and "/api/library" in script

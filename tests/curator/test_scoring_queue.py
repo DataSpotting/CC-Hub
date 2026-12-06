@@ -8,16 +8,16 @@ from datetime import timedelta
 import httpx
 from sqlalchemy import func, select
 
-from curator import web as web_module
-from curator.models import Article, ArticleScore, Topic
-from curator.scoring import (
+from hub.curator import web as web_module
+from hub.curator.models import Article, ArticleScore, Topic
+from hub.curator.scoring import (
     OllamaClient,
     pick_batch,
     score_pending,
     scoring_status,
     unscored_reason,
 )
-from curator.tests.conftest import (
+from tests.curator.conftest import (
     NOW,
     make_article,
     make_rated_source,
@@ -25,7 +25,7 @@ from curator.tests.conftest import (
     mock_client,
     no_embedding,
 )
-from curator.tests.test_scoring import GOOD, ollama_replying
+from tests.curator.test_scoring import GOOD, ollama_replying
 
 LOCAL = {"origin": "http://127.0.0.1:8001"}
 
@@ -154,7 +154,7 @@ async def test_the_reason_for_every_kind_of_unscored_article(session):
     assert codes == {"Waiting": "waiting", "Copy": "duplicate", "Unrated story": "unrated"}
     assert unscored_reason(nobody).rate_outlet
 
-    from curator.tests.conftest import rate_source
+    from tests.curator.conftest import rate_source
 
     numberless = await make_source(session, "No Number")
     rating = await rate_source(session, numberless, reliability=None)
@@ -231,7 +231,7 @@ def _by_model(answers: dict, missing=(), events=None):
 
 
 async def _scored(session, n, *, rate=()):
-    from curator.articles import rate_article
+    from hub.curator.articles import rate_article
 
     source = await make_rated_source(session)
     made = []
@@ -247,7 +247,7 @@ async def _scored(session, n, *, rate=()):
 
 
 async def test_each_model_is_tried_on_the_same_articles_and_nothing_is_written(session, settings):
-    from curator.scoring import compare_models
+    from hub.curator.scoring import compare_models
 
     await _scored(session, 5)
     handler, seen = _by_model({"big": 5, "small": 2})
@@ -265,7 +265,7 @@ async def test_each_model_is_tried_on_the_same_articles_and_nothing_is_written(s
 
 
 async def test_each_compared_model_starts_on_an_empty_gpu(session, settings):
-    from curator.scoring import compare_models
+    from hub.curator.scoring import compare_models
 
     await _scored(session, 2)
     events: list = []
@@ -280,7 +280,7 @@ async def test_each_compared_model_starts_on_an_empty_gpu(session, settings):
 
 
 async def test_a_model_that_is_not_pulled_is_skipped_with_its_pull_command(session, settings):
-    from curator.scoring import compare_models
+    from hub.curator.scoring import compare_models
 
     await _scored(session, 3)
     handler, _ = _by_model({"ok": 4, "gone": 4}, missing={"gone"})
@@ -292,7 +292,7 @@ async def test_a_model_that_is_not_pulled_is_skipped_with_its_pull_command(sessi
 
 
 async def test_articles_you_rated_are_sampled_first(session, settings):
-    from curator.scoring import comparison_sample
+    from hub.curator.scoring import comparison_sample
 
     made = await _scored(session, 6, rate=[(5, 5), (4, 1)])  # the two oldest, rated
     sample = await comparison_sample(session, 3)
@@ -304,7 +304,7 @@ async def test_the_compare_command_prints_a_table_and_how_each_model_tracks_your
 ):
     import argparse
 
-    from curator import cli
+    from hub.curator import cli
 
     await _scored(session, 6, rate=[(0, 5), (1, 1), (2, 3), (3, 4)])
     handler, _ = _by_model({"tracks": 5, "flat": 3})
@@ -325,7 +325,7 @@ async def test_the_compare_command_prints_a_table_and_how_each_model_tracks_your
 
 
 def test_drafts_use_draft_model_and_everything_else_keeps_the_scoring_model(settings):
-    from curator.drafting import draft_client
+    from hub.curator.drafting import draft_client
 
     plain = draft_client(None, settings)
     assert plain.model == settings.ollama_model  # blank DRAFT_MODEL: unchanged
@@ -338,8 +338,8 @@ def test_drafts_use_draft_model_and_everything_else_keeps_the_scoring_model(sett
 async def test_the_draft_stage_and_buttons_ask_the_draft_model(session, settings, web, monkeypatch, ollama_on):
     import json as _json
 
-    from curator import web as web_module
-    from curator.tests.conftest import make_rated_source
+    from hub.curator import web as web_module
+    from tests.curator.conftest import make_rated_source
 
     split = settings.model_copy(update={"ollama_model": "fast", "draft_model": "big",
                                         "suggest_threshold": 0.0})

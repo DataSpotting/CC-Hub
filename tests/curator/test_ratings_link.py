@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import select
 
-from curator.models import ArticleScore, OutletRating, Source, SourceBridge, Topic
-from curator.ratings.link import (
+from hub.curator.models import ArticleScore, OutletRating, Source, SourceBridge, Topic
+from hub.curator.ratings.link import (
     RatingRejected,
     bridge,
     link_all,
@@ -15,10 +15,10 @@ from curator.ratings.link import (
     set_manual_rating,
     unbridge,
 )
-from curator.ratings.mbfc import parse_mbfc
-from curator.ratings.normalise import name_key
-from curator.ratings.store import upsert_rows
-from curator.scoring import (
+from hub.curator.ratings.mbfc import parse_mbfc
+from hub.curator.ratings.normalise import name_key
+from hub.curator.ratings.store import upsert_rows
+from hub.curator.scoring import (
     OllamaClient,
     build_messages,
     combined_score,
@@ -26,15 +26,15 @@ from curator.scoring import (
     pick_batch,
     score_pending,
 )
-from curator.tests.conftest import (
+from tests.curator.conftest import (
     NOW,
     make_article,
     make_rated_source,
     make_source,
     mock_client,
 )
-from curator.tests.test_ratings import record
-from curator.tests.test_scoring import GOOD, ollama_replying
+from tests.curator.test_ratings import record
+from tests.curator.test_scoring import GOOD, ollama_replying
 
 
 async def store(session, *records):

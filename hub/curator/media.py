@@ -16,8 +16,8 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
-from curator.config import get_settings
-from curator.models import PublishedPost
+from hub.curator.config import get_settings
+from hub.curator.models import PublishedPost
 
 #: Bluesky and Mastodon both stop at four; more would be trimmed for them.
 MAX_IMAGES = 4

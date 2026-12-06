@@ -1,4 +1,4 @@
-"""``python -m curator <command>``.
+"""``python -m hub.curator <command>``.
 
 Run from the repository root, so ``curator`` is importable.
 """
@@ -11,9 +11,9 @@ import logging
 import sys
 from pathlib import Path
 
-from curator import database
-from curator.config import get_settings
-from curator.ratings import PROVIDERS
+from hub.curator import database
+from hub.curator.config import get_settings
+from hub.curator.ratings import PROVIDERS
 
 STAGES = {
     "collect": ("collect",),
@@ -26,7 +26,7 @@ STAGES = {
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m curator", description=__doc__)
+    parser = argparse.ArgumentParser(prog="python -m hub.curator", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("init", help="create the database tables")
@@ -161,7 +161,12 @@ def _print_cycle(report, *, dry_run: bool = False) -> None:
 
 
 def _print_prune(result, settings, *, dry_run: bool = False) -> None:
-    from curator.housekeeping import COPY_DAYS, FOR_YOU_DAYS, TIMELESS_CAP, TIMELESS_DAYS
+    from hub.curator.housekeeping import (
+        COPY_DAYS,
+        FOR_YOU_DAYS,
+        TIMELESS_CAP,
+        TIMELESS_DAYS,
+    )
 
     verb = "Would prune" if dry_run else "Pruned"
     print(f"{verb} {result.articles} articles:")
@@ -183,7 +188,7 @@ def _top(counter, limit: int = 12) -> str:
 
 
 def _print_import(report) -> None:
-    from curator.ratings.normalise import MBFC_RELIABILITY_ORDER
+    from hub.curator.ratings.normalise import MBFC_RELIABILITY_ORDER
 
     parsed, summary = report.parsed, report.summary
     print(f"{report.provider}: {parsed.seen} records read, {len(parsed.rows)} usable"
@@ -234,7 +239,7 @@ def _print_import(report) -> None:
 
 def _reliability_shown(rating) -> str:
     """The band MBFC's number gives, not a label the number may contradict."""
-    from curator.ratings.normalise import band_for
+    from hub.curator.ratings.normalise import band_for
 
     if rating.raw_score is not None:
         return band_for(rating.raw_score).title()
@@ -266,8 +271,8 @@ def _print_match(match) -> None:
 async def _print_find(session, terms: list[str]) -> None:
     from sqlalchemy import or_, select
 
-    from curator.models import OutletRating
-    from curator.ratings.normalise import name_key
+    from hub.curator.models import OutletRating
+    from hub.curator.ratings.normalise import name_key
 
     keys = [(name_key(t), t.lower().strip()) for t in terms if t.strip()]
     if not keys:
@@ -292,16 +297,16 @@ async def _print_find(session, terms: list[str]) -> None:
 
 
 async def _run_ratings(args) -> int:
-    from curator.ratings.aliases import AliasError
-    from curator.ratings.match import match_report
-    from curator.ratings.run import ImportRefused, import_file
+    from hub.curator.ratings.aliases import AliasError
+    from hub.curator.ratings.match import match_report
+    from hub.curator.ratings.run import ImportRefused, import_file
 
     async with database.sessionmaker()() as session:
         if args.action == "find":
             await _print_find(session, args.terms)
             return 0
         if args.action == "link":
-            from curator.ratings.link import link_all
+            from hub.curator.ratings.link import link_all
 
             try:
                 result = await link_all(session)
@@ -330,7 +335,7 @@ async def _run_ratings(args) -> int:
             return 1
         _print_import(report)
         if report.stored is not None:
-            from curator.ratings.link import link_all
+            from hub.curator.ratings.link import link_all
 
             result = await link_all(session)
             print(f"Linked {result.linked} sources to a rating, {result.unrated} have none "
@@ -343,7 +348,7 @@ async def _compare(session, args, settings) -> int:
 
     import httpx
 
-    from curator.scoring import compare_models
+    from hub.curator.scoring import compare_models
 
     models = [m.strip() for m in (args.models or "").split(",") if m.strip()]
     if not models:
@@ -394,15 +399,15 @@ async def _compare(session, args, settings) -> int:
 async def _score_tools(args, settings) -> int:
     import httpx
 
-    from curator.models import Article
-    from curator.scoring import (
+    from hub.curator.models import Article
+    from hub.curator.scoring import (
         OllamaClient,
         OllamaUnavailable,
         score_article,
         scoring_status,
         unscored_reason,
     )
-    from curator.timeutils import format_local
+    from hub.curator.timeutils import format_local
 
     async with database.sessionmaker()() as session:
         if args.compare:
@@ -444,7 +449,7 @@ async def _run(args) -> int:
         if args.command == "init":
             print(f"Database ready at {settings.curator_db_path}")
         elif args.command == "seed":
-            from curator.seed import seed
+            from hub.curator.seed import seed
 
             async with database.sessionmaker()() as session:
                 added = await seed(session, settings)
@@ -455,7 +460,7 @@ async def _run(args) -> int:
         elif args.command == "score" and (args.status or args.article or args.compare):
             return await _score_tools(args, settings)
         elif args.command in STAGES:
-            from curator.jobs import run_cycle
+            from hub.curator.jobs import run_cycle
 
             if args.dry_run:
                 print("Dry run: nothing will be written.")
@@ -477,7 +482,7 @@ async def _run(args) -> int:
         elif args.command == "retopic":
             return await _retopic(args, settings)
         elif args.command == "prune":
-            from curator.jobs import run_prune
+            from hub.curator.jobs import run_prune
 
             _print_prune(await run_prune(settings, dry_run=args.dry_run), settings,
                          dry_run=args.dry_run)
@@ -489,7 +494,7 @@ async def _run(args) -> int:
 async def _email(args, settings) -> int:
     import httpx
 
-    from curator.email_feed import collect_email, reset_cursor
+    from hub.curator.email_feed import collect_email, reset_cursor
 
     if not settings.email_feed_url.strip():
         print("EMAIL_FEED_URL is not set: email digests are off.")
@@ -512,8 +517,8 @@ async def _email(args, settings) -> int:
 async def _retopic(args, settings) -> int:
     import httpx
 
-    from curator.retopic import retopic
-    from curator.scoring import OllamaClient
+    from hub.curator.retopic import retopic
+    from hub.curator.scoring import OllamaClient
 
     async with database.sessionmaker()() as session, httpx.AsyncClient() as client:
         try:
@@ -544,7 +549,7 @@ async def _retopic(args, settings) -> int:
 async def _stories(args, settings) -> int:
     import httpx
 
-    from curator.stories import fold_same_stories
+    from hub.curator.stories import fold_same_stories
 
     days = max(1, min(args.days, settings.prune_after_days))
     async with database.sessionmaker()() as session, httpx.AsyncClient() as client:
@@ -581,7 +586,7 @@ def _print_for_you(r) -> None:
 async def _for_you(args, settings) -> int:
     import httpx
 
-    from curator import foryou
+    from hub.curator import foryou
 
     async with database.sessionmaker()() as session:
         if not args.report:
@@ -605,7 +610,7 @@ def _hash_password() -> int:
     import getpass
     import secrets
 
-    from curator.auth import MIN_PASSWORD, hash_password
+    from hub.curator.auth import MIN_PASSWORD, hash_password
 
     password = getpass.getpass("New password for the curator page: ")
     if len(password) < MIN_PASSWORD:
@@ -641,7 +646,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(problem)
             return 1
         uvicorn.run(
-            "curator.web:app",
+            "hub.curator.web:app",
             host=settings.curator_host,
             port=settings.curator_port,
             log_level=settings.log_level.lower(),

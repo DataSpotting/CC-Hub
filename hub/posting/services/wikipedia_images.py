@@ -26,9 +26,9 @@ from pathlib import Path
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
-from app.models import Author, AuthorImage
-from app.uploads import UploadRejected, _verify_image
+from hub.posting.config import settings
+from hub.posting.models import Author, AuthorImage
+from hub.posting.uploads import UploadRejected, _verify_image
 
 logger = logging.getLogger(__name__)
 

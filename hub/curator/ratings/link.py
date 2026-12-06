@@ -23,9 +23,9 @@ from datetime import datetime
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator.models import Article, ArticleScore, OutletRating, Source, SourceBridge
-from curator.ratings.match import OUTLET_SOURCE_TYPES, Match, ratings_for_source
-from curator.ratings.normalise import (
+from hub.curator.models import Article, ArticleScore, OutletRating, Source, SourceBridge
+from hub.curator.ratings.match import OUTLET_SOURCE_TYPES, Match, ratings_for_source
+from hub.curator.ratings.normalise import (
     MBFC_BANDS,
     MBFC_LEAN,
     band_for,

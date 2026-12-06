@@ -8,11 +8,11 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 from sqlalchemy import select
 
-from curator import links
-from curator.collection import collect_articles
-from curator.collectors import gdelt, google_news
-from curator.models import Article, Source
-from curator.tests.conftest import NOW, make_source, mock_client
+from hub.curator import links
+from hub.curator.collection import collect_articles
+from hub.curator.collectors import gdelt, google_news
+from hub.curator.models import Article, Source
+from tests.curator.conftest import NOW, make_source, mock_client
 
 GOOGLE_FEED = b"""<?xml version="1.0"?>
 <rss version="2.0"><channel><title>Search</title>
@@ -150,8 +150,8 @@ async def test_a_link_google_will_not_trade_is_none():
 
 
 async def test_a_draft_from_google_links_to_the_article_or_says_it_cannot(session, settings, monkeypatch):
-    from curator import drafting
-    from curator.tests.conftest import make_article
+    from hub.curator import drafting
+    from tests.curator.conftest import make_article
 
     source = await make_source(session, "Reuters", source_type="publisher")
     article = await make_article(session, source, "Fed holds", url="https://news.google.com/rss/articles/AU_yqLA")
@@ -182,10 +182,10 @@ async def test_a_draft_from_google_links_to_the_article_or_says_it_cannot(sessio
 
 
 async def test_a_google_link_can_be_saved_but_not_sent(session, settings):
-    from curator import web
-    from curator.models import PublishedPost
-    from curator.posting import EditRejected, payload_for
-    from curator.tests.conftest import make_article
+    from hub.curator import web
+    from hub.curator.models import PublishedPost
+    from hub.curator.posting import EditRejected, payload_for
+    from tests.curator.conftest import make_article
 
     source = await make_source(session, "Reuters", source_type="publisher")
     article = await make_article(session, source, "Fed holds", url="https://news.google.com/rss/articles/AU_yqLA")

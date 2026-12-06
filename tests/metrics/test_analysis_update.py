@@ -4,10 +4,12 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import text as sql
 
-from cypher_metrics.insights import emotions, posts as ps, text, youtube as yti
-from cypher_metrics.web import queries as q
-from test_insights import row
-from test_web import login, site  # noqa: F401  (site is a fixture)
+from hub.metrics.insights import emotions, text
+from hub.metrics.insights import posts as ps
+from hub.metrics.insights import youtube as yti
+from hub.metrics.web import queries as q
+from tests.metrics.test_insights import row
+from tests.metrics.test_web import login, site  # noqa: F401  (site is a fixture)
 
 TZ = ZoneInfo("America/Chicago")
 TODAY = date(2026, 11, 1)
@@ -270,7 +272,7 @@ async def test_the_follower_chart_shows_change_by_default_and_the_total_on_reque
 
 
 def test_a_chart_with_a_loss_draws_below_zero():
-    from cypher_metrics.web.charts import LineChart, Series
+    from hub.metrics.web.charts import LineChart, Series
 
     c = LineChart("t", ["a", "b", "c"], [Series("x", 1, [5, -3, 12])])
     assert c.ticks[0] < 0 < c.ticks[-1] and 0 in c.ticks

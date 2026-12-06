@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 
 from sqlalchemy import ColumnElement, and_, func, not_, or_
 
-from app.models import Author, Quote
+from hub.posting.models import Author, Quote
 
 #: The typographic variants normalised on both the query and the stored text,
 #: so a straight apostrophe finds a curly one and the reverse.

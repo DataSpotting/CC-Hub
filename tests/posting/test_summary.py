@@ -12,10 +12,10 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from app.config import settings
-from app.models import ScheduledPost
-from services import article_text, ollama, summary, summary_tones
-from tests import test_ab_wording, test_curator, test_export
+from hub.posting.config import settings
+from hub.posting.models import ScheduledPost
+from hub.posting.services import article_text, ollama, summary, summary_tones
+from tests.posting import test_ab_wording, test_curator, test_export
 
 client = test_ab_wording.client
 registered = test_curator.registered
@@ -243,7 +243,7 @@ async def test_compose_offers_it_with_ollama_and_keeps_the_tone_on_the_post(clie
 async def test_a_curator_summary_keeps_its_tone(engine, monkeypatch, registered, session):
     from httpx import ASGITransport, AsyncClient
 
-    from app import main as app_main
+    from hub.posting import main as app_main
 
     async def noop():
         return None
@@ -263,5 +263,5 @@ async def test_a_curator_summary_keeps_its_tone(engine, monkeypatch, registered,
     posts = (await session.execute(select(ScheduledPost).order_by(ScheduledPost.id))).scalars().all()
     assert [(p.options or {}).get("summary_tone") for p in posts] == ["worried", None]
 
-    from app.routes import export
+    from hub.posting.routes import export
     assert export._summary_tone(posts[0].options) == "worried" and export._summary_tone(None) is None

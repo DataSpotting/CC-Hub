@@ -13,10 +13,10 @@ from datetime import datetime, timedelta
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator.collectors.trend_feeds import LOCAL, NEWS_CATEGORIES, label_for
-from curator.models import Trend, TrendCluster
-from curator.timeutils import utcnow
-from curator.words import tokens
+from hub.curator.collectors.trend_feeds import LOCAL, NEWS_CATEGORIES, label_for
+from hub.curator.models import Trend, TrendCluster
+from hub.curator.timeutils import utcnow
+from hub.curator.words import tokens
 
 #: A board older than this is not "now" any more.
 FRESH = timedelta(days=1)

@@ -24,10 +24,10 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator.collection import SourceReport, get_state, set_state
-from curator.collectors.base import USER_AGENT, CollectorError
-from curator.config import CuratorSettings
-from curator.ingest import (
+from hub.curator.collection import SourceReport, get_state, set_state
+from hub.curator.collectors.base import USER_AGENT, CollectorError
+from hub.curator.config import CuratorSettings
+from hub.curator.ingest import (
     MAX_SUMMARY,
     MAX_TITLE,
     IngestResult,
@@ -36,8 +36,8 @@ from curator.ingest import (
     title_hash,
     url_hash,
 )
-from curator.models import EMAIL_SOURCE, Article, Source, Topic
-from curator.timeutils import to_naive_utc, utcnow
+from hub.curator.models import EMAIL_SOURCE, Article, Source, Topic
+from hub.curator.timeutils import to_naive_utc, utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -295,7 +295,7 @@ async def collect_email(
             # everything twice, and carrying on would never see anything new.
             raise CollectorError(
                 f"The PC's feed restarted (its latest is {latest}, ours is {after}); cursor kept. "
-                "Run `python -m curator email --reset-cursor` once to start over."
+                "Run `python -m hub.curator email --reset-cursor` once to start over."
             )
         for _ in range(max(settings.email_max_pages, 1)):
             page = await _get(client, settings, "/items", {"after": after, "limit": PAGE_SIZE})

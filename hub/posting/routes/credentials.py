@@ -11,14 +11,14 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
-from app.database import get_db
-from app.models import ApiCredential, AuthorImage
-from app.redirects import see_other
-from app.security import encrypt_secret, require_login
-from app.templating import templates
-from services import settings_service, token_refresh
-from services.platforms import registry
+from hub.posting.config import settings
+from hub.posting.database import get_db
+from hub.posting.models import ApiCredential, AuthorImage
+from hub.posting.redirects import see_other
+from hub.posting.security import encrypt_secret, require_login
+from hub.posting.services import settings_service, token_refresh
+from hub.posting.services.platforms import registry
+from hub.posting.templating import templates
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["credentials"])
@@ -180,7 +180,7 @@ async def preview_card_theme(
     is a scratch preview, not a card that needs to survive for anyone else
     to see, and a fixed name means nothing here ever needs pruning.
     """
-    from services import image_service
+    from hub.posting.services import image_service
 
     form = await request.form()
     try:

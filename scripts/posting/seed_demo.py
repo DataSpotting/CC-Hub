@@ -13,12 +13,12 @@ import asyncio
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from sqlalchemy import select
 
-from app.database import dispose_engine, session_scope
-from app.models import Author, Quote
+from hub.posting.database import dispose_engine, session_scope
+from hub.posting.models import Author, Quote
 
 DEMO_DATA: dict[str, tuple[str, list[str]]] = {
     "Martin Luther King Jr.": (

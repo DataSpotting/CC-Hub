@@ -1,4 +1,4 @@
-"""The dashboard and admin pages: ``python -m cypher_metrics.web`` (a container of its own).
+"""The dashboard and admin pages: ``python -m hub.metrics.web`` (a container of its own).
 
 Reached from the home network and WireGuard, like the curator, so it always asks for a
 password (``auth``; the curator's design) and refuses to start without one
@@ -26,15 +26,23 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from .. import auth, eras as era_rules, shows as show_rules, vault
+from .. import auth, vault
+from .. import eras as era_rules
+from .. import shows as show_rules
 from ..config import Settings
-from ..db import make_engine
 from ..curator_client import CuratorClient, CuratorError
+from ..db import make_engine
+from ..insights import abtests, brief
+from ..insights import comments as cm
+from ..insights import emotions as insight_emotions
+from ..insights import posts as ps
+from ..insights import text as insight_text
+from ..insights import youtube as yti
 from ..posting_client import PostingClient, PostingError
 from ..schedule import next_run
 from ..youtube.client import YouTubeClient, YouTubeError
-from ..insights import abtests, brief, comments as cm, emotions as insight_emotions, posts as ps, text as insight_text, youtube as yti
-from . import charts, queries as q
+from . import charts
+from . import queries as q
 
 log = logging.getLogger(__name__)
 HERE = Path(__file__).parent

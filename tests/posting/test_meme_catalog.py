@@ -11,7 +11,7 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from PIL import Image
 
-from services import meme_catalog
+from hub.posting.services import meme_catalog
 
 
 def _jpeg() -> bytes:
@@ -146,8 +146,7 @@ async def test_lookup_refuses_unknown_sources_and_bad_ids(sites):
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch, sites):
-    from app import main
-    from app import security
+    from hub.posting import main, security
 
     async def noop():
         return None

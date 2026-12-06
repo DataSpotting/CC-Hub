@@ -43,12 +43,12 @@ os.environ.setdefault(
 )
 os.environ.setdefault("SESSION_SECRET", "test-session-secret")
 
-from app.config import get_settings  # noqa: E402
+from hub.posting.config import get_settings  # noqa: E402
 
 get_settings.cache_clear()
 
-from app import models  # noqa: E402,F401  (registers the models)
-from app.database import Base  # noqa: E402
+from hub.posting import models  # noqa: E402,F401  (registers the models)
+from hub.posting.database import Base  # noqa: E402
 
 
 async def _build_schema() -> None:
@@ -113,10 +113,10 @@ async def bind_app_sessionmaker(engine, monkeypatch):
     module, so rebinding it on app.database alone would not reach them. A new
     module that opens its own session has to be added here.
     """
-    import app.database as database
-    import services.automation_service as automation_module
-    import services.scheduler_service as scheduler_module
-    import services.token_refresh as token_refresh_module
+    import hub.posting.database as database
+    import hub.posting.services.automation_service as automation_module
+    import hub.posting.services.scheduler_service as scheduler_module
+    import hub.posting.services.token_refresh as token_refresh_module
 
     maker = async_sessionmaker(bind=engine, expire_on_commit=False)
     monkeypatch.setattr(database, "SessionLocal", maker)
@@ -150,7 +150,7 @@ async def session(engine) -> AsyncIterator:
 
 @pytest_asyncio.fixture
 async def author(session):
-    from app.models import Author
+    from hub.posting.models import Author
 
     row = Author(name="Test Author", biography="For tests")
     session.add(row)
@@ -162,7 +162,7 @@ async def author(session):
 @pytest_asyncio.fixture
 async def quotes(session, author):
     """Five active quotes, none ever posted."""
-    from app.models import Quote
+    from hub.posting.models import Quote
 
     rows = [
         Quote(text=f"Test quote number {i}.", author_id=author.id, status="active")
@@ -182,8 +182,8 @@ def fresh_login_throttle(monkeypatch):
     It is process-wide state by design (one worker), so without this a test
     that submits a wrong password leaves failures behind for the next one.
     """
-    from app import security
-    from app.routes import auth
+    from hub.posting import security
+    from hub.posting.routes import auth
 
     throttle = security.LoginThrottle()
     # raising=False so the fixture does not mask the real assertion when the

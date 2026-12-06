@@ -13,8 +13,8 @@ import logging
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 
-from app.security import require_login
-from services import meme_catalog
+from hub.posting.security import require_login
+from hub.posting.services import meme_catalog
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/memes", tags=["memes"])
@@ -62,8 +62,8 @@ async def catalog_picture(source: str, template_id: str, _user: str = Depends(re
 @router.post("/ideas")
 async def meme_ideas(request: Request, _user: str = Depends(require_login)):
     """Three meme ideas for the post's words, from Ollama on the PC. Nothing is kept."""
-    from services import meme_ideas as ideas_service
-    from services import ollama
+    from hub.posting.services import meme_ideas as ideas_service
+    from hub.posting.services import ollama
 
     try:
         body = await request.json()

@@ -15,8 +15,12 @@ from pathlib import Path
 
 import httpx
 
-from app.config import settings
-from services.platforms.base import SENT_THEN_LOST, PlatformError, maybe_published
+from hub.posting.config import settings
+from hub.posting.services.platforms.base import (
+    SENT_THEN_LOST,
+    PlatformError,
+    maybe_published,
+)
 
 #: Pinned rather than left to float: Meta changes behaviour between versions,
 #: and an unpinned call silently moves to whatever the app's default is. v25.0
@@ -204,7 +208,7 @@ def _from_epoch(value: object):
 async def debug_token(client: httpx.AsyncClient, auth: dict, *, platform: str):
     """Meta's own account of a token: valid or not, and when it and its data
     access expire. Asked with the token itself, so no app token is needed."""
-    from services.platforms.base import TokenCheck
+    from hub.posting.services.platforms.base import TokenCheck
 
     try:
         response = await client.get(
@@ -248,7 +252,7 @@ async def graph_get(
     A "gone" here is only a sighting -- ``seen_gone`` wants two, a day apart,
     before a post is marked removed.
     """
-    from services.platforms.base import PostGone
+    from hub.posting.services.platforms.base import PostGone
 
     try:
         response = await client.get(path, params=params)

@@ -8,15 +8,15 @@ from datetime import datetime, timedelta
 import pytest
 from sqlalchemy import func, select, text
 
-from app.config import settings
-from app.models import ScheduledPost
-from app.timeutils import to_aware_utc, to_local, to_utc, utcnow
-from services.recurrence import (
+from hub.posting.config import settings
+from hub.posting.models import ScheduledPost
+from hub.posting.services.recurrence import (
     is_valid_recurrence,
     next_occurrence,
     preview_occurrences,
 )
-from services.scheduler_service import SchedulerService, job_id_for
+from hub.posting.services.scheduler_service import SchedulerService, job_id_for
+from hub.posting.timeutils import to_aware_utc, to_local, to_utc, utcnow
 
 
 @pytest.fixture
@@ -575,7 +575,7 @@ def test_a_slot_in_the_repeated_hour_is_not_fired_twice():
 
 
 def test_preview_steps_forward_across_the_repeated_hour(monkeypatch):
-    from services import recurrence
+    from hub.posting.services import recurrence
 
     monkeypatch.setattr(recurrence, "utcnow", lambda: datetime(2026, 11, 1, 4, 0))
     runs = preview_occurrences("*/30 * * * *", 6)
@@ -634,7 +634,7 @@ async def test_a_process_without_the_lock_does_not_reclaim(session, scheduler):
 
 def test_the_lock_name_is_scoped_to_the_database(monkeypatch):
     """GET_LOCK names are server-wide, so staging must not lock production."""
-    from services import scheduler_service as module
+    from hub.posting.services import scheduler_service as module
 
     monkeypatch.setattr(
         module.settings, "database_url", "mysql+asyncmy://u:p@h:3307/prod_db"
@@ -657,7 +657,7 @@ async def test_the_lock_session_is_not_left_to_time_out(session, scheduler):
     with nothing to say so, and a second scheduler could take it and reclaim
     posts the first one is mid-send.
     """
-    from services.scheduler_service import LOCK_SESSION_TIMEOUT_SECONDS
+    from hub.posting.services.scheduler_service import LOCK_SESSION_TIMEOUT_SECONDS
 
     try:
         assert await scheduler._acquire_lock() is True
@@ -724,7 +724,7 @@ async def test_a_token_refresh_failure_cannot_break_the_daily_refill(
 ):
     """Renewing tokens rides on the refill. If it raised through, one bad
     platform response would stop the day's posts being scheduled."""
-    from services import token_refresh
+    from hub.posting.services import token_refresh
 
     async def explode(**_):
         raise RuntimeError("Meta is down")

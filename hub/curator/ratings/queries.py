@@ -7,8 +7,8 @@ from dataclasses import dataclass
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator.models import Article, OutletRating, Source, SourceBridge
-from curator.ratings.normalise import name_key
+from hub.curator.models import Article, OutletRating, Source, SourceBridge
+from hub.curator.ratings.normalise import name_key
 
 PAGE_LIMIT = 100
 SEARCH_LIMIT = 30

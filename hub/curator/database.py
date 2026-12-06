@@ -25,8 +25,8 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.schema import CreateColumn
 
-from curator.config import get_settings
-from curator.timeutils import utcnow
+from hub.curator.config import get_settings
+from hub.curator.timeutils import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -166,7 +166,7 @@ async def init_db() -> list[str]:
 
     Returns what the upgrade changed, for the log.
     """
-    from curator import models  # noqa: F401  (registers the tables)
+    from hub.curator import models  # noqa: F401  (registers the tables)
 
     changed: list[str] = []
     path = _sqlite_file(engine().url.render_as_string(hide_password=False))

@@ -36,7 +36,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator import (
+from hub.curator import (
     ab,
     auth,
     database,
@@ -53,13 +53,13 @@ from curator import (
     threads,
     tones,
 )
-from curator import articles as article_service
-from curator import bubble as bubble_view
-from curator import private as private_mod
-from curator import sources as source_admin
-from curator import trends as trend_service
-from curator import window as score_window
-from curator.collection import (
+from hub.curator import articles as article_service
+from hub.curator import bubble as bubble_view
+from hub.curator import private as private_mod
+from hub.curator import sources as source_admin
+from hub.curator import trends as trend_service
+from hub.curator import window as score_window
+from hub.curator.collection import (
     CROSS_STATUS_KEY,
     NEWSAPI_USAGE_KEY,
     TRENDS_STATUS_KEY,
@@ -67,18 +67,18 @@ from curator.collection import (
     search_web,
     set_state,
 )
-from curator.collectors.base import CollectedArticle, CollectorError
-from curator.config import get_settings
-from curator.droplet import (
+from hub.curator.collectors.base import CollectedArticle, CollectorError
+from hub.curator.config import get_settings
+from hub.curator.droplet import (
     DropletClient,
     DropletError,
     DropletRejected,
     compose_url,
     droplet_origin,
 )
-from curator.ingest import normalise_url, store_articles, url_hash
-from curator.jobs import ALL_STAGES, CuratorScheduler
-from curator.models import (
+from hub.curator.ingest import normalise_url, store_articles, url_hash
+from hub.curator.jobs import ALL_STAGES, CuratorScheduler
+from hub.curator.models import (
     POST_KINDS,
     REASON_GROUPS,
     Article,
@@ -89,8 +89,8 @@ from curator.models import (
     post_kind,
     post_link,
 )
-from curator.ratings import queries as rating_queries
-from curator.ratings.link import (
+from hub.curator.ratings import queries as rating_queries
+from hub.curator.ratings.link import (
     LEAN_LABELS,
     RELIABILITY_LABELS,
     RatingRejected,
@@ -98,9 +98,9 @@ from curator.ratings.link import (
     set_manual_rating,
     unbridge,
 )
-from curator.ratings.normalise import BAND_SCORE_RANGES, band_for_score
-from curator.scoring import OllamaClient
-from curator.timeutils import (
+from hub.curator.ratings.normalise import BAND_SCORE_RANGES, band_for_score
+from hub.curator.scoring import OllamaClient
+from hub.curator.timeutils import (
     QUICK_PICKS,
     format_local,
     format_local_input,

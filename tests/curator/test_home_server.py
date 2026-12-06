@@ -11,16 +11,16 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from curator import auth, crosstrends, jobs
-from curator import web as web_module
-from curator import window as score_window
-from curator.collection import get_state, set_state
-from curator.config import CuratorSettings, parse_window
-from curator.droplet import compose_url, droplet_origin
-from curator.models import ArticleScore, Trend
-from curator.scoring import OllamaClient, ScoringReport, score_pending
-from curator.tests.conftest import NOW, make_article, make_rated_source, mock_client
-from curator.timeutils import utcnow
+from hub.curator import auth, crosstrends, jobs
+from hub.curator import web as web_module
+from hub.curator import window as score_window
+from hub.curator.collection import get_state, set_state
+from hub.curator.config import CuratorSettings, parse_window
+from hub.curator.droplet import compose_url, droplet_origin
+from hub.curator.models import ArticleScore, Trend
+from hub.curator.scoring import OllamaClient, ScoringReport, score_pending
+from hub.curator.timeutils import utcnow
+from tests.curator.conftest import NOW, make_article, make_rated_source, mock_client
 
 PASSWORD = "correct horse battery"
 SECRET = "s" * 40
@@ -74,8 +74,8 @@ def test_the_data_folder_and_the_database_follow_each_other(tmp_path):
 
 
 def test_photos_and_rating_files_live_in_the_data_folder(tmp_path, monkeypatch):
-    from curator import config, media
-    from curator.ratings import run
+    from hub.curator import config, media
+    from hub.curator.ratings import run
 
     monkeypatch.undo()  # the autouse fixture points media_dir at the test's folder
     configured = CuratorSettings(_env_file=None, curator_data_dir=tmp_path)
@@ -113,7 +113,7 @@ def test_links_and_the_popup_origin_use_the_public_address(settings):
 
 
 async def test_the_api_address_is_what_the_client_calls(settings):
-    from curator.droplet import DropletClient
+    from hub.curator.droplet import DropletClient
 
     seen = []
 
@@ -215,8 +215,8 @@ async def test_logging_in_sets_a_cookie_only_this_site_sends(web, login):
 
 
 async def test_the_cookie_is_secure_over_https(db, settings, login):
-    from curator.jobs import CuratorScheduler
-    from curator.web import app
+    from hub.curator.jobs import CuratorScheduler
+    from hub.curator.web import app
 
     app.state.scheduler = CuratorScheduler(settings)
     app.state.send_tasks = set()
@@ -262,8 +262,8 @@ async def test_without_a_password_the_page_is_open_on_localhost_as_before(web):
 
 @pytest.fixture
 async def from_home(db, settings, login):
-    from curator.jobs import CuratorScheduler
-    from curator.web import app
+    from hub.curator.jobs import CuratorScheduler
+    from hub.curator.web import app
 
     app.state.scheduler = CuratorScheduler(settings)
     app.state.send_tasks = set()
@@ -476,7 +476,7 @@ async def test_the_scheduler_adds_the_half_hour_check_only_with_a_window(setting
 
 @pytest.fixture
 def started(web, monkeypatch):
-    from curator.web import app
+    from hub.curator.web import app
 
     calls = []
 
@@ -540,7 +540,7 @@ async def test_the_page_shows_the_last_and_next_scoring(web, session, settings, 
 
 
 def test_hash_password_prints_both_settings(monkeypatch, capsys):
-    from curator import cli
+    from hub.curator import cli
 
     answers = iter([PASSWORD, PASSWORD])
     monkeypatch.setattr("getpass.getpass", lambda prompt="": next(answers))
@@ -552,7 +552,7 @@ def test_hash_password_prints_both_settings(monkeypatch, capsys):
 
 
 def test_hash_password_refuses_a_short_or_mismatched_one(monkeypatch, capsys):
-    from curator import cli
+    from hub.curator import cli
 
     monkeypatch.setattr("getpass.getpass", lambda prompt="": "short")
     assert cli.main(["hash-password"]) == 1
@@ -563,7 +563,7 @@ def test_hash_password_refuses_a_short_or_mismatched_one(monkeypatch, capsys):
 
 
 async def test_the_window_check_leaves_unreadable_replies_to_the_cycle(db, session):
-    from curator.scoring import FAIL_REPLY
+    from hub.curator.scoring import FAIL_REPLY
 
     source = await make_rated_source(session)
     article = await make_article(session, source, "Fed holds rates")

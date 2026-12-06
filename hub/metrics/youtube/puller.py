@@ -44,7 +44,13 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from ..config import Settings
 from ..puller import store_comment
 from . import reporting
-from .client import QuotaExceeded, YouTubeApiError, YouTubeAuthError, YouTubeClient, YouTubeError
+from .client import (
+    QuotaExceeded,
+    YouTubeApiError,
+    YouTubeAuthError,
+    YouTubeClient,
+    YouTubeError,
+)
 
 log = logging.getLogger(__name__)
 

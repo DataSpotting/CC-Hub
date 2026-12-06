@@ -6,7 +6,7 @@ import sqlite3
 
 import pytest
 
-from curator import database
+from hub.curator import database
 
 OLD_SCORES = """
 CREATE TABLE article_scores (

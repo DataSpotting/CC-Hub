@@ -20,12 +20,12 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import select
 
-from app.database import SessionLocal
-from app.models import ApiCredential
-from app.security import encrypt_secret
-from app.timeutils import utcnow
-from services.platforms import registry
-from services.platforms.base import PlatformAdapter, PlatformError
+from hub.posting.database import SessionLocal
+from hub.posting.models import ApiCredential
+from hub.posting.security import encrypt_secret
+from hub.posting.services.platforms import registry
+from hub.posting.services.platforms.base import PlatformAdapter, PlatformError
+from hub.posting.timeutils import utcnow
 
 logger = logging.getLogger(__name__)
 

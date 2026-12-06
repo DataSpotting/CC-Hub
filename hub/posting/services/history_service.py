@@ -31,13 +31,13 @@ from datetime import datetime, timedelta
 from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import database
-from app.models import EngagementSnapshot, PublishedPost
-from app.timeutils import utcnow
-from services import engagement_service as es
-from services import settings_service
-from services.platforms import registry
-from services.platforms.base import PlatformError
+from hub.posting import database
+from hub.posting.models import EngagementSnapshot, PublishedPost
+from hub.posting.services import engagement_service as es
+from hub.posting.services import settings_service
+from hub.posting.services.platforms import registry
+from hub.posting.services.platforms.base import PlatformError
+from hub.posting.timeutils import utcnow
 
 logger = logging.getLogger(__name__)
 

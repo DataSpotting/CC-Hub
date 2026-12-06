@@ -7,8 +7,8 @@ import httpx
 import pytest
 from sqlalchemy import func, select
 
-from curator.models import ArticleRating, ArticleScore, Topic, Trend
-from curator.scoring import (
+from hub.curator.models import ArticleRating, ArticleScore, Topic, Trend
+from hub.curator.scoring import (
     NO_TOPIC,
     OllamaClient,
     build_messages,
@@ -22,7 +22,8 @@ from curator.scoring import (
     score_pending,
     trend_boost_for,
 )
-from curator.tests.conftest import (
+from hub.curator.words import tokens
+from tests.curator.conftest import (
     NOW,
     make_article,
     make_rated_source,
@@ -30,7 +31,6 @@ from curator.tests.conftest import (
     mock_client,
     no_embedding,
 )
-from curator.words import tokens
 
 TOPICS = ["Federal Reserve Policy", "Texas News"]
 
@@ -249,7 +249,7 @@ async def test_duplicates_and_scored_articles_are_not_rescored(session, settings
 
 
 async def test_rescoring_overwrites_rather_than_duplicates(session, settings):
-    from curator.scoring import ScoreReply, save_score
+    from hub.curator.scoring import ScoreReply, save_score
 
     source = await make_rated_source(session)
     article = await make_article(session, source, "Story")

@@ -5,10 +5,10 @@ from datetime import timedelta
 
 import pytest
 
-from curator import auth, export
-from curator import web as web_module
-from curator.models import ArticleRating, ArticleScore, PublishedPost
-from curator.tests.conftest import NOW, make_article, make_rated_source
+from hub.curator import auth, export
+from hub.curator import web as web_module
+from hub.curator.models import ArticleRating, ArticleScore, PublishedPost
+from tests.curator.conftest import NOW, make_article, make_rated_source
 
 TOKEN = "metrics-export-token-0123456789"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}

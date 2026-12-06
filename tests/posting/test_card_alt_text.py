@@ -5,11 +5,11 @@ from __future__ import annotations
 import pytest
 from PIL import Image
 
-from app.config import settings
-from app.models import AuthorImage, Quote, ScheduledPost
-from app.timeutils import utcnow
-from services import content_builder, image_service
-from services.image_service import card_alt_text, colour_tone
+from hub.posting.config import settings
+from hub.posting.models import AuthorImage, Quote, ScheduledPost
+from hub.posting.services import content_builder, image_service
+from hub.posting.services.image_service import card_alt_text, colour_tone
+from hub.posting.timeutils import utcnow
 
 
 @pytest.mark.parametrize(

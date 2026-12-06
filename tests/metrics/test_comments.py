@@ -4,12 +4,12 @@ from datetime import datetime
 import pytest
 from sqlalchemy import text
 
-from cypher_metrics.insights import comments as cm
-from test_puller import FakePosting, post, rows
-from test_puller import run as run_posting
-from test_web import login, site  # noqa: F401 (the fixture)
-from test_youtube_puller import FakeGoogle, video
-from test_youtube_puller import run as run_youtube
+from hub.metrics.insights import comments as cm
+from tests.metrics.test_puller import FakePosting, post, rows
+from tests.metrics.test_puller import run as run_posting
+from tests.metrics.test_web import login, site  # noqa: F401 (the fixture)
+from tests.metrics.test_youtube_puller import FakeGoogle, video
+from tests.metrics.test_youtube_puller import run as run_youtube
 
 
 def comment(id, post_id, platform="bluesky", **over):

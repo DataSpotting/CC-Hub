@@ -17,11 +17,11 @@ import asyncio
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from app import models  # noqa: F401  (import registers the models)
-from app.config import settings
-from app.database import Base, dispose_engine, engine
+from hub.posting import models  # noqa: F401  (import registers the models)
+from hub.posting.config import settings
+from hub.posting.database import Base, dispose_engine, engine
 
 
 async def main(drop: bool) -> int:
@@ -71,7 +71,7 @@ def stamp_alembic() -> None:
     from alembic import command
     from alembic.config import Config
 
-    config = Config(str(Path(__file__).resolve().parent.parent / "alembic.ini"))
+    config = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
     command.stamp(config, "head")
     print("Alembic stamped at head; later migrations will apply cleanly.")
 

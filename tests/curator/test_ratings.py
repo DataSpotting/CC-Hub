@@ -12,12 +12,12 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import func, select
 
-from curator.models import OutletRating
-from curator.ratings import PROVIDERS
-from curator.ratings.aliases import AliasError, load_aliases
-from curator.ratings.match import match_report, ratings_for_source
-from curator.ratings.mbfc import parse_mbfc
-from curator.ratings.normalise import (
+from hub.curator.models import OutletRating
+from hub.curator.ratings import PROVIDERS
+from hub.curator.ratings.aliases import AliasError, load_aliases
+from hub.curator.ratings.match import match_report, ratings_for_source
+from hub.curator.ratings.mbfc import parse_mbfc
+from hub.curator.ratings.normalise import (
     band_for,
     domain_of,
     domain_suffixes,
@@ -26,10 +26,10 @@ from curator.ratings.normalise import (
     name_key,
     outlet_domain,
 )
-from curator.ratings.report import summarise
-from curator.ratings.run import ImportRefused, import_file
-from curator.ratings.store import upsert_rows
-from curator.tests.conftest import NOW, make_article, make_source
+from hub.curator.ratings.report import summarise
+from hub.curator.ratings.run import ImportRefused, import_file
+from hub.curator.ratings.store import upsert_rows
+from tests.curator.conftest import NOW, make_article, make_source
 
 
 def record(**overrides) -> dict:

@@ -35,9 +35,9 @@ from typing import Any
 import httpx
 from PIL import Image
 
-from app.config import settings
-from services.image_service import crop_to_ratio
-from services.platforms.base import (
+from hub.posting.config import settings
+from hub.posting.services.image_service import crop_to_ratio
+from hub.posting.services.platforms.base import (
     MAX_COMMENTS,
     CredentialsMissing,
     Metrics,
@@ -51,7 +51,7 @@ from services.platforms.base import (
     VerifyResult,
     maybe_published,
 )
-from services.platforms.meta_graph import (
+from hub.posting.services.platforms.meta_graph import (
     GRAPH_VERSION,
     TIMEOUT,
     appsecret_proof,
@@ -63,7 +63,7 @@ from services.platforms.meta_graph import (
     network_error,
     public_url_for,
 )
-from services.platforms.metrics_http import MAX_PAGES, as_int, parse_time
+from hub.posting.services.platforms.metrics_http import MAX_PAGES, as_int, parse_time
 
 logger = logging.getLogger(__name__)
 

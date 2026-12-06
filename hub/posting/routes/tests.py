@@ -16,16 +16,16 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import form_values
-from app.config import settings
-from app.database import get_db
-from app.models import PostTest, PostTestMember, PublishedPost
-from app.redirects import see_other
-from app.security import require_login
-from app.templating import templates
-from app.timeutils import utcnow
-from services import ab_tests, ab_wording, ollama
-from services.platforms import registry
+from hub.posting import form_values
+from hub.posting.config import settings
+from hub.posting.database import get_db
+from hub.posting.models import PostTest, PostTestMember, PublishedPost
+from hub.posting.redirects import see_other
+from hub.posting.security import require_login
+from hub.posting.services import ab_tests, ab_wording, ollama
+from hub.posting.services.platforms import registry
+from hub.posting.templating import templates
+from hub.posting.timeutils import utcnow
 
 router = APIRouter(tags=["tests"])
 

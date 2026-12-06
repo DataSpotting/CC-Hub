@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from services.platforms.base import (
+from hub.posting.services.platforms.base import (
     CredentialsMissing,
     Metrics,
     PlatformAdapter,
@@ -29,7 +29,7 @@ from services.platforms.base import (
     VerifyResult,
     maybe_published,
 )
-from services.platforms.metrics_http import as_int, parse_time
+from hub.posting.services.platforms.metrics_http import as_int, parse_time
 
 logger = logging.getLogger(__name__)
 

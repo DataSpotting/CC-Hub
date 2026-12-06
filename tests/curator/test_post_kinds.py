@@ -5,11 +5,11 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import select
 
-from curator import drafting, fulltext, posting, threads
-from curator.models import ArticleRating, PublishedPost
-from curator.tests import test_posts_page
-from curator.tests.conftest import make_article, make_source
-from curator.tests.test_posts_page import LOCAL, _draft, form, fresh
+from hub.curator import drafting, fulltext, posting, threads
+from hub.curator.models import ArticleRating, PublishedPost
+from tests.curator import test_posts_page
+from tests.curator.conftest import make_article, make_source
+from tests.curator.test_posts_page import LOCAL, _draft, form, fresh
 
 #: The Posts page tests' fake droplet, as a fixture here too.
 droplet = test_posts_page.droplet
@@ -41,7 +41,7 @@ async def test_commentary_sends_no_link_and_needs_a_rating(web, session, droplet
         headers=LOCAL,
     )
     assert "Sending" in response.headers["location"]
-    from curator.web import app
+    from hub.curator.web import app
 
     await posting.wait_for(app.state.send_tasks)
     sent = droplet.submitted[0]
@@ -54,7 +54,7 @@ async def test_commentary_sends_no_link_and_needs_a_rating(web, session, droplet
 async def test_an_article_post_needs_no_rating_and_keeps_its_link(web, session, droplet):
     post = await _draft(session)
     await web.post(f"/posts/{post.id}/approve", data=form(), headers=LOCAL)
-    from curator.web import app
+    from hub.curator.web import app
 
     await posting.wait_for(app.state.send_tasks)
     assert droplet.submitted[0]["link"].startswith("http")
@@ -168,7 +168,7 @@ def test_counters_know_where_a_thread_is_possible():
         "bluesky": drafting.PlatformRule("bluesky", 300, "card", threads=True),
         "mastodon": drafting.PlatformRule("mastodon", 500, "post"),
     }
-    from curator.web import _counters
+    from hub.curator.web import _counters
 
     counters = _counters(rules, ["bluesky", "mastodon"], None)
     assert counters["bluesky"]["threads"] and not counters["mastodon"]["threads"]

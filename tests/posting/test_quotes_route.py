@@ -8,8 +8,8 @@ from httpx import ASGITransport, AsyncClient
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch):
-    from app import main as app_main
-    from app import security
+    from hub.posting import main as app_main
+    from hub.posting import security
 
     async def noop():
         return None
@@ -30,7 +30,7 @@ async def client(engine, monkeypatch):
 
 
 async def _make_quotes(session, author, count, **overrides):
-    from app.models import Quote
+    from hub.posting.models import Quote
 
     overrides.setdefault("status", "active")
     rows = [
@@ -81,7 +81,7 @@ async def test_a_page_past_the_end_clamps_to_the_last_page(client, session, auth
 
 
 async def test_the_count_reflects_the_filters_not_the_whole_pool(client, session, author):
-    from app.models import Author
+    from hub.posting.models import Author
 
     other = Author(name="Someone Else")
     session.add(other)
@@ -109,7 +109,7 @@ async def test_an_archived_filter_only_counts_archived_quotes(client, session, a
 
 
 async def test_char_count_follows_the_text_on_create_and_edit(session, author):
-    from app.models import Quote
+    from hub.posting.models import Quote
 
     quote = Quote(text="Twelve chars", author_id=author.id)
     session.add(quote)
@@ -124,7 +124,7 @@ async def test_char_count_follows_the_text_on_create_and_edit(session, author):
 async def test_the_add_route_stores_a_char_count(client, session):
     from sqlalchemy import select
 
-    from app.models import Quote
+    from hub.posting.models import Quote
 
     await client.post(
         "/quotes/add",
@@ -136,7 +136,7 @@ async def test_the_add_route_stores_a_char_count(client, session):
 
 
 async def _two_authors_with_lengths(session):
-    from app.models import Author, Quote
+    from hub.posting.models import Author, Quote
 
     stoic = Author(name="Field Stoic", field="Philosophy")
     plain = Author(name="Field Nobody")
@@ -200,7 +200,7 @@ async def test_sorting_by_length(client, session):
 
 
 async def test_the_authors_page_sets_a_field(client, session, author):
-    from app.models import Author
+    from hub.posting.models import Author
 
     author_id = author.id  # read before any rollback expires the instance
     response = await client.post(f"/authors/{author_id}/field", data={"field": "Economics"})
@@ -242,7 +242,7 @@ async def test_the_filter_form_as_a_browser_submits_it(client, session, author):
 async def test_adding_a_quote_for_a_new_author_saves_their_details(client, session):
     from sqlalchemy import select
 
-    from app.models import Author
+    from hub.posting.models import Author
 
     response = await client.post(
         "/quotes/add",
@@ -265,7 +265,7 @@ async def test_adding_a_quote_for_a_new_author_saves_their_details(client, sessi
 
 
 async def test_details_sent_for_an_existing_author_are_ignored(client, session, author):
-    from app.models import AUTHOR_FIELDS
+    from hub.posting.models import AUTHOR_FIELDS
 
     await client.post(
         "/quotes/add",
@@ -286,7 +286,7 @@ async def test_details_sent_for_an_existing_author_are_ignored(client, session, 
 async def test_an_unknown_field_is_rejected_before_anything_is_created(client, session):
     from sqlalchemy import select
 
-    from app.models import Author
+    from hub.posting.models import Author
 
     response = await client.post(
         "/quotes/add",

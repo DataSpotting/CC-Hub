@@ -45,7 +45,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.mysql import JSON, LONGTEXT
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
-from app.database import Base
+from hub.posting.database import Base
 
 # --- Enumerations -----------------------------------------------------------
 

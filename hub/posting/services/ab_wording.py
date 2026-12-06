@@ -14,8 +14,8 @@ from __future__ import annotations
 
 import re
 
-from services import ollama
-from services.platforms import registry
+from hub.posting.services import ollama
+from hub.posting.services.platforms import registry
 
 STYLES: dict[str, tuple[str, str]] = {
     # key: (label shown, instruction to the model)

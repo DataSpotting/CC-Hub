@@ -10,9 +10,9 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
-from app.config import settings
-from app.models import PostTestVariant
-from services import ab_wording, ollama
+from hub.posting.config import settings
+from hub.posting.models import PostTestVariant
+from hub.posting.services import ab_wording, ollama
 
 POST = "Austin rents rose 4.5% in October [link 1] #Austin @kut.org https://example.com/data"
 TAGS = {"models": [
@@ -96,8 +96,8 @@ async def test_a_pc_that_is_off_is_said_plainly():
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch):
-    from app import main as app_main
-    from app import security
+    from hub.posting import main as app_main
+    from hub.posting import security
 
     async def noop():
         return None
@@ -119,7 +119,7 @@ def _route_ollama_through(monkeypatch, transport):
 
 
 async def test_the_endpoints_need_the_login(engine, monkeypatch):
-    from app import main as app_main
+    from hub.posting import main as app_main
 
     async with AsyncClient(transport=ASGITransport(app=app_main.app), base_url="http://testserver") as c:
         assert (await c.get("/api/ab/models")).status_code == 401

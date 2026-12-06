@@ -23,7 +23,7 @@ from typing import Any
 
 import httpx
 
-from services.platforms.base import (
+from hub.posting.services.platforms.base import (
     MAX_COMMENTS,
     CredentialsMissing,
     Metrics,
@@ -38,7 +38,7 @@ from services.platforms.base import (
     VerifyResult,
     maybe_published,
 )
-from services.platforms.metrics_http import (
+from hub.posting.services.platforms.metrics_http import (
     MAX_PAGES,
     as_int,
     http_error,

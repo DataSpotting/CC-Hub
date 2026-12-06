@@ -12,16 +12,16 @@ import httpx
 import pytest
 from sqlalchemy import func, select
 
-from curator import drafting, email_feed, posting, private
-from curator import web as web_module
-from curator.models import (
+from hub.curator import drafting, email_feed, posting, private
+from hub.curator import web as web_module
+from hub.curator.models import (
     Article,
     ArticleRating,
     PublishedPost,
     Topic,
 )
-from curator.tests.conftest import NOW, make_article, make_source, mock_client
-from curator.tests.fakes import FakeDroplet
+from tests.curator.conftest import NOW, make_article, make_source, mock_client
+from tests.curator.fakes import FakeDroplet
 
 LOCAL = {"origin": "http://127.0.0.1:8001"}
 TOKEN = "email-feed-token-0123456789"
@@ -246,7 +246,7 @@ async def test_a_source_name_an_rss_feed_has_is_not_taken_over(session, on):
 
 
 async def test_the_cycle_survives_a_dead_pc(db, settings, monkeypatch):
-    from curator.jobs import run_cycle
+    from hub.curator.jobs import run_cycle
 
     on = settings.model_copy(update={"email_feed_url": "http://pc.test:8765", "email_feed_token": TOKEN})
     pc = FakePC([record(1)])
@@ -260,7 +260,7 @@ async def test_the_cycle_survives_a_dead_pc(db, settings, monkeypatch):
 
 
 async def test_email_is_never_scored(session, on):
-    from curator import scoring
+    from hub.curator import scoring
 
     await pull(session, on, FakePC([record(1)]))
     assert await scoring.eligible_pool(session) == []
@@ -317,8 +317,8 @@ async def test_a_flagged_issue_is_marked(web, session, on):
 
 
 async def test_email_items_can_be_rated_and_show_in_for_you_but_not_the_web_list(web, session, on):
-    from curator import foryou
-    from curator.articles import ArticleFilters, list_articles
+    from hub.curator import foryou
+    from hub.curator.articles import ArticleFilters, list_articles
 
     await pull(session, on, FakePC([record(1), record(2)]))
     first, second = (await session.scalars(select(Article).order_by(Article.id))).unique().all()
@@ -344,13 +344,13 @@ def test_only_email_embeds_its_summary():
 
 
 def foryou_embed(*args):
-    from curator.foryou import embed_text
+    from hub.curator.foryou import embed_text
 
     return embed_text(*args)
 
 
 async def test_email_is_never_folded_into_a_web_story(session, on):
-    from curator import stories
+    from hub.curator import stories
 
     web_source = await make_source(session, "Web Feed")
     await make_article(session, web_source, "Issue 1: the week in rail", fetched_at=NOW)
@@ -393,7 +393,7 @@ async def test_the_drafting_code_refuses_an_email_article_whatever_calls_it(sess
 
 
 async def test_the_draft_stage_never_picks_an_email_item_even_if_it_were_scored(session, on):
-    from curator.models import ArticleScore
+    from hub.curator.models import ArticleScore
 
     article = await _email_article(session, on)
     session.add(ArticleScore(article_id=article.id, relevance=5, trend_boost=1.0, combined_score=99.0,
@@ -449,7 +449,7 @@ async def test_approving_a_post_about_an_email_item_is_refused(web, session, on,
 async def test_the_schema_upgrade_adds_the_email_columns_to_an_old_database(tmp_path):
     import sqlite3
 
-    from curator import database
+    from hub.curator import database
 
     path = tmp_path / "old.db"
     maker = database.configure(f"sqlite+aiosqlite:///{path.as_posix()}")
@@ -527,7 +527,7 @@ def test_the_feed_token_must_be_its_own_secret(settings):
 def test_pull_times_parse_sort_and_refuse_nonsense():
     from datetime import time
 
-    from curator.config import parse_pull_times
+    from hub.curator.config import parse_pull_times
 
     assert parse_pull_times("") is None and parse_pull_times(None) is None
     assert parse_pull_times(" 20:30, 7:00 ,20:30") == [time(7, 0), time(20, 30)]
@@ -537,7 +537,7 @@ def test_pull_times_parse_sort_and_refuse_nonsense():
 
 
 async def test_the_scheduler_pulls_at_the_set_times_and_not_without_them(settings):
-    from curator import jobs
+    from hub.curator import jobs
 
     set_times = settings.model_copy(update={"email_pull_times": "07:00, 20:30"})
     scheduler = jobs.CuratorScheduler(set_times)
@@ -558,7 +558,7 @@ async def test_the_scheduler_pulls_at_the_set_times_and_not_without_them(setting
 
 
 async def test_the_scheduled_cycle_leaves_email_to_the_pull_times(settings, monkeypatch):
-    from curator import jobs
+    from hub.curator import jobs
 
     seen = []
 
@@ -572,7 +572,7 @@ async def test_the_scheduled_cycle_leaves_email_to_the_pull_times(settings, monk
 
 
 async def test_a_cycle_without_email_never_asks_the_pc_and_a_named_one_does(db, on):
-    from curator import jobs
+    from hub.curator import jobs
 
     pc = FakePC([record(1)])
     quiet = await jobs.run_cycle(on, stages=("collect",), email=False, transport=httpx.MockTransport(pc))
@@ -582,7 +582,7 @@ async def test_a_cycle_without_email_never_asks_the_pc_and_a_named_one_does(db, 
 
 
 async def test_a_scheduled_pull_stores_items_and_a_dead_pc_is_quiet(db, session, on):
-    from curator import jobs
+    from hub.curator import jobs
 
     pc = FakePC([record(1)])
     report = await jobs.run_email_pull(on, transport=httpx.MockTransport(pc))
@@ -637,7 +637,7 @@ async def _for_you_mix(session, on):
 
 
 async def test_for_you_can_show_only_newsletters(session, on):
-    from curator.articles import ArticleFilters, list_articles
+    from hub.curator.articles import ArticleFilters, list_articles
 
     web_story, newsletter = await _for_you_mix(session, on)
     both, _ = await list_articles(session, ArticleFilters(for_you="recent", days=0), now=NOW)

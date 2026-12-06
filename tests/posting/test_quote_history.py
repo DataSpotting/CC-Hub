@@ -8,14 +8,14 @@ from datetime import timedelta
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
-from app.models import Author, PublishedPost, Quote, ScheduledPost
-from app.timeutils import utcnow
+from hub.posting.models import Author, PublishedPost, Quote, ScheduledPost
+from hub.posting.timeutils import utcnow
 
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch):
-    from app import main as app_main
-    from app import security
+    from hub.posting import main as app_main
+    from hub.posting import security
 
     async def noop():
         return None

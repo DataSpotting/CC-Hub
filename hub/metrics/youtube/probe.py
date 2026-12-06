@@ -5,7 +5,7 @@ every video's daily numbers come in one request, how a Short is told apart)
 could not be checked from where this was built. Run it once against the real
 channel and send the printout back; the pull is then built on those answers.
 
-``python -m cypher_metrics.youtube.probe`` (or cypher-metrics-youtube-probe); add ``2``, ``3 <video id>``
+``python -m hub.metrics.youtube.probe`` (or cypher-metrics-youtube-probe); add ``2``, ``3 <video id>``
 or ``4`` for the later rounds (4: engaged views and who watches, on which device, from where), or ``5``
 for the Reporting API's reach report (which report types the channel has, the job the pull made, and
 the first rows of the newest file), or ``6`` for comments (whether the read-only sign-in may list the

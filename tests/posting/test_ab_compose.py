@@ -11,9 +11,9 @@ from httpx import ASGITransport, AsyncClient
 from PIL import Image
 from sqlalchemy import select
 
-from app.config import settings
-from app.models import PostTest, PostTestMember, ScheduledPost
-from services import ab_tests, ab_variants
+from hub.posting.config import settings
+from hub.posting.models import PostTest, PostTestMember, ScheduledPost
+from hub.posting.services import ab_tests, ab_variants
 
 
 @pytest.fixture(autouse=True)
@@ -23,8 +23,8 @@ def media(tmp_path, monkeypatch):
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch):
-    from app import main as app_main
-    from app import security
+    from hub.posting import main as app_main
+    from hub.posting import security
 
     async def noop():
         return None

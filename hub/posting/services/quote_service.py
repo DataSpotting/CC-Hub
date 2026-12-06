@@ -16,8 +16,8 @@ from sqlalchemy import and_, case, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
-from app.models import Author, AuthorImage, Quote
-from app.timeutils import utcnow
+from hub.posting.models import Author, AuthorImage, Quote
+from hub.posting.timeutils import utcnow
 
 logger = logging.getLogger(__name__)
 

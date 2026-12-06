@@ -19,8 +19,8 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 
-from app.config import settings
-from app.security import require_login
+from hub.posting.config import settings
+from hub.posting.security import require_login
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["media"])

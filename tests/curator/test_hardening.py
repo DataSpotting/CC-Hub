@@ -13,17 +13,17 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 from sqlalchemy import select
 
-from curator import collection, database, drafting, posting
-from curator.collection import collect_articles, search_days
-from curator.collectors.base import CollectedArticle
-from curator.droplet import DropletClient
-from curator.models import Article, ArticleRating, PublishedPost, Source
-from curator.scoring import OllamaClient, OllamaError
-from curator.tests import test_posts_page
-from curator.tests.conftest import NOW, fixture_bytes, make_source, mock_client
-from curator.tests.fakes import FakeDroplet, ollama_json
-from curator.tests.test_posts_page import LOCAL, _draft, form, fresh
-from curator.tests.test_search import GOOGLE_FEED
+from hub.curator import collection, database, drafting, posting
+from hub.curator.collection import collect_articles, search_days
+from hub.curator.collectors.base import CollectedArticle
+from hub.curator.droplet import DropletClient
+from hub.curator.models import Article, ArticleRating, PublishedPost, Source
+from hub.curator.scoring import OllamaClient, OllamaError
+from tests.curator import test_posts_page
+from tests.curator.conftest import NOW, fixture_bytes, make_source, mock_client
+from tests.curator.fakes import FakeDroplet, ollama_json
+from tests.curator.test_posts_page import LOCAL, _draft, form, fresh
+from tests.curator.test_search import GOOGLE_FEED
 
 droplet = test_posts_page.droplet
 
@@ -184,7 +184,7 @@ async def test_a_source_that_breaks_unexpectedly_does_not_stop_the_others(sessio
 
 
 async def test_a_stage_that_breaks_does_not_stop_the_next(db, settings, monkeypatch):
-    from curator import jobs
+    from hub.curator import jobs
 
     async def broken(*args, **kwargs):
         raise RuntimeError("something unforeseen")
@@ -197,8 +197,8 @@ async def test_a_stage_that_breaks_does_not_stop_the_next(db, settings, monkeypa
 
 
 async def test_a_deleted_publisher_is_not_made_again_by_the_next_search(web, session):
-    from curator.ingest import store_articles
-    from curator.sources import delete_source, deleted_names
+    from hub.curator.ingest import store_articles
+    from hub.curator.sources import delete_source, deleted_names
 
     search = await make_source(session, "Search: Fed", source_type="search", config={"query": "Fed"})
 
@@ -225,7 +225,7 @@ async def test_a_deleted_publisher_is_not_made_again_by_the_next_search(web, ses
 
 
 async def test_prune_runs_soon_after_start_up_not_a_day_later(settings):
-    from curator.jobs import PRUNE_DELAY_MINUTES, CuratorScheduler
+    from hub.curator.jobs import PRUNE_DELAY_MINUTES, CuratorScheduler
 
     scheduler = CuratorScheduler(settings)
     scheduler.start()
@@ -237,7 +237,7 @@ async def test_prune_runs_soon_after_start_up_not_a_day_later(settings):
 
 
 async def test_prune_clears_photos_no_post_needs(session, media_folder):
-    from curator.housekeeping import prune
+    from hub.curator.housekeeping import prune
 
     media_folder.mkdir(parents=True, exist_ok=True)
     old = (NOW - timedelta(days=2)).replace(tzinfo=UTC).timestamp()
@@ -297,8 +297,8 @@ async def test_draft_with_ollama_off_says_so_at_once_and_asks_nothing_else(web, 
     # The Draft button used to resolve the link and ask the droplet, then wait
     # on Ollama's connection for the whole two-minute timeout, before saying
     # anything. The web fixture's Ollama does not answer.
-    from curator import web as web_module
-    from curator.tests.conftest import make_article
+    from hub.curator import web as web_module
+    from tests.curator.conftest import make_article
 
     async def no_rules(db):
         raise AssertionError("the droplet should not be asked")
@@ -347,7 +347,7 @@ async def test_a_slow_ollama_says_what_timed_out(settings):
 
 
 async def test_a_platform_list_that_is_not_json_keeps_the_cached_rules(settings):
-    from curator.droplet import DropletUnavailable
+    from hub.curator.droplet import DropletUnavailable
 
     configured = settings.model_copy(update={"droplet_url": "http://droplet.test",
                                              "curator_api_token": "t"})

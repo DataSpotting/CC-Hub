@@ -19,11 +19,11 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator.collectors.base import CollectedArticle
-from curator.models import Article, Source
-from curator.ratings.link import link_source
-from curator.sources import deleted_names
-from curator.timeutils import to_naive_utc, utcnow
+from hub.curator.collectors.base import CollectedArticle
+from hub.curator.models import Article, Source
+from hub.curator.ratings.link import link_source
+from hub.curator.sources import deleted_names
+from hub.curator.timeutils import to_naive_utc, utcnow
 
 #: How far back a same-titled article counts as the same story. Longer, and
 #: a recurring headline ("Fed holds rates steady") would swallow next month's.

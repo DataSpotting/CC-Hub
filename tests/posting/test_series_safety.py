@@ -16,12 +16,12 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
 
-from app.models import ScheduledPost
-from app.timeutils import utcnow
-from services import posting_service
-from services.platforms.base import PlatformError, PostContent, PostResult
-from services.platforms.dryrun import DryRunAdapter
-from services.scheduler_service import SERIES_HANDED_ON, SchedulerService
+from hub.posting.models import ScheduledPost
+from hub.posting.services import posting_service
+from hub.posting.services.platforms.base import PlatformError, PostContent, PostResult
+from hub.posting.services.platforms.dryrun import DryRunAdapter
+from hub.posting.services.scheduler_service import SERIES_HANDED_ON, SchedulerService
+from hub.posting.timeutils import utcnow
 
 
 class Refusing(DryRunAdapter):
@@ -143,8 +143,8 @@ async def test_a_crash_mid_send_marks_the_post_failed_and_the_series_goes_on(
 async def test_saving_a_schedule_mid_send_leaves_one_head(session, scheduler, bluesky):
     """The page cannot see a 'processing' head, so saving made a new one; the
     send then made a second. The send now defers to the page's."""
-    from services import automation_service
-    from services.settings_service import QuoteAutomation
+    from hub.posting.services import automation_service
+    from hub.posting.services.settings_service import QuoteAutomation
 
     bluesky.refusing = False
     config = QuoteAutomation(
@@ -175,8 +175,8 @@ async def test_saving_a_schedule_mid_send_leaves_one_head(session, scheduler, bl
 
 @pytest_asyncio.fixture
 async def logged_in(engine, monkeypatch):
-    from app import main as app_main
-    from app import security
+    from hub.posting import main as app_main
+    from hub.posting import security
 
     async def noop():
         return None
@@ -192,7 +192,7 @@ async def logged_in(engine, monkeypatch):
 
 
 async def test_post_now_gives_a_retry_its_job(logged_in, session, bluesky):
-    from services.scheduler_service import scheduler_service
+    from hub.posting.services.scheduler_service import scheduler_service
 
     response = await logged_in.post(
         "/compose",
@@ -212,7 +212,7 @@ async def test_post_now_gives_a_retry_its_job(logged_in, session, bluesky):
 async def test_retrying_a_finished_series_row_does_not_fork_the_series(
     logged_in, session, bluesky
 ):
-    from services.scheduler_service import scheduler_service
+    from hub.posting.services.scheduler_service import scheduler_service
 
     old_id = (await make_post(session, recurrence="@slots 09:00", status="failed")).id
     response = await logged_in.post(f"/api/posts/{old_id}/retry")

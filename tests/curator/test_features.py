@@ -7,20 +7,20 @@ from datetime import timedelta
 import httpx
 from sqlalchemy import func, select
 
-from curator import web as web_module
-from curator.articles import ArticleFilters, list_articles, rate_article
-from curator.collection import collect_trends, get_state
-from curator.collectors import trend_feeds
-from curator.models import (
+from hub.curator import web as web_module
+from hub.curator.articles import ArticleFilters, list_articles, rate_article
+from hub.curator.collection import collect_trends, get_state
+from hub.curator.collectors import trend_feeds
+from hub.curator.models import (
     Article,
     ArticleScore,
     PublishedPost,
     Source,
     Trend,
 )
-from curator.seed import seed
-from curator.tests.conftest import NOW, make_article, make_source, mock_client
-from curator.trends import boards
+from hub.curator.seed import seed
+from hub.curator.trends import boards
+from tests.curator.conftest import NOW, make_article, make_source, mock_client
 
 LOCAL = {"origin": "http://127.0.0.1:8001"}
 
@@ -257,7 +257,7 @@ async def test_boards_keep_platforms_apart_and_the_news_lens_filters(session):
 
 
 async def test_story_trends_do_not_feed_the_score_boost(session):
-    from curator.scoring import recent_trends
+    from hub.curator.scoring import recent_trends
 
     session.add(Trend(source="google", name="jerome powell", rank=1, detected_at=NOW))
     session.add(Trend(source="googlenews-nation", name="Some headline words here", rank=1,
@@ -329,7 +329,7 @@ async def test_a_platform_name_the_app_no_longer_knows_is_passed_over(session, s
 def test_compose_url_hands_the_story_to_the_posting_app(settings):
     from urllib.parse import parse_qs, urlsplit
 
-    from curator.droplet import compose_url
+    from hub.curator.droplet import compose_url
 
     configured = settings.model_copy(update={"droplet_url": "https://posts.example.com"})
     url = compose_url(configured, "card", words="Fed holds rates", text="Fed holds rates",
@@ -345,7 +345,7 @@ def test_compose_url_hands_the_story_to_the_posting_app(settings):
 
 
 async def test_articles_offer_the_meme_and_card_makers_when_a_droplet_is_set(web, session, monkeypatch):
-    from curator import web as web_module
+    from hub.curator import web as web_module
 
     source = await make_source(session, "Reuters")
     await make_article(session, source, "Fed holds rates")

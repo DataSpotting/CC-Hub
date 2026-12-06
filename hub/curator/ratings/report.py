@@ -11,8 +11,8 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 
-from curator.ratings.normalise import MBFC_RELIABILITY_ORDER, band_for, label_key
-from curator.ratings.rows import RatingRow
+from hub.curator.ratings.normalise import MBFC_RELIABILITY_ORDER, band_for, label_key
+from hub.curator.ratings.rows import RatingRow
 
 
 @dataclass

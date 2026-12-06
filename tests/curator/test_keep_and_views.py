@@ -8,12 +8,12 @@ from datetime import timedelta
 
 from sqlalchemy import select
 
-from curator import foryou
-from curator.models import Article, ArticleRating, ArticleScore, PublishedPost
-from curator.scoring import ScoreReply, save_score
-from curator.stories import pack_vector
-from curator.tests.conftest import NOW, make_article, make_source, mock_client
-from curator.timeutils import utcnow
+from hub.curator import foryou
+from hub.curator.models import Article, ArticleRating, ArticleScore, PublishedPost
+from hub.curator.scoring import ScoreReply, save_score
+from hub.curator.stories import pack_vector
+from hub.curator.timeutils import utcnow
+from tests.curator.conftest import NOW, make_article, make_source, mock_client
 
 LOCAL = {"origin": "http://127.0.0.1:8001"}
 

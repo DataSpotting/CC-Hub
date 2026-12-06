@@ -8,8 +8,8 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator.models import OutletRating
-from curator.ratings.rows import RatingRow
+from hub.curator.models import OutletRating
+from hub.curator.ratings.rows import RatingRow
 
 
 @dataclass

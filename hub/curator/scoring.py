@@ -36,9 +36,9 @@ import httpx
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator import trends as trend_service
-from curator.config import CuratorSettings
-from curator.models import (
+from hub.curator import trends as trend_service
+from hub.curator.config import CuratorSettings
+from hub.curator.models import (
     EMAIL_SOURCE,
     Article,
     ArticleRating,
@@ -48,9 +48,9 @@ from curator.models import (
     Topic,
     Trend,
 )
-from curator.ratings.link import link_unlinked
-from curator.timeutils import utcnow
-from curator.words import tokens
+from hub.curator.ratings.link import link_unlinked
+from hub.curator.timeutils import utcnow
+from hub.curator.words import tokens
 
 logger = logging.getLogger(__name__)
 
@@ -805,7 +805,7 @@ async def score_pending(
     # Ollama scores a story once. Never fatal: scoring every copy is the old way.
     # Its own session: a failure there must not leave this one needing a
     # rollback, which would expire the topics already loaded for the prompts.
-    from curator import stories
+    from hub.curator import stories
 
     try:
         async with AsyncSession(session.bind, expire_on_commit=False) as own:

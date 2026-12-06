@@ -2,11 +2,11 @@
 import httpx
 import pytest
 
-from cypher_metrics.db import make_engine
-from cypher_metrics.insights import abtests as ab
-from cypher_metrics.web.app import create_app
-from test_puller import FakePosting, post, rows, run
-from test_web import PASSWORD, web_settings
+from hub.metrics.db import make_engine
+from hub.metrics.insights import abtests as ab
+from hub.metrics.web.app import create_app
+from tests.metrics.test_puller import FakePosting, post, rows, run
+from tests.metrics.test_web import PASSWORD, web_settings
 
 
 def verdict(winner, *, a=10.0, b=16.0, platform="bluesky", per_follower=True, margin=60, checkpoint=7):

@@ -7,13 +7,13 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
-from app.models import Author, PostLog, Quote, ScheduledPost
-from app.timeutils import utcnow
-from services import posting_service, settings_service
-from services.content_builder import build_content
-from services.hashtags import clean_tag, fit_hashtags, label_hashtag
-from services.platforms.base import PostResult
-from services.platforms.dryrun import DryRunAdapter
+from hub.posting.models import Author, PostLog, Quote, ScheduledPost
+from hub.posting.services import posting_service, settings_service
+from hub.posting.services.content_builder import build_content
+from hub.posting.services.hashtags import clean_tag, fit_hashtags, label_hashtag
+from hub.posting.services.platforms.base import PostResult
+from hub.posting.services.platforms.dryrun import DryRunAdapter
+from hub.posting.timeutils import utcnow
 
 TAGS = ["wordstoliveby", "quote", "qotd", "SelfHelp"]
 
@@ -280,7 +280,7 @@ async def test_a_topic_typed_in_compose_beats_the_default(session, monkeypatch):
 
 
 async def test_a_quote_image_post_gets_them_too(session, monkeypatch, tmp_path):
-    from app.config import settings
+    from hub.posting.config import settings
 
     monkeypatch.setattr(settings, "media_root", tmp_path)
     post = await _quote_post(session, content_type="quote_image", platforms={"big": {}})
@@ -307,12 +307,12 @@ async def test_a_custom_post_is_left_alone(session, monkeypatch):
 
 
 def test_which_platforms_use_tags_and_which_use_a_topic():
-    from services.platforms.bluesky import BlueskyAdapter
-    from services.platforms.facebook import FacebookAdapter
-    from services.platforms.instagram import InstagramAdapter
-    from services.platforms.mastodon import MastodonAdapter
-    from services.platforms.reddit import RedditAdapter
-    from services.platforms.threads import ThreadsAdapter
+    from hub.posting.services.platforms.bluesky import BlueskyAdapter
+    from hub.posting.services.platforms.facebook import FacebookAdapter
+    from hub.posting.services.platforms.instagram import InstagramAdapter
+    from hub.posting.services.platforms.mastodon import MastodonAdapter
+    from hub.posting.services.platforms.reddit import RedditAdapter
+    from hub.posting.services.platforms.threads import ThreadsAdapter
 
     for cls in (BlueskyAdapter, MastodonAdapter, FacebookAdapter, InstagramAdapter):
         assert cls.uses_hashtags is True
@@ -321,7 +321,7 @@ def test_which_platforms_use_tags_and_which_use_a_topic():
 
 
 def test_a_dry_run_counts_like_the_platform_it_stands_in_for():
-    from services.platforms.threads import ThreadsAdapter
+    from hub.posting.services.platforms.threads import ThreadsAdapter
 
     wrapped = ThreadsAdapter({"access_token": "x", "user_id": "1"})
     dry = DryRunAdapter(wrapped)
@@ -334,8 +334,8 @@ def test_a_dry_run_counts_like_the_platform_it_stands_in_for():
 
 @pytest_asyncio.fixture
 async def client(engine, monkeypatch):
-    from app import main as app_main
-    from app import security
+    from hub.posting import main as app_main
+    from hub.posting import security
 
     async def noop():
         return None

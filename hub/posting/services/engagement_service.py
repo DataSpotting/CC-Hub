@@ -35,12 +35,17 @@ from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import database
-from app.models import AccountSnapshot, EngagementSnapshot, PostComment, PublishedPost
-from app.timeutils import utcnow
-from services import post_kinds, settings_service
-from services.platforms import registry
-from services.platforms.base import PlatformError, PostGone
+from hub.posting import database
+from hub.posting.models import (
+    AccountSnapshot,
+    EngagementSnapshot,
+    PostComment,
+    PublishedPost,
+)
+from hub.posting.services import post_kinds, settings_service
+from hub.posting.services.platforms import registry
+from hub.posting.services.platforms.base import PlatformError, PostGone
+from hub.posting.timeutils import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -543,7 +548,7 @@ async def daily(now: datetime | None = None) -> tuple[RunReport, list[tuple[int,
         await record_followers(session, adapters, report, now=now)
         # Old posts the history load found (or that were never read) are read a
         # batch a day with what is left of the budget, until none remain.
-        from services import history_service
+        from hub.posting.services import history_service
 
         try:
             await history_service.read_old(session, adapters, report, now=now, limit=max(0, MAX_PER_RUN - report.taken))

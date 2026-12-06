@@ -1,7 +1,7 @@
 """The long-running process: migrate, then pull once a day.
 
 ``cypher-metrics-run`` is what the container runs. The dashboard is a process of
-its own (``cypher_metrics.web``, a second container), so neither can take the other
+its own (``hub.metrics.web``, a second container), so neither can take the other
 down; it reaches this loop only through the database: keys saved on its admin page
 (``vault``, read before every pull) and "Pull now" (``pull_request``, checked every
 minute while the loop waits). Failures are logged
@@ -21,15 +21,15 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from . import migrate, vault
 from .config import Settings, get_settings
-from .db import connect, make_engine
-from .health import HEARTBEAT_FILE
 from .curator_client import CuratorClient, CuratorError
 from .curator_puller import CuratorPuller
+from .db import connect, make_engine
+from .health import HEARTBEAT_FILE
 from .posting_client import PostingClient, PostingError
 from .puller import COMPLETE, Puller
+from .schedule import is_due, next_run
 from .youtube.client import YouTubeClient, YouTubeError
 from .youtube.puller import YouTubePuller
-from .schedule import is_due, next_run
 
 log = logging.getLogger(__name__)
 HEARTBEAT = Path(HEARTBEAT_FILE)

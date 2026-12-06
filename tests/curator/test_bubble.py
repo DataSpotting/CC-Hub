@@ -4,16 +4,16 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from curator import bubble
-from curator.models import ArticleRating, PublishedPost, TrendCluster
-from curator.tests.conftest import (
+from hub.curator import bubble
+from hub.curator.models import ArticleRating, PublishedPost, TrendCluster
+from hub.curator.timeutils import utcnow
+from tests.curator.conftest import (
     NOW,
     make_article,
     make_rated_source,
     make_source,
     rate_source,
 )
-from curator.timeutils import utcnow
 
 
 async def _cluster(session, label, boards, at=NOW):
@@ -83,7 +83,7 @@ async def test_the_wider_topic_ranks_above_a_narrower_one(session):
 
 
 async def test_newsletters_never_appear_even_with_a_high_rating(session):
-    from curator.models import Source
+    from hub.curator.models import Source
 
     wire = await make_rated_source(session, "High Wire", reliability=0.95)
     letter = await make_rated_source(session, "Paid Letter", reliability=0.95)

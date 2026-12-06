@@ -28,15 +28,15 @@ import asyncio
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import httpx
 from sqlalchemy import select
 
-from app.config import settings
-from app.database import SessionLocal, dispose_engine
-from app.models import AUTHOR_FIELDS, Author
-from services import wikipedia_images, wikiquote
+from hub.posting.config import settings
+from hub.posting.database import SessionLocal, dispose_engine
+from hub.posting.models import AUTHOR_FIELDS, Author
+from hub.posting.services import wikipedia_images, wikiquote
 
 
 async def run(args: argparse.Namespace) -> int:

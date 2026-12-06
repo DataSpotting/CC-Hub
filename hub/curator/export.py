@@ -19,9 +19,9 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator import database
-from curator.config import get_settings
-from curator.models import (
+from hub.curator import database
+from hub.curator.config import get_settings
+from hub.curator.models import (
     Article,
     ArticleRating,
     OutletRating,
@@ -29,7 +29,7 @@ from curator.models import (
     Source,
     post_kind,
 )
-from curator.ratings.normalise import band_for_score
+from hub.curator.ratings.normalise import band_for_score
 
 PREFIX = "/api/export/"
 MAX_LIMIT = 500

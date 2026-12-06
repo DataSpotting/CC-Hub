@@ -5,10 +5,10 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import func, select
 
-from curator.collectors.base import CollectedArticle
-from curator.ingest import normalise_url, plain_text, store_articles, title_hash
-from curator.models import Article, Source
-from curator.tests.conftest import NOW, make_source
+from hub.curator.collectors.base import CollectedArticle
+from hub.curator.ingest import normalise_url, plain_text, store_articles, title_hash
+from hub.curator.models import Article, Source
+from tests.curator.conftest import NOW, make_source
 
 
 @pytest.mark.parametrize(

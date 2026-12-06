@@ -24,8 +24,8 @@ from typing import Any
 
 import httpx
 
-from app.config import settings
-from services.platforms.base import (
+from hub.posting.config import settings
+from hub.posting.services.platforms.base import (
     MAX_COMMENTS,
     CredentialsMissing,
     Metrics,
@@ -39,7 +39,7 @@ from services.platforms.base import (
     VerifyResult,
     maybe_published,
 )
-from services.platforms.meta_graph import (
+from hub.posting.services.platforms.meta_graph import (
     TIMEOUT,
     graph_error,
     graph_get,
@@ -48,7 +48,7 @@ from services.platforms.meta_graph import (
     network_error,
     public_url_for,
 )
-from services.platforms.metrics_http import MAX_PAGES, as_int, parse_time
+from hub.posting.services.platforms.metrics_http import MAX_PAGES, as_int, parse_time
 
 logger = logging.getLogger(__name__)
 

@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from services.platforms.base import (
+from hub.posting.services.platforms.base import (
     PlatformAdapter,
     PlatformField,
     PostContent,

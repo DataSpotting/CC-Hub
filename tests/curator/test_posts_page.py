@@ -9,11 +9,11 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from curator import posting
-from curator.models import ArticleRating, PublishedPost
-from curator.tests.conftest import make_article, make_source
-from curator.tests.fakes import FakeDroplet
-from curator.timeutils import format_local_input, utcnow
+from hub.curator import posting
+from hub.curator.models import ArticleRating, PublishedPost
+from hub.curator.timeutils import format_local_input, utcnow
+from tests.curator.conftest import make_article, make_source
+from tests.curator.fakes import FakeDroplet
 
 LOCAL = {"origin": "http://127.0.0.1:8001"}
 
@@ -21,7 +21,7 @@ LOCAL = {"origin": "http://127.0.0.1:8001"}
 @pytest.fixture
 def droplet(monkeypatch, settings):
     """Point the page at a fake droplet, with posting configured."""
-    from curator import web
+    from hub.curator import web
 
     configured = settings.model_copy(update={
         "droplet_url": "https://droplet.test", "curator_api_token": "tok",
@@ -79,7 +79,7 @@ async def test_approve_wakes_the_droplet_then_posts(web, session, droplet):
     assert response.status_code == 303
     assert "Sending" in response.headers["location"]
 
-    from curator.web import app
+    from hub.curator.web import app
 
     await posting.wait_for(app.state.send_tasks)
     assert _sent(droplet)[:3] == ["GET /health", "sleep 10", "POST /api/curator/posts"]
@@ -139,7 +139,7 @@ async def test_cross_site_approve_is_refused(web, session, droplet):
 
 
 async def test_draft_a_post_from_the_articles_page(web, session, monkeypatch, droplet, ollama_on):
-    from curator import drafting
+    from hub.curator import drafting
 
     class FakeOllama:
         model = "fake"
@@ -196,7 +196,7 @@ async def test_schedule_with_a_quick_pick(web, session, droplet):
     assert response.status_code == 303
     assert "moves+to+Scheduled" in response.headers["location"]
 
-    from curator.web import app
+    from hub.curator.web import app
 
     await posting.wait_for(app.state.send_tasks)
     assert _sent(droplet) == ["GET /health", "sleep 10", "POST /api/curator/posts"]
@@ -217,7 +217,7 @@ async def test_schedule_at_an_exact_time(web, session, droplet):
     picked = format_local_input(utcnow() + timedelta(days=2))
     await web.post(f"/posts/{post_id}/schedule",
                    data=form(when="exact", scheduled_for=picked), headers=LOCAL)
-    from curator.web import app
+    from hub.curator.web import app
 
     await posting.wait_for(app.state.send_tasks)
     post = await fresh(session, post_id)
@@ -252,7 +252,7 @@ async def _schedule(web, session, droplet):
     post = await _draft(session)
     post_id = post.id
     await web.post(f"/posts/{post_id}/schedule", data=form(when="tomorrow"), headers=LOCAL)
-    from curator.web import app
+    from hub.curator.web import app
 
     await posting.wait_for(app.state.send_tasks)
     return post_id
@@ -300,7 +300,7 @@ def photo(name="shot.png", data=PNG, kind="image/png"):
 
 
 async def test_each_platform_shows_text_plus_link_against_its_limit(web, session, settings):
-    from curator import drafting
+    from hub.curator import drafting
 
     post = await _draft(session)
     article_url = (await fresh(session, post.id)).article.url
@@ -373,7 +373,7 @@ async def test_approving_uploads_the_photo_then_names_it_in_the_post(web, sessio
     post = await _draft(session)
     post_id = post.id
     await web.post(f"/posts/{post_id}/approve", data=form(), files=[photo()], headers=LOCAL)
-    from curator.web import app
+    from hub.curator.web import app
 
     await posting.wait_for(app.state.send_tasks)
     assert droplet.calls.count("POST /api/curator/media") == 1
@@ -424,7 +424,7 @@ async def test_an_older_droplet_without_photos_leaves_the_post_waiting(web, sess
     post = await _draft(session)
     post_id = post.id
     await web.post(f"/posts/{post_id}/approve", data=form(), files=[photo()], headers=LOCAL)
-    from curator.web import app
+    from hub.curator.web import app
 
     await posting.wait_for(app.state.send_tasks)
     post = await fresh(session, post_id)
@@ -434,7 +434,7 @@ async def test_an_older_droplet_without_photos_leaves_the_post_waiting(web, sess
 
 
 async def test_a_bluesky_card_link_costs_nothing_on_its_chip(web, session, settings):
-    from curator import drafting
+    from hub.curator import drafting
 
     await drafting.platform_rules(session, settings, {"platforms": [
         {"name": "bluesky", "max_text_length": 300, "supports_link_card": True},
@@ -456,9 +456,9 @@ async def test_the_page_refreshes_stale_platform_rules_from_the_droplet(web, ses
     """Rules cached before the droplet learnt Bluesky's link card counted the
     link inside the post, capping a post near 200 characters until a drafting
     job happened to run."""
-    from curator import drafting
-    from curator import web as web_module
-    from curator.collection import set_state
+    from hub.curator import drafting
+    from hub.curator import web as web_module
+    from hub.curator.collection import set_state
 
     await set_state(session, drafting.PLATFORM_RULES_KEY, {"platforms": [
         {"name": "bluesky", "max_text_length": 300, "supports_threads": True},
@@ -525,7 +525,7 @@ def _ollama_with(models, replies=None, missing=()):
 
 
 async def test_installed_models_leave_out_embedding_models(settings):
-    from curator import scoring
+    from hub.curator import scoring
 
     handler, _ = _ollama_with([("qwen2.5:14b", 9.0, "qwen2"), ("nomic-embed-text:latest", 0.27, "nomic-bert"),
                                ("llama3.1:8b", 4.9, "llama")])
@@ -535,7 +535,7 @@ async def test_installed_models_leave_out_embedding_models(settings):
 
 
 async def test_a_model_can_be_tried_on_a_draft_without_saving_anything(web, session, droplet, monkeypatch):
-    from curator import web as web_module
+    from hub.curator import web as web_module
 
     post = await _draft(session)
     post_id, before = post.id, post.text
@@ -558,7 +558,7 @@ async def test_a_model_can_be_tried_on_a_draft_without_saving_anything(web, sess
 
 
 async def test_trying_a_model_is_refused_when_it_should_be(web, session, droplet, monkeypatch):
-    from curator import web as web_module
+    from hub.curator import web as web_module
 
     handler, asked = _ollama_with([("big", 9.0, "qwen2")], missing={"big"})
     real = httpx.AsyncClient
@@ -593,7 +593,7 @@ async def test_the_draft_card_offers_the_fold_and_the_script_fills_without_savin
 
 
 async def test_the_gpu_is_cleared_before_and_after_each_model_is_tried(web, session, droplet, monkeypatch):
-    from curator import web as web_module
+    from hub.curator import web as web_module
 
     post = await _draft(session)
     handler, _ = _ollama_with([("big", 9.0, "qwen2"), ("small", 2.0, "llama")])

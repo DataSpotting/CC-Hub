@@ -5,8 +5,8 @@ from __future__ import annotations
 from PIL import Image
 from sqlalchemy import select
 
-from app.config import settings
-from app.models import (
+from hub.posting.config import settings
+from hub.posting.models import (
     Author,
     AuthorImage,
     PostLog,
@@ -14,10 +14,10 @@ from app.models import (
     Quote,
     ScheduledPost,
 )
-from app.timeutils import utcnow
-from services import posting_service
-from services.platforms.base import PlatformError, PostResult
-from services.platforms.dryrun import DryRunAdapter
+from hub.posting.services import posting_service
+from hub.posting.services.platforms.base import PlatformError, PostResult
+from hub.posting.services.platforms.dryrun import DryRunAdapter
+from hub.posting.timeutils import utcnow
 
 _names = iter(range(1_000_000))
 

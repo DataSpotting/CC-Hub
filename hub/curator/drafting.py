@@ -38,10 +38,10 @@ import httpx
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator import fulltext, links, threads, tones
-from curator.collection import get_state, set_state
-from curator.config import CuratorSettings
-from curator.models import (
+from hub.curator import fulltext, links, threads, tones
+from hub.curator.collection import get_state, set_state
+from hub.curator.config import CuratorSettings
+from hub.curator.models import (
     EMAIL_SOURCE,
     Article,
     ArticleScore,
@@ -50,14 +50,14 @@ from curator.models import (
     Topic,
     post_kind,
 )
-from curator.private import refuse as refuse_private
-from curator.scoring import (
+from hub.curator.private import refuse as refuse_private
+from hub.curator.scoring import (
     MAX_ARTICLE_CHARS,
     OllamaClient,
     OllamaError,
     OllamaUnavailable,
 )
-from curator.timeutils import utcnow
+from hub.curator.timeutils import utcnow
 
 logger = logging.getLogger(__name__)
 

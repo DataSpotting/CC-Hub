@@ -30,12 +30,12 @@ import httpx
 from sqlalchemy import exists, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from curator.articles import FOR_YOU_POOL_DAYS, latest_rating_id
-from curator.collection import get_state, set_state
-from curator.config import CuratorSettings
-from curator.models import EMAIL_SOURCE, Article, ArticleRating, PublishedPost, Source
-from curator.stories import pack_vector, unpack_vector
-from curator.timeutils import utcnow
+from hub.curator.articles import FOR_YOU_POOL_DAYS, latest_rating_id
+from hub.curator.collection import get_state, set_state
+from hub.curator.config import CuratorSettings
+from hub.curator.models import EMAIL_SOURCE, Article, ArticleRating, PublishedPost, Source
+from hub.curator.stories import pack_vector, unpack_vector
+from hub.curator.timeutils import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -265,7 +265,7 @@ async def _embed_missing(
     """Embed the headlines that have none -- rated ones older than the
     ``stories`` window, mostly -- and store them. Raises ``EmbedUnavailable``."""
     # Imported here: crosstrends imports scoring, which imports stories.
-    from curator.crosstrends import EMBED_BATCH, embed_texts
+    from hub.curator.crosstrends import EMBED_BATCH, embed_texts
 
     todo = [item for item in items if item.vector is None]
     for start in range(0, len(todo), EMBED_BATCH):
@@ -297,7 +297,7 @@ async def refresh(
     now: datetime | None = None,
 ) -> ForYouReport:
     """Re-rank the whole week, so every match shares one basis, and store it."""
-    from curator.crosstrends import EmbedUnavailable
+    from hub.curator.crosstrends import EmbedUnavailable
 
     now = now or utcnow()
     rated = await _rated(session)
@@ -380,7 +380,7 @@ async def evaluate(session: AsyncSession, *, now: datetime | None = None) -> Acc
     report = Accuracy(pool=len(pool))
     if len(liked) < MIN_LIKED_FOR_REPORT:
         report.note = (f"Needs {MIN_LIKED_FOR_REPORT} liked ratings with embeddings; there are "
-                       f"{len(liked)}. Run `python -m curator foryou` first to embed older ones.")
+                       f"{len(liked)}. Run `python -m hub.curator foryou` first to embed older ones.")
         return report
     if not pool:
         report.note = "No articles from this week have embeddings to rank against."

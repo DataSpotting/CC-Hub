@@ -21,8 +21,8 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from curator import database
-from curator.config import get_settings
+from hub.curator import database
+from hub.curator.config import get_settings
 
 get_settings.cache_clear()
 
@@ -50,7 +50,7 @@ async def db(tmp_path) -> AsyncIterator:
 @pytest.fixture(autouse=True)
 def media_folder(tmp_path, monkeypatch):
     """Photos go to the test's own folder, never the developer's data/media."""
-    from curator import media
+    from hub.curator import media
 
     folder = tmp_path / "media"
     monkeypatch.setattr(media, "media_dir", lambda: folder)
@@ -71,9 +71,9 @@ def settings():
 @pytest_asyncio.fixture
 async def web(db, settings, monkeypatch) -> AsyncIterator[httpx.AsyncClient]:
     """The web app, reached on localhost as a browser on the same machine would."""
-    from curator import web as web_module
-    from curator.jobs import CuratorScheduler
-    from curator.web import app
+    from hub.curator import web as web_module
+    from hub.curator.jobs import CuratorScheduler
+    from hub.curator.web import app
 
     # The Articles page says whether Ollama answers; never ask a real one.
     async def no_ollama(timeout: float = 2.0) -> bool:
@@ -93,7 +93,7 @@ async def web(db, settings, monkeypatch) -> AsyncIterator[httpx.AsyncClient]:
 @pytest.fixture
 def ollama_on(monkeypatch) -> None:
     """Ollama answers its model list: the Draft buttons check before drafting."""
-    from curator import web as web_module
+    from hub.curator import web as web_module
 
     async def answers(timeout: float = 2.0) -> bool:
         return True
@@ -121,7 +121,7 @@ def no_embedding(handler):
 
 async def make_source(session, name="Test Feed", *, source_type="rss",
                       config=None, credibility=0.8, is_active=True):
-    from curator.models import Source
+    from hub.curator.models import Source
 
     source = Source(
         name=name,
@@ -137,8 +137,8 @@ async def make_source(session, name="Test Feed", *, source_type="rss",
 
 async def make_article(session, source, title="A story", *, url=None, fetched_at=NOW,
                        summary="Something happened.", duplicate_of_id=None):
-    from curator.ingest import normalise_url, title_hash, url_hash
-    from curator.models import Article
+    from hub.curator.ingest import normalise_url, title_hash, url_hash
+    from hub.curator.models import Article
 
     url = normalise_url(url or f"https://example.com/{abs(hash(title))}")
     article = Article(
@@ -159,8 +159,8 @@ async def make_article(session, source, title="A story", *, url=None, fetched_at
 async def rate_source(session, source, *, reliability=0.9, lean=0.0, label="High",
                       lean_label="Least Biased", provider="mbfc", provider_id=None):
     """Give ``source`` an outside rating, as a bridged or matched outlet would have."""
-    from curator.models import OutletRating
-    from curator.ratings.normalise import name_key
+    from hub.curator.models import OutletRating
+    from hub.curator.ratings.normalise import name_key
 
     rating = OutletRating(
         provider=provider,

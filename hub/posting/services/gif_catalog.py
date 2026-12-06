@@ -23,7 +23,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from app.config import settings
+from hub.posting.config import settings
 
 logger = logging.getLogger(__name__)
 

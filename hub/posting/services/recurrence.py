@@ -39,7 +39,7 @@ from datetime import date, datetime, time, timedelta
 
 from croniter import CroniterBadCronError, croniter
 
-from app.timeutils import to_local, to_utc, utcnow
+from hub.posting.timeutils import to_local, to_utc, utcnow
 
 logger = logging.getLogger(__name__)
 

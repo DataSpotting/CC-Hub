@@ -6,7 +6,7 @@
 It asks for the password twice (nothing is shown as you type) and writes these into the
 settings file itself, so no secret is ever printed:
 
-- METRICS_PASSWORD_HASH: the password's scrypt hash (cypher_metrics/auth.py), never the password;
+- METRICS_PASSWORD_HASH: the password's scrypt hash (hub/metrics/auth.py), never the password;
 - METRICS_SESSION_SECRET: signs the login cookie; a new one logs every browser out;
 - METRICS_SECRET_KEY: encrypts keys saved on the admin page. Added only if missing and never
   replaced, because keys already saved could not be read with a new one.
@@ -25,8 +25,8 @@ import tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # run with sudo: leave no root-owned cache files in the checkout
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from cypher_metrics.auth import MIN_PASSWORD, hash_password  # noqa: E402  (standard library only)
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from hub.metrics.auth import MIN_PASSWORD, hash_password  # noqa: E402  (standard library only)
 
 REPLACED = ("METRICS_PASSWORD_HASH", "METRICS_SESSION_SECRET")
 KEEP = "METRICS_SECRET_KEY"

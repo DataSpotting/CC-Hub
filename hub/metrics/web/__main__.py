@@ -1,4 +1,4 @@
-"""``python -m cypher_metrics.web`` serves the dashboard (the ``web`` container).
+"""``python -m hub.metrics.web`` serves the dashboard (the ``web`` container).
 
 Its password and keys are written into metrics.env by ``scripts/dashboard_setup.py``, run on
 the server itself, so no secret passes through a terminal or a pipe.
@@ -29,7 +29,7 @@ def serve() -> int:
 
 def main() -> int:
     if sys.argv[1:] not in ([], ["serve"]):
-        print("Usage: python -m cypher_metrics.web [serve]", file=sys.stderr)
+        print("Usage: python -m hub.metrics.web [serve]", file=sys.stderr)
         return 2
     return serve()
 

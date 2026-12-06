@@ -3,10 +3,10 @@ from datetime import date, datetime
 
 from sqlalchemy import text
 
-from cypher_metrics import eras
-from cypher_metrics.web.charts import compact
-from cypher_metrics.eras import Era
-from test_web import login, scalar, site  # noqa: F401  (site is a fixture)
+from hub.metrics import eras
+from hub.metrics.eras import Era
+from hub.metrics.web.charts import compact
+from tests.metrics.test_web import login, scalar, site  # noqa: F401  (site is a fixture)
 
 D = date
 
@@ -89,8 +89,8 @@ async def test_static_files_are_linked_with_a_version_so_an_update_is_never_stal
 
 
 async def test_steps_left_running_by_a_killed_process_are_marked_interrupted(migrated):
-    from cypher_metrics.db import make_engine
-    from cypher_metrics.run import mark_interrupted
+    from hub.metrics.db import make_engine
+    from hub.metrics.run import mark_interrupted
 
     engine = make_engine(migrated)
     try:

@@ -11,14 +11,14 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.config import settings
-from app.models import Author, AuthorImage
-from services import wikipedia_images
-from tests.test_wikipedia_images import _commons, _jpeg, _wikipedia
+from hub.posting.config import settings
+from hub.posting.models import Author, AuthorImage
+from hub.posting.services import wikipedia_images
+from tests.posting.test_wikipedia_images import _commons, _jpeg, _wikipedia
 
 
 def _load_script():
-    path = Path(__file__).resolve().parent.parent / "scripts" / "fetch_author_photos.py"
+    path = Path(__file__).resolve().parents[2] / "scripts" / "posting" / "fetch_author_photos.py"
     spec = importlib.util.spec_from_file_location("fetch_author_photos", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

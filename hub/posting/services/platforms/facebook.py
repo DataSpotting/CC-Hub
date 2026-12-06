@@ -23,7 +23,7 @@ from typing import Any
 
 import httpx
 
-from services.platforms.base import (
+from hub.posting.services.platforms.base import (
     MAX_COMMENTS,
     CredentialsMissing,
     Metrics,
@@ -37,7 +37,7 @@ from services.platforms.base import (
     VerifyResult,
     maybe_published,
 )
-from services.platforms.meta_graph import (
+from hub.posting.services.platforms.meta_graph import (
     GRAPH_VERSION,
     TIMEOUT,
     appsecret_proof,
@@ -47,7 +47,7 @@ from services.platforms.meta_graph import (
     graph_insights,
     network_error,
 )
-from services.platforms.metrics_http import MAX_PAGES, as_int, parse_time
+from hub.posting.services.platforms.metrics_http import MAX_PAGES, as_int, parse_time
 
 logger = logging.getLogger(__name__)
 

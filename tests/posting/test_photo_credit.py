@@ -5,10 +5,10 @@ from __future__ import annotations
 import pytest
 from PIL import Image, ImageChops
 
-from app.config import settings
-from app.models import AuthorImage, Quote
-from services import image_service
-from services.image_service import (
+from hub.posting.config import settings
+from hub.posting.models import AuthorImage, Quote
+from hub.posting.services import image_service
+from hub.posting.services.image_service import (
     _cache_key,
     attribution_line,
     needs_attribution,

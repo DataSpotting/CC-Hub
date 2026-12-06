@@ -1,0 +1,27 @@
+[project]
+name = "cypher-metrics"
+version = "0.1.0"
+description = "Read-only analytics for the channel and the posting app's readings"
+requires-python = ">=3.11"
+dynamic = ["dependencies"]
+
+[project.scripts]
+cypher-metrics-migrate = "cypher_metrics.migrate:main"
+cypher-metrics-pull = "cypher_metrics.pull:main"
+cypher-metrics-run = "cypher_metrics.run:main"
+cypher-metrics-youtube-probe = "cypher_metrics.youtube.probe:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["cypher_metrics"]
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

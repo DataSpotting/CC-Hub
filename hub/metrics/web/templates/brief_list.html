@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Weekly brief · CypherMetrics{% endblock %}
+{% block content %}
+<h1>Weekly brief</h1>
+<p class="secondary small">How each Monday-to-Sunday week of posts went, and what to try next. Worked out from the copied numbers when you open it;
+  a week's numbers settle once its posts are 30 days old.</p>
+{% if latest %}
+<div class="card">
+  <div class="head"><h2>Last week: {{ latest.label }}</h2><a class="small" href="/brief/{{ latest.week_start.isoformat() }}">Open</a></div>
+  {% set b = latest %}{% include "_brief_body.html" %}
+</div>
+<div class="card">
+  <h2>Other weeks</h2>
+  <ul class="week-list">{% for wk, label in weeks[1:] %}<li><a href="/brief/{{ wk.isoformat() }}">{{ label }}</a></li>{% endfor %}</ul>
+  <p class="note">For the week still going, open last week and press “Week after”.</p>
+</div>
+{% else %}
+<div class="card"><p>No posts copied from the posting app yet. The first brief appears once a full week of posts has been pulled.</p></div>
+{% endif %}
+{% endblock %}

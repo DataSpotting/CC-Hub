@@ -1,0 +1,94 @@
+# CC-CypherMetrics on the home server. Run from this folder:
+#   docker compose up -d --build
+# Setup, the database and day-to-day commands: deploy/docker/README.md.
+#
+# Two services from one image. `metrics` pulls and has no way in: it reads the
+# posting app over `posting-api` and writes its own database over `posting-db`
+# (both internal), and reaches Google's YouTube APIs over `egress`, a network of
+# this stack's own (containers on a network can reach each other, so it is not
+# shared with the other stacks). `web` is the dashboard, published on the home
+# network only (like the curator's 8001), always behind its own password; it
+# reaches Google and the posting app only to check a key on the admin page.
+name: metrics
+
+services:
+  metrics:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: cc-cyphermetrics:local
+    restart: unless-stopped
+    init: true
+    read_only: true
+    user: "10002:10002"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Docker's default log driver never rotates.
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
+    # format: raw, as in the other stacks: every character is taken as written
+    # (a $ in a password is not a variable).
+    env_file:
+      - path: /srv/stacks/metrics/metrics.env
+        format: raw
+    environment:
+      # Fixed here so the env file cannot point the app elsewhere.
+      METRICS_DB_HOST: mysql
+      METRICS_DB_PORT: "3306"
+      POSTING_URL: http://posting-app:8080
+      HEARTBEAT_FILE: /tmp/heartbeat
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    # A pull in progress gets time to finish its page.
+    stop_grace_period: 30s
+    networks: [posting-db, posting-api, egress]
+
+  web:
+    # The same image (a second build of it is all cache); never pulled from a registry.
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: cc-cyphermetrics:local
+    depends_on: [metrics]  # migrations run in `metrics` as it starts
+    command: ["python", "-m", "cypher_metrics.web"]
+    restart: unless-stopped
+    init: true
+    read_only: true
+    user: "10002:10002"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
+    env_file:
+      - path: /srv/stacks/metrics/metrics.env
+        format: raw
+    environment:
+      METRICS_DB_HOST: mysql
+      METRICS_DB_PORT: "3306"
+      POSTING_URL: http://posting-app:8080
+      WEB_HOST: 0.0.0.0
+      WEB_PORT: "8002"
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    # The home network and WireGuard reach it here, and nowhere else. Add
+    # 192.168.1.208:8002 to METRICS_ALLOWED_HOSTS in metrics.env.
+    ports:
+      - "192.168.1.208:8002:8002"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/healthz', timeout=5)"]
+      interval: 60s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
+    networks: [posting-db, posting-api, egress]
+
+networks:
+  egress:
+    driver: bridge
+  # Both are created by the posting stack, which must be up first.
+  posting-db:
+    external: true
+  posting-api:
+    external: true

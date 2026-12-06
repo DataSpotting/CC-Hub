@@ -1,0 +1,47 @@
+{# One week's brief: shared by the brief page and the latest week on the list. #}
+<p class="lead">{{ b.headline }}</p>
+<div class="tiles">
+  <div class="tile"><div class="label">Posts</div><div class="value">{{ b.totals.posts }}</div>
+    <div class="delta">{{ b.previous.posts }} the week before</div></div>
+  <div class="tile"><div class="label">Interactions</div><div class="value">{{ b.totals.interactions|compact }}</div>
+    <div class="delta">{% set c = b.change.interactions %}{% if c is not none %}<span class="{{ 'up' if c >= 0 else 'down' }}">{{ '▲' if c >= 0 else '▼' }} {{ (c * 100)|abs|round|int }}%</span> on the week before{% else %}–{% endif %}</div></div>
+  <div class="tile"><div class="label">Views</div><div class="value">{{ b.totals.views|compact }}</div>
+    <div class="delta">{% set c = b.change.views %}{% if c is not none %}<span class="{{ 'up' if c >= 0 else 'down' }}">{{ '▲' if c >= 0 else '▼' }} {{ (c * 100)|abs|round|int }}%</span>{% else %}–{% endif %}</div></div>
+  <div class="tile"><div class="label">Followers</div><div class="value">{% if b.follower_change is not none %}{{ '+' if b.follower_change > 0 }}{{ b.follower_change|full }}{% else %}–{% endif %}</div>
+    <div class="delta">change over the week</div></div>
+</div>
+
+{% if b.tries %}
+<div class="card"><h2>Try this</h2><ul class="tries">{% for t in b.tries %}<li>{{ t }}</li>{% endfor %}</ul></div>
+{% endif %}
+
+<div class="grid two">
+  <div class="card">
+    <h2>Best posts</h2>
+    {% for r, why in b.top %}
+      <div class="post-card"><p class="post-text">{{ r.text or "(no text)" }}</p>
+        <p class="small muted">{{ r.platform|capitalize }} · {{ r.kind.label }} · {{ r.posted_at|local }}{% if r.permalink %} · <a href="{{ r.permalink }}" rel="noopener noreferrer" target="_blank">Open</a>{% endif %}</p>
+        <p class="small"><strong>{{ '%.1f'|format(r.score) }}×</strong> usual · {{ r.interactions|full }} interactions</p>
+        {% if why %}<ul class="reasons small">{% for x in why %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}</div>
+    {% else %}<p class="muted small">No post beat its usual this week{% if b.unread %} (yet: {{ b.unread }} not read){% endif %}.</p>{% endfor %}
+    {% if b.weakest %}<p class="note">Weakest: “{{ b.weakest.text[:120] }}{{ '…' if b.weakest.text|length > 120 }}” on {{ b.weakest.platform|capitalize }}, {{ '%.1f'|format(b.weakest.score) }}× usual.</p>{% endif %}
+  </div>
+  <div class="card">
+    <h2>What stood out</h2>
+    <ul class="facts small">
+      {% if b.best_format %}<li><strong>Best type:</strong> {{ b.best_format.label }} ({{ b.best_format.score }}× usual, {{ b.best_format.read }} posts)</li>{% endif %}
+      {% if b.best_emotion %}<li><strong>Best feeling:</strong> posts that read as {{ ADJ.get(b.best_emotion.key, b.best_emotion.key) }} ({{ b.best_emotion.score }}× usual)</li>{% endif %}
+      {% if b.best_slot %}<li><strong>Best slot</strong> (last {{ b.history_days }} days): {{ b.best_slot.label }} ({{ b.best_slot.score }}× usual)</li>{% endif %}
+      {% if b.top_tag %}<li><strong>Best hashtag</strong> (last {{ b.history_days }} days): {{ b.top_tag.label }} ({{ b.top_tag.score }}× usual over {{ b.top_tag.posts }} posts)</li>{% endif %}
+      {% if b.top_topic %}<li><strong>Best Threads topic</strong> (last {{ b.history_days }} days): {{ b.top_topic.label }} ({{ b.top_topic.score }}× usual over {{ b.top_topic.posts }} posts)</li>{% endif %}
+      {% if b.tone is not none %}<li><strong>Average tone:</strong> {{ b.tone }} ({{ "positive" if b.tone >= 0.05 else ("negative" if b.tone <= -0.05 else "neutral") }})</li>{% endif %}
+      {% for s in b.spikes %}<li><strong>Stand-out day:</strong> {{ s.date|day }}, {{ s.value|full }} interactions (usual {{ s.typical|full }})</li>{% endfor %}
+      {% if b.empty_days %}<li><strong>Nothing posted:</strong> {% for d in b.empty_days %}{{ d.strftime("%a") }}{{ ", " if not loop.last }}{% endfor %}</li>{% endif %}
+    </ul>
+    {% if b.formats %}<h3>By type</h3><table class="small"><tbody>{% for f in b.formats %}<tr><td>{{ f.label }}</td><td class="num">{{ f.posts }}</td>
+      <td class="num">{{ (f.score ~ "×") if f.score is not none else "–" }}</td></tr>{% endfor %}</tbody></table>{% endif %}
+    {% if b.emotions %}<h3>By feeling</h3><table class="small"><tbody>{% for e in b.emotions %}<tr><td>{{ ADJ.get(e.key, e.key)|capitalize }}</td><td class="num">{{ e.posts }}</td>
+      <td class="num">{{ (e.score ~ "×") if e.score is not none else "–" }}</td></tr>{% endfor %}</tbody></table>{% endif %}
+  </div>
+</div>
+{% if b.maturing %}<p class="note">{{ b.maturing }} of this week's posts are under 30 days old, so their numbers can still grow. A score compares a post with its platform's usual over the 90 days before it, at the same age.</p>{% endif %}

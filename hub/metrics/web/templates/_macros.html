@@ -1,0 +1,169 @@
+{% macro periods(current, base="", extra="", eras=none, era=none) -%}
+<div class="seg" role="group" aria-label="Period">
+{%- for key, (label, _) in PERIODS.items() %}
+  <a href="{{ base }}?period={{ key }}{{ extra }}" {% if key == current %}aria-current="true"{% endif %}>{{ label }}</a>
+{%- endfor %}
+</div>
+{%- if eras %}
+<details class="era-pick{% if era %} chosen{% endif %}">
+  <summary>{{ (ERA_KINDS[era.kind] ~ ": " ~ era.name) if era else "Era or break" }}</summary>
+  <ul>
+    {% for e in eras %}<li><a href="{{ base }}?era={{ e.id }}{{ extra }}" {% if era and era.id == e.id %}aria-current="true"{% endif %}>
+      <span class="era-swatch {{ e.kind }}"></span>{{ e.name }} <span class="muted small">{{ e.start|day }} – {{ e.end|day if e.end else "now" }}</span></a></li>{% endfor %}
+    <li><a class="small" href="/eras">Add or change eras…</a></li>
+  </ul>
+</details>
+{%- endif %}
+{%- endmacro %}
+
+{% macro units(current, link) -%}
+<div class="seg small-seg" role="group" aria-label="Add up by">
+  <span class="seg-label">By</span>
+  <a href="{{ link(by=none) }}" {% if not current %}aria-current="true"{% endif %} title="Day, week or month, whichever fits the period">Auto</a>
+  {%- for key, label in UNITS.items() %}
+  <a href="{{ link(by=key) }}" {% if current == key %}aria-current="true"{% endif %}>{{ label }}</a>
+  {%- endfor %}
+</div>
+{%- endmacro %}
+
+{% macro lift(x) -%}
+{%- if x is none %}<span class="muted">–</span>{% else %}<span class="lift {{ 'up' if x >= 1.15 else ('down' if x <= 0.87 else '') }}">{{ '%.2f'|format(x) }}×</span>{% endif -%}
+{%- endmacro %}
+
+{% macro delta(now, before, label) -%}
+{%- if before is not none and before > 0 -%}
+  {%- set change = (now - before) / before * 100 -%}
+  <span class="{{ 'up' if change >= 0 else 'down' }}">{{ '▲' if change >= 0 else '▼' }} {{ '%.0f'|format(change|abs) }}%</span> vs the {{ label }} before
+{%- elif before is not none -%}
+  none in the {{ label }} before
+{%- endif -%}
+{%- endmacro %}
+
+{% macro line_chart(c, describe="") -%}
+{%- set ends = c.end_labels() -%}
+<figure class="chart{% if ends %} has-end-labels{% endif %}" data-chart="{{ c.data }}">
+  {% if c.series|length > 1 %}
+  <div class="legend">
+    {% for s in c.series %}<span><i class="key line slot-{{ s.slot }}"></i>{{ s.name }}</span>{% endfor %}
+  </div>
+  {% endif %}
+  <div class="chart-body">
+    <div class="y-axis" aria-hidden="true">
+      {% for t in c.ticks %}<span style="top: {{ c.y(t) }}%">{{ t|compact }}{% if c.unit == "%" %}%{% endif %}</span>{% endfor %}
+    </div>
+    <div class="plot" tabindex="0" role="img" aria-label="{{ c.title }}{{ describe }}. Use the arrow keys for each point, or open the table below.">
+      <svg viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
+        {% for b in c.bands %}<rect class="break-band" x="{{ b.x1 * 10 }}" y="0" width="{{ (b.x2 - b.x1) * 10 }}" height="1000"/>{% endfor %}
+        {% for m in c.marks %}<line class="mark-line" x1="{{ m.x * 10 }}" x2="{{ m.x * 10 }}" y1="0" y2="1000" vector-effect="non-scaling-stroke"/>{% endfor %}
+        {% for t in c.ticks %}<line class="{{ 'baseline' if t == 0 else 'gridline' }}" x1="0" x2="1000" y1="{{ c.y(t) * 10 }}" y2="{{ c.y(t) * 10 }}" vector-effect="non-scaling-stroke"/>{% endfor %}
+        {% if c.series|length == 1 and c.series[0].values|length > 1 %}<path class="wash" d="{{ c.area(c.series[0]) }}"/>{% endif %}
+        {% for s in c.series %}<path class="line slot-{{ s.slot }}" d="{{ c.path(s) }}" vector-effect="non-scaling-stroke"/>{% endfor %}
+      </svg>
+      {% for s in c.series %}{% if s.values %}<span class="dot slot-{{ s.slot }}" style="left: {{ c.x(s.values|length - 1) }}%; top: {{ c.y(s.values[-1]) }}%"></span>{% endif %}{% endfor %}
+      {% for s, y, text in ends %}<span class="end-label" style="top: {{ y }}%">{{ text }}{% if c.unit == "%" %}%{% endif %}</span>{% endfor %}
+      {% for b in c.bands %}{% if b.x2 - b.x1 >= 10 %}<span class="band-label" style="left: {{ b.x1 }}%">{{ b.name }}</span>{% endif %}{% endfor %}
+      {% for m in c.marks %}<span class="mark-flag" style="left: {{ m.x }}%" title="{{ m.name }}" aria-hidden="true">▼</span>{% endfor %}
+    </div>
+  </div>
+  <div class="x-axis" aria-hidden="true">
+    {% for x, label in c.axis_labels %}<span class="{{ 'first' if loop.first and c.axis_labels|length > 1 else ('last' if loop.last and c.axis_labels|length > 1 else '') }}" style="left: {{ x }}%">{{ label }}</span>{% endfor %}
+  </div>
+  {% if c.strip %}
+  <div class="era-strip" aria-hidden="true">
+    {% for e in c.strip %}<span class="era-seg {{ loop.cycle('a', 'b') }}" style="left: {{ e.x1 }}%; width: {{ e.x2 - e.x1 }}%" title="{{ e.name }}: {{ e.dates }}">{% if e.x2 - e.x1 >= 22 %}<span class="era-name">{{ e.name }}</span>{% endif %}</span>{% endfor %}
+  </div>
+  {% endif %}
+  {% if c.strip or c.bands %}
+  <ul class="era-legend">
+    {% for e in c.strip %}<li><span class="era-swatch era {{ loop.cycle('a', 'b') }}"></span>{{ e.name }} <span class="muted">{{ e.dates }}</span></li>{% endfor %}
+    {% for b in c.bands %}<li><span class="era-swatch break"></span>Break: {{ b.name }} <span class="muted">{{ b.dates }}</span></li>{% endfor %}
+  </ul>
+  {% endif %}
+  <details class="as-table">
+    <summary>Show as a table</summary>
+    <div class="table-wrap"><table>
+      <thead><tr><th>{{ "Point" if c.unit == "%" else "Period" }}</th>{% for s in c.series %}<th class="num">{{ s.name }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for label in c.labels %}{% set i = loop.index0 %}<tr><td>{{ label }}</td>{% for s in c.series %}<td class="num">{{ s.values[i]|full(c.places) }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+    </table></div>
+  </details>
+</figure>
+{%- endmacro %}
+
+{% macro stack_chart(c, describe="") -%}
+{# Stacked columns (see charts.StackChart): legend first, a title per segment, and the table. #}
+<figure class="chart stack">
+  <div class="legend">
+    {% for s in c.series %}<span><i class="key mix-{{ s.slot }}"></i>{{ s.name }}</span>{% endfor %}
+  </div>
+  <div class="chart-body">
+    <div class="y-axis" aria-hidden="true">
+      {% for t in c.ticks %}<span style="top: {{ c.y(t) }}%">{{ t|compact }}</span>{% endfor %}
+    </div>
+    <div class="plot stack-plot" role="img" aria-label="{{ c.title }}{{ describe }}. The numbers are in the table below.">
+      <svg viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
+        {% for t in c.ticks %}<line class="{{ 'baseline' if t == 0 else 'gridline' }}" x1="0" x2="1000" y1="{{ c.y(t) * 10 }}" y2="{{ c.y(t) * 10 }}" vector-effect="non-scaling-stroke"/>{% endfor %}
+      </svg>
+      <div class="stack-cols">
+        {% for col in c.columns() %}<div class="stack-col" title="{{ col.label }}: {{ col.total|full }}">
+          {% for sg in col.segments %}<span class="stack-seg mix-{{ sg.slot }}" style="height: {{ sg.height }}%" title="{{ col.label }} · {{ sg.name }}: {{ sg.value|full }}"></span>{% endfor %}
+        </div>{% endfor %}
+      </div>
+    </div>
+  </div>
+  <div class="x-axis" aria-hidden="true">
+    {% for x, label in c.axis_labels %}<span style="left: {{ x }}%">{{ label }}</span>{% endfor %}
+  </div>
+  <details class="as-table">
+    <summary>Show as a table</summary>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Period</th>{% for s in c.series %}<th class="num">{{ s.name }}</th>{% endfor %}<th class="num">All</th></tr></thead>
+      <tbody>{% for col in c.columns() %}{% set i = loop.index0 %}<tr><td>{{ col.label }}</td>{% for s in c.series %}<td class="num">{{ s.values[i]|full }}</td>{% endfor %}<td class="num">{{ col.total|full }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+  </details>
+</figure>
+{%- endmacro %}
+
+{% macro hbars(rows, empty="Nothing yet.") -%}
+{% if rows %}
+<ul class="hbars">
+  {% for b in rows %}<li title="{{ b.label }}: {{ b.value|full }}"><span class="label">{{ b.label }}</span><span class="track"><span class="fill" style="width: calc({{ b.width }}% * 0.8)"></span><span class="value">{{ b.value|compact }}</span></span></li>{% endfor %}
+</ul>
+{% else %}<p class="muted small">{{ empty }}</p>{% endif %}
+{%- endmacro %}
+
+{% macro kind(k) -%}
+<span class="kind"><i class="key slot-{{ KIND_SLOTS.get(k, 3) }}"></i>{{ KIND_ONE.get(k, "Video") }}</span>
+{%- endmacro %}
+
+{% macro run_status(status) -%}
+<span class="status {{ {'ok': 'ok', 'running': 'running', 'interrupted': ''}.get(status, 'bad') }}">{{ status }}</span>
+{%- endmacro %}
+
+{% macro scorebars(rows, link, param, chosen="", names={}) -%}
+{# Bars by average score (x usual); each label links to the page narrowed to it. #}
+{% set scored = rows|selectattr("score")|map(attribute="score")|list %}{% set top = scored|max if scored else 0 %}
+<ul class="hbars scored">
+  {% for b in rows %}<li class="{{ 'chosen' if chosen == b.key }}{{ ' thin' if b.thin }}"><a class="label" href="{{ link(**{param: b.key}) }}">{{ names.get(b.key, b.label)|capitalize }}</a>
+    <span class="value">{{ (b.score ~ "× usual") if b.score is not none else "not scored yet" }} <span class="muted">· {{ b.posts }} post{{ "s" if b.posts != 1 }}</span></span>
+    <span class="track">{% if b.score is not none %}<span class="fill" style="width: {{ (b.score / top * 100) if top else 0 }}%"></span>{% endif %}</span></li>
+  {% else %}<li class="muted small">No posts in this view.</li>{% endfor %}
+</ul>
+{%- endmacro %}
+
+{% macro heatmap(times, link, WEEKDAYS, hour_label, chosen_day=none, chosen_hour=none) -%}
+{# Weekday x hour in local time, by average score; a cell links to its posts. Thin cells are faint. #}
+<p class="heat-hint small muted">Swipe sideways for the later hours.</p>
+<div class="heat-wrap"><table class="heat">
+  <thead><tr><th></th>{% for h in range(24) %}<th scope="col">{{ hour_label(h)|replace(" ", "") if h % 3 == 0 else "" }}</th>{% endfor %}</tr></thead>
+  <tbody>
+  {% for d in range(7) %}<tr><th scope="row">{{ WEEKDAYS[d][:3] }}</th>
+    {% for h in range(24) %}{% set c = times.cells.get((d, h)) %}
+      {% if c %}{% set step = ((c.score / times.max * 4)|round(0, 'ceil')|int) if c.score and times.max else 0 %}
+      <td class="s{{ step }}{{ ' thin' if c.thin }}{{ ' chosen' if chosen_day == d and chosen_hour == h }}"><a href="{{ link(weekday=d, hour=h) }}"
+        title="{{ WEEKDAYS[d] }} {{ hour_label(h) }}: {{ c.posts }} post{{ 's' if c.posts != 1 }}{{ (', ' ~ c.score ~ '× usual') if c.score is not none }}"
+        aria-label="{{ WEEKDAYS[d] }} {{ hour_label(h) }}: {{ c.posts }} posts{{ (', ' ~ c.score ~ ' times usual') if c.score is not none }}"></a></td>
+      {% else %}<td class="none"></td>{% endif %}
+    {% endfor %}</tr>{% endfor %}
+  </tbody>
+</table></div>
+{%- endmacro %}

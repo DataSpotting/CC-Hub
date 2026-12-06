@@ -1,0 +1,235 @@
+{% extends "base.html" %}
+{% from "_macros.html" import periods, delta, line_chart, stack_chart, scorebars, heatmap, units %}
+{% block title %}Posts · CypherMetrics{% endblock %}
+{% block content %}
+<div class="head">
+  <div>
+    <h1>Posts</h1>
+    <p class="muted small">The posting app's posts{% if platform %} on {{ platform|capitalize }}{% endif %},
+      {% if era %}the {{ ERA_KINDS[era.kind]|lower }} “{{ era.name }}”, {% endif %}{{ w.start|day }} – {{ w.end|day }}.
+      Each post counts at its latest reading (taken 1, 7, 15 and 30 days after it went out), from this morning's copy.
+      Interactions are likes, reposts, replies, quotes and saves.
+      {% if not platform %}A post sent to several platforms counts once here; the Platforms table below still counts each platform.{% endif %}
+      {% if POSTING_URL %}Problems with posting (failures, removed posts, tokens) are on the <a href="{{ POSTING_URL }}/results" rel="noopener">posting app's Results page ↗</a>.{% endif %}</p>
+  </div>
+</div>
+<div class="filters">
+  {{ periods(period, "/posts", extra, eras, era) }}
+  <div class="seg" role="group" aria-label="Platform">
+    <a href="{{ link(platform=none) }}" {% if not platform %}aria-current="true"{% endif %}>All</a>
+    {% for name in names %}<a href="{{ link(platform=name) }}" {% if platform == name %}aria-current="true"{% endif %}>{{ name|capitalize }}</a>{% endfor %}
+  </div>
+  {% if tag_options %}<details class="era-pick{% if filters.tag %} chosen{% endif %}">
+    <summary>{{ ("#" ~ filters.tag) if filters.tag else "Hashtag" }}</summary>
+    <ul>{% for t, n in tag_options[:60] %}<li><a href="{{ link(tag=t) }}" {% if filters.tag == t %}aria-current="true"{% endif %}>#{{ t }} <span class="muted small">{{ n }} post{{ "s" if n != 1 }}</span></a></li>{% endfor %}
+      {% if filters.tag %}<li><a class="small" href="{{ link(tag=none) }}">Any hashtag</a></li>{% endif %}</ul>
+  </details>{% endif %}
+  {% if topic_options %}<details class="era-pick{% if filters.topic %} chosen{% endif %}">
+    <summary>{{ ("Topic: " ~ filters.topic) if filters.topic else "Threads topic" }}</summary>
+    <ul>{% for t, n in topic_options[:60] %}<li><a href="{{ link(topic=t) }}" {% if filters.topic == t %}aria-current="true"{% endif %}>{{ t }} <span class="muted small">{{ n }} post{{ "s" if n != 1 }}</span></a></li>{% endfor %}
+      {% if filters.topic %}<li><a class="small" href="{{ link(topic=none) }}">Any topic</a></li>{% endif %}</ul>
+  </details>{% endif %}
+</div>
+{% if filters.active %}
+<div class="chips" aria-label="Narrowed to">
+  <span class="small muted">Narrowed to:</span>
+  {% for name, value in filters.active.items() %}
+    {% set shown = {"weekday": WEEKDAYS[value] if name == "weekday" else value, "hour": hour_label(value) if name == "hour" else value,
+                    "emotion": ADJ.get(value, value), "sentiment": value ~ " tone", "word": "“" ~ value ~ "”",
+                    "tag": "#" ~ value, "topic": "Topic: " ~ value}.get(name, value) %}
+    <a class="chip" href="{{ link(**{('tone' if name == 'sentiment' else name): none}) }}" title="Remove">{{ shown }} ✕</a>
+  {% endfor %}
+  <a class="small" href="{{ link(tone=none, word=none, tag=none, weekday=none, hour=none, format=none, topic=none, emotion=none) }}">Clear all</a>
+</div>
+{% endif %}
+
+{% set label = w.length_label %}
+<div class="tiles">
+  <div class="tile"><div class="label">Posts</div><div class="value">{{ current.posts|compact }}</div>
+    <div class="delta">{{ delta(current.posts, before.posts if before else none, label) }}</div></div>
+  <div class="tile"><div class="label">Interactions</div><div class="value">{{ current.interactions|compact }}</div>
+    <div class="delta">{{ delta(current.interactions or 0, before.interactions if before else none, label) }}</div></div>
+  <div class="tile"><div class="label">Views</div><div class="value">{{ current.views|compact }}</div>
+    <div class="delta">{% if current.views is none %}not reported by these platforms{% else %}{{ delta(current.views, before.views if before else none, label) }}{% endif %}</div></div>
+  <div class="tile"><div class="label">Reach</div><div class="value">{{ current.reach|compact }}</div>
+    <div class="delta">{% if current.reach is none %}Facebook and Instagram only{% else %}{{ delta(current.reach, before.reach if before else none, label) }}{% endif %}</div></div>
+  <div class="tile"><div class="label">Engagement rate</div><div class="value">{{ ('%.1f'|format(current.engagement_rate * 100) ~ '%') if current.engagement_rate is not none else '–' }}</div>
+    <div class="delta">interactions per view, where views are reported</div></div>
+  <div class="tile"><div class="label">Per 1,000 followers</div><div class="value">{{ '%.1f'|format(current.per_k) if current.per_k is not none else '–' }}</div>
+    <div class="delta">{% if current.per_k is not none %}interactions per 1,000 followers that day{% if before and before.per_k %} · {{ '%.1f'|format(before.per_k) }} the {{ label }} before{% endif %}{% else %}no follower count for these posts{% endif %}</div></div>
+  <div class="tile"><div class="label">Followers</div><div class="value">{{ follow_now|compact }}</div>
+    <div class="delta">{% if follow_change is not none %}{{ '+' if follow_change > 0 }}{{ follow_change|full }} over these days{% else %}–{% endif %}</div></div>
+</div>
+<p class="note">{{ counts.read }} of {{ counts.posts }} posts read so far{% if counts.unscored %}; {{ counts.unscored }} not scored yet{% endif %}.
+  A score compares a post with what is usual on its platform over the {{ BASELINE_DAYS }} days before it, read at the same age (a day-7 reading against other day-7 readings): 2× is twice your usual, whatever days are shown. A thread counts its whole thread.
+  Per 1,000 followers sets each post against its platform's follower count the day it went out{% if counts.followed < counts.posts %} ({{ counts.followed }} of these posts have one: counts start when the posting app began recording them){% endif %}.
+  Nothing is called best on fewer than {{ MIN_GROUP }} posts; smaller groups are greyed.</p>
+
+{% if follower_chart or follow_first %}
+<div class="card">
+  <div class="head"><h2>{{ follower_chart.title if follower_chart else "Followers" }}</h2>
+    <div class="seg small-seg" role="group" aria-label="Followers as">
+      <a href="{{ link(followers=none) }}" {% if fview == "change" %}aria-current="true"{% endif %}>Change</a>
+      <a href="{{ link(followers='total') }}" {% if fview == "total" %}aria-current="true"{% endif %}>Total</a>
+    </div>
+    {{ units(by, link) }}</div>
+  {% if follower_chart %}{{ line_chart(follower_chart, ", " ~ w.label) }}{% else %}<p class="muted small">Not enough follower readings in these days for a change yet.</p>{% endif %}
+  <p class="note">{% if fview == "change" %}Net followers gained in each {{ unit }}{% if not platform %}, every platform's gain added together{% endif %} (below zero is a loss). Each platform counts only once it has a reading in both that {{ unit }} and the one before, so a platform whose counts start later never shows as a sudden jump; the first {{ unit }} has nothing before it and is left out.
+    {% else %}{% if platform %}{{ platform|capitalize }}'s{% else %}Every platform's{% endif %} followers{% if not platform %} added together{% endif %}: each point is the count at the end of the {{ unit }}, not a sum over it. A platform counts from its first daily reading.{% endif %}
+    Pick a platform above to see it alone.</p>
+  {% if follow_first %}<p class="note"><strong>Known gap:</strong> follower counts start {{ follow_first|day }}. The platforms report only today's count, so there is no follower history from before the posting app began recording one; follower change can only be measured from then. Posts and interactions go back to each account's first post once the posting app's “Load full history” has run.</p>{% endif %}
+</div>
+{% endif %}
+
+<div class="card">
+  <div class="head"><h2>{{ chart.title }}</h2>
+    {% if not (follower_chart or follow_first) %}{{ units(by, link) }}{% endif %}
+    <div class="seg small-seg" role="group" aria-label="Number">
+      {% for m in ("interactions", "per_k", "views", "reach", "likes", "reposts", "replies", "quotes", "saves") %}<a href="{{ link(metric=(m if m != 'interactions' else none)) }}" {% if metric == m %}aria-current="true"{% endif %}>{{ METRIC_NAMES[m] }}</a>{% endfor %}
+    </div>
+  </div>
+  {{ line_chart(chart, " " ~ w.label) }}
+  <p class="note">{% if metric == "per_k" %}Each {{ unit }}'s interactions over the follower counts of its posts' platforms, times 1,000 (posts without a follower count left out).{% else %}Summed by the {{ unit }} the posts went out in.{% endif %}</p>
+  {% if spikes %}<p class="note">Stand-out days: {% for s in spikes %}{{ s.date|day }} ({{ s.value|full }}, usual {{ s.typical|full }}){{ "; " if not loop.last }}{% endfor %}.</p>{% endif %}
+</div>
+
+<div class="card">
+  <div class="head"><h2>Interaction mix</h2></div>
+  {{ stack_chart(mix, " " ~ w.label) }}
+  <p class="note">What each {{ unit }}'s interactions were made of, by the day posts went out: quiet likes, or reposts, replies and quotes that spread a post and start conversations. Only Instagram reports saves; Bluesky's quotes are its quote-posts.</p>
+</div>
+
+<div class="grid two">
+  <div class="card">
+    <h2>Platforms</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Platform</th><th class="num">Posts</th><th class="num">Interactions a post</th><th class="num">Per 1,000 followers</th><th class="num">Score</th></tr></thead>
+      <tbody>{% for b in platforms %}<tr><td><a href="{{ link(platform=b.key) }}">{{ b.label }}</a></td><td class="num">{{ b.posts }}</td>
+        <td class="num">{{ b.per_post|full(1) if b.per_post is not none else "–" }}</td><td class="num">{{ b.per_k|full(2) if b.per_k is not none else "–" }}</td>
+        <td class="num">{{ (b.score ~ "×") if b.score is not none else "–" }}</td></tr>
+      {% else %}<tr><td colspan="5" class="muted">No posts in this view.</td></tr>{% endfor %}</tbody>
+    </table></div>
+    <p class="note">Platforms count different things (a Bluesky like, a Facebook reaction), so compare them by score or per 1,000 followers, not raw numbers.</p>
+  </div>
+  <div class="card">
+    <h2>Post types</h2>
+    {{ scorebars(formats, link, "format", filters.format) }}
+    {% if opening %}<p class="note{{ ' muted' if opening.thin }}">Threads: the opening post earns {{ '%.0f'|format(opening.share * 100) }}% of a thread's interactions (the median over {{ opening.threads }} thread{{ 's' if opening.threads != 1 }}{% if opening.thin %}; under {{ MIN_GROUP }}, so not settled{% endif %}). The rest come from the posts after it.</p>{% endif %}
+    <p class="note">Greyed: fewer than {{ MIN_GROUP }} scored posts. A thread's score is the whole thread's.</p>
+  </div>
+</div>
+
+<div class="card">
+  <div class="head"><h2>Best times to post</h2>
+    <div class="seg small-seg" role="group" aria-label="Posts to learn from">
+      {% for key, (label, _) in TIMING.items() %}<a href="{{ link(timing=(key if key != '90' else none)) }}" {% if timing == key %}aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}
+    </div>
+  </div>
+  <p class="small muted">{% if times.posts %}Over {{ TIMING[timing][0]|lower }}: {{ times.posts }} post{{ 's' if times.posts != 1 }} from {{ times.first|day }} to {{ times.last|day }}{% else %}No posts with a day-7 reading in {{ TIMING[timing][0]|lower }}{% endif %}.
+    This does not follow the days chosen at the top: when to post is judged over a long stretch, so one slow week does not move it (the two cards below use the same stretch).
+    Each post is scored on its latest reading taken 7, 15 or 30 days in, against what was usual on its platform in the {{ BASELINE_DAYS }} days before it at that same age, so an old post's 30-day count is never set against a new post's 7-day one{% if not platform %}; a post sent to several platforms counts once{% endif %}.
+    A slot's figure is its median post, so one viral post cannot make it “best”.
+    {% if timing_young %}{{ timing_young }} post{{ 's' if timing_young != 1 }} left out: under a week old, not yet read, or too few posts before {{ 'it' if timing_young == 1 else 'them' }} to say what is usual.{% endif %}
+    Central time · darker = better · faint = fewer than 3 scored posts · a slot, day or time of day is called best only with {{ MIN_GROUP }} or more.</p>
+  {% if times.top %}<p>Your best slots: {% for c in times.top %}<a href="{{ link(weekday=c.weekday, hour=c.hour) }}">{{ WEEKDAYS[c.weekday] }} {{ hour_label(c.hour) }}</a> ({{ c.score }}× usual, {{ c.posts }} posts){{ "; " if not loop.last }}{% endfor %}.</p>
+  {% elif times.posts %}<p class="muted small">No slot has {{ MIN_GROUP }} scored posts yet, so none is called best. The by-day and by-time-of-day lists below have more posts behind each figure.</p>{% endif %}
+  <div class="grid two">
+    <div><h3>By day</h3>
+      <table class="small"><tbody>{% for d in times.days %}<tr class="{{ 'thin' if d.thin }}"><td>{{ d.label }}{% if d.best %} <strong>· best</strong>{% endif %}</td>
+        <td class="num">{{ (d.score ~ "×") if d.score is not none else "–" }}</td><td class="num muted">{{ d.posts }} post{{ 's' if d.posts != 1 }}</td></tr>{% endfor %}</tbody></table></div>
+    <div><h3>By time of day</h3>
+      <table class="small"><tbody>{% for d in times.bands %}<tr class="{{ 'thin' if d.thin }}"><td>{{ d.label|capitalize }} <span class="muted">{{ BAND_HOURS[d.label] }}</span>{% if d.best %} <strong>· best</strong>{% endif %}</td>
+        <td class="num">{{ (d.score ~ "×") if d.score is not none else "–" }}</td><td class="num muted">{{ d.posts }} post{{ 's' if d.posts != 1 }}</td></tr>{% endfor %}</tbody></table>
+      <p class="note">Four 6-hour quarters of the day, Central time. Greyed: fewer than {{ MIN_GROUP }} scored posts.</p></div>
+  </div>
+  {{ heatmap(times, link, WEEKDAYS, hour_label, filters.weekday, filters.hour) }}
+</div>
+
+<div class="grid two">
+  <div class="card">
+    <h2>When the interactions come in</h2>
+    {% if pace %}
+    <div class="legend">{% for label in ("By day 1", "Days 2–7", "Days 8–15", "Days 16–30") %}<span><i class="key mix-{{ loop.index }}"></i>{{ label }}</span>{% endfor %}</div>
+    <div class="table-wrap"><table class="small">
+      <thead><tr><th>Platform</th><th></th><th class="num">By day 1</th><th class="num">2–7</th><th class="num">8–15</th><th class="num">16–30</th><th class="num">Posts</th></tr></thead>
+      <tbody>{% for p in pace %}<tr class="{{ 'thin' if p.thin }}"><td>{{ p.platform|capitalize }}</td>
+        <td><span class="pace" title="{{ p.platform|capitalize }}">{% for share in p.shares %}{% if share > 0 %}<span class="mix-{{ loop.index }}" style="width: {{ share * 100 }}%"></span>{% endif %}{% endfor %}</span></td>
+        {% for share in p.shares %}<td class="num">{{ '%.0f'|format(share * 100) }}%</td>{% endfor %}<td class="num muted">{{ p.posts }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+    <p class="note">Of a post's interactions at 30 days, the share in by day 1, then in days 2–7, 8–15 and 16–30, each post counting equally. From posts read at all four ages in {{ TIMING[timing][0]|lower }} (posts loaded from the full history were read once, so they are not here). Greyed: fewer than {{ MIN_GROUP }} posts.</p>
+    {% else %}<p class="muted small">No post in {{ TIMING[timing][0]|lower }} has been read at 1, 7, 15 and 30 days yet.</p>{% endif %}
+  </div>
+  <div class="card">
+    <h2>How often to post</h2>
+    <div class="table-wrap"><table class="small">
+      <thead><tr><th>Posts on a platform that day</th><th class="num">Days</th><th class="num">Score a post</th><th class="num">Interactions a day</th></tr></thead>
+      <tbody>{% for f in frequency %}<tr class="{{ 'thin' if f.thin }}"><td>{{ f.label }}</td><td class="num">{{ f.days }}</td>
+        <td class="num">{{ (f.score ~ "×") if f.score is not none else "–" }}</td><td class="num">{{ f.per_day|full(1) if f.per_day is not none else "–" }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+    <p class="note">Each platform's days in {{ TIMING[timing][0]|lower }}, grouped by how many posts went out on it that day. If the score a post holds up as posts a day go up, more posting adds; if it falls while interactions a day stay flat, the same attention is being spread thinner. The score is the median post's; interactions a day are raw, so read them within a platform{% if not platform %} (pick one above){% endif %}. Greyed: fewer than {{ MIN_GROUP }} days.</p>
+  </div>
+</div>
+
+<div class="grid two">
+  <div class="card">
+    <h2>Emotions</h2>
+    {% if emotions_on %}
+    {{ scorebars(emotion_rows, link, "emotion", filters.emotion) }}
+    <details class="as-table"><summary>What each label covers</summary>
+      {% for b in emotion_rows %}{% set ex = examples.get(b.key, []) %}{% if ex %}
+        <h3 class="ex-head">{{ b.label|capitalize }}</h3>
+        {% for e in ex %}<p class="small ex"><span class="post-text">{{ e.text }}</span>
+          <span class="muted">{{ e.row.platform|capitalize }} · {{ e.row.interactions|full }} interactions{% if e.words %} · because of: {{ e.words|join(", ") }}{% endif %}</span></p>{% endfor %}
+      {% endif %}{% endfor %}
+    </details>
+    <p class="note">A word-list read (NRC lexicon): it counts feeling words and cannot hear sarcasm. A lens across many posts, not a verdict on one.</p>
+    {% else %}<p class="muted small">The emotion word list could not be read, so this is off.</p>{% endif %}
+  </div>
+  <div class="card">
+    <h2>Tone</h2>
+    <div class="tone-row">{% for t in ("positive", "neutral", "negative") %}
+      <a class="tone {{ 'chosen' if filters.sentiment == t }}" href="{{ link(tone=t) }}"><strong>{{ tones[t] }}</strong><span>{{ t }}</span></a>{% endfor %}
+    </div>
+    <h2 class="spaced">Words in your best posts</h2>
+    {% if words %}<p class="words">{% for wd in words %}<a href="{{ link(word=wd.word) }}" class="word {{ 'chosen' if filters.word == wd.word }}">{{ wd.word }} <span class="muted">{{ wd.count }}</span></a>{% endfor %}</p>
+      <p class="note">Words shared by your top quarter of posts by score.</p>
+    {% else %}<p class="muted small">Not enough scored posts yet.</p>{% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <h2>What works</h2>
+  <p class="note">Each line compares one kind of post with your average score (1.0× = average). Groups of fewer than {{ MIN_GROUP }} posts are greyed and never ranked. A link's place is known for posts sent since Nov 5, 2026.</p>
+  <div class="grid three works">
+  {% for feature, title in FEATURES.items() %}{% if works.get(feature) %}
+    <div><h3>{{ title }}</h3><table class="small"><tbody>
+      {% for g in works[feature] %}<tr class="{{ 'thin' if g.thin }}"><td>{{ ADJ.get(g.label, g.label) if feature == "emotion" else g.label }}</td>
+        <td class="num">{{ '%.2f'|format(g.lift) }}×</td><td class="num muted">{{ g.n }}</td></tr>{% endfor %}
+    </tbody></table></div>
+  {% endif %}{% endfor %}
+  </div>
+</div>
+
+<div class="grid two">
+  <div class="card">
+    <h2>Hashtags</h2>
+    {% set hb = boards.hashtags %}
+    {% if hb.ranked %}<div class="table-wrap"><table class="small">
+      <thead><tr><th>Hashtag</th><th class="num">Posts</th><th class="num">Score</th><th class="num">vs average</th></tr></thead>
+      <tbody>{% for r in hb.ranked[:15] %}<tr><td><a href="{{ link(tag=r.label.lstrip('#').lower()) }}">{{ r.label }}</a></td><td class="num">{{ r.posts }}</td>
+        <td class="num">{{ r.score }}×</td><td class="num">{{ (r.lift ~ "×") if r.lift is not none else "–" }}</td></tr>{% endfor %}</tbody>
+    </table></div>{% else %}<p class="muted small">No hashtag on {{ MIN_GROUP }} or more scored posts yet.</p>{% endif %}
+    {% if hb.thin %}<p class="note">Used too little to rank: {% for r in hb.thin[:12] %}{{ r.label }}{{ ", " if not loop.last }}{% endfor %}.</p>{% endif %}
+    <p class="note">Threads posts are not counted here: Threads tags a post with one topic (the next card), not hashtags.</p>
+  </div>
+  <div class="card">
+    <h2>Threads topics</h2>
+    {% set tb = boards.topics %}
+    {% if tb.ranked %}<div class="table-wrap"><table class="small">
+      <thead><tr><th>Topic</th><th class="num">Posts</th><th class="num">Score</th></tr></thead>
+      <tbody>{% for r in tb.ranked[:15] %}<tr><td><a href="{{ link(topic=r.label|lower) }}">{{ r.label }}</a></td><td class="num">{{ r.posts }}</td><td class="num">{{ r.score }}×</td></tr>{% endfor %}</tbody>
+    </table></div>{% elif platform and platform != "threads" %}<p class="muted small">Threads is filtered out.</p>
+    {% else %}<p class="muted small">No topic on {{ MIN_GROUP }} or more scored Threads posts yet.</p>{% endif %}
+  </div>
+</div>
+{% endblock %}

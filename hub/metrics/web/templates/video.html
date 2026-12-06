@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% from "_macros.html" import periods, line_chart, hbars, kind, units %}
+{% block title %}{{ v.title }} · CypherMetrics{% endblock %}
+{% block content %}
+<p class="small"><a href="/videos">← Videos</a></p>
+<div class="head">
+  <div>
+    <h1>{{ v.title }}</h1>
+    <p class="secondary small">{{ kind(v.kind) }} · published {{ v.published|local("date") }} · {{ v.duration|duration }} long
+      {% if v.availability != "public" %}· {{ v.availability }}{% endif %} · <a href="{{ v.url }}" rel="noopener noreferrer" target="_blank">Open on YouTube</a></p>
+  </div>
+</div>
+{% if w %}<div class="filters">{{ periods(period, "/videos/" ~ v.key, extra) }}{{ units(by, link) }}</div>{% endif %}
+
+<div class="tiles">
+  <div class="tile"><div class="label">Lifetime views</div><div class="value">{{ (v.lifetime.views if v.lifetime else none)|compact }}</div>
+    <div class="delta">public count, {{ v.lifetime.taken_at|local if v.lifetime else "–" }}</div></div>
+  <div class="tile"><div class="label">Likes</div><div class="value">{{ (v.lifetime.likes if v.lifetime else none)|compact }}</div></div>
+  <div class="tile"><div class="label">Comments</div><div class="value">{{ (v.lifetime.comments if v.lifetime else none)|compact }}</div>
+    {% if comment_count %}<div class="delta"><a href="/comments?where=youtube&period=all">{{ comment_count|full }} read here</a></div>{% endif %}</div>
+  <div class="tile"><div class="label">Thumbnail impressions, {{ w.label|lower if w else "" }}</div>
+    <div class="value">{{ totals.impressions|compact if totals.impressions else "–" }}</div>
+    <div class="delta">{% if totals.ctr is not none %}{{ (totals.ctr * 100)|full(1) }}% clicked through{% else %}no reach report for these days yet{% endif %}</div></div>
+  <div class="tile"><div class="label">Watch time, {{ w.label|lower if w else "" }}</div><div class="value">{{ totals.hours|compact }} h</div>
+    <div class="delta">{{ totals.views|full }} views, {{ '+' if totals.net_subscribers > 0 else '' }}{{ totals.net_subscribers }} subscribers</div></div>
+</div>
+
+<div class="card">
+  <h2>{{ chart.title if chart else "Views" }}</h2>
+  {% if chart %}{{ line_chart(chart, " for this video, " ~ w.label) }}
+  <p class="note">From YouTube Analytics, {{ w.start|day }} – {{ w.end|day }}. Days with no views are not reported and count as none.{% if chart.marks %} ▼ marks a day it was shared on the social accounts.{% endif %}</p>
+  {% else %}<p class="muted">No daily numbers for this video yet.</p>{% endif %}
+</div>
+
+{% if shares %}
+<div class="card">
+  <h2>Shared on the social accounts</h2>
+  <div class="table-wrap"><table class="small">
+    <thead><tr><th>Day</th><th>Where</th><th class="num">Views, 3 days before</th><th class="num">Views, that day and 2 after</th></tr></thead>
+    <tbody>{% for s in shares %}<tr><td>{{ s.day|day }}</td>
+      <td>{% for p, url in s.links %}<a href="{{ url }}" rel="noopener noreferrer" target="_blank">{{ p|capitalize }}</a>{{ ", " if not loop.last }}{% else %}{{ s.platforms|map('capitalize')|join(", ") }}{% endfor %}</td>
+      <td class="num">{{ s.before|full }}</td><td class="num">{{ s.after|full }}{% if s.partial %} <span class="muted">so far</span>{% endif %}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <p class="note">Posts from the posting app that linked to this video (in the post, a first comment or a card). The views around a share go together with it; they do not prove it caused them: a video is often shared because it is already doing well, and YouTube's days may not line up exactly with Central time.</p>
+</div>
+{% endif %}
+
+<div class="grid two">
+  <div class="card">
+    <h2>Where viewers came from</h2>
+    {{ hbars(sources, "Not looked at yet: the detail for each video arrives over the first week of daily pulls.") }}
+    {% if v.read_at.sources %}<p class="note">Lifetime views by traffic source, read {{ v.read_at.sources|local }}.</p>{% endif %}
+  </div>
+  <div class="card">
+    <h2>Audience retention</h2>
+    {% if retention %}{{ line_chart(retention) }}
+      {% if opening %}<p class="small"><strong>The opening:</strong>
+        {% if opening.at_seconds is not none %}{{ opening.at_seconds|full(0) }}% still watching at {{ opening.seconds }} s{% if typical and typical.typical_seconds is not none %} (typical {{ KIND_ONE[v.kind]|lower }}: {{ typical.typical_seconds|full(0) }}%){% endif %}{% endif %}
+        {% if opening.at_seconds is not none and opening.at_ratio is not none %} · {% endif %}
+        {% if opening.at_ratio is not none %}{{ opening.at_ratio|full(0) }}% at {{ (EARLY_RATIO * 100)|int }}% through{% if typical and typical.typical_ratio is not none %} (typical: {{ typical.typical_ratio|full(0) }}%){% endif %}{% endif %}</p>{% endif %}
+      <p class="note">Share of the starting audience still watching at each point (organic views only; over 100% means replays). Read {{ v.read_at.curve|local }}.</p>
+    {% else %}<p class="muted small">No curve yet. YouTube gives one only for videos with enough views; it is read at most weekly.</p>{% endif %}
+  </div>
+</div>
+<div class="grid two">
+  <div class="card">
+    <h2>Other websites</h2>
+    {{ hbars(sites, "None reported (or not looked at yet).") }}
+    {% if sites %}<p class="note">Top 25 referring sites, lifetime, read {{ v.read_at.sites|local }}.</p>{% endif %}
+  </div>
+  <div class="card">
+    <h2>YouTube searches</h2>
+    {{ hbars(terms, "None reported (or not looked at yet).") }}
+    {% if terms %}<p class="note">Top 25 search terms, lifetime, read {{ v.read_at.terms|local }}.</p>{% endif %}
+  </div>
+</div>
+{% endblock %}

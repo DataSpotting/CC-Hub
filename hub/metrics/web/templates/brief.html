@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}{{ b.label }} · Weekly brief · CypherMetrics{% endblock %}
+{% block content %}
+<p class="small"><a href="/brief">← All weeks</a></p>
+<div class="head">
+  <div><h1>Week of {{ b.label }}</h1>
+    {% if in_progress %}<p class="muted small">This week is still going: the brief is as of this morning's copy.</p>{% endif %}</div>
+  <div class="small"><a href="/brief/{{ prev_week.isoformat() }}">← Week before</a>{% if next_week %} · <a href="/brief/{{ next_week.isoformat() }}">Week after →</a>{% endif %}</div>
+</div>
+{% include "_brief_body.html" %}
+{% endblock %}

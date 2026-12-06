@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% from "_macros.html" import periods %}
+{% block title %}Comments · CypherMetrics{% endblock %}
+{% set extra = ("&where=" ~ where) if where else "" %}
+{% set when = ("era=" ~ era.id) if era else ("period=" ~ period) %}
+{% block content %}
+<div class="head">
+  <div>
+    <h1>Comments</h1>
+    <p class="muted small">What people said under your videos and posts, {{ w.start|day }} – {{ w.end|day }}: {{ others|full }} comment{{ 's' if others != 1 }} from others.
+      Your own replies are kept but not counted; they only mark a question as answered.</p>
+  </div>
+</div>
+<div class="filters">
+  {{ periods(period, "/comments", extra, eras, era) }}
+  {% if sources %}<div class="seg" role="group" aria-label="Where">
+    <a href="/comments?{{ when }}" {% if not where %}aria-current="true"{% endif %}>Everywhere</a>
+    {% for s in sources %}<a href="/comments?{{ when }}&where={{ s }}" {% if where == s %}aria-current="true"{% endif %}>{{ WHERE_NAMES[s] }}</a>{% endfor %}
+  </div>{% endif %}
+</div>
+
+{% if not rows %}
+<div class="card"><p class="muted">No comments in this view yet. YouTube's arrive with the daily pull; the social posts' with the posting app's readings, 1, 7, 15 and 30 days after a post.</p></div>
+{% else %}
+
+<div class="card">
+  <h2>Questions to answer</h2>
+  {% if questions %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Question</th><th>Under</th><th>When</th><th>Answered</th></tr></thead>
+    <tbody>{% for c in questions %}
+      <tr class="{{ 'thin' if c.answered }}"><td>{{ c.body|truncate(220) }}<br><span class="small muted">{{ c.author or "someone" }}{% if c.likes %} · {{ c.likes }} like{{ 's' if c.likes != 1 }}{% endif %}</span></td>
+        <td class="small">{% if c.link %}<a href="{{ c.link }}" {% if c.where != "youtube" %}rel="noopener noreferrer" target="_blank"{% endif %}>{{ c.title|truncate(60) }}</a>{% else %}{{ c.title|truncate(60) }}{% endif %}<br><span class="muted">{{ WHERE_NAMES.get(c.where, c.where) }}</span></td>
+        <td class="small">{{ c.published_at|local }}</td>
+        <td class="small">{{ "yes" if c.answered else "not yet" }}</td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+  <p class="note">Comments from others that ask something (a question mark, or a question word first), unanswered first. Greyed ones have a reply from you under them.
+    Ideas for the next video often start here.</p>
+  {% else %}<p class="muted small">No questions in this view.</p>{% endif %}
+</div>
+
+<div class="grid two">
+  <div class="card">
+    <h2>Most talked about</h2>
+    <div class="table-wrap"><table class="small">
+      <thead><tr><th>Video or post</th><th class="num">Comments</th><th class="num">People</th></tr></thead>
+      <tbody>{% for t in talked %}<tr>
+        <td>{% if t.link %}<a href="{{ t.link }}" {% if t.where != "youtube" %}rel="noopener noreferrer" target="_blank"{% endif %}>{{ t.title|truncate(70) }}</a>{% else %}{{ t.title|truncate(70) }}{% endif %} <span class="muted">{{ WHERE_NAMES.get(t.where, t.where) }}</span></td>
+        <td class="num">{{ t.comments|full }}</td><td class="num">{{ t.people|full }}</td></tr>
+      {% else %}<tr><td colspan="3" class="muted">Only your own replies here.</td></tr>{% endfor %}</tbody>
+    </table></div>
+  </div>
+  <div class="card">
+    <h2>Tone</h2>
+    {% if tone.total %}
+    <div class="table-wrap"><table class="small">
+      <thead><tr><th>Tone</th><th class="num">Comments</th><th class="num">Share</th></tr></thead>
+      <tbody>{% for k in ("positive", "neutral", "negative") %}<tr><td>{{ k|capitalize }}</td><td class="num">{{ tone.counts[k]|full }}</td><td class="num">{{ tone.shares[k]|full(0) }}%</td></tr>{% endfor %}</tbody>
+    </table></div>
+    <p class="note">The same word list as the Posts page reads each comment's tone. Short comments are often neutral; sarcasm reads as its words.</p>
+    {% else %}<p class="muted small">Nothing from others to read.</p>{% endif %}
+    <h3>Words people use</h3>
+    {% if words %}<p class="small">{% for word, n in words %}{{ word }} <span class="muted">{{ n }}</span>{{ " · " if not loop.last }}{% endfor %}</p>
+    <p class="note">Each counted once per comment. The channel's own subject words (strike, union, vote...) are left out, so this shows what else people bring up.</p>
+    {% else %}<p class="muted small">None yet.</p>{% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <h2>Regulars</h2>
+  {% if regulars %}
+  <div class="table-wrap"><table class="small">
+    <thead><tr><th>Who</th><th class="num">Comments</th><th class="num">On</th><th>Where</th></tr></thead>
+    <tbody>{% for r in regulars %}<tr><td>{{ r.author }}</td><td class="num">{{ r.comments|full }}</td>
+      <td class="num">{{ r.items }} {{ "item" if r.items == 1 else "items" }}</td><td>{{ r.where|map("capitalize")|join(", ")|replace("Youtube", "YouTube") }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <p class="note">The people who comment most in this view. Handles as the platforms show them; this page is only for you.</p>
+  {% else %}<p class="muted small">No one yet.</p>{% endif %}
+</div>
+{% endif %}
+{% endblock %}

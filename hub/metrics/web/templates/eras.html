@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}Eras · CypherMetrics{% endblock %}
+{% block content %}
+<h1>Eras and breaks</h1>
+<p class="secondary small">Name the stretches of the channel's life (an <strong>era</strong>, like “Launch” or “Revival”) and the
+  gaps when it was quiet (a <strong>break</strong>). They are labels only: they shade the Overview chart, can be picked
+  instead of a period, and are compared below. Changing or deleting one changes no data.</p>
+
+{% if rows %}
+<div class="card">
+  <h2>How they compare</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Name</th><th>Dates</th><th class="num">Days</th><th class="num">Uploads</th><th class="num">Views</th>
+      <th class="num">Views a day</th><th class="num">Watch hours</th><th class="num">Subscribers from videos</th><th class="num">Shorts' share</th><th></th></tr></thead>
+    <tbody>{% for r in rows %}
+      <tr>
+        <td><span class="era-swatch {{ r.era.kind }}"></span>{{ r.era.name }}<br><span class="small muted">{{ ERA_KINDS[r.era.kind] }}</span></td>
+        <td class="small">{{ r.dates }}</td>
+        <td class="num">{{ r.w.days|full if r.w else "–" }}</td>
+        <td class="num">{{ r.uploads|full }}</td>
+        <td class="num">{{ r.t.views|full }}</td>
+        <td class="num">{{ r.per_day|full(1) if r.per_day is not none else "–" }}</td>
+        <td class="num">{{ r.t.hours|full(1) }}</td>
+        <td class="num">{{ '+' if r.t.net_subscribers > 0 else '' }}{{ r.t.net_subscribers|full }}</td>
+        <td class="num">{{ (r.shorts|round|int ~ "%") if r.shorts is not none else "–" }}</td>
+        <td class="small"><a href="/?era={{ r.era.id }}">Overview</a> · <a href="/eras?edit={{ r.era.id }}#form">Edit</a></td>
+      </tr>
+      {% if r.era.note %}<tr><td></td><td colspan="9" class="small secondary">{{ r.era.note }}</td></tr>{% endif %}
+    {% endfor %}</tbody>
+  </table></div>
+  <p class="note">YouTube numbers only, counted over the days Google has reported{% if yt and yt.last_day %} (up to {{ yt.last_day|day }}){% endif %}.
+    “Views a day” evens out eras of different lengths. Uploads are videos published in it.</p>
+</div>
+{% else %}
+<div class="card"><p>No eras or breaks yet. Add the first one below; for example an era “Revival” from the day you started posting again, with no end.</p></div>
+{% endif %}
+
+<div class="card" id="form">
+  <h2>{{ "Change “" ~ form.name ~ "”" if form.id else "Add an era or a break" }}</h2>
+  {% for p in problems %}<div class="flash err" role="alert">{{ p }}</div>{% endfor %}
+  <form method="post" action="{{ '/eras/' ~ form.id if form.id else '/eras' }}" class="era-form">
+    <fieldset class="seg-radio">
+      <legend class="small secondary">Kind</legend>
+      {% for k, label in ERA_KINDS.items() %}
+      <label><input type="radio" name="kind" value="{{ k }}" {% if form.kind == k %}checked{% endif %}> {{ label }}</label>
+      {% endfor %}
+    </fieldset>
+    <label class="field">Name<input type="text" name="name" value="{{ form.name or '' }}" maxlength="100" required></label>
+    <div class="date-row">
+      <label class="field">Starts<input type="date" name="start" value="{{ form.start or '' }}" required></label>
+      <label class="field">Ends <span class="muted">(blank if still going)</span><input type="date" name="end" value="{{ form.end or '' }}"></label>
+    </div>
+    <label class="field">Note <span class="muted">(optional)</span><input type="text" name="note" value="{{ form.note or '' }}" maxlength="500"></label>
+    <p class="note">Two eras cannot share a day, nor two breaks; a break can fall inside an era.</p>
+    <button class="primary" type="submit">{{ "Save changes" if form.id else "Add" }}</button>
+    {% if form.id %}<a class="small" href="/eras">Cancel</a>{% endif %}
+  </form>
+  {% if form.id %}
+  <form method="post" action="/eras/{{ form.id }}/delete" class="delete-form">
+    <button type="submit">Delete “{{ form.name }}”</button>
+  </form>
+  {% endif %}
+</div>
+{% endblock %}

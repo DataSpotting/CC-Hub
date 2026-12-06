@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% from "_macros.html" import periods, delta, line_chart, kind, units %}
+{% block title %}Overview · CypherMetrics{% endblock %}
+{% block content %}
+<div class="head">
+  <div>
+    <h1>Overview</h1>
+    {% if w %}<p class="muted small">YouTube figures for {% if era %}the {{ ERA_KINDS[era.kind]|lower }} “{{ era.name }}”, {% endif %}{{ w.start|day }} – {{ w.end|day }}{% if not era or not era.end %}, the latest day Google has reported{% endif %}.</p>
+    {% elif era %}<p class="muted small">No YouTube numbers fall inside “{{ era.name }}”.</p>{% endif %}
+  </div>
+</div>
+<div class="filters">{{ periods(period, "/", extra, eras, era) }}</div>
+
+{% if not yt %}
+<div class="card"><p>No YouTube data yet. It appears after the first pull; see the <a href="/admin">admin page</a>.</p></div>
+{% else %}
+{% set label = w.length_label if w else "" %}
+<div class="tiles">
+  <div class="tile">
+    <div class="label">Views</div>
+    <div class="value">{{ totals.views|compact }}</div>
+    <div class="delta">{{ delta(totals.views, before.views if before else none, label) }}</div>
+  </div>
+  <div class="tile">
+    <div class="label">Watch time (hours)</div>
+    <div class="value">{{ totals.hours|compact }}</div>
+    <div class="delta">{{ delta(totals.hours, before.hours if before else none, label) }}</div>
+  </div>
+  <div class="tile">
+    <div class="label">Subscribers from videos</div>
+    <div class="value">{{ '+' if totals.net_subscribers > 0 else '' }}{{ totals.net_subscribers|compact }}</div>
+    <div class="delta">{{ totals.gained|full }} gained, {{ totals.lost|full }} lost</div>
+  </div>
+  <div class="tile">
+    <div class="label">Subscribers now</div>
+    <div class="value">{{ yt.subscribers|compact }}</div>
+    <div class="delta">as of {{ yt.read_at|local }}</div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="head"><h2>{{ chart.title if chart else "Views" }}, {{ "Shorts, videos and live streams" if totals.by_kind.get('live') else "Shorts and videos" }}</h2>
+    {{ units(by, link) }}
+  </div>
+  {% if totals.views %}<p class="small muted">Shorts {{ (totals.by_kind.get('short', 0) / totals.views * 100)|round|int }}% of views.</p>{% endif %}
+  {% if chart %}{{ line_chart(chart, " for " ~ (w.label if w else "")) }}{% else %}<p class="muted">No daily numbers yet.</p>{% endif %}
+</div>
+
+<div class="grid two">
+  <div class="card">
+    <div class="head"><h2>Top videos, {{ w.label if era else (w.label|lower if w else "") }}</h2><a class="small" href="/videos?{{ 'era=' ~ era.id if era else 'period=' ~ period }}">All videos</a></div>
+    {% if top %}
+    <div class="table-wrap"><table>
+      <thead><tr><th>Video</th><th class="num">Views</th><th class="num">Hours</th></tr></thead>
+      <tbody>{% for v in top %}
+        <tr><td class="title"><a href="/videos/{{ v.key }}">{{ v.title }}</a><br>{{ kind(v.kind) }}</td>
+            <td class="num">{{ v.views|full }}</td><td class="num">{{ v.hours|full(1) }}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+    {% else %}<p class="muted">No views in this period.</p>{% endif %}
+  </div>
+
+  <div class="card">
+    <div class="head"><h2>Followers and interactions, by platform</h2><a class="small" href="/posts?period={{ period }}">Posts</a></div>
+    {% if social %}
+    <h3>Followers</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Platform</th><th class="num">Followers</th><th class="num">Change</th><th>Trend</th></tr></thead>
+      <tbody>{% for s in social %}
+        <tr><td>{{ s.platform|capitalize }}</td><td class="num">{{ s.now|full }}</td>
+            <td class="num">{% if s.change is not none %}{{ '+' if s.change > 0 else '' }}{{ s.change|full }}{% else %}–{% endif %}</td>
+            <td>{% if s.spark %}<svg class="spark" viewBox="0 0 1000 1000" preserveAspectRatio="none" role="img" aria-label="{{ s.platform }} followers trend"><path d="{{ s.spark }}"/></svg>{% endif %}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+    <h3 class="spaced">Interactions</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Platform</th><th class="num">Interactions</th><th class="num">Change</th><th>Trend</th></tr></thead>
+      <tbody>{% for s in social %}
+        <tr><td>{{ s.platform|capitalize }}</td>
+            <td class="num" title="{{ s.posts }} post{{ 's' if s.posts != 1 }}, {{ s.read }} read">{{ s.interactions|full if s.interactions is not none else '–' }}</td>
+            <td class="num">{% if s.interaction_change is not none %}{{ '+' if s.interaction_change > 0 }}{{ s.interaction_change|full }}{% else %}–{% endif %}</td>
+            <td>{% if s.interaction_spark %}<svg class="spark alt" viewBox="0 0 1000 1000" preserveAspectRatio="none" role="img" aria-label="{{ s.platform }} interactions trend"><path d="{{ s.interaction_spark }}"/></svg>{% endif %}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+    {% set since = social|selectattr('since')|map(attribute='since')|list %}
+    <p class="note">{% if since %}Change since {{ since|first|day }}, from{% else %}From{% endif %} the posting app's daily follower counts. Known gap: those counts exist only from the day the posting app began recording them (the platforms keep no follower history); posts and interactions go back further. Interactions are likes, reposts, replies and quotes on posts that went out {{ pw.start|day }} – {{ pw.end|day }}, each at its latest reading; their change is against the same number of days before. Drawn {{ 'by ' ~ unit if by else 'by the ' ~ unit }}.</p>
+    {% else %}<p class="muted">No follower counts yet.</p>{% endif %}
+  </div>
+</div>
+{% endif %}
+
+<p class="note">Last complete pulls: posting {{ status.complete.get('posting')|local }}, YouTube {{ status.complete.get('youtube')|local }}. <a href="/admin#pulls">Pull details</a></p>
+{% endblock %}

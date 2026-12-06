@@ -1,0 +1,21 @@
+# Ranges rather than exact pins, as in the curator: a floor plus a cap at the
+# next major (2.1 for SQLAlchemy) lets pip pick whatever has a wheel for the
+# Python at hand.
+sqlalchemy[asyncio]>=2.0.41,<2.1
+asyncmy>=0.2.10,<1
+pymysql>=1.1,<2
+httpx>=0.28,<1
+pydantic>=2.12,<3
+pydantic-settings>=2.7,<3
+# The dashboard (cypher_metrics.web), as in the curator.
+fastapi>=0.115,<1
+uvicorn>=0.34,<1
+jinja2>=3.1.5,<4
+python-multipart>=0.0.20
+# Tone of a post for the Posts page (a word list, as in the posting app, from which it moved).
+vaderSentiment>=3.3.2,<4
+# Encrypts keys saved on the admin page (Fernet).
+cryptography>=44,<47
+# Dev
+pytest>=8.3
+pytest-asyncio>=0.25

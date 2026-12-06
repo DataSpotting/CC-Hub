@@ -99,6 +99,7 @@ from hub.curator.timeutils import (
     quick_pick,
     utcnow,
 )
+from hub.posting.templating import static_url as posting_static_url
 
 logger = logging.getLogger(__name__)
 
@@ -153,6 +154,9 @@ def static_url(path: str) -> str:
 
 
 templates.env.globals["static_url"] = static_url
+# Scripts the hub keeps one copy of (``image_drop.js``) live in posting's static folder,
+# served at /static/ whatever part's page loads them.
+templates.env.globals["posting_static_url"] = posting_static_url
 templates.env.globals["ROOT"] = ROOT
 templates.env.globals["REASON_GROUPS"] = REASON_GROUPS
 templates.env.globals["TONE_GROUPS"] = tones.GROUPS

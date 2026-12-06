@@ -23,6 +23,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
+from hub.core import threads as thread_marks
 from hub.core import tones as summary_tones
 from hub.posting import card_form, form_values
 from hub.posting.config import settings
@@ -49,7 +50,6 @@ from hub.posting.services import (
     quote_service,
     settings_service,
     summary,
-    thread_marks,
 )
 from hub.posting.services.platforms import registry
 from hub.posting.services.platforms.base import PlatformError, PostContent

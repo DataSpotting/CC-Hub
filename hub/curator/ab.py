@@ -2,9 +2,9 @@
 
 The posting app holds the tests themselves (its ``post_tests``) and compares how
 each version did; this makes the two versions and hands each over with an ``ab``
-note naming the test (``ref``), its version and what it changes. The two apps
-share no code, so the change kinds and the rewrite styles are written out here
-as well as there -- keep the kind keys the same, they are the contract.
+note naming the test (``ref``), its version and what it changes. The change kinds are
+posting's contract -- keep the keys the same as its ``CHANGE_KINDS``. Version B's wording comes
+through the hub's one rewrite check (``hub.core.ab_wording``), shared with Compose.
 
 B is always the version *with* the thing (the photo, the hashtags, the new
 wording), so the posting app's pooled "B won" reads as "the change won". For a
@@ -18,8 +18,6 @@ check that enforces that rule is not reached.
 
 from __future__ import annotations
 
-import json
-import re
 import shutil
 import uuid
 from datetime import datetime, timedelta
@@ -27,6 +25,8 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from hub.core import ab_wording
+from hub.core.ab_wording import SCHEMA, STYLES
 from hub.curator import media, threads
 from hub.curator.collection import get_state, set_state
 from hub.curator.models import PublishedPost
@@ -38,96 +38,29 @@ CHANGES: dict[str, str] = {
     "meme": "Meme or no meme",
     "hashtags": "Hashtags or none",
 }
-STYLES: dict[str, tuple[str, str]] = {
-    "hook": ("A stronger first line", "Open with a stronger first line that makes someone stop scrolling."),
-    "question": ("As a question", "Turn it into a question the reader wants answered."),
-    "shorter": ("Shorter", "Make it noticeably shorter: keep only what matters."),
-    "plain": ("Plainer words", "Use plainer, everyday words and shorter sentences."),
-    "number": ("Lead with the number", "Lead with the most striking number or fact in it."),
-    "personal": ("More personal", "Make it more personal and direct, speaking to the reader as 'you'."),
-    "urgent": ("More urgent", "Make it feel more urgent and immediate, without exaggerating."),
-}
 DEFAULT_GAP_HOURS = 4
 MAX_GAP_HOURS = 48
 #: How many pairs have been scheduled, so the first slot alternates between A and B.
 ORDER_KEY = "ab_pairs_scheduled"
 
-_URL = re.compile(r"https?://\S+")
-_MARKER = re.compile(r"\[\s*link(?:\s*\d{1,2})?\s*\]", re.IGNORECASE)
-_TAG = re.compile(r"(?<!\w)#\w+")
-_MENTION = re.compile(r"(?<!\w)@[\w.]+")
-_NUMBER = re.compile(r"\d[\d,.]*%?")
-SCHEMA = {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}
-
-
 def twin_id(post: PublishedPost) -> int | None:
     return (post.ab or {}).get("twin_id")
 
 
-def _kept(text: str) -> dict[str, list[str]]:
-    return {
-        "links": _URL.findall(text),
-        "link markers": [m.lower().replace(" ", "") for m in _MARKER.findall(text)],
-        "hashtags": _TAG.findall(text),
-        "mentions": _MENTION.findall(text),
-        "numbers": [n.rstrip(".,") for n in _NUMBER.findall(text)],
-    }
-
-
-def rewrite_problems(original: str, rewrite: str, limit: int | None) -> list[str]:
-    """Why ``rewrite`` cannot be version B: what it lost, or that it is too long."""
-    text = (rewrite or "").strip()
-    if not text:
-        return ["it was empty"]
-    if text == original.strip():
-        return ["it was the same as A"]
-    found = []
-    now = _kept(text)
-    for what, items in _kept(original).items():
-        missing = [i for i in dict.fromkeys(items) if i not in now[what]]
-        if missing:
-            found.append(f"it dropped {what} {', '.join(missing)}")
-    if limit and len(text) > limit:
-        found.append(f"it is longer than {limit} characters")
-    return found
-
-
-def _messages(original: str, style: str, limit: int | None) -> list[dict[str, str]]:
-    rules = (
-        "You rewrite one social media post for an A/B test. Change only the wording, in the way asked. "
-        "Keep every fact, name, number and the attribution to the outlet. Keep every web address, every "
-        "[link 1]-style marker, every #hashtag and every @mention exactly as written. Do not add emojis, "
-        "hashtags, links or claims that are not in the original. Reply as JSON: {\"text\": \"...\"}."
-    )
-    if limit:
-        rules += f" The post must be at most {limit} characters."
-    return [
-        {"role": "system", "content": rules},
-        {"role": "user", "content": f"How to change it: {STYLES[style][1]}\n\nThe post:\n{original}"},
-    ]
-
-
 async def rewrite(ollama, original: str, style: str, limit: int | None) -> str:
-    """Version B's wording from ``ollama`` (an OllamaClient). Raises EditRejected, said plainly."""
-    if style not in STYLES:
-        raise EditRejected("Pick how the wording should change.")
-    messages = _messages(original, style, limit)
-    text = ""
-    for attempt in (1, 2):
-        raw = await ollama.chat(messages, SCHEMA)
-        try:
-            text = str(json.loads(raw).get("text") or "").strip()
-        except (ValueError, AttributeError):
-            text = ""
-        wrong = rewrite_problems(original, text, limit)
-        if not wrong:
-            return text
-        if attempt == 1:
-            # One correction round, naming exactly what was wrong; never patched in code.
-            messages += [{"role": "assistant", "content": raw},
-                         {"role": "user", "content": "Try again: " + "; ".join(wrong) + ". Same rules."}]
-    raise EditRejected(f"{ollama.model} could not keep to the rules ({'; '.join(wrong)}). "
-                       "Try another style or model, or write version B yourself.")
+    """Version B's wording from ``ollama`` (an OllamaClient), through the hub's one rewrite
+    check (``hub.core.ab_wording``). Raises EditRejected, said plainly."""
+
+    async def ask(messages):
+        return await ollama.chat(messages, SCHEMA)
+
+    try:
+        return await ab_wording.rewrite(ask, original, style, limit)
+    except ab_wording.RewriteRefused as exc:
+        raise EditRejected(f"{ollama.model} could not keep to the rules ({exc}). "
+                           "Try another style or model, or write version B yourself.") from None
+    except ValueError as exc:
+        raise EditRejected(str(exc)) from None
 
 
 def _without_marks(text: str | None, key: str) -> str | None:

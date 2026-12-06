@@ -7,8 +7,8 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
+from hub.core import threads as thread_marks
 from hub.posting.models import ScheduledPost
-from hub.posting.services import thread_marks
 from hub.posting.timeutils import format_local_input, utcnow
 from tests.posting.test_threads import client  # noqa: F401  (fixture)
 

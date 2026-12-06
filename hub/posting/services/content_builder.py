@@ -13,6 +13,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from hub.core import threads
 from hub.posting.models import AuthorImage, PublishedPost, ScheduledPost
 from hub.posting.services.platforms.base import PostContent
 
@@ -181,8 +182,8 @@ def thread_options(options: dict | None) -> dict | None:
 #: More than this on one part of a thread reads as spam, as on one post.
 MAX_PART_HASHTAGS = 15
 #: Threads rejects a topic over this or containing any of these.
-MAX_PART_TOPIC = 50
-TOPIC_FORBIDDEN = "#.&"
+MAX_PART_TOPIC = threads.MAX_TOPIC
+TOPIC_FORBIDDEN = threads.TOPIC_FORBIDDEN
 
 
 def part_meta(raw: object) -> dict:

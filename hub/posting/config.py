@@ -82,9 +82,8 @@ class Settings(BaseSettings):
     #: it: one env file now, where OLLAMA_MODEL is the curator's *scoring* model. Blank falls
     #: back to OLLAMA_MODEL, the same rule as the curator's.
     draft_model: str = ""
-    #: Connecting gets a short timeout -- a PC that is off never refuses, it just does not
-    #: answer -- and only the answer itself the long one.
-    ollama_connect_seconds: float = 8.0
+    #: The answer's timeout. Connecting has a short one of its own (``hub.core.ollama``): a PC
+    #: that is off never refuses, it just does not answer.
     ollama_timeout_seconds: float = 120.0
     #: The PC's page reader (the curator's ``pagereader/``), e.g. http://192.168.1.77:11435:
     #: a real Chrome there reads an article for "Summarise this link" when a site refuses

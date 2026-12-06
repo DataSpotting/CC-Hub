@@ -277,7 +277,7 @@ async def test_ollama_down_stops_the_run_after_three(session, settings):
         report = await score_pending(session, OllamaClient(client, settings), limit=10, now=NOW)
     # The article is not at fault, so the run tries on -- until three in a row.
     assert len(calls) == 3
-    assert "Is it running" in report.stopped
+    assert "Is the PC on" in report.stopped
 
 
 async def test_missing_model_stops_the_run_with_the_pull_command(session, settings):

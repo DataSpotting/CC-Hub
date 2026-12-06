@@ -102,7 +102,7 @@ async def test_three_ollama_failures_in_a_row_stop_the_run_and_mark_only_those(s
     async with mock_client(no_embedding(handler)) as client:
         report = await score_pending(session, OllamaClient(client, settings), limit=10,
                                      drain=True, now=NOW)
-    assert report.unavailable == 3 and "Is it running" in report.stopped
+    assert report.unavailable == 3 and "Is the PC on" in report.stopped
     assert await session.scalar(
         select(func.count(Article.id)).where(Article.score_error_kind == "ollama")) == 3
 

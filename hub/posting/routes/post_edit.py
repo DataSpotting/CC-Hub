@@ -41,6 +41,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, lazyload
 
+from hub.core import threads as thread_marks
 from hub.posting.config import settings
 from hub.posting.database import get_db
 from hub.posting.models import Author, PostLog, Quote, ScheduledPost
@@ -70,7 +71,6 @@ from hub.posting.services import (
     post_check,
     posting_service,
     settings_service,
-    thread_marks,
 )
 from hub.posting.services.content_builder import copy_variants, post_links, thread_options
 from hub.posting.services.platforms import registry

@@ -10,8 +10,13 @@
 // (re-encoding only loses quality) and GIFs as they are (one may be animated);
 // anything else the browser can draw is redrawn as a JPEG, transparency on
 // white. One it cannot draw (HEIC outside Safari) goes up as it is, and the
-// server says whether it takes it. The posting app shares the copy of this in
-// the curator, not the code.
+// server says whether it takes it. The one copy in the hub: the curator's draft
+// page loads it too, each draft's form as its ``scope``.
+//
+// options: maxFiles (a number, or a function giving one), editable, decorate,
+// onReplace, onChange, titleNote (added to each thumbnail's title), and scope --
+// a form of its own (the curator has one per draft): pasting and dropping on its
+// text box then go to that form's photos, not the page's.
 const PHOTO_JPEG_QUALITY = 0.92;
 // A long side past this is shrunk: the send copies stop at 2048 anyway, and
 // a full-size phone photo as a JPEG can pass the upload limit.
@@ -83,7 +88,9 @@ async function photoAsJpeg(file) {
 function initImageDrop(input, zone, strip, options) {
   if (!input || !zone || !strip || typeof DataTransfer === 'undefined') return;
   options = options || {};
-  const maxFiles = options.maxFiles || function () { return 10; };
+  const limitOption = options.maxFiles || 10;
+  const maxFiles = typeof limitOption === 'function' ? limitOption : function () { return limitOption; };
+  const scope = options.scope || null;
   let files = [];
   let pasted = 0;
   // Photos still being turned into JPEGs, counted so the photo limit and
@@ -103,7 +110,7 @@ function initImageDrop(input, zone, strip, options) {
       const figure = document.createElement('figure');
       const img = document.createElement('img');
       img.alt = file.name;
-      img.title = file.name;
+      img.title = file.name + (options.titleNote || '');
       img.src = URL.createObjectURL(file);
       img.addEventListener('load', function () { URL.revokeObjectURL(img.src); });
       const remove = document.createElement('button');
@@ -193,10 +200,31 @@ function initImageDrop(input, zone, strip, options) {
     event.preventDefault();
     add(event.dataTransfer.files);
   });
+  // A form of its own: a photo dropped on its text box is that form's too. Only
+  // files: text dropped into the box stays the box's.
+  const box = scope ? scope.querySelector('textarea') : null;
+  if (box) {
+    ['dragenter', 'dragover'].forEach(function (name) {
+      box.addEventListener(name, function (event) {
+        if (!event.dataTransfer || Array.from(event.dataTransfer.types).indexOf('Files') === -1) return;
+        event.preventDefault();
+        zone.classList.add('dragging');
+      });
+    });
+    ['dragleave', 'drop'].forEach(function (name) {
+      box.addEventListener(name, function () { zone.classList.remove('dragging'); });
+    });
+    box.addEventListener('drop', function (event) {
+      if (!event.dataTransfer || !event.dataTransfer.files.length) return;
+      event.preventDefault();
+      add(event.dataTransfer.files);
+    });
+  }
 
-  document.addEventListener('paste', function (event) {
-    // Only while the photo field is on screen.
-    if (zone.offsetParent === null) return;
+  // With a scope, a photo pasted anywhere in that form is its own; otherwise one
+  // pasted anywhere on the page, while the photo field is on screen.
+  (scope || document).addEventListener('paste', function (event) {
+    if (!scope && zone.offsetParent === null) return;
     const data = event.clipboardData;
     if (!data) return;
     const images = Array.from(data.files || []).filter(isPhotoFile);

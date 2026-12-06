@@ -154,7 +154,9 @@ document.querySelectorAll('form.draft-edit').forEach(function (form) {
   const input = form.querySelector('[data-drop-input]');
   if (input) {
     form.imageDrop = initImageDrop(input, form.querySelector('[data-drop-zone]'),
-                  form.querySelector('[data-drop-strip]'), form, Number(input.dataset.max) || 1);
+                  form.querySelector('[data-drop-strip]'), {
+                    scope: form, maxFiles: Number(input.dataset.max) || 1,
+                    titleNote: ' (saved when you press any button below)' });
   }
 });
 

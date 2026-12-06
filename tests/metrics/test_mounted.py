@@ -9,7 +9,7 @@ from hub.metrics.web import app as web_app
 from hub.metrics.web.app import create_app
 from tests.hub.links import stray_links
 from tests.metrics.dashboard_seed import NOW, seed
-from tests.metrics.test_web import PASSWORD, FakeGoogle, fake_posting, web_settings
+from tests.metrics.test_web import FakeGoogle, fake_posting, web_settings
 
 PREFIX = "/metrics"
 
@@ -24,8 +24,6 @@ async def mounted(migrated, monkeypatch):
                      posting_transport=httpx.MockTransport(fake_posting))
     hub = Starlette(routes=[Mount(PREFIX, app=app)])
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=hub), base_url="http://localhost") as client:
-        r = await client.post(PREFIX + "/login", data={"password": PASSWORD, "next": PREFIX + "/"})
-        assert r.status_code == 303 and r.headers["location"] == PREFIX + "/"
         yield client
     await engine.dispose()
 
@@ -36,16 +34,10 @@ async def mounted(migrated, monkeypatch):
 async def test_pages_link_only_inside_the_prefix(mounted, path):
     r = await mounted.get(PREFIX + path)
     assert r.status_code == 200, r.text[:300]
-    # The header's links to the other two parts are the only ones that leave.
-    assert stray_links(r.text, PREFIX, allowed=("/", "/results", "/tests", "/curator/")) == [], path
+    # The header's links to the other two parts, and the hub's logout, are the only ones that leave.
+    assert stray_links(r.text, PREFIX, allowed=("/", "/results", "/tests", "/curator/", "/logout")) == [], path
+    assert 'href="/" rel="noopener">Posting' in r.text and 'href="/curator/" rel="noopener">Curator' in r.text
     assert f'href="{PREFIX}/static/app.css?v=' in r.text
-
-
-async def test_logged_out_pages_go_to_the_login_under_the_prefix(mounted):
-    await mounted.post(PREFIX + "/logout")
-    r = await mounted.get(PREFIX + "/videos?period=7")
-    assert r.status_code == 303
-    assert r.headers["location"].startswith(PREFIX + "/login?next=%2Fmetrics%2Fvideos")
 
 
 async def test_form_redirects_stay_under_the_prefix(mounted):

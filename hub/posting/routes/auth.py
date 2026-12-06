@@ -93,7 +93,7 @@ async def login_submit(
 
     login_throttle.clear(client)
     response = RedirectResponse(destination, status_code=status.HTTP_303_SEE_OTHER)
-    set_session_cookie(response, issue_session_token())
+    set_session_cookie(response, issue_session_token(), secure=request.url.scheme == "https")
     return response
 
 

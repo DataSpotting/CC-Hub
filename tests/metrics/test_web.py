@@ -6,23 +6,20 @@ import httpx
 import pytest
 from sqlalchemy import text
 
-from hub.metrics import auth, vault
+from hub.metrics import vault
 from hub.metrics.config import Settings
 from hub.metrics.db import make_engine
 from hub.metrics.web import app as web_app
 from hub.metrics.web.app import create_app
 from tests.metrics.dashboard_seed import LAST_DAY, NOW, seed
 
-PASSWORD = "correct horse battery staple"
-HASH = auth.hash_password(PASSWORD)
 NEW_REFRESH = "1//new-refresh-token-DO-NOT-LEAK"
 
 
 def web_settings(db: Settings, **over) -> Settings:
     data = db.model_dump()
-    data.update(metrics_password_hash=HASH, metrics_session_secret="s" * 40, metrics_secret_key=vault.new_key(),
-                youtube_client_id="cid", youtube_client_secret="old-secret", youtube_refresh_token="old-refresh",
-                metrics_allowed_hosts="192.168.1.208:8002")
+    data.update(metrics_secret_key=vault.new_key(),
+                youtube_client_id="cid", youtube_client_secret="old-secret", youtube_refresh_token="old-refresh")
     data.update(over)
     return Settings(_env_file=None, **data)
 
@@ -63,56 +60,9 @@ async def site(migrated, monkeypatch):
     await engine.dispose()
 
 
-async def login(client):
-    r = await client.post("/login", data={"password": PASSWORD, "next": "/"})
-    assert r.status_code == 303 and auth.COOKIE_NAME in r.cookies
-    return r
-
-
 async def scalar(engine, sql, **params):
     async with engine.connect() as conn:
         return (await conn.execute(text(sql), params)).scalar()
-
-
-# ---- the guards -----------------------------------------------------------------
-
-
-async def test_every_page_but_the_login_and_health_check_needs_the_password(site):
-    client, *_ = site
-    assert (await client.get("/healthz")).text == "ok"
-    r = await client.get("/videos?period=7")
-    assert r.status_code == 303 and r.headers["location"] == "/login?next=%2Fvideos%3Fperiod%3D7"
-    assert (await client.post("/admin/pull", data={"source": "youtube"})).status_code == 401
-    assert (await client.get("/login")).status_code == 200
-
-
-async def test_a_wrong_password_is_refused_and_too_many_lock_the_address_out(site):
-    client, *_ = site
-    for _ in range(5):
-        r = await client.post("/login", data={"password": "nope", "next": "/"})
-        assert "Wrong+password" in r.headers["location"]
-    r = await client.post("/login", data={"password": PASSWORD, "next": "/"})
-    assert "Too+many" in r.headers["location"] and auth.COOKIE_NAME not in r.cookies
-
-
-async def test_login_goes_back_only_to_a_page_of_this_site(site):
-    client, *_ = site
-    r = await client.post("/login", data={"password": PASSWORD, "next": "//evil.example/"})
-    assert r.headers["location"] == "/"
-
-
-async def test_an_unknown_host_and_a_cross_site_post_are_refused(site):
-    client, *_ = site
-    await login(client)
-    assert (await client.get("/", headers={"host": "evil.example"})).status_code == 403
-    assert (await client.get("/", headers={"host": "192.168.1.208:8002"})).status_code == 200
-    r = await client.post("/admin/pull", data={"source": "youtube"}, headers={"origin": "http://evil.example"})
-    assert r.status_code == 403
-
-
-async def test_the_server_refuses_to_start_without_a_password(migrated):
-    assert len(Settings(_env_file=None).web_problems()) == 2
-    assert web_settings(migrated).web_problems() == []
 
 
 # ---- the pages ------------------------------------------------------------------
@@ -127,7 +77,6 @@ async def test_the_server_refuses_to_start_without_a_password(migrated):
                                   "/videos?kind=live"])
 async def test_every_page_renders(site, path):
     client, *_ = site
-    await login(client)
     r = await client.get(path)
     assert r.status_code == 200, r.text[:500]
     assert "Traceback" not in r.text
@@ -135,7 +84,6 @@ async def test_every_page_renders(site, path):
 
 async def test_the_overview_adds_up_the_daily_rows_of_the_period(site):
     client, s, engine, _ = site
-    await login(client)
     expected = await scalar(engine, "SELECT SUM(views) FROM item_snapshot WHERE basis='daily' AND reading_date BETWEEN :a AND :b",
                             a=date(2026, 10, 3), b=LAST_DAY)
     page = (await client.get("/?period=28")).text
@@ -146,7 +94,6 @@ async def test_the_overview_adds_up_the_daily_rows_of_the_period(site):
 
 async def test_text_from_the_platforms_is_shown_as_text_never_as_html(site):
     client, *_ = site
-    await login(client)
     video = (await client.get("/videos/vShort1")).text
     assert "Union strike folk song &lt;b&gt;live&lt;/b&gt;" in video and "<b>live</b>" not in video
     assert "&lt;script&gt;x&lt;/script&gt;.example" in video and "<script>x" not in video
@@ -158,7 +105,6 @@ async def test_text_from_the_platforms_is_shown_as_text_never_as_html(site):
 
 async def test_a_video_shows_its_sources_referrers_searches_and_retention(site):
     client, *_ = site
-    await login(client)
     page = (await client.get("/videos/vShort1")).text
     for expected in ("Shorts feed", "YouTube search", "facebook.com", "union strike song", "Audience still watching"):
         assert expected in page
@@ -168,7 +114,6 @@ async def test_a_video_shows_its_sources_referrers_searches_and_retention(site):
 
 async def test_an_unknown_video_is_a_404(site):
     client, *_ = site
-    await login(client)
     assert (await client.get("/videos/nope")).status_code == 404
     assert (await client.get("/no-such-page")).status_code == 404
 
@@ -178,7 +123,6 @@ async def test_the_pages_work_before_any_data_has_arrived(migrated):
     engine = make_engine(s)
     app = create_app(s, engine=engine)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
-        await login(client)
         for path in ("/", "/videos", "/posts", "/admin", "/videos/x"):
             r = await client.get(path)
             assert r.status_code in (200, 404) and "Traceback" not in r.text
@@ -191,7 +135,6 @@ async def test_the_pages_work_before_any_data_has_arrived(migrated):
 
 async def test_a_new_youtube_sign_in_is_checked_saved_encrypted_and_used_but_never_shown(site):
     client, s, engine, _ = site
-    await login(client)
     r = await client.post("/admin/keys/youtube", data={"YOUTUBE_REFRESH_TOKEN": NEW_REFRESH})
     assert "Saved" in r.headers["location"] and "Cypher+Report" in r.headers["location"]
     stored = await scalar(engine, "SELECT ciphertext FROM app_secret WHERE name='YOUTUBE_REFRESH_TOKEN'")
@@ -205,7 +148,6 @@ async def test_a_new_youtube_sign_in_is_checked_saved_encrypted_and_used_but_nev
 
 async def test_a_sign_in_google_refuses_is_not_saved_unless_asked(site):
     client, s, engine, _ = site
-    await login(client)
     r = await client.post("/admin/keys/youtube", data={"YOUTUBE_REFRESH_TOKEN": "1//revoked"})
     assert "Not+saved" in r.headers["location"]
     assert await scalar(engine, "SELECT COUNT(*) FROM app_secret") == 0
@@ -216,7 +158,6 @@ async def test_a_sign_in_google_refuses_is_not_saved_unless_asked(site):
 
 async def test_the_posting_token_is_checked_against_the_posting_app(site):
     client, s, engine, _ = site
-    await login(client)
     r = await client.post("/admin/keys/posting", data={"POSTING_API_TOKEN": "wrong"})
     assert "Not+saved" in r.headers["location"]
     r = await client.post("/admin/keys/posting", data={"POSTING_API_TOKEN": "new-posting-token"})
@@ -242,7 +183,6 @@ async def test_keys_cannot_be_saved_without_the_encryption_key_and_a_wrong_key_f
 
 async def test_a_value_with_spaces_inside_is_refused(site):
     client, *_ = site
-    await login(client)
     r = await client.post("/admin/keys/posting", data={"POSTING_API_TOKEN": "two words"})
     assert "does+not+look+right" in r.headers["location"]
 
@@ -254,7 +194,6 @@ async def test_pull_now_leaves_one_request_that_the_puller_takes_once(site):
     from hub.metrics.run import take_requests
 
     client, s, engine, _ = site
-    await login(client)
     await client.post("/admin/pull", data={"source": "youtube"})
     await client.post("/admin/pull", data={"source": "youtube"})  # pressed twice: still one pull
     assert await scalar(engine, "SELECT COUNT(*) FROM pull_request") == 1
@@ -271,30 +210,8 @@ async def test_the_puller_uses_a_key_saved_on_the_admin_page(site):
     assert (await current_settings(engine, s)).youtube_refresh_token == NEW_REFRESH
 
 
-# ---- the setup script --------------------------------------------------------------
-
-
-def test_the_setup_script_replaces_the_password_but_never_the_encryption_key():
-    import importlib.util
-    from pathlib import Path
-
-    spec = importlib.util.spec_from_file_location("dashboard_setup", Path(__file__).resolve().parents[2] / "scripts" / "metrics" / "dashboard_setup.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    first, written = module.updated(["METRICS_DB_PASSWORD=x\n", "YOUTUBE_CLIENT_ID=y"], "scrypt:hash1")
-    assert written == ["METRICS_PASSWORD_HASH", "METRICS_SESSION_SECRET", "METRICS_SECRET_KEY"]
-    assert first[:2] == ["METRICS_DB_PASSWORD=x\n", "YOUTUBE_CLIENT_ID=y\n"]
-    key = next(line for line in first if line.startswith("METRICS_SECRET_KEY="))
-    vault.Fernet(key.split("=", 1)[1].strip().encode())  # a key Fernet accepts
-    again, written = module.updated(first, "scrypt:hash2")
-    assert written == ["METRICS_PASSWORD_HASH", "METRICS_SESSION_SECRET"]
-    assert key in again and "METRICS_PASSWORD_HASH=scrypt:hash2\n" in again
-    assert sum(line.startswith("METRICS_PASSWORD_HASH=") for line in again) == 1
-
-
 async def test_a_video_shows_its_thumbnail_impressions_and_click_through(site):
     client, s, engine, _ = site
-    await login(client)
     assert "no reach report for these days yet" in (await client.get("/videos/vShort1?period=28")).text
     async with engine.begin() as conn:
         # Two days of the reach report: 300 impressions at 10% and 100 at 2%, so 32 of 400 clicked.
@@ -328,7 +245,6 @@ async def test_the_curator_token_is_checked_against_the_curator_before_it_is_sav
                      posting_transport=httpx.MockTransport(fake_posting), curator_transport=httpx.MockTransport(fake_curator))
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
-            await login(client)
             bad = await client.post("/admin/keys/curator", data={"CURATOR_API_TOKEN": "bad"})
             assert "Not saved" in bad.headers["location"].replace("+", " ")
             good = await client.post("/admin/keys/curator", data={"CURATOR_API_TOKEN": "good-curator-token"})

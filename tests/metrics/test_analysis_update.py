@@ -9,7 +9,7 @@ from hub.metrics.insights import posts as ps
 from hub.metrics.insights import youtube as yti
 from hub.metrics.web import queries as q
 from tests.metrics.test_insights import row
-from tests.metrics.test_web import login, site  # noqa: F401  (site is a fixture)
+from tests.metrics.test_web import site  # noqa: F401  (site is a fixture)
 
 TZ = ZoneInfo("America/Chicago")
 TODAY = date(2026, 11, 1)
@@ -96,7 +96,6 @@ async def test_the_posts_page_counts_a_cross_post_once_unless_a_platform_is_chos
     async with engine.connect() as conn:
         raw = await ps.scored_posts(conn, datetime(2026, 1, 1), datetime(2027, 1, 1), TZ)
     assert len(raw) == 48 and len(ps.merge_cross_posts(raw)) == 12
-    await login(client)
     allp = (await client.get("/posts?period=all")).text
     one = (await client.get("/posts?period=all&platform=bluesky")).text
     assert '<div class="label">Posts</div><div class="value">12</div>' in allp
@@ -142,7 +141,6 @@ def test_a_slot_needs_ten_scored_posts_and_days_and_bands_say_the_same_with_more
 
 async def test_the_posts_page_has_no_post_list_puts_followers_first_and_adds_up_by_the_chosen_unit(site):  # noqa: F811
     client, *_ = site
-    await login(client)
     page = (await client.get("/posts?period=90")).text
     assert 'id="list"' not in page and "The posts" not in page  # the operator reads posts in the database
     assert page.index("Followers, all platforms") < page.index("by the day posts went out")
@@ -157,7 +155,6 @@ async def test_the_posts_page_has_no_post_list_puts_followers_first_and_adds_up_
 
 async def test_retention_and_titles_pages_render_and_keep_the_kinds_apart(site):  # noqa: F811
     client, *_ = site
-    await login(client)
     page = (await client.get("/retention")).text
     assert "Audience retention, overall" in page and "1 of 2 have a retention curve" in page
     assert "<h2>Shorts</h2>" in page and "<h2>Live streams</h2>" not in page  # only the Shorts have a curve in the sample
@@ -221,7 +218,6 @@ def test_title_wording_is_compared_with_the_usual_video_of_its_own_kind():
 
 async def test_followers_are_one_line_the_platforms_added_together_or_the_one_chosen(site):  # noqa: F811
     client, *_ = site
-    await login(client)
     allp = (await client.get("/posts?period=28")).text
     assert allp.count("Followers, all platforms") >= 1 and "Bluesky followers" not in allp
     one = (await client.get("/posts?period=28&platform=bluesky")).text
@@ -254,7 +250,6 @@ async def test_timing_compares_each_post_with_its_platform_at_the_same_checkpoin
 
 async def test_all_time_on_the_posts_page_starts_at_the_first_post_and_the_follower_gap_is_said(site):  # noqa: F811
     client, *_ = site
-    await login(client)
     page = (await client.get("/posts?period=all")).text
     assert "Known gap:" in page and "follower counts start" in page
     first = min(datetime(2026, 10, 31, 3) - timedelta(days=n * 3, hours=4 + (n % 4) * 3) for n in range(12))
@@ -264,7 +259,6 @@ async def test_all_time_on_the_posts_page_starts_at_the_first_post_and_the_follo
 
 async def test_the_follower_chart_shows_change_by_default_and_the_total_on_request(site):  # noqa: F811
     client, *_ = site
-    await login(client)
     change = (await client.get("/posts?period=28&by=week")).text
     assert "Followers, all platforms, gained per week" in change and "Net new followers" in change
     total = (await client.get("/posts?period=28&followers=total")).text
@@ -289,7 +283,6 @@ async def test_a_videos_page_says_where_and_when_the_social_accounts_shared_it(s
         first_day = (await conn.execute(sql(
             "SELECT MIN(s.reading_date) FROM item_snapshot s JOIN content_item c ON c.id = s.content_item_id "
             "WHERE c.external_id = 'vShort1' AND s.basis = 'daily'"))).scalar()
-    await login(client)
     page = (await client.get("/videos/vShort1")).text
     assert "Shared on the social accounts" in page and 'href="https://bluesky.example/p/0"' in page
     assert "Shared on Bluesky" in page  # the chart's mark and its tooltip note

@@ -4,7 +4,7 @@ from sqlalchemy import text
 
 from hub.metrics import shows
 from hub.metrics.shows import Show
-from tests.metrics.test_web import login, site  # noqa: F401 (the fixture)
+from tests.metrics.test_web import site  # noqa: F401 (the fixture)
 from tests.metrics.test_youtube_puller import FakeGoogle, rows, run, video
 
 REPORT, PRAXIS, CLASH = Show(1, "Cypher Report", "CypherReport"), Show(2, "Praxis Run", "PraxisRun"), Show(3, "Cypher Clash", None)
@@ -57,7 +57,6 @@ async def test_a_refused_playlist_read_does_not_stop_the_pull(migrated):
 
 async def test_the_shows_page_labels_videos_by_hashtag_and_playlist(site):  # noqa: F811
     client, s, engine, _ = site
-    await login(client)
     async with engine.begin() as conn:
         items = {r.external_id: r.id for r in await conn.execute(text("SELECT id, external_id FROM content_item WHERE external_id LIKE 'v%'"))}
         await conn.execute(text("INSERT INTO content_text (content_item_id, kind, body, body_hash, fetched_at) "
@@ -96,6 +95,5 @@ async def scalar_id(engine, name):
 @pytest.mark.parametrize("path", ["/shows", "/shows?kind=short&period=365", "/shows?edit=1", "/titles?kind=short"])
 async def test_the_show_pages_render(site, path):  # noqa: F811
     client, *_ = site
-    await login(client)
     r = await client.get(path)
     assert r.status_code == 200 and "Traceback" not in r.text

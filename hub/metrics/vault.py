@@ -65,7 +65,7 @@ def _fernet(settings: Settings) -> Fernet:
     try:
         return Fernet(key.encode())
     except ValueError as exc:
-        raise VaultError("METRICS_SECRET_KEY is not a valid key; scripts/dashboard_setup.py makes one.") from exc
+        raise VaultError("METRICS_SECRET_KEY is not a valid key; scripts/posting/gen_secrets.py makes one.") from exc
 
 
 @dataclass(frozen=True)

@@ -6,7 +6,7 @@ from hub.metrics.db import make_engine
 from hub.metrics.insights import abtests as ab
 from hub.metrics.web.app import create_app
 from tests.metrics.test_puller import FakePosting, post, rows, run
-from tests.metrics.test_web import PASSWORD, web_settings
+from tests.metrics.test_web import web_settings
 
 
 def verdict(winner, *, a=10.0, b=16.0, platform="bluesky", per_follower=True, margin=60, checkpoint=7):
@@ -153,8 +153,6 @@ async def test_the_page_pools_the_pulled_tests(migrated):
     app = create_app(settings, engine=engine)
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
-            assert (await client.get("/tests")).status_code in (302, 303)  # login first
-            await client.post("/login", data={"password": PASSWORD, "next": "/"})
             html = (await client.get("/tests")).text
     finally:
         await engine.dispose()
@@ -171,7 +169,6 @@ async def test_the_page_says_when_there_is_nothing_yet(migrated):
     app = create_app(settings, engine=engine)
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
-            await client.post("/login", data={"password": PASSWORD, "next": "/"})
             html = (await client.get("/tests")).text
     finally:
         await engine.dispose()

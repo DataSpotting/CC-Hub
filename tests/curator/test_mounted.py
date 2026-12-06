@@ -30,7 +30,7 @@ async def test_pages_link_only_inside_the_prefix(mounted, session):
     for page in ("/", "/sources", "/posts", "/ratings", "/trends", "/search"):
         r = await mounted.get(PREFIX + page)
         assert r.status_code == 200, page
-        assert stray_links(r.text, PREFIX) == [], page
+        assert stray_links(r.text, PREFIX, allowed=("/logout",)) == [], page  # the hub's login
         assert f'href="{PREFIX}/static/curator.css?v=' in r.text
         assert f'data-root="{PREFIX}"' in r.text
 

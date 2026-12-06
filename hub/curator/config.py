@@ -36,18 +36,6 @@ class CuratorSettings(BaseSettings):
     #: live. Unset: ``hub/curator/data``.
     curator_data_dir: Path | None = None
 
-    # --- Web UI ---
-    # Localhost unless a password is set: ``serve_problems`` refuses anything
-    # wider without one, since the page would be open to the whole network.
-    curator_host: str = "127.0.0.1"
-    curator_port: int = 8001
-    #: Exact Host values ("192.168.1.208:8001") answered besides the local ones.
-    #: Only with a password: they are how the page is reached from elsewhere.
-    curator_allowed_hosts: str = ""
-    #: From ``python -m hub.curator hash-password``. Blank: no login, localhost only.
-    curator_password_hash: str = ""
-    #: Signs the login cookie. Changing it logs every browser out.
-    curator_session_secret: str = ""
     app_timezone: str = "America/Chicago"
     log_level: str = "INFO"
 
@@ -249,47 +237,14 @@ class CuratorSettings(BaseSettings):
     def email_pull_at(self) -> list[time] | None:
         return parse_pull_times(self.email_pull_times)
 
-    @property
-    def login_enabled(self) -> bool:
-        return bool(self.curator_password_hash.strip())
-
-    @property
-    def allowed_hosts(self) -> set[str]:
-        return {h.strip().lower() for h in self.curator_allowed_hosts.split(",") if h.strip()}
-
     def serve_problems(self) -> list[str]:
-        """Why ``serve`` must not start with these settings.
-
-        Checked when serving, not on loading: ``hash-password`` has to run with
-        the very settings that are missing a hash.
-        """
-        from hub.curator.auth import valid_hash
-
+        """Why the curator must not start with these settings. Who may reach the page is the
+        hub's guard's business now (posting's login, ALLOWED_HOSTS), not the curator's."""
         problems = []
-        if self.login_enabled:
-            if not valid_hash(self.curator_password_hash.strip()):
-                problems.append("CURATOR_PASSWORD_HASH is not one made by "
-                                "`python -m hub.curator hash-password`.")
-            if len(self.curator_session_secret.strip()) < 32:
-                problems.append("CURATOR_SESSION_SECRET must be at least 32 characters; "
-                                "`python -m hub.curator hash-password` prints one.")
-        else:
-            if self.allowed_hosts:
-                problems.append("CURATOR_ALLOWED_HOSTS opens the page to other machines, "
-                                "so it needs a login: set CURATOR_PASSWORD_HASH and "
-                                "CURATOR_SESSION_SECRET (`python -m hub.curator hash-password`).")
-            if self.curator_host.strip().lower() not in ("127.0.0.1", "localhost", "::1"):
-                problems.append(f"CURATOR_HOST={self.curator_host} listens beyond this computer, "
-                                "so it needs a login: set CURATOR_PASSWORD_HASH and "
-                                "CURATOR_SESSION_SECRET (`python -m hub.curator hash-password`).")
         feed_token = self.email_feed_token.strip()
         if feed_token and feed_token in (self.curator_api_token.strip(), self.metrics_api_token.strip()):
             problems.append("EMAIL_FEED_TOKEN must be its own secret: it is the same as "
                             "CURATOR_API_TOKEN or METRICS_API_TOKEN.")
-        for host in self.allowed_hosts:
-            if not re.fullmatch(r"[a-z0-9.\-]+:\d{1,5}|\[[0-9a-f:.]+\]:\d{1,5}", host):
-                problems.append(f"CURATOR_ALLOWED_HOSTS entry {host!r} must be host:port, "
-                                "exactly as the browser's address bar has it.")
         return problems
 
 

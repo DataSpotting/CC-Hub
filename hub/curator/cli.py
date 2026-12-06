@@ -89,9 +89,6 @@ def _parser() -> argparse.ArgumentParser:
     email.add_argument("--dry-run", action="store_true", help="read the feed; write nothing")
     email.add_argument("--reset-cursor", action="store_true",
                        help="start over from the PC's first item (after its file was rebuilt)")
-    sub.add_parser("serve", help="run the web page, with the schedule inside it")
-    sub.add_parser("hash-password",
-                   help="make the CURATOR_PASSWORD_HASH and CURATOR_SESSION_SECRET lines for the login")
     return parser
 
 
@@ -606,52 +603,13 @@ async def _for_you(args, settings) -> int:
     return 0
 
 
-def _hash_password() -> int:
-    import getpass
-    import secrets
-
-    from hub.curator.auth import MIN_PASSWORD, hash_password
-
-    password = getpass.getpass("New password for the curator page: ")
-    if len(password) < MIN_PASSWORD:
-        print(f"Use at least {MIN_PASSWORD} characters: other machines on the network can try it.")
-        return 1
-    if getpass.getpass("The same again: ") != password:
-        print("The two did not match; nothing was made.")
-        return 1
-    print("\nPut these two lines in the settings (the hub's .env, or the server's env file):\n")
-    print(f"CURATOR_PASSWORD_HASH={hash_password(password)}")
-    print(f"CURATOR_SESSION_SECRET={secrets.token_urlsafe(32)}")
-    print("\nA new secret logs every browser out; so does a new password.")
-    return 0
-
-
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    if args.command == "hash-password":
-        # Before settings are read: it must work with the very settings that
-        # are still missing a hash, whatever else in them is unfinished.
-        return _hash_password()
     settings = get_settings()
     logging.basicConfig(
         level=getattr(logging, settings.log_level.upper(), logging.INFO),
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
     )
-    if args.command == "serve":
-        import uvicorn
-
-        problems = settings.serve_problems()
-        if problems:
-            for problem in problems:
-                print(problem)
-            return 1
-        uvicorn.run(
-            "hub.curator.web:app",
-            host=settings.curator_host,
-            port=settings.curator_port,
-            log_level=settings.log_level.lower(),
-        )
-        return 0
     # Windows consoles default to a code page that cannot print "✓".
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")

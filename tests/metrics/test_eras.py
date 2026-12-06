@@ -6,7 +6,7 @@ from sqlalchemy import text
 from hub.metrics import eras
 from hub.metrics.eras import Era
 from hub.metrics.web.charts import compact
-from tests.metrics.test_web import login, scalar, site  # noqa: F401  (site is a fixture)
+from tests.metrics.test_web import scalar, site  # noqa: F401  (site is a fixture)
 
 D = date
 
@@ -34,7 +34,6 @@ def test_an_era_needs_a_name_a_start_and_an_end_after_its_start():
 
 async def test_eras_are_added_compared_changed_and_deleted_on_the_page(site):  # noqa: F811
     client, s, engine, _ = site
-    await login(client)
     r = await client.post("/eras", data={"kind": "era", "name": "Revival <b>2026</b>", "start": "2026-08-01", "end": ""})
     assert r.status_code == 303 and "Saved" in r.headers["location"]
     await client.post("/eras", data={"kind": "break", "name": "Hiatus", "start": "2026-09-10", "end": "2026-09-20"})
@@ -57,14 +56,12 @@ async def test_eras_are_added_compared_changed_and_deleted_on_the_page(site):  #
 
 async def test_a_bad_date_is_refused_with_the_form_kept(site):  # noqa: F811
     client, *_ = site
-    await login(client)
     r = await client.post("/eras", data={"kind": "era", "name": "Launch", "start": "July", "end": ""})
     assert r.status_code == 400 and "is not a date" in r.text and 'value="Launch"' in r.text
 
 
 async def test_an_era_can_be_the_period_and_shows_on_the_chart(site):  # noqa: F811
     client, s, engine, _ = site
-    await login(client)
     await client.post("/eras", data={"kind": "era", "name": "Revival", "start": "2026-08-01", "end": ""})
     await client.post("/eras", data={"kind": "break", "name": "Hiatus", "start": "2026-09-10", "end": "2026-09-20"})
     era_id = await scalar(engine, "SELECT id FROM era WHERE kind='era'")
@@ -84,7 +81,7 @@ async def test_an_era_can_be_the_period_and_shows_on_the_chart(site):  # noqa: F
 
 async def test_static_files_are_linked_with_a_version_so_an_update_is_never_stale(site):  # noqa: F811
     client, *_ = site
-    page = (await client.get("/login")).text
+    page = (await client.get("/")).text
     assert "/static/app.css?v=" in page and "/static/charts.js?v=" in page
 
 

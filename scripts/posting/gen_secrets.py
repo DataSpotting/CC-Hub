@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the three secrets the app needs, ready to paste into .env.
+"""Generate the secrets the hub needs, ready to paste into its one .env.
 
 Usage:
     python scripts/gen_secrets.py                 # prompts for a password
@@ -52,18 +52,16 @@ def main() -> int:
     print(f"SESSION_SECRET={session_secret}")
     print(f"ADMIN_PASSWORD_HASH={password_hash}")
     print(
-        "\n# Only if you use the news curator (CC-news-curator); put the same\n"
-        "# value in its curator/.env. Leave it out to keep that API switched off."
+        "\n# The curator's key to posting and the metrics part's to the exports (until\n"
+        "# phase 4 makes them direct calls). Two different values; blank turns each off."
     )
     print(f"CURATOR_API_TOKEN={secrets.token_urlsafe(32)}")
-    print(
-        "\n# Only if you use the metrics app (CC-CypherMetrics); put the same value\n"
-        "# in its settings. Must differ from CURATOR_API_TOKEN."
-    )
     print(f"METRICS_API_TOKEN={secrets.token_urlsafe(32)}")
+    print("\n# Encrypts the keys saved on the metrics admin page.")
+    print(f"METRICS_SECRET_KEY={Fernet.generate_key().decode()}")
     print(
-        "\n# Keep CREDENTIAL_ENCRYPTION_KEY safe: changing it makes every stored\n"
-        "# platform credential unreadable and you would re-enter them in /settings."
+        "\n# Keep CREDENTIAL_ENCRYPTION_KEY and METRICS_SECRET_KEY safe: a new one makes\n"
+        "# what it encrypted unreadable (platform credentials; the admin page's keys)."
     )
     return 0
 

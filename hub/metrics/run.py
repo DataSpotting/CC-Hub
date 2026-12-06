@@ -1,12 +1,11 @@
-"""The long-running process: check the tables are there, then pull once a day.
+"""The pull loop: check the tables are there, then pull once a day.
 
-``cypher-metrics-run`` is what the container runs. The dashboard is a process of
-its own (``hub.metrics.web``, a second container), so neither can take the other
-down; it reaches this loop only through the database: keys saved on its admin page
-(``vault``, read before every pull) and "Pull now" (``pull_request``, checked every
-minute while the loop waits). Failures are logged
-and retried (``PULL_RETRY_MINUTES``) rather than ending the process, and the
-process touches a heartbeat file every minute for the container's health check.
+The hub runs ``serve`` as a task of its own (``hub.main``), beside the dashboard. The
+dashboard reaches it only through the database, as it did when they were two containers:
+keys saved on its admin page (``vault``, read before every pull) and "Pull now"
+(``pull_request``, checked every minute while the loop waits). Failures are logged and
+retried (``PULL_RETRY_MINUTES``) rather than ending the loop. ``python -m hub.metrics.run``
+still runs it alone, and it still touches a heartbeat file every 30 seconds.
 """
 from __future__ import annotations
 

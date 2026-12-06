@@ -182,7 +182,7 @@ Phase 1 only. The goal is a working CC-Hub repo with the three histories and the
    - Add the curator tables, prefixed `curator_`, and the metrics tables in a `metrics` schema. **Done 2026-12-06** (CLAUDE.md, phases 2a and 2b).
    - Port their SQL.
    - Move all suites onto the shared `conftest.py`.
-3. **One process.**
+3. **One process.** **Done 2026-12-06** (CLAUDE.md, "One process"). Two departures: the curator and metrics are *mounted* apps under `/curator` and `/metrics`, not routers, and posting stays at the root for now. `PUBLIC_BASE_URL` is not split yet; that goes with R2 (phase 5).
    - Merge the Settings classes into one env file. Settings that clash: `OLLAMA_MODEL`, `READER_*`, `APP_TIMEZONE`, and `PUBLIC_BASE_URL`, which is split into the app's own URL and the R2 settings.
    - The curator and metrics web modules become `APIRouter`s behind one `require_login` and its throttle (Argon2, from posting). The curator's and metrics' own auth code goes.
    - Keep the Host and Origin checks on POSTs (the curator's DNS-rebinding guard).

@@ -10,6 +10,9 @@ Mounted rather than turned into routers: each part keeps its own middleware, err
 handlers and static files, and its tests run it on its own exactly as before. A part's
 addresses carry its prefix through ``hub.core.mount``.
 
+One guard covers them all (``hub.core.guard``): the hosts it answers, cross-site posts, and
+posting's login, which is now the curator's and the dashboard's too.
+
 Starlette does not run a mounted app's lifespan, so this one runs all three, in order:
 posting (scheduler, advisory lock, reclaim), then the curator (its scheduler), then the
 metrics pull loop as a task of its own. They stop in the reverse order.
@@ -21,21 +24,31 @@ import logging
 from contextlib import AsyncExitStack, asynccontextmanager
 
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from starlette.responses import RedirectResponse
 from starlette.routing import Mount, Route
 
+from hub.core.guard import HubGuard
 from hub.curator.web import app as curator_app
 from hub.metrics import run as metrics_run
 from hub.metrics import schema as metrics_schema
 from hub.metrics.config import get_settings as metrics_settings
 from hub.metrics.db import make_engine as metrics_engine
 from hub.metrics.web.app import create_app as create_metrics_app
+from hub.posting.config import settings as posting_settings
 from hub.posting.main import app as posting_app
+from hub.posting.security import current_user
 
 log = logging.getLogger(__name__)
 
 CURATOR_PREFIX = "/curator"
 METRICS_PREFIX = "/metrics"
+#: Reached without the login: health checks, the files the pages load, and the curator's
+#: export, which checks its own token (the metrics part calls it unattended).
+OPEN_PATHS = (
+    f"{CURATOR_PREFIX}/healthz", f"{CURATOR_PREFIX}/static/", f"{CURATOR_PREFIX}/api/export/",
+    f"{METRICS_PREFIX}/healthz", f"{METRICS_PREFIX}/static/",
+)
 
 
 def _report_crash(task: asyncio.Task) -> None:
@@ -79,6 +92,13 @@ def build(*, metrics=None, pull_loop: bool = True) -> Starlette:
             Mount("", app=posting_app),  # last: it takes every address the others do not
         ],
         lifespan=lifespan,
+        middleware=[Middleware(
+            HubGuard,
+            allowed_hosts=lambda: posting_settings.allowed_host_set,
+            logged_in=lambda request: current_user(request) is not None,
+            protected=(CURATOR_PREFIX, METRICS_PREFIX),  # posting checks its own routes
+            open_paths=OPEN_PATHS,
+        )],
     )
 
 

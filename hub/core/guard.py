@@ -88,9 +88,10 @@ class HubGuard:
         await self.app(scope, receive, send)
 
     def _needs_login(self, path: str) -> bool:
-        if not any(path == p or path.startswith(p + "/") for p in self.protected):
+        # The bare prefix ("/curator") is only the hub's redirect to "/curator/", guarded there.
+        if not any(path.startswith(p + "/") for p in self.protected):
             return False
-        return not any(path == p or path.startswith(p) for p in self.open_paths)
+        return not any(path.startswith(p) for p in self.open_paths)
 
     def _refuse(self, request: Request):
         path = request.url.path

@@ -163,14 +163,16 @@ def read_session_token(token: str) -> dict[str, Any] | None:
         return None
 
 
-def set_session_cookie(response: Any, token: str) -> None:
+def set_session_cookie(response: Any, token: str, *, secure: bool) -> None:
+    """``secure`` follows the request: the hub is plain http on the home network and over
+    WireGuard, and a Secure cookie would never come back over http."""
     response.set_cookie(
         SESSION_COOKIE,
         token,
         max_age=settings.session_max_age_seconds,
         httponly=True,
         samesite="lax",
-        secure=settings.cookies_secure,
+        secure=secure,
         path="/",
     )
 

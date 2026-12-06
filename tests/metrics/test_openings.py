@@ -4,7 +4,7 @@ from datetime import date, datetime
 import pytest
 
 from hub.metrics.insights import youtube as yti
-from tests.metrics.test_web import login, site  # noqa: F401 (the fixture)
+from tests.metrics.test_web import site  # noqa: F401 (the fixture)
 
 CURVE = [(i / 100, 1.0 - i / 200) for i in range(1, 101)]  # 99.5% at 1%, falling to 50% at the end
 
@@ -42,7 +42,6 @@ def test_the_best_and_weakest_openings_are_named_only_with_enough_videos():
 
 async def test_the_pages_show_the_opening(site):  # noqa: F811
     client, *_ = site
-    await login(client)
     retention = (await client.get("/retention")).text
     assert "How well the opening holds" in retention and "still has" in retention
     video = (await client.get("/videos/vShort1")).text

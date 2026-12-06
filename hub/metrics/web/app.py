@@ -1,22 +1,18 @@
-"""The dashboard and admin pages: ``python -m hub.metrics.web`` (a container of its own).
+"""The dashboard and admin pages, mounted by the hub at /metrics (``hub.main``).
 
-Reached from the home network and WireGuard, like the curator, so it always asks for a
-password (``auth``; the curator's design) and refuses to start without one
-(``Settings.web_problems``). ``_allowed_host`` refuses a Host it does not know (a DNS-rebinding
-page) and a POST from another site. Reads the metrics database; writes only the admin page's
-own tables (``app_secret`` through ``vault``, ``pull_request``). The puller is another process
-and picks both up from the database.
+The hub's guard (``hub.core.guard``) decides who reaches them: the hosts it answers, cross-site
+posts, and posting's login, which is the dashboard's too. Reads the metrics tables; writes only
+the admin page's own (``app_secret`` through ``vault``, ``pull_request``). The pull loop runs in
+the same process (``hub.metrics.run.serve``, started by the hub) and picks both up from there.
 """
 from __future__ import annotations
 
-import asyncio
 import logging
-import time
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode
 
 import httpx
 from fastapi import FastAPI, Request
@@ -28,9 +24,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from hub.core import mount
 
-from .. import auth, vault
 from .. import eras as era_rules
 from .. import shows as show_rules
+from .. import vault
 from ..config import Settings
 from ..curator_client import CuratorClient, CuratorError
 from ..db import make_engine
@@ -48,9 +44,6 @@ from . import queries as q
 
 log = logging.getLogger(__name__)
 HERE = Path(__file__).parent
-LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
-#: Reached without logging in: the login itself, its stylesheet, and Docker's health check.
-OPEN_PATHS = {"/login", "/healthz"}
 KIND_NAMES = {"short": "Shorts", "video": "Videos", "live": "Live streams"}
 KIND_ONE = {"short": "Short", "video": "Video", "live": "Live stream"}
 KIND_SLOTS = {"short": 1, "video": 2, "live": 3}
@@ -62,6 +55,12 @@ SOURCE_NAMES = {
     "SOUND_PAGE": "Sound pages", "LIVE_REDIRECT": "Live redirects", "PRODUCT_PAGE": "Product pages", "ADVERTISING": "Ads",
     "VIDEO_REMIXES": "Remixes", "SHORTS_CONTENT_LINKS": "Links in Shorts", "IMMERSIVE_LIVE": "Live feed",
 }
+
+
+def _header_link(url: str) -> str | None:
+    """A header link to another part, without its trailing slash; None hides it. Posting is at
+    the hub's root, so its "/" is "" -- a link, not a blank one."""
+    return url.strip().rstrip("/") if url.strip() else None
 
 
 def now_utc() -> datetime:
@@ -84,7 +83,6 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
     app = FastAPI(title="CypherMetrics", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
     templates = Jinja2Templates(directory=str(HERE / "templates"))
-    throttle = auth.LoginThrottle()
 
     def local(when: datetime | None, fmt: str = "full") -> str:
         """A stored (naive UTC) time on the operator's clock. No %-I: it is glibc-only."""
@@ -120,44 +118,13 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
         return mount.url(f"/static/{name}?v={version}")
 
     env.globals.update(KIND_NAMES=KIND_NAMES, KIND_ONE=KIND_ONE, KIND_SLOTS=KIND_SLOTS, UNITS=q.UNITS, PERIODS=q.PERIODS, static_url=static_url, ROOT=mount.ROOT,
-                       ERA_KINDS=era_rules.KINDS, POSTING_URL=settings.posting_app_url.rstrip("/"),
-                       CURATOR_URL=settings.curator_app_url.rstrip("/"), ADJ=insight_emotions.ADJECTIVES)
+                       ERA_KINDS=era_rules.KINDS, POSTING_URL=_header_link(settings.posting_app_url),
+                       CURATOR_URL=_header_link(settings.curator_app_url), ADJ=insight_emotions.ADJECTIVES)
 
-    # ---- guards --------------------------------------------------------------
-
-    def logged_in(request: Request) -> bool:
-        return auth.session_valid(request.cookies.get(auth.COOKIE_NAME), settings.metrics_session_secret.strip(),
-                                  settings.metrics_password_hash, time.time())
-
-    # Registered first so it runs second: a wrong Host is refused before it is asked to log in.
-    @app.middleware("http")
-    async def _login_required(request: Request, call_next):
-        path = mount.route_path(request)
-        if path in OPEN_PATHS or path.startswith("/static/") or logged_in(request):
-            return await call_next(request)
-        if request.method in ("GET", "HEAD"):
-            here = path + (f"?{request.url.query}" if request.url.query else "")
-            return RedirectResponse(mount.url(f"/login?{urlencode({'next': mount.url(here)})}"), status_code=303)
-        return PlainTextResponse("Log in first.", status_code=401)  # a redirected POST would lose its form
+    # ---- headers --------------------------------------------------------------
 
     @app.middleware("http")
-    async def _allowed_host(request: Request, call_next):
-        claimed = (request.headers.get("host") or "").strip().lower()
-        try:
-            host = urlsplit(f"//{claimed}").hostname
-        except ValueError:
-            host = None
-        if host not in LOCAL_HOSTS and claimed not in settings.allowed_hosts:
-            return PlainTextResponse("This page only answers on localhost or METRICS_ALLOWED_HOSTS.", status_code=403)
-        if request.method == "POST":
-            origin = request.headers.get("origin") or request.headers.get("referer")
-            if origin is not None:
-                try:
-                    same = urlsplit(origin).netloc.lower() == claimed
-                except ValueError:
-                    same = False
-                if not same:
-                    return PlainTextResponse("Cross-site request refused.", status_code=403)
+    async def _security_headers(request: Request, call_next):
         response = await call_next(request)
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "same-origin")
@@ -166,10 +133,6 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
                                     "default-src 'self'; img-src 'self' data:; style-src 'self'; style-src-attr 'unsafe-inline'; script-src 'self'; "
                                     "frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
         return response
-
-    def safe_next(value: Any) -> str:
-        value = str(value or "/")
-        return value if value.startswith("/") and not value.startswith("//") and "\\" not in value else "/"
 
     def redirect(where: str, **flash: str) -> RedirectResponse:
         # The message goes before any #anchor: after it, it was part of the fragment and the
@@ -185,47 +148,11 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
         context.setdefault("nav", name.removesuffix(".html"))
         return templates.TemplateResponse(request, name, context, status_code=http_status)
 
-    # ---- login ----------------------------------------------------------------
+    # ---- health ---------------------------------------------------------------
 
     @app.get("/healthz")
     async def healthz():
         return PlainTextResponse("ok")
-
-    @app.get("/login", response_class=HTMLResponse)
-    async def login_page(request: Request):
-        back = safe_next(request.query_params.get("next"))
-        if logged_in(request):
-            return redirect(back)
-        return page(request, "login.html", next=back)
-
-    @app.post("/login")
-    async def login(request: Request):
-        form = await request.form()
-        back = safe_next(form.get("next"))
-        address = request.client.host if request.client else "unknown"
-        if wait := throttle.wait_seconds(address):
-            minutes = max(1, round(wait / 60))
-            return redirect(f"/login?{urlencode({'next': back})}",
-                            error=f"Too many wrong passwords. Try again in {minutes} minute{'s' if minutes != 1 else ''}.")
-        password = str(form.get("password") or "")
-        # scrypt is slow on purpose; off the event loop so other pages carry on.
-        if not await asyncio.to_thread(auth.verify_password, password, settings.metrics_password_hash):
-            throttle.failed(address)
-            log.warning("Wrong password for the dashboard from %s", address)
-            return redirect(f"/login?{urlencode({'next': back})}", error="Wrong password.")
-        throttle.succeeded(address)
-        response = redirect(back)
-        response.set_cookie(auth.COOKIE_NAME,
-                            auth.make_session(settings.metrics_session_secret.strip(), settings.metrics_password_hash, time.time()),
-                            max_age=auth.SESSION_DAYS * 86400, httponly=True, samesite="lax",
-                            secure=request.url.scheme == "https", path="/")
-        return response
-
-    @app.post("/logout")
-    async def logout():
-        response = redirect("/login", msg="Logged out.")
-        response.delete_cookie(auth.COOKIE_NAME, path="/")
-        return response
 
     # ---- dashboard ----------------------------------------------------------------
 

@@ -8,7 +8,7 @@ from hub.metrics.insights import comments as cm
 from tests.metrics.dashboard_seed import NOW as SEED_NOW
 from tests.metrics.test_puller import FakePosting, post, rows
 from tests.metrics.test_puller import run as run_posting
-from tests.metrics.test_web import login, site  # noqa: F401 (the fixture)
+from tests.metrics.test_web import site  # noqa: F401 (the fixture)
 from tests.metrics.test_youtube_puller import FakeGoogle, video
 from tests.metrics.test_youtube_puller import run as run_youtube
 
@@ -119,7 +119,6 @@ def test_tone_words_talk_and_regulars_count_others_only():
 
 async def test_the_comments_page_shows_questions_escaped(site):  # noqa: F811
     client, s, engine, _ = site
-    await login(client)
     assert "No comments in this view yet" in (await client.get("/comments")).text
     async with engine.begin() as conn:
         item = (await conn.execute(text("SELECT id FROM content_item WHERE external_id = 'vShort1'"))).scalar()
@@ -139,6 +138,5 @@ async def test_the_comments_page_shows_questions_escaped(site):  # noqa: F811
 @pytest.mark.parametrize("path", ["/comments", "/comments?where=bluesky", "/comments?period=all", "/admin"])
 async def test_the_comment_pages_render(site, path):  # noqa: F811
     client, *_ = site
-    await login(client)
     r = await client.get(path)
     assert r.status_code == 200 and "Traceback" not in r.text

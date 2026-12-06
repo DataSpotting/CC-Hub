@@ -8,12 +8,12 @@ touching a part, mapping its paths with the table below.
 
 ## Where this stands
 
-**Phases 1 and 2 are done: one repository, one package layout, and all three parts on
-PostgreSQL in one database** (posting in `public`, the curator's tables prefixed `curator_`,
-metrics in a schema of its own, `metrics`; Alembic owns all three). The parts still talk
-over HTTP (`/api/curator/*`, `/api/export/*`), and each still has its own login, settings and
-entry point. Next comes one process (phase 3), then the HTTP calls between parts replaced by
-direct calls.
+**Phases 1 to 3 are done: one repository, one database, one process.** All three parts are
+on PostgreSQL (posting in `public`, the curator's tables prefixed `curator_`, metrics in a
+schema of its own, `metrics`; Alembic owns all three), run as one app (`uvicorn hub.main:app`)
+behind one login, and read one `.env`. The parts still talk to each other over HTTP, now to
+the process itself (`/api/curator/*`, `/api/export/*`). Next is phase 4: those calls become
+direct calls. Phases 4 to 6 wait for the operator.
 
 **The original repositories are never touched**: DataSpotting/CC-SocialPosting,
 CC-NewsCurator, CC-CypherMetrics and CC-CyWebsite (the operator's rule). CC-Hub was built from
@@ -32,6 +32,8 @@ and keeps the page reader (`pagereader/`), which runs on the PC; CC-Hub only cal
 | `migrations/`, `alembic.ini` | CC-SocialPosting's Alembic chain, which becomes the hub's |
 | `hub/curator/` | CC-NewsCurator `curator/` |
 | `hub/metrics/` | CC-CypherMetrics `cypher_metrics/` (its MySQL `migrations/` are in `legacy/metrics/migrations/`) |
+| `hub/main.py`, `hub/core/` | new: the hub's one app, and what the parts share (so far the mount prefix and the guard) |
+| `tests/hub/` | new: the hub as a whole |
 | `tests/{posting,curator,metrics}/` | each app's tests (`curator/tests/` for the curator) |
 | `scripts/{posting,metrics}/` | each app's `scripts/` |
 | `docs/{posting,curator,metrics}/` | each app's `docs/`, README and CLAUDE.md |
@@ -47,9 +49,9 @@ Path anchors that moved with the code:
   package.
 - `hub/metrics/schema.py`: `SQL_DIR` is `migrations/sql/` at the repository root.
 - Scripts in `scripts/<part>/` put the repository root on `sys.path` (`parents[2]`).
-- The curator still finds `.env`, `data/` (photos and rating files), templates and static files
-  from its own package folder (`CURATOR_ROOT`, `hub/curator/`), as before. Its database is
-  `DATABASE_URL`, the same as the posting app's, and so is the metrics app's.
+- All three read the one `.env` at the repository root (`PROJECT_ROOT`). The curator still
+  finds `data/` (photos and rating files), templates and static files from its own package
+  folder (`CURATOR_ROOT`, `hub/curator/`). One `DATABASE_URL` for all three.
 
 ## Environment
 
@@ -58,10 +60,13 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt ruff==0.17.6
 .venv/bin/python -m pytest tests/curator      # needs PostgreSQL, as posting does
 .venv/bin/python -m pytest tests/metrics      # needs PostgreSQL too
 .venv/bin/python -m pytest tests/posting      # needs PostgreSQL on 127.0.0.1:5433, user hub/devpass
-.venv/bin/ruff check hub/posting hub/curator scripts/posting tests/curator migrations
+.venv/bin/python -m pytest tests/hub          # the hub as one app; no database of its own
+.venv/bin/python -m pytest                    # all four, in one run
+.venv/bin/ruff check hub/posting hub/curator hub/core hub/main.py scripts/posting tests/curator tests/hub migrations
+.venv/bin/alembic upgrade head && .venv/bin/uvicorn hub.main:app --port 8080   # the hub, with .env filled in
 ```
 
-Run the suites one part at a time; each has its own `conftest.py` and database.
+Each part's suite has its own `conftest.py` and database; they also run together.
 
 The posting suite creates and drops `hub_posting_test` itself (`TEST_DB_NAME`), with the
 `citext`, `unaccent` and `vector` extensions, and the curator's `hub_curator_test`
@@ -220,6 +225,81 @@ this wins.
 - **Tests**: one database for the run, a schema per test (nothing to clean between tests).
   The seed scripts and schema tests were written for pymysql's cursor; `tests/metrics/syncdb.py`
   keeps that shape over asyncpg, in a thread of its own so it works inside an async test.
+
+## One process (phase 3)
+
+**`hub/main.py` is the app**: a Starlette root that mounts the curator at `/curator`, the
+metrics dashboard at `/metrics`, and posting at the root (a `Mount("")`, last, so it takes
+every address the others do not; the plan's `/posting/` prefix is not done yet, so the posting
+app's many absolute addresses and the curator's links into Compose are unchanged).
+
+- **Mounted, not made into routers** (the plan said routers). Each part keeps its own
+  middleware, error handlers, static files and Jinja environment, and its tests still run it
+  on its own at `/`. Routers would have put the curator's middleware on posting's pages.
+- **A part's addresses carry its prefix through `hub/core/mount.py`.** Starlette puts the
+  prefix in the request's `root_path`; `RootPathMiddleware` (outermost in each part) keeps it
+  in a context variable. Templates write `{{ ROOT() }}/sources`; `static_url`, the redirect
+  helpers (`_redirect`, metrics' `redirect`), metrics' `make_link` and the curator's one fetch
+  (`document.body.dataset.root`) go through `mount.url`, which leaves alone an address that
+  already carries the prefix (a `next` field filled in from the page's own address). A form's
+  hidden `back`/`next` values are written without it and get it when redirected to. Checks on
+  the path inside a part use `mount.route_path`, because `request.url.path` includes the
+  prefix. On its own the prefix is "" and every address is as before. `tests/*/test_mounted.py`
+  check that a mounted page links only inside its prefix.
+- **One lifespan.** Starlette runs no mounted app's lifespan, so the hub's runs posting's
+  (scheduler, advisory lock, reclaim), then the curator's (its scheduler), then starts the
+  metrics pull loop (`hub.metrics.run.serve`) as a task, having checked its tables first so
+  missing ones stop the hub as they stopped the metrics container. Shutdown is the reverse;
+  a loop that dies is logged, never a reason to stop posting.
+- **The parts still call each other over HTTP, to the process itself** (until phase 4): metrics
+  pulls `http://127.0.0.1:8080` and `.../curator` (its defaults now), the curator hands posts to
+  `DROPLET_URL=http://127.0.0.1:8080`. `CURATOR_ORIGIN` is the curator page's address
+  (`.../curator`): posting's header links to it, and the meme popup posts back to it, where only
+  its origin counts (`postMessage` reads the origin of the URL it is given).
+- **Header links.** Metrics' `POSTING_APP_URL` defaults to `/` and `CURATOR_APP_URL` to
+  `/curator`; `_header_link` keeps posting's root as "" (a link), None hides one. The curator
+  and posting read `METRICS_URL=/metrics`.
+
+**One settings file** (`.env` at the root, `.env.example`): each part's settings class reads
+it, each key once. Where two parts named one thing differently, the hub's name wins and the old
+one still works: the metrics part reads `METRICS_API_TOKEN` for both its tokens (never
+`CURATOR_API_TOKEN`, which is the curator's key to posting); posting's A/B wording and meme
+ideas use `DRAFT_MODEL`, else `OLLAMA_MODEL` (`settings.writing_model`), as the curator's drafts
+do. `tests/hub/test_settings.py` pins both.
+
+**One login and one guard** (`hub/core/guard.py`, `HubGuard`, outermost in the hub):
+- **Posting's login is the hub's**: Argon2 `ADMIN_PASSWORD_HASH`, its throttle, its
+  `smp_session` cookie. The guard asks it for `/curator/...` and `/metrics/...`: a page without
+  it goes to posting's `/login?next=` (which returns there), a POST or a part's `/api/` call
+  gets a 401. Open: each part's `/healthz` and `/static/`, and the curator's `/api/export/`,
+  which checks its own token. Posting still guards its own routes itself, as before. The
+  curator's and the metrics app's own logins are gone: `auth.py`, the login pages,
+  `CURATOR_PASSWORD_HASH`/`SESSION_SECRET`, `METRICS_PASSWORD_HASH`/`SESSION_SECRET`,
+  `curator hash-password`, `curator serve`, `python -m hub.metrics.web`, and
+  `scripts/metrics/dashboard_setup.py` (`scripts/posting/gen_secrets.py` makes
+  `METRICS_SECRET_KEY` now). Their Log out buttons post to posting's `/logout`, shown only when
+  mounted. Metrics keeps its security headers (CSP and the rest).
+- **Hosts and origins for the whole hub**: only `localhost`/`127.0.0.1`/`::1` or an entry of
+  `ALLOWED_HOSTS`, matched whole with its port (the curator's DNS-rebinding guard; it replaces
+  `CURATOR_ALLOWED_HOSTS` and `METRICS_ALLOWED_HOSTS`); an unsafe method whose Origin or Referer
+  names another host:port is refused. Posting gains both: behind Cloudflare it had only
+  SameSite cookies and nginx. The hub's calls to itself send neither header and use 127.0.0.1.
+  The curator's export no longer needs its "any Host with the token" exception: metrics
+  calls it on 127.0.0.1.
+- **The session cookie is Secure only over https**, read from the request (it followed
+  `PUBLIC_BASE_URL` before, `cookies_secure` is gone): the hub is plain http on the home
+  network and WireGuard, and a Secure cookie would never come back.
+
+**Tests after phase 3** (one run of all four, PostgreSQL 16): posting 1,552, curator 656,
+metrics 231, hub 34, all passing. The curator lost the tests of its own login, host check,
+`hash-password` and export exception (19 in all) and gained 5 of its pages under the prefix;
+metrics lost its 6 login and setup-script tests and gained 17 mounted-page tests. Every case
+of a removed host or cross-site test is in `tests/hub/test_guard.py`, against the hub. A
+uvicorn run against a migrated scratch database checked the same by hand: one login, then
+every part answers, and a wrong Host or a cross-site POST gets a 403.
+
+**Fixed on the way:** the metrics app put a message after an `#anchor` (`/admin#keys?error=`),
+so the page never showed it; its header hid the Posting link once posting was at "/".
 
 ## Decided by the operator (2026-12-06)
 

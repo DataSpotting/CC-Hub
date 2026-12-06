@@ -59,6 +59,10 @@ class Settings(BaseSettings):
     # ever; this caps them all, at the cost that such a guesser can keep the
     # login shut for everyone while it lasts -- a lockout beats a guessed password.
     login_max_attempts_overall: int = 30
+    #: Addresses the hub answers on besides localhost, exactly as the browser's address bar
+    #: shows them, port included and comma-separated (192.168.1.208:8001). Matched whole by
+    #: ``hub.core.guard``: anything else is refused, as the curator page refused it.
+    allowed_hosts: str = ""
     # Bearer token the news curator (a separate program on the operator's PC)
     # sends to hand over approved posts. Empty turns that API off entirely.
     curator_api_token: str = ""
@@ -181,9 +185,8 @@ class Settings(BaseSettings):
             return True  # a hostname; assume it resolves publicly
 
     @property
-    def cookies_secure(self) -> bool:
-        """Only mark the session cookie Secure when we're actually on HTTPS."""
-        return self.public_base_url.startswith("https://")
+    def allowed_host_set(self) -> set[str]:
+        return {h.strip().lower() for h in self.allowed_hosts.split(",") if h.strip()}
 
     @property
     def generated_dir(self) -> Path:

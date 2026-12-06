@@ -25,8 +25,8 @@
       <a href="{{ ROOT() }}/sources" class="{{ 'active' if current.startswith('/sources') }}">Sources &amp; topics</a>
       {% for name, url in other_apps() %}<a href="{{ url }}/" class="other-app" rel="noopener">{{ name }} ↗</a>{% endfor %}
     </nav>
-    {% if login_enabled() %}
-    <form method="post" action="{{ ROOT() }}/logout" class="logout"><button type="submit" class="btn btn-ghost btn-sm">Log out</button></form>
+    {% if ROOT() %}{# the hub's login is posting's; on its own (tests) there is none #}
+    <form method="post" action="/logout" class="logout"><button type="submit" class="btn btn-ghost btn-sm">Log out</button></form>
     {% endif %}
     {% endblock %}
   </header>

@@ -8,7 +8,6 @@
 <link rel="stylesheet" href="{{ static_url('app.css') }}">
 </head>
 <body data-root="{{ ROOT() }}">
-{% if nav != "login" %}
 <header class="top"><div class="bar">
   <a class="brand" href="{{ ROOT() }}/">CypherMetrics</a>
   <nav class="main" aria-label="Pages">
@@ -25,12 +24,11 @@
     <a href="{{ ROOT() }}/admin" {% if nav == "admin" %}aria-current="page"{% endif %}>Admin</a>
   </nav>
   <nav class="apps" aria-label="The other apps">
-    {% if POSTING_URL %}<a href="{{ POSTING_URL }}/" rel="noopener">Posting ↗</a>{% endif %}
-    {% if CURATOR_URL %}<a href="{{ CURATOR_URL }}/" rel="noopener">Curator ↗</a>{% endif %}
+    {% if POSTING_URL is not none %}<a href="{{ POSTING_URL }}/" rel="noopener">Posting ↗</a>{% endif %}
+    {% if CURATOR_URL is not none %}<a href="{{ CURATOR_URL }}/" rel="noopener">Curator ↗</a>{% endif %}
   </nav>
-  <form method="post" action="{{ ROOT() }}/logout"><button class="link" type="submit">Log out</button></form>
+  {% if ROOT() %}{# the hub's login is posting's; on its own (tests) there is none #}<form method="post" action="/logout"><button class="link" type="submit">Log out</button></form>{% endif %}
 </div></header>
-{% endif %}
 <main>
 {% if msg %}<div class="flash ok" role="status">{{ msg }}</div>{% endif %}
 {% if error %}<div class="flash err" role="alert">{{ error }}</div>{% endif %}

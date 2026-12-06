@@ -130,14 +130,6 @@ async def test_reject_with_the_tick_records_a_rating(web, session):
     assert "Old news" in page.text
 
 
-async def test_cross_site_approve_is_refused(web, session, droplet):
-    post = await _draft(session)
-    response = await web.post(f"/posts/{post.id}/approve", data=form(),
-                              headers={"origin": "https://evil.example"})
-    assert response.status_code == 403
-    assert (await fresh(session, post.id)).status == "draft"
-
-
 async def test_draft_a_post_from_the_articles_page(web, session, monkeypatch, droplet, ollama_on):
     from hub.curator import drafting
 
@@ -278,14 +270,6 @@ async def test_cancel_from_the_scheduled_tab_returns_it_to_drafts(web, session, 
     assert droplet.posts[100]["status"] == "cancelled"
     page = await web.get("/posts")
     assert f'id="p{post_id}"' in page.text
-
-
-async def test_cross_site_schedule_is_refused(web, session, droplet):
-    post = await _draft(session)
-    response = await web.post(f"/posts/{post.id}/schedule", data=form(when="1h"),
-                              headers={"origin": "https://evil.example"})
-    assert response.status_code == 403
-    assert (await fresh(session, post.id)).status == "draft"
 
 
 # --- Character counts and photos ---

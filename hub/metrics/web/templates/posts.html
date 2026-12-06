@@ -10,7 +10,7 @@
       Each post counts at its latest reading (taken 1, 7, 15 and 30 days after it went out), from this morning's copy.
       Interactions are likes, reposts, replies, quotes and saves.
       {% if not platform %}A post sent to several platforms counts once here; the Platforms table below still counts each platform.{% endif %}
-      {% if POSTING_URL %}Problems with posting (failures, removed posts, tokens) are on the <a href="{{ POSTING_URL }}/results" rel="noopener">posting app's Results page ↗</a>.{% endif %}</p>
+      {% if POSTING_URL is not none %}Problems with posting (failures, removed posts, tokens) are on the <a href="{{ POSTING_URL }}/results" rel="noopener">posting app's Results page ↗</a>.{% endif %}</p>
   </div>
 </div>
 <div class="filters">

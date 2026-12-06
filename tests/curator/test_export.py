@@ -5,7 +5,7 @@ from datetime import timedelta
 
 import pytest
 
-from hub.curator import auth, export
+from hub.curator import export
 from hub.curator import web as web_module
 from hub.curator.models import ArticleRating, ArticleScore, PublishedPost
 from tests.curator.conftest import NOW, make_article, make_rated_source
@@ -16,10 +16,8 @@ AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
 @pytest.fixture
 def configured(settings, monkeypatch):
-    """The export on, and the page behind a login as on the home server."""
-    on = settings.model_copy(update={
-        "metrics_api_token": TOKEN, "curator_password_hash": auth.hash_password("pw-0123456789"),
-        "curator_session_secret": "s" * 40, "curator_allowed_hosts": "192.168.1.208:8001"})
+    """The export on. Who else may reach the page is the hub's guard's business (tests/hub)."""
+    on = settings.model_copy(update={"metrics_api_token": TOKEN})
     monkeypatch.setattr(web_module, "get_settings", lambda: on)
     monkeypatch.setattr(export, "get_settings", lambda: on)
     return on
@@ -76,12 +74,3 @@ async def test_only_posts_the_posting_app_has_are_listed_and_pages_follow_the_id
     assert first["items"][0]["rating"] is None and first["items"][0]["kind"] == "summary" and first["items"][0]["edited"] is False
     rest = (await web.get(f"/api/export/posts?after_id={first['next_after_id']}", headers=AUTH)).json()
     assert [i["droplet_post_id"] for i in rest["items"]] == [43] and rest["more"] is False
-
-
-async def test_the_metrics_app_may_call_it_by_its_docker_name_but_only_with_the_token(web, session, configured):
-    await _story(session)
-    inside = {"Host": "curator:8001"}
-    assert (await web.get("/api/export/posts", headers={**inside, **AUTH})).status_code == 200
-    assert (await web.get("/api/export/posts", headers=inside)).status_code == 403  # the Host guard, as for any page
-    assert (await web.get("/posts", headers={**inside, **AUTH})).status_code == 403  # the token opens the export only
-    assert (await web.get("/posts", headers=AUTH)).status_code == 303  # and is not a login

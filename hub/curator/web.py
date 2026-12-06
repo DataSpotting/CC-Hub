@@ -1,15 +1,8 @@
 """The curator's web page: rank, rate, draft and approve posts, manage sources.
 
-Without a password it answers on localhost only. Being on localhost is not
-the same as being private, though -- any web page open in the same browser
-can submit a form to http://127.0.0.1:8001, and a DNS-rebinding page can even
-read the answers. ``_local_only`` refuses both: requests must name a local
-Host (or, with a login, one in ``CURATOR_ALLOWED_HOSTS``), and a POST that
-says where it came from must have come from here.
-
-With ``CURATOR_PASSWORD_HASH`` set, ``_login_required`` asks for the password
-before every page and every POST: on the home server the page is reachable
-from the whole network, AI agents on the PC included.
+Mounted by the hub at /curator (``hub.main``). The hub's guard (``hub.core.guard``) decides
+who reaches it: the hosts it answers, cross-site posts, and posting's login, which is the
+curator's too. Nothing here checks them again.
 """
 
 from __future__ import annotations
@@ -40,7 +33,6 @@ from hub.core import mount
 from hub.core.mount import ROOT, RootPathMiddleware, route_path
 from hub.curator import (
     ab,
-    auth,
     database,
     drafting,
     email_feed,
@@ -117,7 +109,6 @@ logger = logging.getLogger(__name__)
 WEB_SEARCH_SOURCE = "Web search"
 
 HERE = Path(__file__).resolve().parent
-LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
 #: The run buttons. Scoring has no button of its own: Catch up
 #: (``/run/catch-up``) runs it, once a day, and "Score now" does one article.
 RUN_STAGES = {
@@ -175,7 +166,6 @@ templates.env.globals["unscored_reason"] = scoring.unscored_reason
 templates.env.globals["latest_reading"] = posting.latest_reading
 templates.env.globals["droplet_origin"] = lambda: droplet_origin(get_settings())
 templates.env.globals["compose_url"] = lambda tool, **kw: compose_url(get_settings(), tool, **kw)
-templates.env.globals["login_enabled"] = lambda: get_settings().login_enabled
 # The other two apps, linked from the header. Only the posting app's *public* address is a link
 # a browser can open (DROPLET_URL may be Docker-internal); blank hides a link.
 templates.env.globals["email_enabled"] = lambda: bool(get_settings().email_feed_url.strip())
@@ -227,79 +217,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="News Curator", lifespan=lifespan, docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
-app.add_middleware(RootPathMiddleware)  # last added is outermost: before the guards below
+app.add_middleware(RootPathMiddleware)
 app.include_router(export.router)
-
-
-def _host_of(value: str | None) -> str | None:
-    if not value:
-        return None
-    try:
-        return urlsplit(value if "//" in value else f"//{value}").hostname
-    except ValueError:
-        return None
-
-
-#: Reached without logging in: the login itself, the stylesheet it uses, and
-#: Docker's health check, which learns nothing but "up".
-OPEN_PATHS = {"/login", "/healthz"}
-login_throttle = auth.LoginThrottle()
-
-
-def _logged_in(request: Request) -> bool:
-    settings = get_settings()
-    return auth.session_valid(
-        request.cookies.get(auth.COOKIE_NAME), settings.curator_session_secret.strip(),
-        settings.curator_password_hash, time.time(),
-    )
-
-
-# Registered before ``_local_only`` so that it runs after it: a request for a
-# wrong Host is refused before it is asked to log in.
-@app.middleware("http")
-async def _login_required(request: Request, call_next):
-    path = route_path(request)
-    # The export carries its own token (the metrics app runs unattended); its route checks it.
-    if (not get_settings().login_enabled or path in OPEN_PATHS
-            or path.startswith((export.PREFIX, "/static/")) or _logged_in(request)):
-        return await call_next(request)
-    if request.method in ("GET", "HEAD") and not path.startswith("/api/"):
-        here = path + (f"?{request.url.query}" if request.url.query else "")
-        return RedirectResponse(mount.url(f"/login?{urlencode({'next': mount.url(here)})}"), status_code=303)
-    # A form or a script's call is never redirected: a POST would be lost on
-    # the way, and a script wants a status, not a login page.
-    return PlainTextResponse("Log in first.", status_code=401)
-
-
-@app.middleware("http")
-async def _local_only(request: Request, call_next):
-    settings = get_settings()
-    claimed_host = (request.headers.get("host") or "").strip().lower()
-    host = _host_of(claimed_host)
-    # The metrics app calls the export by its Docker name (curator:8001). The Host check is a guard
-    # against browsers (DNS rebinding); a request that carries the export's token is not a browser
-    # page reading answers it should not, so it need not be listed in CURATOR_ALLOWED_HOSTS.
-    if request.method == "GET" and route_path(request).startswith(export.PREFIX) and export.token_ok(request):
-        return await call_next(request)
-    # Other hosts only with a login: they are how the page is reached from
-    # other machines. Matched whole, port included, as the browser sends it.
-    allowed = host in LOCAL_HOSTS or (settings.login_enabled and claimed_host in settings.allowed_hosts)
-    if not allowed:
-        return PlainTextResponse("This page only answers on localhost or CURATOR_ALLOWED_HOSTS.",
-                                 status_code=403)
-    if request.method == "POST":
-        # Browsers send Origin on every cross-site POST; Referer as a fallback.
-        # Compared host *and port*: another dev server on localhost:3000 is a
-        # different site too. "null" is what a sandboxed or file:// page sends.
-        claimed = request.headers.get("origin") or request.headers.get("referer")
-        if claimed is not None:
-            try:
-                same = urlsplit(claimed).netloc == request.headers.get("host")
-            except ValueError:
-                same = False
-            if not same:
-                return PlainTextResponse("Cross-site request refused.", status_code=403)
-    return await call_next(request)
 
 
 # --- Helpers -----------------------------------------------------------------
@@ -588,59 +507,6 @@ async def score_now(article_id: int, request: Request,
 @app.get("/healthz")
 async def healthz():
     return PlainTextResponse("ok")
-
-
-@app.get("/login", response_class=HTMLResponse)
-async def login_page(request: Request):
-    q = request.query_params
-    back = _safe_next(q.get("next"))
-    if not get_settings().login_enabled or _logged_in(request):
-        return RedirectResponse(mount.url(back), status_code=303)
-    return templates.TemplateResponse(
-        request, "login.html", {"next": back, "msg": q.get("msg"), "error": q.get("error")}
-    )
-
-
-@app.post("/login")
-async def login(request: Request):
-    settings = get_settings()
-    form = await request.form()
-    back = _safe_next(form.get("next"))
-    if not settings.login_enabled:
-        return _redirect(back)
-    address = request.client.host if request.client else "unknown"
-    wait = login_throttle.wait_seconds(address)
-    if wait:
-        minutes = max(1, round(wait / 60))
-        return _redirect(f"/login?{urlencode({'next': back})}",
-                         error=f"Too many wrong passwords. Try again in {minutes} minute{'s' if minutes != 1 else ''}.")
-    password = str(form.get("password") or "")
-    # scrypt takes a while on purpose; off the event loop so the page and the
-    # schedule carry on meanwhile.
-    if not await asyncio.to_thread(auth.verify_password, password, settings.curator_password_hash):
-        login_throttle.failed(address)
-        logger.warning("Wrong password for the curator page from %s", address)
-        return _redirect(f"/login?{urlencode({'next': back})}", error="Wrong password.")
-    login_throttle.succeeded(address)
-    response = _redirect(back)
-    response.set_cookie(
-        auth.COOKIE_NAME,
-        auth.make_session(settings.curator_session_secret.strip(), settings.curator_password_hash, time.time()),
-        max_age=auth.SESSION_DAYS * 86400,
-        httponly=True,
-        samesite="lax",
-        # Only over https: on plain http a Secure cookie is never sent back.
-        secure=request.url.scheme == "https",
-        path="/",
-    )
-    return response
-
-
-@app.post("/logout")
-async def logout(request: Request):
-    response = _redirect("/login" if get_settings().login_enabled else "/", msg="Logged out.")
-    response.delete_cookie(auth.COOKIE_NAME, path="/")
-    return response
 
 
 # --- Running the cycle -----------------------------------------------------------

@@ -224,30 +224,6 @@ async def test_rate_never_redirects_off_site(web, session, next_url):
     assert response.headers["location"].startswith("/?msg=")
 
 
-@pytest.mark.parametrize(
-    "headers",
-    [
-        {"origin": "https://evil.example"},
-        {"origin": "null"},
-        {"origin": "http://127.0.0.1:3000"},  # another local site is another site
-        {"referer": "https://evil.example/page"},
-    ],
-)
-async def test_cross_site_posts_are_refused(web, session, headers):
-    source = await make_source(session)
-    article = await make_article(session, source)
-    response = await web.post(f"/articles/{article.id}/rate",
-                              data={"interest": "3", "factuality": "3"}, headers=headers)
-    assert response.status_code == 403
-    assert await session.scalar(select(func.count(ArticleRating.id))) == 0
-
-
-async def test_non_local_host_is_refused(web):
-    # What a DNS-rebinding page would send.
-    response = await web.get("/", headers={"host": "attacker.example:8001"})
-    assert response.status_code == 403
-
-
 async def test_add_source_validates(web, session):
     bad = await web.post("/sources/add", headers=LOCAL, data={
         "name": "Evil", "source_type": "rss", "target": "javascript:alert(1)"})

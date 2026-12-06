@@ -6,7 +6,7 @@ from sqlalchemy import text as sql
 
 from hub.metrics.insights import emotions, text
 from hub.metrics.insights import posts as ps
-from tests.metrics.test_web import login, scalar, site  # noqa: F401  (site is a fixture)
+from tests.metrics.test_web import scalar, site  # noqa: F401  (site is a fixture)
 
 TZ = ZoneInfo("America/Chicago")
 
@@ -135,7 +135,6 @@ async def test_posts_are_loaded_from_the_copy_with_their_latest_reading_and_remo
 
 async def test_the_posts_page_narrows_by_what_is_clicked(site):  # noqa: F811
     client, *_ = site
-    await login(client)
     page = (await client.get("/posts?period=90")).text
     for expected in ("Best times to post", "Post types", "Emotions", "What works", "Hashtags", "Threads topics", "#labor",
                      "Interaction mix", "When the interactions come in", "How often to post", "Per 1,000 followers"):
@@ -152,7 +151,6 @@ async def test_the_posts_page_narrows_by_what_is_clicked(site):  # noqa: F811
 
 async def test_the_weekly_brief_lists_weeks_and_opens_one(site):  # noqa: F811
     client, *_ = site
-    await login(client)
     listing = (await client.get("/brief")).text
     assert "Weekly brief" in listing
     first = await scalar(site[2], "SELECT MIN(published_at) FROM content_item c JOIN account a ON a.id = c.account_id "
@@ -165,7 +163,6 @@ async def test_the_weekly_brief_lists_weeks_and_opens_one(site):  # noqa: F811
 
 async def test_the_header_links_to_the_other_two_apps(site):  # noqa: F811
     client, *_ = site
-    await login(client)
     page = (await client.get("/")).text
     # The hub's own parts: posting at the root, the curator under /curator.
     assert 'href="/"' in page and 'href="/curator/"' in page

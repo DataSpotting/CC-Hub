@@ -26,8 +26,9 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from hub.core import tones as summary_tones
 from hub.posting.models import ScheduledPost
-from hub.posting.services import article_text, ollama, summary_tones
+from hub.posting.services import article_text, ollama
 
 #: The operator's length, whatever the platforms: where one allows less
 #: (Bluesky's 300) Compose offers to send it as a thread.

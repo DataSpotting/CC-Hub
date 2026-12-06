@@ -19,7 +19,7 @@ much; cutting a sentence mid-way would put words in the outlet's mouth.
 
 A **summary** is different in what it reads and how long it is: the article's
 full text (``curator.fulltext``), written as a briefing of up to
-``SUMMARY_MAX`` characters in a tone the operator picks (``curator.tones``),
+``SUMMARY_MAX`` characters in a tone the operator picks (``hub/core/tones.py``),
 and checked for list lines and numbers the article does not give.
 """
 
@@ -38,7 +38,8 @@ import httpx
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from hub.curator import fulltext, links, threads, tones
+from hub.core import tones
+from hub.curator import fulltext, links, threads
 from hub.curator.collection import get_state, set_state
 from hub.curator.config import CuratorSettings
 from hub.curator.models import (

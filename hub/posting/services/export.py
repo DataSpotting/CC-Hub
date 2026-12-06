@@ -138,7 +138,7 @@ def _post(row: PublishedPost, options: dict | None = None) -> dict[str, Any]:
         "link_urls": _link_urls(row, options),
         # The outlet a curator post credits ("according to ..."); None for any other post.
         "news_source": _news_source(options),
-        # A summary's tone key (services/summary_tones.py), from Compose or the curator; None otherwise.
+        # A summary's tone key (hub/core/tones.py), from Compose or the curator; None otherwise.
         "summary_tone": _summary_tone(options),
     }
 

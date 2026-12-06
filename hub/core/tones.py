@@ -1,9 +1,11 @@
 """The tones a summary can be written in: three styles and six emotions.
 
-**The same list, under the same keys, as the curator's ``curator/tones.py``**: the
-two apps share no code, and a curator summary arrives with its key as
-``summary_tone``, so the metrics app can compare tones across both. Add a tone in
-both, never rename a key -- stored posts carry it (``options.summary_tone``).
+The operator picks one per summary, in the curator's drafts and in posting's "Summarise this
+link". A tone is a label and one instruction to the model; the key is stored on the post (the
+curator's ``PublishedPost.tone``, posting's ``options.summary_tone``, which a curator summary
+arrives as), so the metrics part can say which tones do well. One list for both parts (it was
+two copies kept in step by hand before the hub). Add a tone, never rename a key -- stored posts
+carry it.
 
 An emotion is the account's own voice. The facts and the outlet's credit stay as
 the article has them, so "angry ... according to Reuters" never reads as Reuters

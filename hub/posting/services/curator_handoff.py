@@ -35,6 +35,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from hub.core import tones as summary_tones
 from hub.posting.config import settings
 from hub.posting.models import (
     EngagementSnapshot,
@@ -43,7 +44,7 @@ from hub.posting.models import (
     PublishedPost,
     ScheduledPost,
 )
-from hub.posting.services import post_check, posting_service, summary_tones
+from hub.posting.services import post_check, posting_service
 from hub.posting.services.content_builder import (
     TOPIC_FORBIDDEN,
     extras_for,
@@ -162,7 +163,7 @@ class CuratorPost(BaseModel):
     thread_link: Literal["first", "last"] = "first"
     ab: CuratorAB | None = None
     #: A summary's tone, as the curator's ``curator/tones.py`` names it (the same keys
-    #: as ``services/summary_tones.py``). An unknown key is dropped, not refused: it
+    #: as ``hub/core/tones.py``). An unknown key is dropped, not refused: it
     #: only labels the post for the metrics app.
     summary_tone: str | None = Field(default=None, max_length=20)
     validate_only: bool = False

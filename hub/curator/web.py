@@ -29,7 +29,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from hub.core import mount
+from hub.core import mount, tones
 from hub.core.mount import POSTING_PREFIX, ROOT, RootPathMiddleware, route_path
 from hub.curator import (
     ab,
@@ -44,7 +44,6 @@ from hub.curator import (
     scoring,
     stories,
     threads,
-    tones,
 )
 from hub.curator import articles as article_service
 from hub.curator import bubble as bubble_view

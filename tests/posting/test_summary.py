@@ -12,9 +12,10 @@ import httpx
 import pytest
 from sqlalchemy import select
 
+from hub.core import tones as summary_tones
 from hub.posting.config import settings
 from hub.posting.models import ScheduledPost
-from hub.posting.services import article_text, ollama, summary, summary_tones
+from hub.posting.services import article_text, ollama, summary
 from tests.posting import test_ab_wording, test_curator
 
 client = test_ab_wording.client

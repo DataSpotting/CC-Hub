@@ -1,7 +1,6 @@
-"""Pulling from a fake of the posting app's /api/export/*, into a real database."""
+"""Pulling from a fake of posting's export pages (``hub/posting/services/export.py``), into a real database."""
 from datetime import datetime
 
-import httpx
 import pytest
 from sqlalchemy import text
 
@@ -13,30 +12,26 @@ NOW = datetime(2026, 10, 28, 12, 0)
 
 
 class FakePosting:
-    """Serves the lists the real routes would, paged by after_id, filtered by since."""
+    """Serves the lists the real export would, paged by after_id, filtered by since.
+
+    ``down`` makes every page fail as posting's database being unreachable would."""
 
     def __init__(self):
         self.posts, self.engagement, self.followers, self.comments, self.tests = [], [], [], [], []
         self.calls = []
+        self.down = False
 
-    def transport(self):
-        return httpx.MockTransport(self.handle)
-
-    def handle(self, request):
-        if request.headers.get("authorization") != "Bearer test-token":
-            return httpx.Response(401, json={"detail": "Wrong or missing metrics token."})
-        name = request.url.path.rsplit("/", 1)[1]
-        if name == "ping":
-            return httpx.Response(200, json={"ok": True})
-        q = request.url.params
-        self.calls.append((name, dict(q)))
-        rows = [r for r in getattr(self, name) if r["id"] > int(q.get("after_id", 0))]
-        if "since" in q:
-            key, cut = {"posts": ("posted_at", q["since"]), "comments": ("fetched_at", q["since"])}.get(name, ("day", q["since"][:10]))
+    async def page(self, name, *, after_id, since, limit):
+        if self.down:
+            raise ConnectionRefusedError("posting's database is down")
+        q = {"after_id": str(after_id), "limit": str(limit), **({"since": since} if since else {})}
+        self.calls.append((name, q))
+        rows = [r for r in getattr(self, name) if r["id"] > after_id]
+        if since:
+            key, cut = {"posts": ("posted_at", since), "comments": ("fetched_at", since)}.get(name, ("day", since[:10]))
             rows = [r for r in rows if r[key][:len(cut)] >= cut[:len(r[key])] or r[key] >= cut]
-        limit = int(q.get("limit", 500))
         page, more = rows[:limit], len(rows) > limit
-        return httpx.Response(200, json={"items": page, "next_after_id": page[-1]["id"] if page else int(q.get("after_id", 0)), "more": more})
+        return {"items": page, "next_after_id": page[-1]["id"] if page else after_id, "more": more}
 
 
 def post(id, platform="bluesky", external_id=None, **over):
@@ -60,7 +55,7 @@ def fake():
 async def run(settings, fake):
     engine = make_engine(settings)
     try:
-        async with PostingClient(settings, transport=fake.transport()) as client:
+        async with PostingClient(settings, source=fake) as client:
             return await Puller(engine, client, settings, now=NOW).run()
     finally:
         await engine.dispose()
@@ -155,24 +150,18 @@ async def test_a_reading_for_an_unknown_post_stops_that_stream_and_keeps_what_ca
     assert report.ok and (await rows(migrated, "SELECT COUNT(*) FROM item_snapshot"))[0][0] == 3
 
 
-async def test_a_wrong_token_is_reported_not_swallowed(migrated, fake):
-    migrated.posting_api_token = "wrong"
+async def test_posting_that_cannot_be_read_is_reported_not_swallowed(migrated, fake):
+    fake.down = True
     engine = make_engine(migrated)
     try:
-        async with PostingClient(migrated, transport=fake.transport()) as client:
-            with pytest.raises(PostingError, match="401"):
-                await client.ping()
+        async with PostingClient(migrated, source=fake) as client:
+            with pytest.raises(PostingError, match="posts: ConnectionRefusedError: posting's database is down"):
+                await anext(client.pages("posts"))
             report = await Puller(engine, client, migrated, now=NOW).run()
     finally:
         await engine.dispose()
     assert "posts" in report.stopped and "engagement" not in report.stopped
     assert (await rows(migrated, "SELECT COUNT(*) FROM content_item"))[0][0] == 0
-
-
-async def test_no_token_means_no_pull(migrated):
-    migrated.posting_api_token = ""
-    with pytest.raises(PostingError, match="POSTING_API_TOKEN"):
-        PostingClient(migrated)
 
 
 async def test_a_post_without_a_platform_id_is_kept_under_its_own_id(migrated, fake):

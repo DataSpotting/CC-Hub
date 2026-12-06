@@ -253,5 +253,5 @@ async def test_a_curator_summary_keeps_its_tone(engine, registered, session):
     posts = (await session.execute(select(ScheduledPost).order_by(ScheduledPost.id))).scalars().all()
     assert [(p.options or {}).get("summary_tone") for p in posts] == ["worried", None]
 
-    from hub.posting.routes import export
+    from hub.posting.services import export
     assert export._summary_tone(posts[0].options) == "worried" and export._summary_tone(None) is None

@@ -1,26 +1,11 @@
-"""The read-only export the metrics app pulls: each handed-over post with its story's context."""
+"""The read-only page the metrics part pulls: each handed-over post with its story's context."""
 from __future__ import annotations
 
 from datetime import timedelta
 
-import pytest
-
 from hub.curator import export
-from hub.curator import web as web_module
 from hub.curator.models import ArticleRating, ArticleScore, PublishedPost
 from tests.curator.conftest import NOW, make_article, make_rated_source
-
-TOKEN = "metrics-export-token-0123456789"
-AUTH = {"Authorization": f"Bearer {TOKEN}"}
-
-
-@pytest.fixture
-def configured(settings, monkeypatch):
-    """The export on. Who else may reach the page is the hub's guard's business (tests/hub)."""
-    on = settings.model_copy(update={"metrics_api_token": TOKEN})
-    monkeypatch.setattr(web_module, "get_settings", lambda: on)
-    monkeypatch.setattr(export, "get_settings", lambda: on)
-    return on
 
 
 async def _story(session, *, rated=True, edited=False, droplet_id=41, kind=None, key="k1"):
@@ -43,18 +28,9 @@ async def _story(session, *, rated=True, edited=False, droplet_id=41, kind=None,
     return post
 
 
-async def test_off_without_a_token_and_refused_with_a_wrong_one(web, settings, monkeypatch):
-    monkeypatch.setattr(export, "get_settings", lambda: settings)
-    assert (await web.get("/api/export/posts", headers=AUTH)).status_code == 503
-    monkeypatch.setattr(export, "get_settings", lambda: settings.model_copy(update={"metrics_api_token": TOKEN}))
-    assert (await web.get("/api/export/posts")).status_code == 401
-    assert (await web.get("/api/export/posts", headers={"Authorization": "Bearer nope"})).status_code == 401
-    assert (await web.get("/api/export/ping", headers=AUTH)).json() == {"ok": True}
-
-
-async def test_a_post_carries_your_rating_the_outlet_and_the_story(web, session, configured):
+async def test_a_post_carries_your_rating_the_outlet_and_the_story(session):
     await _story(session, edited=True)
-    body = (await web.get("/api/export/posts", headers=AUTH)).json()
+    body = await export.posts_page(session)
     assert body["more"] is False and len(body["items"]) == 1
     item = body["items"][0]
     assert item["droplet_post_id"] == 41 and item["kind"] == "article" and item["edited"] is True
@@ -65,12 +41,23 @@ async def test_a_post_carries_your_rating_the_outlet_and_the_story(web, session,
                               "rated_at": NOW.isoformat() + "+00:00"}  # the newest rating only
 
 
-async def test_only_posts_the_posting_app_has_are_listed_and_pages_follow_the_id(web, session, configured):
+async def test_only_posts_the_posting_app_has_are_listed_and_pages_follow_the_id(session):
     await _story(session, droplet_id=None, key="draft")
     await _story(session, rated=False, droplet_id=42, kind="summary", key="k2")
     await _story(session, droplet_id=43, key="k3")
-    first = (await web.get("/api/export/posts?limit=1", headers=AUTH)).json()
+    first = await export.posts_page(session, limit=1)
     assert [i["droplet_post_id"] for i in first["items"]] == [42] and first["more"] is True
     assert first["items"][0]["rating"] is None and first["items"][0]["kind"] == "summary" and first["items"][0]["edited"] is False
-    rest = (await web.get(f"/api/export/posts?after_id={first['next_after_id']}", headers=AUTH)).json()
+    rest = await export.posts_page(session, after_id=first["next_after_id"])
     assert [i["droplet_post_id"] for i in rest["items"]] == [43] and rest["more"] is False
+
+
+async def test_the_metrics_client_reads_this_page_in_process(session):
+    """The metrics part's client against the real page, through the curator's own sessions."""
+    from hub.metrics.curator_client import CuratorClient
+
+    await _story(session, droplet_id=42, key="k2")
+    await _story(session, droplet_id=43, key="k3")
+    async with CuratorClient() as client:
+        pages = [p async for p in client.pages("posts")]
+    assert [i["droplet_post_id"] for p in pages for i in p["items"]] == [42, 43]

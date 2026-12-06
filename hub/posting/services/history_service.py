@@ -18,8 +18,8 @@ operator starts a **history load** from the Results page:
 
 **Followers have no history.** The platforms report only today's count, so
 follower graphs start on the first day this app recorded one. Nothing here
-changes ``/api/export/*``: the new rows and readings reach the metrics app
-through its ordinary pull.
+changes the metrics export (``services/export.py``): the new rows and readings
+reach the metrics part through its ordinary pull.
 """
 
 from __future__ import annotations

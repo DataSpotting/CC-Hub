@@ -42,10 +42,9 @@ from hub.posting.security import current_user
 
 log = logging.getLogger(__name__)
 
-#: Reached without the login: health checks, the files the pages load, and the curator's
-#: export, which checks its own token (the metrics part calls it unattended).
+#: Reached without the login: health checks and the files the pages load.
 OPEN_PATHS = (
-    f"{CURATOR_PREFIX}/healthz", f"{CURATOR_PREFIX}/static/", f"{CURATOR_PREFIX}/api/export/",
+    f"{CURATOR_PREFIX}/healthz", f"{CURATOR_PREFIX}/static/",
     f"{METRICS_PREFIX}/healthz", f"{METRICS_PREFIX}/static/",
 )
 

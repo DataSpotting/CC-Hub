@@ -484,15 +484,6 @@ async def test_the_pull_asks_within_the_pcs_limits(session, on):
     assert all(r.method == "GET" for r in pc.requests)
 
 
-def test_the_feed_token_must_be_its_own_secret(settings):
-    base = settings.model_copy(update={"metrics_api_token": "metrics-abc"})
-    assert not [p for p in base.model_copy(update={"email_feed_token": "feed-own-secret"}).serve_problems()
-                if "EMAIL_FEED_TOKEN" in p]
-    for clash in ("metrics-abc",):
-        problems = base.model_copy(update={"email_feed_token": clash}).serve_problems()
-        assert any("EMAIL_FEED_TOKEN" in p for p in problems)
-
-
 # --- pull times: only after the PC's digest runs ------------------------------------------
 
 

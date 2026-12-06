@@ -1,70 +1,70 @@
-"""Reads the posting app's /api/export/*. Read-only: nothing here writes there."""
+"""Reads posting's pages of posts, readings, followers, comments and A/B tests, in the process
+(``hub/posting/services/export.py``). Read-only: nothing here writes there.
+
+Until the hub's phase 4 this was an HTTP client of posting's ``/api/export/*`` with a token of its
+own (``METRICS_API_TOKEN``); the pages kept their shape, so the puller did not change.
+"""
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from typing import Any
-
-import httpx
+from typing import Any, Protocol
 
 from .config import Settings
 
 
 class PostingError(Exception):
-    """The posting app could not be read; the next run tries again."""
+    """Posting's tables could not be read; the next run tries again."""
 
-    def __init__(self, message: str, status: int | None = None) -> None:
-        super().__init__(message)
-        self.status = status
+
+class Source(Protocol):
+    async def page(self, stream: str, *, after_id: int, since: str | None, limit: int) -> dict[str, Any]: ...
+
+
+class LocalPosting:
+    """Posting in this process: each page in a posting session of its own.
+
+    ``hub.posting.database.SessionLocal`` is read at call time, so the tests' rebinding of it
+    applies here too.
+    """
+
+    async def page(self, stream: str, *, after_id: int, since: str | None, limit: int) -> dict[str, Any]:
+        from hub.posting import database
+        from hub.posting.services import export
+
+        async with database.SessionLocal() as db:
+            return await export.page(db, stream, after_id=after_id, since=since, limit=limit)
 
 
 class PostingClient:
-    def __init__(self, settings: Settings, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
-        if not settings.posting_api_token:
-            raise PostingError("POSTING_API_TOKEN is not set, so there is nothing to pull with.")
+    def __init__(self, settings: Settings, *, source: Source | None = None) -> None:
         self.page_size = settings.posting_page_size
-        self._http = httpx.AsyncClient(
-            base_url=settings.posting_url.rstrip("/"),
-            headers={"Authorization": f"Bearer {settings.posting_api_token}"},
-            timeout=settings.posting_timeout_seconds,
-            transport=transport,
-        )
+        self._source = source or LocalPosting()
 
     async def __aenter__(self) -> PostingClient:
         return self
 
     async def __aexit__(self, *exc) -> None:
-        await self._http.aclose()
+        return None
 
-    async def _get(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
+    async def _page(self, stream: str, after_id: int, since: str | None) -> dict[str, Any]:
         try:
-            response = await self._http.get(path, params=params)
-        except httpx.HTTPError as exc:
-            raise PostingError(f"{path}: {exc.__class__.__name__}: {exc}") from exc
-        if response.status_code != 200:
-            # The body can name a wrong token (401) or an API that is off (503).
-            raise PostingError(f"{path}: HTTP {response.status_code}: {response.text[:200]}", response.status_code)
-        try:
-            return response.json()
-        except ValueError as exc:
-            raise PostingError(f"{path}: answer was not JSON") from exc
-
-    async def ping(self) -> None:
-        await self._get("/api/export/ping", {})
+            return await self._source.page(stream, after_id=after_id, since=since, limit=self.page_size)
+        except Exception as exc:
+            # Posting's database down, or a row its export cannot turn into a page: this stream
+            # stops with the reason and the next run tries again, as an unreachable app did.
+            raise PostingError(f"{stream}: {exc.__class__.__name__}: {exc}") from exc
 
     async def pages(self, stream: str, *, after_id: int = 0, since: str | None = None) -> AsyncIterator[dict[str, Any]]:
-        """Pages of one stream ('posts', 'engagement' or 'followers') from after_id.
+        """Pages of one stream ('posts', 'engagement', 'followers', 'comments' or 'tests') from after_id.
 
-        Each page is the posting app's answer: items, next_after_id, more. The
-        caller stores a page and its cursor together before asking for the next.
+        Each page is posting's answer: items, next_after_id, more. The caller stores a page and
+        its cursor together before asking for the next.
         """
         while True:
-            params: dict[str, Any] = {"after_id": after_id, "limit": self.page_size}
-            if since:
-                params["since"] = since
-            page = await self._get(f"/api/export/{stream}", params)
+            page = await self._page(stream, after_id, since)
             yield page
             if not page.get("more"):
                 return
             if page["next_after_id"] <= after_id:  # would loop forever
-                raise PostingError(f"/api/export/{stream}: cursor did not advance past {after_id}")
+                raise PostingError(f"{stream}: cursor did not advance past {after_id}")
             after_id = page["next_after_id"]

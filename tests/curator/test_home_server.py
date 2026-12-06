@@ -80,12 +80,6 @@ def test_photos_and_rating_files_live_in_the_data_folder(tmp_path, monkeypatch):
     assert run.load_file(Path("mbfc.json")) == []
 
 
-def test_an_email_feed_token_must_be_its_own_secret(settings):
-    assert settings.serve_problems() == []
-    same = _settings(settings, email_feed_token="t" * 20, metrics_api_token="t" * 20)
-    assert any("EMAIL_FEED_TOKEN" in p for p in same.serve_problems())
-
-
 # --- The scoring window --------------------------------------------------------------
 
 

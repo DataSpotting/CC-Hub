@@ -1,11 +1,9 @@
-"""The curator's context for each post: pulled from a fake of its /api/export/posts, joined to the
+"""The curator's context for each post: pulled from a fake of its export page, joined to the
 posting app's posts by the scheduled post id, and turned into What works groups on the Posts page."""
 from datetime import datetime
 
-import httpx
 import pytest
 
-from hub.metrics.config import Settings
 from hub.metrics.curator_client import CuratorClient, CuratorError
 from hub.metrics.curator_puller import CuratorPuller
 from hub.metrics.db import make_engine
@@ -19,23 +17,14 @@ NOW = datetime(2026, 11, 9, 12, 0)
 class FakeCurator:
     def __init__(self):
         self.posts: list[dict] = []
-        self.status = 200
+        self.down = False
 
-    def transport(self):
-        return httpx.MockTransport(self.handle)
-
-    def handle(self, request):
-        if request.headers.get("authorization") != "Bearer curator-token":
-            return httpx.Response(401, json={"detail": "Wrong or missing token."})
-        if self.status != 200:
-            return httpx.Response(self.status, json={"detail": "The export is off: METRICS_API_TOKEN is not set."})
-        if request.url.path.endswith("/ping"):
-            return httpx.Response(200, json={"ok": True})
-        q = request.url.params
-        after, limit = int(q.get("after_id", 0)), int(q.get("limit", 200))
-        page = [p for p in self.posts if p["id"] > after][:limit]
-        more = len([p for p in self.posts if p["id"] > after]) > limit
-        return httpx.Response(200, json={"items": page, "next_after_id": page[-1]["id"] if page else after, "more": more})
+    async def page(self, stream, *, after_id, limit):
+        if self.down:
+            raise ConnectionRefusedError("the curator's database is down")
+        page = [p for p in self.posts if p["id"] > after_id][:limit]
+        more = len([p for p in self.posts if p["id"] > after_id]) > limit
+        return {"items": page, "next_after_id": page[-1]["id"] if page else after_id, "more": more}
 
 
 def item(id, droplet_post_id, **over):
@@ -47,15 +36,10 @@ def item(id, droplet_post_id, **over):
     return {**base, **over}
 
 
-def settings(db: Settings) -> Settings:
-    return Settings(_env_file=None, **{**db.model_dump(), "curator_api_token": "curator-token", "curator_url": "http://curator.test"})
-
-
 async def pull(db, fake):
-    s = settings(db)
-    engine = make_engine(s)
+    engine = make_engine(db)
     try:
-        async with CuratorClient(s, transport=fake.transport()) as client:
+        async with CuratorClient(source=fake) as client:
             return await CuratorPuller(engine, client, now=NOW).run()
     finally:
         await engine.dispose()
@@ -90,11 +74,11 @@ async def test_odd_values_are_dropped_not_stored(migrated):
 
 async def test_a_curator_that_cannot_be_read_stops_with_its_reason(migrated):
     fake = FakeCurator()
-    fake.status = 503
+    fake.down = True
     report = await pull(migrated, fake)
-    assert not report.ok and "METRICS_API_TOKEN is not set" in report.stopped["posts"]
-    with pytest.raises(CuratorError, match="CURATOR_API_TOKEN is not set"):
-        CuratorClient(migrated)
+    assert not report.ok and "the curator's database is down" in report.stopped["posts"]
+    with pytest.raises(CuratorError, match="posts: ConnectionRefusedError"):
+        await anext(CuratorClient(source=fake).pages("posts"))
 
 
 async def test_the_posting_app_s_outlet_is_kept_and_the_story_joins_the_post(migrated):

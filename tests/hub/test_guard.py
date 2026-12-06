@@ -119,9 +119,11 @@ async def test_a_forged_session_is_not_a_login(hub):
     assert (await hub.get("/curator/nope")).status_code == 303
 
 
-async def test_the_curator_export_checks_its_own_token_and_opens_nothing_else(hub):
-    # Not the guard's 303 or 401: the export answers itself (503, as no token is set here).
-    assert (await hub.get("/curator/api/export/ping")).status_code == 503
+async def test_no_export_is_left_open_and_a_bearer_token_opens_nothing(hub):
+    # The exports the metrics part pulled over HTTP are function calls now: the addresses need
+    # the login like any other, and neither part answers them.
+    assert (await hub.get("/curator/api/export/ping")).status_code == 401
+    assert (await hub.get("/api/export/ping")).status_code == 404
     token = {"authorization": "Bearer anything"}
     assert (await hub.get("/curator/posts", headers=token)).status_code == 303
 

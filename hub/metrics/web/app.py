@@ -28,7 +28,6 @@ from .. import eras as era_rules
 from .. import shows as show_rules
 from .. import vault
 from ..config import Settings
-from ..curator_client import CuratorClient, CuratorError
 from ..db import make_engine
 from ..insights import abtests, brief
 from ..insights import comments as cm
@@ -36,7 +35,6 @@ from ..insights import emotions as insight_emotions
 from ..insights import posts as ps
 from ..insights import text as insight_text
 from ..insights import youtube as yti
-from ..posting_client import PostingClient, PostingError
 from ..schedule import next_run
 from ..youtube.client import YouTubeClient, YouTubeError
 from . import charts
@@ -68,10 +66,8 @@ def now_utc() -> datetime:
 
 
 def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
-               youtube_transport: httpx.AsyncBaseTransport | None = None,
-               posting_transport: httpx.AsyncBaseTransport | None = None,
-               curator_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
-    """The app. Tests pass their own engine and fake Google / posting app."""
+               youtube_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
+    """The app. Tests pass their own engine and a fake Google."""
     engine = engine or make_engine(settings)
     tz = settings.tz
 
@@ -730,24 +726,15 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
         nxt = next_run(now_utc(), settings.pull_at, settings.tz)
         return page(request, "admin.html", status=status, counts=counts, keys=keys, problems=problems,
                     can_save=bool(settings.metrics_secret_key.strip()), next_pull=nxt,
-                    configured={"posting": bool(current.posting_api_token), "youtube": current.youtube_configured,
-                                "curator": bool(current.curator_api_token)})
+                    configured={"posting": True, "youtube": current.youtube_configured, "curator": True})
 
     async def check_youtube(candidate: Settings) -> str:
         async with YouTubeClient(candidate, transport=youtube_transport) as client:
             return await client.channel_title()
 
-    async def check_posting(candidate: Settings) -> None:
-        async with PostingClient(candidate, transport=posting_transport) as client:
-            await client.ping()
-
-    async def check_curator(candidate: Settings) -> None:
-        async with CuratorClient(candidate, transport=curator_transport) as client:
-            await client.ping()
-
     @app.post("/admin/keys/{group}")
     async def save_keys(request: Request, group: str):
-        if group not in ("youtube", "posting", "curator"):
+        if group != "youtube":
             return redirect("/admin", error="Unknown key group.")
         form = await request.form()
         entered = {m.name: str(form.get(m.name) or "").strip() for m in vault.MANAGED if m.group == group}
@@ -762,15 +749,8 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
         candidate = current.model_copy(update={vault.BY_NAME[k].field: v for k, v in entered.items()})
         checked = ""
         try:
-            if group == "youtube":
-                checked = f"Google signed in as “{await check_youtube(candidate)}”."
-            elif group == "curator":
-                await check_curator(candidate)
-                checked = "The curator accepted the token."
-            else:
-                await check_posting(candidate)
-                checked = "The posting app accepted the token."
-        except (YouTubeError, PostingError, CuratorError, httpx.HTTPError) as exc:
+            checked = f"Google signed in as “{await check_youtube(candidate)}”."
+        except (YouTubeError, httpx.HTTPError) as exc:
             if not form.get("save_anyway"):
                 return redirect("/admin#keys", error=f"Not saved: the check failed ({exc}). Nothing changed. "
                                                      "Tick “Save even if the check fails” only if the other side is down.")

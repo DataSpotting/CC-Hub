@@ -52,19 +52,6 @@ async def test_tests_are_pulled_whole_and_replaced(migrated):
     assert await rows(migrated, "SELECT COUNT(*) FROM ab_test_member WHERE test_id = 1") == [(0,)]
 
 
-async def test_a_posting_app_without_tests_is_not_a_failed_pull(migrated):
-    class Older(FakePosting):
-        def handle(self, request):
-            if request.url.path.endswith("/tests"):
-                return httpx.Response(404, json={"detail": "Not Found"})
-            return super().handle(request)
-
-    fake = Older()
-    fake.posts = [post(1)]
-    report = await run(migrated, fake)
-    assert report.ok and report.tests == 0  # posts still pulled (twice: new, then the recent window)
-
-
 async def test_odd_values_are_stored_safely(migrated):
     fake = FakePosting()
     odd = ab_item(5, results=[{**verdict("B"), "margin_pct": "lots", "checkpoint": True,

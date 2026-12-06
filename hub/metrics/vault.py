@@ -1,7 +1,8 @@
 """Keys the admin page saves: encrypted in the database, used before metrics.env's.
 
-The YouTube sign-in and the posting app's token can be replaced from the admin page
-instead of editing metrics.env on the server. A saved value is encrypted with
+The YouTube sign-in can be replaced from the admin page instead of editing the .env on the
+server. (Posting's and the curator's tokens were here until the hub's phase 4 read their tables
+in the process; a value still saved under those names is ignored.) A saved value is encrypted with
 ``METRICS_SECRET_KEY`` (Fernet: AES with an HMAC, so a changed ciphertext is refused,
 not misread), which lives only in metrics.env; a database dump alone does not give
 the keys away. Nothing here returns or logs a value except to the code that uses it:
@@ -38,8 +39,6 @@ MANAGED = (
     Managed("YOUTUBE_CLIENT_ID", "youtube_client_id", "Google client ID", "youtube"),
     Managed("YOUTUBE_CLIENT_SECRET", "youtube_client_secret", "Google client secret", "youtube"),
     Managed("YOUTUBE_REFRESH_TOKEN", "youtube_refresh_token", "YouTube sign-in (refresh token)", "youtube"),
-    Managed("POSTING_API_TOKEN", "posting_api_token", "Posting app token (METRICS_API_TOKEN there)", "posting"),
-    Managed("CURATOR_API_TOKEN", "curator_api_token", "Curator token (METRICS_API_TOKEN there)", "curator"),
 )
 BY_NAME = {m.name: m for m in MANAGED}
 MAX_LENGTH = 2000

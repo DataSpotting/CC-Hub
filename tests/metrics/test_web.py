@@ -39,12 +39,6 @@ class FakeGoogle:
         return httpx.Response(404, json={})
 
 
-def fake_posting(request):
-    if request.headers.get("authorization") == "Bearer new-posting-token":
-        return httpx.Response(200, json={"ok": True})
-    return httpx.Response(401, text="wrong token")
-
-
 @pytest.fixture
 async def site(migrated, monkeypatch):
     # The pages count "the last 28 days" back from today; the seed's days end on LAST_DAY,
@@ -53,8 +47,7 @@ async def site(migrated, monkeypatch):
     s = web_settings(migrated)
     seeded = seed(s)
     engine = make_engine(s)
-    app = create_app(s, engine=engine, youtube_transport=httpx.MockTransport(FakeGoogle().handle),
-                     posting_transport=httpx.MockTransport(fake_posting))
+    app = create_app(s, engine=engine, youtube_transport=httpx.MockTransport(FakeGoogle().handle))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
         yield client, s, engine, seeded
     await engine.dispose()
@@ -156,15 +149,26 @@ async def test_a_sign_in_google_refuses_is_not_saved_unless_asked(site):
     assert await scalar(engine, "SELECT COUNT(*) FROM app_secret") == 1
 
 
-async def test_the_posting_token_is_checked_against_the_posting_app(site):
+async def test_posting_and_the_curator_need_no_keys_here(site):
+    """They are read from their own tables in the process: the old token forms are gone, a
+    token still saved from before is ignored, and both can always be pulled."""
     client, s, engine, _ = site
-    r = await client.post("/admin/keys/posting", data={"POSTING_API_TOKEN": "wrong"})
-    assert "Not+saved" in r.headers["location"]
-    r = await client.post("/admin/keys/posting", data={"POSTING_API_TOKEN": "new-posting-token"})
-    assert "accepted" in r.headers["location"]
-    assert (await vault.effective_settings(engine, s))[0].posting_api_token == "new-posting-token"
-    await client.post("/admin/keys/posting/forget")
-    assert (await vault.effective_settings(engine, s))[0].posting_api_token == "test-token"
+    for group, name in (("posting", "POSTING_API_TOKEN"), ("curator", "CURATOR_API_TOKEN")):
+        r = await client.post(f"/admin/keys/{group}", data={name: "a-token"})
+        assert "Unknown+key+group" in r.headers["location"]
+    with pytest.raises(vault.VaultError, match="cannot be saved here"):
+        await vault.save(engine, s, {"POSTING_API_TOKEN": "x"}, LAST_DAY)
+    async with engine.begin() as conn:  # as an older version saved it
+        await conn.execute(text("INSERT INTO app_secret (name, ciphertext, fingerprint, length, updated_at) "
+                                "VALUES ('POSTING_API_TOKEN', 'junk', 'f', 4, :t)"), {"t": LAST_DAY})
+    assert (await vault.effective_settings(engine, s))[1] == []
+    page = (await client.get("/admin")).text
+    assert "Replace the curator token" not in page and "Replace the posting app token" not in page
+    assert "POSTING_API_TOKEN" not in page and "Read from its own tables in this app." in page
+    for source in ("posting", "curator"):
+        assert "disabled" not in page.split(f'name="source" value="{source}">')[1][:100]
+        assert (await client.post("/admin/pull", data={"source": source})).status_code == 303
+    assert await scalar(engine, "SELECT COUNT(*) FROM pull_request") == 2
 
 
 async def test_keys_cannot_be_saved_without_the_encryption_key_and_a_wrong_key_falls_back(migrated):
@@ -172,18 +176,18 @@ async def test_keys_cannot_be_saved_without_the_encryption_key_and_a_wrong_key_f
     engine = make_engine(s)
     try:
         with pytest.raises(vault.VaultError):
-            await vault.save(engine, s, {"POSTING_API_TOKEN": "x"}, LAST_DAY)
+            await vault.save(engine, s, {"YOUTUBE_REFRESH_TOKEN": "x"}, LAST_DAY)
         other = web_settings(migrated)
-        await vault.save(engine, other, {"POSTING_API_TOKEN": "saved-token"}, LAST_DAY)
+        await vault.save(engine, other, {"YOUTUBE_REFRESH_TOKEN": "saved-token"}, LAST_DAY)
         current, problems = await vault.effective_settings(engine, web_settings(migrated))  # a different key
-        assert current.posting_api_token == "test-token" and "cannot be read" in problems[0]
+        assert current.youtube_refresh_token == "old-refresh" and "cannot be read" in problems[0]
     finally:
         await engine.dispose()
 
 
 async def test_a_value_with_spaces_inside_is_refused(site):
     client, *_ = site
-    r = await client.post("/admin/keys/posting", data={"POSTING_API_TOKEN": "two words"})
+    r = await client.post("/admin/keys/youtube", data={"YOUTUBE_REFRESH_TOKEN": "two words"})
     assert "does+not+look+right" in r.headers["location"]
 
 
@@ -230,28 +234,3 @@ async def test_a_video_shows_its_thumbnail_impressions_and_click_through(site):
     assert "400" in page and "8.0% clicked through" in page
     listing = (await client.get("/videos?period=28")).text
     assert "8.0%" in listing
-
-
-async def test_the_curator_token_is_checked_against_the_curator_before_it_is_saved(migrated):
-    s = web_settings(migrated)
-    seed(s)
-    engine = make_engine(s)
-
-    def fake_curator(request):
-        ok = request.headers.get("authorization") == "Bearer good-curator-token" and request.url.path == "/curator/api/export/ping"  # the hub's curator, under its prefix
-        return httpx.Response(200, json={"ok": True}) if ok else httpx.Response(401, text="wrong token")
-
-    app = create_app(s, engine=engine, youtube_transport=httpx.MockTransport(FakeGoogle().handle),
-                     posting_transport=httpx.MockTransport(fake_posting), curator_transport=httpx.MockTransport(fake_curator))
-    try:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
-            bad = await client.post("/admin/keys/curator", data={"CURATOR_API_TOKEN": "bad"})
-            assert "Not saved" in bad.headers["location"].replace("+", " ")
-            good = await client.post("/admin/keys/curator", data={"CURATOR_API_TOKEN": "good-curator-token"})
-            assert "curator accepted the token" in good.headers["location"].replace("+", " ")
-            page = (await client.get("/admin")).text
-            assert "Replace the curator token" in page and "Pull Curator now" in page
-            assert (await client.post("/admin/pull", data={"source": "curator"})).status_code == 303
-            assert await scalar(engine, "SELECT source FROM pull_request") == "curator"
-    finally:
-        await engine.dispose()

@@ -9,7 +9,7 @@ from hub.metrics.web import app as web_app
 from hub.metrics.web.app import create_app
 from tests.hub.links import stray_links
 from tests.metrics.dashboard_seed import NOW, seed
-from tests.metrics.test_web import FakeGoogle, fake_posting, web_settings
+from tests.metrics.test_web import FakeGoogle, web_settings
 
 PREFIX = "/metrics"
 
@@ -20,8 +20,7 @@ async def mounted(migrated, monkeypatch):
     s = web_settings(migrated, posting_app_url="/", curator_app_url="/curator")
     seed(s)
     engine = make_engine(s)
-    app = create_app(s, engine=engine, youtube_transport=httpx.MockTransport(FakeGoogle().handle),
-                     posting_transport=httpx.MockTransport(fake_posting))
+    app = create_app(s, engine=engine, youtube_transport=httpx.MockTransport(FakeGoogle().handle))
     hub = Starlette(routes=[Mount(PREFIX, app=app)])
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=hub), base_url="http://localhost") as client:
         yield client

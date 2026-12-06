@@ -56,8 +56,8 @@ class HubGuard:
     """ASGI middleware applying the checks above.
 
     ``protected`` are the mount prefixes that need the login here (``/curator``, ``/metrics``);
-    ``open_paths`` are the addresses under them that do not: the health checks, the static
-    files, and the curator's export, which checks its own token.
+    ``open_paths`` are the addresses under them that do not: the health checks and the static
+    files.
     """
 
     def __init__(self, app: ASGIApp, *, allowed_hosts: Callable[[], Iterable[str]],

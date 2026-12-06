@@ -12,7 +12,6 @@ Two separate concerns live here:
 from __future__ import annotations
 
 import hashlib
-import hmac
 import logging
 import time
 from collections.abc import Callable
@@ -212,31 +211,6 @@ def require_login(request: Request) -> str:
     if request.url.query:
         target = f"{target}?{request.url.query}"
     raise LoginRedirect(target)
-
-
-def _check_bearer(request: Request, expected: str, who: str, setting: str) -> None:
-    scheme, _, supplied = request.headers.get("authorization", "").partition(" ")
-    if not expected:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"The {who} API is off: set {setting} in .env.",
-        )
-    if scheme.lower() != "bearer" or not hmac.compare_digest(
-        supplied.strip().encode(), expected.encode()
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Wrong or missing {who} token.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-
-def require_metrics_token(request: Request) -> None:
-    """Dependency for the read-only export the metrics app pulls from.
-
-    Off (503) until configured.
-    """
-    _check_bearer(request, settings.metrics_api_token, "metrics", "METRICS_API_TOKEN")
 
 
 class LoginRedirect(Exception):

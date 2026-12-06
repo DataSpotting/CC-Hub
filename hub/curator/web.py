@@ -36,7 +36,6 @@ from hub.curator import (
     database,
     drafting,
     email_feed,
-    export,
     foryou,
     fulltext,
     links,
@@ -199,9 +198,6 @@ templates.env.filters["band_class"] = lambda band: (band or "none").replace(" ",
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
-    problems = settings.serve_problems()
-    if problems:
-        raise RuntimeError(" ".join(problems))
     await database.init_db()
     scheduler = CuratorScheduler(settings)
     app.state.scheduler = scheduler
@@ -217,7 +213,6 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="News Curator", lifespan=lifespan, docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 app.add_middleware(RootPathMiddleware)
-app.include_router(export.router)
 
 
 # --- Helpers -----------------------------------------------------------------

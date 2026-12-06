@@ -12,7 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import AliasChoices, Field, field_validator
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 #: The repository root: the hub has one env file there, read by all three parts.
@@ -64,13 +64,7 @@ class Settings(BaseSettings):
     #: Most pages of 100 comment threads a run (50 quota units at most).
     youtube_comment_pages: int = 50
 
-    # --- The posting part, pulled over HTTP until phase 4 reads its tables directly. In the hub
-    # that is the process itself, on uvicorn's own port inside the container.
-    posting_url: str = "http://127.0.0.1:8080"
-    #: The posting app's METRICS_API_TOKEN, which in the hub's one env file is simply that.
-    #: POSTING_API_TOKEN still works. Blank: pulling is off.
-    posting_api_token: str = Field("", validation_alias=AliasChoices("METRICS_API_TOKEN", "POSTING_API_TOKEN"))
-    posting_timeout_seconds: float = 30.0
+    # --- The posting part, read in this process (``posting_client.py``).
     posting_page_size: int = 500
     #: Posts and follower days are re-read over this window each run, because a
     #: post can later turn "removed" and a follower day is replaced in place.
@@ -78,13 +72,6 @@ class Settings(BaseSettings):
     followers_reread_days: int = 7
     #: Comments are read again at each of a post's checkpoints, the last at 30 days.
     comments_reread_days: int = 35
-
-    # --- The curator part, likewise: the process itself, under its mount prefix.
-    curator_url: str = "http://127.0.0.1:8080/curator"
-    #: The curator's METRICS_API_TOKEN. Never read as CURATOR_API_TOKEN: in the hub's one env file
-    #: that is the curator's key to the posting app, a different token. Blank: pulling is off.
-    curator_api_token: str = Field("", validation_alias=AliasChoices("METRICS_API_TOKEN"))
-    curator_timeout_seconds: float = 30.0
 
     # --- The dashboard, at /metrics in the hub, behind the hub's one login.
     #: Encrypts the keys saved on the admin page (a Fernet key). Without it the

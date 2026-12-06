@@ -51,7 +51,6 @@ async def last_ok_pull(engine: AsyncEngine, source: str = "posting") -> datetime
 async def pull(engine: AsyncEngine, settings: Settings) -> bool:
     try:
         async with PostingClient(settings) as client:
-            await client.ping()
             report = await Puller(engine, client, settings).run()
     except PostingError as exc:
         log.error("Pull failed: %s", exc)
@@ -86,7 +85,7 @@ async def pull_youtube(engine: AsyncEngine, settings: Settings) -> bool:
 
 async def pull_curator(engine: AsyncEngine, settings: Settings) -> bool:
     try:
-        async with CuratorClient(settings) as client:
+        async with CuratorClient() as client:
             report = await CuratorPuller(engine, client).run()
     except CuratorError as exc:
         log.error("Curator pull failed: %s", exc)
@@ -172,8 +171,6 @@ async def serve(settings: Settings | None = None) -> None:
     try:
         await mark_interrupted(engine)
         first = await current_settings(engine, settings)
-        if not first.posting_api_token:
-            log.warning("POSTING_API_TOKEN is not set: pulling from the posting app is off until it is.")
         if not first.youtube_configured:
             log.info("YouTube is off (blank: %s).", ", ".join(first.youtube_missing))
         while True:
@@ -190,9 +187,9 @@ async def serve(settings: Settings | None = None) -> None:
             # Each source has its own "done today" marker, so one that fails is retried
             # without repeating the one that worked.
             for source, configured, run in (
-                ("posting", bool(current.posting_api_token), pull),
+                ("posting", True, pull),  # posting and the curator are this process: always there
                 ("youtube", current.youtube_configured, pull_youtube),
-                ("curator", bool(current.curator_api_token), pull_curator),
+                ("curator", True, pull_curator),
             ):
                 if configured and (source in wanted or is_due(await last_ok_pull(engine, source), now, settings.pull_at, settings.tz)):
                     failed |= not await run(engine, current)

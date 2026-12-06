@@ -67,8 +67,7 @@ _names = count()
 @pytest.fixture
 def fresh_database(pg_database):
     """Settings that point at a schema of this test's own, not made yet."""
-    return Settings(_env_file=None, database_url=pg_database, metrics_db_schema=f"m{next(_names)}",
-                    posting_api_token="test-token", posting_url="http://posting.test")
+    return Settings(_env_file=None, database_url=pg_database, metrics_db_schema=f"m{next(_names)}")
 
 
 @pytest.fixture

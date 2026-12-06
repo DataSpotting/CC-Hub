@@ -63,9 +63,6 @@ class Settings(BaseSettings):
     #: shows them, port included and comma-separated (192.168.1.208:8001). Matched whole by
     #: ``hub.core.guard``: anything else is refused, as the curator page refused it.
     allowed_hosts: str = ""
-    #: Bearer token for the metrics app (CC-CypherMetrics), which pulls readings
-    #: from /api/export/*. Empty keeps that API switched off.
-    metrics_api_token: str = ""
     #: The metrics dashboard, linked from the header beside the curator (``/metrics`` in the
     #: hub). Blank hides the link.
     metrics_url: str = ""

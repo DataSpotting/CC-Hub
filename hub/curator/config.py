@@ -99,12 +99,9 @@ class CuratorSettings(BaseSettings):
     drafts_per_cycle: int = 10
 
     # --- Posting (the posting part, called in this process: ``hub/curator/handoff.py``) ---
-    #: The metrics app's own token for this app's read-only export (``curator/export.py``); the same
-    #: value goes in the metrics app's admin page or ``CURATOR_API_TOKEN`` there. Blank: export off.
-    metrics_api_token: str = ""
     #: Where the PC serves its newsletter digests (``curator/email_feed.py``), e.g.
     #: http://192.168.1.77:8765. Blank turns email items off. The token is this
-    #: feed's own: never the login or ``METRICS_API_TOKEN``.
+    #: feed's own: never the login.
     email_feed_url: str = ""
     email_feed_token: str = ""
     #: The PC's page reader (``pagereader/``), e.g. http://192.168.1.77:11435: a real
@@ -213,16 +210,6 @@ class CuratorSettings(BaseSettings):
     @property
     def email_pull_at(self) -> list[time] | None:
         return parse_pull_times(self.email_pull_times)
-
-    def serve_problems(self) -> list[str]:
-        """Why the curator must not start with these settings. Who may reach the page is the
-        hub's guard's business now (posting's login, ALLOWED_HOSTS), not the curator's."""
-        problems = []
-        feed_token = self.email_feed_token.strip()
-        if feed_token and feed_token == self.metrics_api_token.strip():
-            problems.append("EMAIL_FEED_TOKEN must be its own secret: it is the same as "
-                            "METRICS_API_TOKEN.")
-        return problems
 
 
 _WINDOW = re.compile(r"^\s*(\d{1,2}):(\d{2})\s*[-\u2013\u2014]\s*(\d{1,2}):(\d{2})\s*$")

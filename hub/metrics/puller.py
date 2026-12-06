@@ -327,32 +327,25 @@ class Puller:
 
     async def _comments(self, report: Report) -> None:
         """New comments by cursor, then the last ``comments_reread_days`` of reads again (likes and
-        edits arrive with each checkpoint). A posting app too old to have the route answers 404:
-        that is "not there yet", not a failure that would repeat the pull hourly."""
+        edits arrive with each checkpoint)."""
         async with self.engine.connect() as conn:
             after = await self._cursor(conn, "comments")
         since = (self.now - timedelta(days=self.settings.comments_reread_days)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
-        try:
-            for after_id, window, remember in ((after, None, True), (0, since, False)):
-                async for page in self.client.pages("comments", after_id=after_id, since=window):
-                    async with self.engine.begin() as conn:
-                        last = after_id
-                        for c in page["items"]:
-                            if not await self._comment(conn, c):
-                                report.stopped["comments"] = (f"comment {c['id']} is under post {c.get('published_post_id')}, "
-                                                              "which has not been pulled")
-                                if remember and last > after_id:
-                                    await self._save_cursor(conn, "comments", last)
-                                return
-                            last = c["id"]
-                            report.comments += int(remember)  # new ones; the window only refreshes
-                        if remember and page["items"]:
-                            await self._save_cursor(conn, "comments", page["next_after_id"])
-        except PostingError as exc:
-            if exc.status == 404:
-                log.info("The posting app has no comments export yet; skipped")
-                return
-            raise
+        for after_id, window, remember in ((after, None, True), (0, since, False)):
+            async for page in self.client.pages("comments", after_id=after_id, since=window):
+                async with self.engine.begin() as conn:
+                    last = after_id
+                    for c in page["items"]:
+                        if not await self._comment(conn, c):
+                            report.stopped["comments"] = (f"comment {c['id']} is under post {c.get('published_post_id')}, "
+                                                          "which has not been pulled")
+                            if remember and last > after_id:
+                                await self._save_cursor(conn, "comments", last)
+                            return
+                        last = c["id"]
+                        report.comments += int(remember)  # new ones; the window only refreshes
+                    if remember and page["items"]:
+                        await self._save_cursor(conn, "comments", page["next_after_id"])
 
     async def _comment(self, conn: AsyncConnection, c: dict[str, Any]) -> bool:
         if c.get("published_post_id") is None:
@@ -377,20 +370,14 @@ class Puller:
     # ---- A/B tests ------------------------------------------------------
 
     async def _tests(self, report: Report) -> None:
-        """Every test, each run. A posting app without the route answers 404: "not there yet"."""
+        """Every test, each run."""
         seen: set[int] = set()
-        try:
-            async for page in self.client.pages("tests", after_id=0):
-                async with self.engine.begin() as conn:
-                    for t in page["items"]:
-                        await store_test(conn, t, self.now)
-                        seen.add(int(t["id"]))
-                report.tests += len(page["items"])
-        except PostingError as exc:
-            if exc.status == 404:
-                log.info("The posting app has no A/B tests export yet; skipped")
-                return
-            raise
+        async for page in self.client.pages("tests", after_id=0):
+            async with self.engine.begin() as conn:
+                for t in page["items"]:
+                    await store_test(conn, t, self.now)
+                    seen.add(int(t["id"]))
+            report.tests += len(page["items"])
         # The listing finished, so a test missing from it was deleted in the posting app.
         async with self.engine.begin() as conn:
             if seen:

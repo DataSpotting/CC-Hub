@@ -38,21 +38,13 @@ async def test_the_posting_app_s_comments_land_under_their_posts_and_a_re_read_u
     assert len(got) == 2 and got[0][4:6] == ("Where? (edited)", 4)
 
 
-async def test_a_comment_ahead_of_its_post_waits_and_an_older_posting_app_is_no_failure(migrated):
+async def test_a_comment_ahead_of_its_post_waits(migrated):
     fake = FakePosting()
     fake.posts = [post(1)]
     fake.comments = [comment(1, 1), comment(2, 99)]
     report = await run_posting(migrated, fake)
     assert "post 99, which has not been pulled" in report.stopped["comments"]
     assert [r[1] for r in await rows(migrated, SQL)] == ["c1"]
-
-    old = FakePosting()
-    old.posts = [post(1)]
-    handle = old.handle
-    old.handle = lambda request: (__import__("httpx").Response(404, json={"detail": "Not Found"})
-                                  if request.url.path.endswith("/comments") else handle(request))
-    report = await run_posting(migrated, old)
-    assert report.ok, report.stopped
 
 
 def thread(video_id, comment_id, when, text, author="UCfan", name="@fan", replies=()):

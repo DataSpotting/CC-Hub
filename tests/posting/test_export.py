@@ -1,33 +1,28 @@
-"""The read-only export the metrics app pulls from."""
+"""The read-only pages the metrics part pulls (``services/export.py``)."""
 
 from __future__ import annotations
 
 from datetime import date, datetime
 
 import pytest
-import pytest_asyncio
-from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from hub.posting.config import settings
+from hub.metrics.config import Settings as MetricsSettings
+from hub.metrics.posting_client import PostingClient
 from hub.posting.models import AccountSnapshot, EngagementSnapshot, PublishedPost
-
-TOKEN = "metrics-test-token-0123456789"
-AUTH = {"Authorization": f"Bearer {TOKEN}"}
+from hub.posting.services import export as export_service
 
 
-@pytest_asyncio.fixture
-async def client(engine, monkeypatch):
-    from hub.posting import main as app_main
+@pytest.fixture
+def export(engine):
+    """One page of a stream, each in a session of its own, as the metrics part reads them."""
+    sessions = async_sessionmaker(bind=engine, expire_on_commit=False)
 
-    async def noop():
-        return None
+    async def page(stream, **params):
+        async with sessions() as db:
+            return await export_service.page(db, stream, **params)
 
-    monkeypatch.setattr(app_main.scheduler_service, "start", noop)
-    monkeypatch.setattr(app_main.scheduler_service, "stop", noop)
-    monkeypatch.setattr(app_main, "dispose_engine", noop)
-    monkeypatch.setattr(settings, "metrics_api_token", TOKEN)
-    async with AsyncClient(transport=ASGITransport(app=app_main.app), base_url="http://testserver") as c:
-        yield c
+    return page
 
 
 async def _seed(session):
@@ -60,21 +55,9 @@ async def _seed(session):
     await session.commit()
 
 
-@pytest.mark.parametrize("path", ["/api/export/posts", "/api/export/engagement", "/api/export/followers", "/api/export/ping"])
-async def test_needs_the_metrics_token(client, path):
-    assert (await client.get(path)).status_code == 401
-    assert (await client.get(path, headers={"Authorization": "Bearer nope"})).status_code == 401
-    assert (await client.get(path, headers=AUTH)).status_code == 200
-
-
-async def test_off_without_a_token(client, monkeypatch):
-    monkeypatch.setattr(settings, "metrics_api_token", "")
-    assert (await client.get("/api/export/ping", headers=AUTH)).status_code == 503
-
-
-async def test_posts_show_threads_whole_and_removed_posts(client, session):
+async def test_posts_show_threads_whole_and_removed_posts(export, session):
     await _seed(session)
-    body = (await client.get("/api/export/posts", headers=AUTH)).json()
+    body = await export("posts")
     first, second = body["items"]
     assert first["kind"] == "thread" and first["kind_label"] == "Thread" and first["thread_posts"] == 2
     assert second["kind_label"] == "Quote (text)"
@@ -84,19 +67,19 @@ async def test_posts_show_threads_whole_and_removed_posts(client, session):
     assert body["more"] is False and body["next_after_id"] == second["id"]
 
 
-async def test_posts_page_by_id_and_re_read_a_recent_window(client, session):
+async def test_posts_page_by_id_and_re_read_a_recent_window(export, session):
     await _seed(session)
-    page = (await client.get("/api/export/posts?limit=1", headers=AUTH)).json()
+    page = await export("posts", limit=1)
     assert page["more"] is True and len(page["items"]) == 1
-    rest = (await client.get(f"/api/export/posts?after_id={page['next_after_id']}", headers=AUTH)).json()
+    rest = await export("posts", after_id=page["next_after_id"])
     assert [i["platform"] for i in rest["items"]] == ["mastodon"]
-    recent = (await client.get("/api/export/posts?since=2026-09-15T00:00:00Z", headers=AUTH)).json()
+    recent = await export("posts", since="2026-09-15T00:00:00+00:00")
     assert [i["platform"] for i in recent["items"]] == ["mastodon"]
 
 
-async def test_engagement_keeps_null_distinct_from_zero_and_reports_thread_facts(client, session):
+async def test_engagement_keeps_null_distinct_from_zero_and_reports_thread_facts(export, session):
     await _seed(session)
-    first, second = (await client.get("/api/export/engagement", headers=AUTH)).json()["items"]
+    first, second = (await export("engagement"))["items"]
     assert first["views"] is None and first["likes"] == 5 and first["checkpoint"] == 7
     assert (first["thread_posts"], first["thread_read"], first["own_replies"]) == (2, 2, 1)
     assert first["head"]["likes"] == 3 and first["reach"] == 120
@@ -105,20 +88,35 @@ async def test_engagement_keeps_null_distinct_from_zero_and_reports_thread_facts
     assert second["checkpoint"] == 0 and second["fetched_at"] == "2026-09-21T10:00:00+00:00"
 
 
-async def test_followers_by_cursor_and_since(client, session):
+async def test_followers_by_cursor_and_since(export, session):
     await _seed(session)
-    every = (await client.get("/api/export/followers", headers=AUTH)).json()["items"]
+    every = (await export("followers"))["items"]
     assert [(i["day"], i["followers"]) for i in every] == [("2026-09-01", 40), ("2026-09-10", 44)]
-    recent = (await client.get("/api/export/followers?since=2026-09-05", headers=AUTH)).json()["items"]
+    recent = (await export("followers", since="2026-09-05"))["items"]
     assert [i["day"] for i in recent] == ["2026-09-10"]
 
 
-async def test_limit_is_bounded(client):
-    assert (await client.get("/api/export/posts?limit=0", headers=AUTH)).status_code == 422
-    assert (await client.get("/api/export/posts?limit=100000", headers=AUTH)).status_code == 422
+async def test_limit_is_bounded_and_a_stream_is_named(export, session):
+    await _seed(session)
+    assert len((await export("posts", limit=0))["items"]) == 1
+    assert len((await export("posts", limit=100000))["items"]) == 2
+    with pytest.raises(ValueError, match="No stream"):
+        await export("nonsense")
+    with pytest.raises(ValueError, match="takes no since"):
+        await export("engagement", since="2026-09-01")
 
 
-async def test_posts_carry_links_recorded_or_worked_out(client, session):
+async def test_the_metrics_client_reads_these_pages_in_process(session):
+    """The metrics part's client against the real export, through posting's own session factory."""
+    await _seed(session)
+    async with PostingClient(MetricsSettings(_env_file=None, posting_page_size=1)) as client:
+        pages = [p async for p in client.pages("posts")]
+        followers = [p async for p in client.pages("followers", since="2026-09-05")]
+    assert [len(p["items"]) for p in pages] == [1, 1] and pages[-1]["more"] is False
+    assert [i["day"] for p in followers for i in p["items"]] == ["2026-09-10"]
+
+
+async def test_posts_carry_links_recorded_or_worked_out(export, session):
     from hub.posting.models import ScheduledPost
 
     scheduled = ScheduledPost(source="manual", content_type="news_link", custom_text="see this",
@@ -140,7 +138,7 @@ async def test_posts_carry_links_recorded_or_worked_out(client, session):
                       text_sent="read https://a.test/x and http://b.test", status="live"),
     ])
     await session.commit()
-    items = {i["external_id"]: i for i in (await client.get("/api/export/posts", headers=AUTH)).json()["items"]}
+    items = {i["external_id"]: i for i in (await export("posts"))["items"]}
     assert (items["r1"]["link_count"], items["r1"]["link_placement"], items["r1"]["card_layout"]) == (1, "comment", "overlay")
     assert (items["r2"]["link_count"], items["r2"]["link_placement"]) == (0, None)
     assert (items["o1"]["link_count"], items["o1"]["link_placement"]) == (1, None)

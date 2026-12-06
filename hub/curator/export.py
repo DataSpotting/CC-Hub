@@ -1,26 +1,21 @@
-"""The read-only export the metrics app pulls (DataSpotting/CC-CypherMetrics): each post handed to
-the posting app, with what the curator knows about its story and the posting app does not -- your
-rating and its reasons, the outlet and its outside rating, the story's score, how fast it went out,
-and whether you changed the model's draft.
+"""The read-only pages the metrics part pulls: each post handed to posting, with what the curator
+knows about its story and posting does not -- your rating and its reasons, the outlet and its
+outside rating, the story's score, how fast it went out, and whether you changed the model's draft.
 
-The metrics app joins it to the posting app's posts by ``droplet_post_id`` (the posting app's
-``scheduled_posts.id``). It pulls, this app never pushes, as with the posting app's export. Its own
-token (``METRICS_API_TOKEN``), never the login: the metrics app runs unattended. A contract: add
-fields freely, never rename or remove one without changing the metrics app in the same change.
+The metrics part joins it to posting's posts by ``droplet_post_id`` (posting's
+``scheduled_posts.id``). It calls ``posts_page`` in the process (``hub/metrics/curator_client.py``);
+until the hub's phase 4 it was ``/api/export/posts`` behind a token, and the page kept that shape.
+A contract with the metrics part's puller: add fields freely, never rename or remove one without
+changing the puller in the same change.
 """
 from __future__ import annotations
 
-import hmac
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
-from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from hub.curator import database
-from hub.curator.config import get_settings
 from hub.curator.models import (
     Article,
     ArticleRating,
@@ -31,25 +26,7 @@ from hub.curator.models import (
 )
 from hub.curator.ratings.normalise import band_for_score
 
-PREFIX = "/api/export/"
 MAX_LIMIT = 500
-
-router = APIRouter()
-
-
-def token_ok(request: Request) -> bool:
-    """Whether the request carries the metrics token. False when none is set."""
-    token = get_settings().metrics_api_token.strip()
-    sent = request.headers.get("authorization", "")
-    return bool(token) and sent.startswith("Bearer ") and hmac.compare_digest(sent[7:].encode(), token.encode())
-
-
-def refusal(request: Request) -> JSONResponse | None:
-    if not get_settings().metrics_api_token.strip():
-        return JSONResponse({"detail": "The export is off: METRICS_API_TOKEN is not set."}, status_code=503)
-    if not token_ok(request):
-        return JSONResponse({"detail": "Wrong or missing token."}, status_code=401)
-    return None
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -103,13 +80,10 @@ def _post(post: PublishedPost, rating: ArticleRating | None, outlets: dict[int, 
     }
 
 
-@router.get(PREFIX + "posts")
-async def export_posts(request: Request, after_id: int = 0, limit: int = 200,
-                       db: AsyncSession = Depends(database.get_db)):
-    """Posts the posting app has (``droplet_post_id`` set), by id. The metrics app reads them all
-    each day: a rating can be added long after the post, and there are only hundreds."""
-    if (refused := refusal(request)) is not None:
-        return refused
+async def posts_page(db: AsyncSession, after_id: int = 0, limit: int = 200) -> dict[str, Any]:
+    """Posts posting has (``droplet_post_id`` set), by id: ``{items, next_after_id, more}``. The
+    metrics part reads them all each day: a rating can be added long after the post, and there are
+    only hundreds."""
     limit = max(1, min(limit, MAX_LIMIT))
     posts = (await db.execute(
         select(PublishedPost)
@@ -131,11 +105,3 @@ async def export_posts(request: Request, after_id: int = 0, limit: int = 200,
         if rating_ids else {}
     items = [_post(p, newest.get(p.article_id), outlets) for p in posts]
     return {"items": items, "next_after_id": items[-1]["id"] if items else after_id, "more": more}
-
-
-@router.get(PREFIX + "ping")
-async def export_ping(request: Request):
-    """For the metrics app's admin page to check the token before saving it."""
-    if (refused := refusal(request)) is not None:
-        return refused
-    return {"ok": True}

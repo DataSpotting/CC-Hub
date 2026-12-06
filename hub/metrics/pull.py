@@ -4,6 +4,9 @@
 that day on, for rows an earlier run could not store (the cursor never moves back).
 ``python -m hub.metrics.pull posting --reread`` reads every post and reading from the posting app
 again, for fields an earlier pull did not keep.
+
+Posting and the curator are read in the process (their tables, through ``posting_client`` and
+``curator_client``), so this needs the hub's .env but not a running hub.
 """
 from __future__ import annotations
 
@@ -40,7 +43,6 @@ async def pull_posting(reread: bool = False) -> int:
             await reread_posting(engine)
         settings, _ = await vault.effective_settings(engine, get_settings())
         async with PostingClient(settings) as client:
-            await client.ping()  # a wrong token or an API that is off says so here
             report = await Puller(engine, client, settings).run()
     except PostingError as exc:
         print(f"posting pull failed: {exc}", file=sys.stderr)
@@ -57,9 +59,7 @@ async def pull_posting(reread: bool = False) -> int:
 async def pull_curator() -> int:
     engine = make_engine(get_settings())
     try:
-        settings, _ = await vault.effective_settings(engine, get_settings())
-        async with CuratorClient(settings) as client:
-            await client.ping()
+        async with CuratorClient() as client:
             report = await CuratorPuller(engine, client).run()
     except CuratorError as exc:
         print(f"curator pull failed: {exc}", file=sys.stderr)
@@ -105,7 +105,7 @@ async def pull_once(which: str = "", reread_from: date | None = None, reread: bo
         code |= await pull_posting(reread)
     if which in ("", "youtube"):
         code |= await pull_youtube(reread_from)
-    if which == "curator" or (which == "" and get_settings().curator_api_token):
+    if which in ("", "curator"):
         code |= await pull_curator()
     return code
 

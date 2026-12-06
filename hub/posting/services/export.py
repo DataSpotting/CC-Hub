@@ -1,8 +1,8 @@
-"""Read-only export of what was published and how it did, for the metrics app.
+"""Read-only pages of what was published and how it did, for the metrics part.
 
-The metrics app (DataSpotting/CC-CypherMetrics) pulls from here on a schedule;
-this app never calls it. Everything needs ``METRICS_API_TOKEN`` (not the
-dashboard login, and not the curator's token), and nothing here writes.
+The metrics part (``hub/metrics/posting_client.py``) calls ``page`` in the process; until the
+hub's phase 4 it pulled these over HTTP from ``/api/export/*`` with a token of its own, and the
+pages kept that shape so its puller did not change. Nothing here writes.
 
 Each list is paged by ``after_id`` with a ``next_after_id`` to carry forward.
 Engagement readings and follower snapshots are append-only, so an id cursor
@@ -11,8 +11,8 @@ to be ``removed``. ``/posts`` therefore also takes ``since`` (posted on or
 after), so the caller can re-read a recent window to pick up those changes.
 Times are ISO 8601 in UTC with an explicit ``+00:00``.
 
-**This is a contract the metrics app's dashboard relies on**: add fields freely, but never rename
-or remove one without changing the metrics app in the same change.
+**A contract with the metrics part's puller**: add fields freely, but never rename or remove one
+without changing the puller in the same change.
 """
 
 from __future__ import annotations
@@ -21,12 +21,9 @@ import re
 from datetime import UTC, date, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
-from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from hub.posting.database import get_db
 from hub.posting.models import (
     AccountSnapshot,
     EngagementSnapshot,
@@ -35,14 +32,7 @@ from hub.posting.models import (
     PublishedPost,
     ScheduledPost,
 )
-from hub.posting.security import require_metrics_token
 from hub.posting.services import ab_tests, post_kinds
-
-router = APIRouter(
-    prefix="/api/export",
-    tags=["export"],
-    dependencies=[Depends(require_metrics_token)],
-)
 
 DEFAULT_LIMIT = 500
 MAX_LIMIT = 1_000
@@ -184,14 +174,8 @@ def _reading(row: EngagementSnapshot) -> dict[str, Any]:
     }
 
 
-@router.get("/posts")
-async def posts(
-    after_id: int = Query(0, ge=0),
-    since: datetime | None = Query(None, description="Only posts made on or after this UTC time"),
-    limit: int = Query(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
-    db: AsyncSession = Depends(get_db),
-):
-    """Published posts, one row per platform per post, oldest id first."""
+async def posts(db: AsyncSession, after_id: int, since: datetime | None, limit: int) -> dict[str, Any]:
+    """Published posts, one row per platform per post, oldest id first; ``since``: made on or after."""
     query = select(PublishedPost).where(PublishedPost.id > after_id)
     if since is not None:
         # Naive UTC in the database; an aware time is converted, a naive one is UTC.
@@ -205,12 +189,7 @@ async def posts(
     return _page([_post(r, options.get(r.post_id)) for r in rows], after_id, limit)
 
 
-@router.get("/engagement")
-async def engagement(
-    after_id: int = Query(0, ge=0),
-    limit: int = Query(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
-    db: AsyncSession = Depends(get_db),
-):
+async def engagement(db: AsyncSession, after_id: int, since: None, limit: int) -> dict[str, Any]:
     """Every reading of a post's numbers, never overwritten, oldest id first."""
     rows = (
         await db.scalars(
@@ -223,13 +202,7 @@ async def engagement(
     return _page([_reading(r) for r in rows], after_id, limit)
 
 
-@router.get("/followers")
-async def followers(
-    after_id: int = Query(0, ge=0),
-    since: date | None = Query(None, description="Only days on or after this UTC date"),
-    limit: int = Query(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
-    db: AsyncSession = Depends(get_db),
-):
+async def followers(db: AsyncSession, after_id: int, since: date | None, limit: int) -> dict[str, Any]:
     """Follower counts, one per platform per UTC day.
 
     Re-reading a day replaces its row in place (same id), which an id cursor
@@ -253,13 +226,7 @@ async def followers(
     return _page(items, after_id, limit)
 
 
-@router.get("/comments")
-async def comments(
-    after_id: int = Query(0, ge=0),
-    since: datetime | None = Query(None, description="Only comments read (or read again) on or after this UTC time"),
-    limit: int = Query(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
-    db: AsyncSession = Depends(get_db),
-):
+async def comments(db: AsyncSession, after_id: int, since: datetime | None, limit: int) -> dict[str, Any]:
     """Comments and replies under the account's posts, oldest id first.
 
     A comment read again keeps its id and gets new likes or text, which an id cursor
@@ -291,12 +258,7 @@ async def comments(
     return _page(items, after_id, limit)
 
 
-@router.get("/tests")
-async def tests(
-    after_id: int = Query(0, ge=0),
-    limit: int = Query(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
-    db: AsyncSession = Depends(get_db),
-):
+async def tests(db: AsyncSession, after_id: int, since: None, limit: int) -> dict[str, Any]:
     """A/B tests: each version's posts (``published_post_id`` as in ``/posts``) and the verdict.
 
     A test changes after it is made -- posts are added, it closes, it is excluded --
@@ -342,7 +304,21 @@ async def tests(
     return _page(items, after_id, limit)
 
 
-@router.get("/ping")
-async def ping():
-    """Lets the metrics app check its token and the route before a pull."""
-    return JSONResponse({"ok": True})
+STREAMS = {"posts": posts, "engagement": engagement, "followers": followers, "comments": comments, "tests": tests}
+
+
+async def page(db: AsyncSession, stream: str, *, after_id: int = 0, since: str | datetime | date | None = None,
+               limit: int = DEFAULT_LIMIT) -> dict[str, Any]:
+    """One page of a stream: ``{items, next_after_id, more}``.
+
+    ``since`` (posts, comments: a UTC time; followers: a day) may be given as the ISO text the
+    puller has always sent, so its window arithmetic stayed as it was; the other streams take none.
+    """
+    if stream not in STREAMS:
+        raise ValueError(f"No stream {stream!r}; there are {', '.join(STREAMS)}.")
+    if since is not None and stream not in ("posts", "followers", "comments"):
+        raise ValueError(f"{stream} takes no since.")
+    if isinstance(since, str):
+        since = date.fromisoformat(since[:10]) if stream == "followers" else datetime.fromisoformat(since)
+    limit = max(1, min(int(limit), MAX_LIMIT))
+    return await STREAMS[stream](db, max(0, int(after_id)), since, limit)

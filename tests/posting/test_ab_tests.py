@@ -9,7 +9,6 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
-from hub.posting.config import settings
 from hub.posting.models import (
     AccountSnapshot,
     EngagementSnapshot,
@@ -20,6 +19,7 @@ from hub.posting.models import (
     ScheduledPost,
 )
 from hub.posting.services import ab_tests
+from hub.posting.services import export as export_service
 
 T0 = datetime(2026, 10, 5, 9, 0)
 NOW = T0 + timedelta(days=9)
@@ -321,7 +321,6 @@ async def client(engine, monkeypatch):
     monkeypatch.setattr(app_main.scheduler_service, "stop", noop)
     monkeypatch.setattr(app_main, "dispose_engine", noop)
     monkeypatch.setattr(security.settings, "admin_password_hash", security.hash_password("test-pw"))
-    monkeypatch.setattr(settings, "metrics_api_token", "metrics-test-token-0123456789")
     async with AsyncClient(transport=ASGITransport(app=app_main.app), base_url="http://testserver") as c:
         await c.post("/login", data={"password": "test-pw", "next": "/"})
         yield c
@@ -422,16 +421,14 @@ async def test_adding_by_link_reports_a_failure_plainly(client, session):
     assert answer.status_code == 303 and "not+on+a+platform" in answer.headers["location"]
 
 
-async def test_the_export_lists_tests_with_their_posts(client, session):
+async def test_the_export_lists_tests_with_their_posts(session):
     a = await _post(session)
     b = await _post(session, at=T0 + timedelta(hours=4))
     session.add_all([_reading(a, 7, 1), _reading(b, 7, 3)])
     await session.commit()
     test = await _test(session, {"A": [a], "B": [b]})
     await ab_tests.close_due(session, NOW)
-    auth = {"Authorization": "Bearer metrics-test-token-0123456789"}
-    assert (await client.get("/api/export/tests")).status_code == 401
-    body = (await client.get("/api/export/tests", headers=auth)).json()
+    body = await export_service.page(session, "tests")
     (item,) = body["items"]
     assert item["id"] == test.id and item["change_kind"] == "photo" and item["status"] == "closed"
     assert [v["published_post_ids"] for v in item["variants"]] == [[a.id], [b.id]]

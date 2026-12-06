@@ -16,20 +16,18 @@ def test_all_three_read_the_one_file_at_the_repository_root():
         assert cls.model_config["env_file"] == PROJECT_ROOT / ".env", cls
 
 
-def test_metrics_presents_the_metrics_token_to_both_exports(tmp_path, monkeypatch):
-    for name in ("METRICS_API_TOKEN", "POSTING_API_TOKEN", "CURATOR_API_TOKEN"):
+#: Settings the parts' HTTP calls to each other needed, gone with phase 4's direct calls.
+RETIRED = ("METRICS_API_TOKEN", "POSTING_API_TOKEN", "CURATOR_API_TOKEN", "CURATOR_ORIGIN",
+           "DROPLET_URL", "DROPLET_PUBLIC_URL", "DROPLET_WAKE_SECONDS", "POSTING_URL", "CURATOR_URL")
+
+
+def test_an_env_file_from_before_the_direct_calls_still_loads(tmp_path, monkeypatch):
+    for name in RETIRED:
         monkeypatch.delenv(name, raising=False)
-    # CURATOR_API_TOKEN was the curator's key to posting, gone with the HTTP hand-off; an old
-    # env file that still has it must not become metrics' key to the curator's export.
-    env = _env(tmp_path, "CURATOR_API_TOKEN=curator-to-posting\nMETRICS_API_TOKEN=metrics-key\n")
-    s = MetricsSettings(_env_file=env)
-    assert s.posting_api_token == "metrics-key"
-    assert s.curator_api_token == "metrics-key"
-
-
-def test_metrics_settings_can_still_be_set_by_their_own_names():
-    s = MetricsSettings(_env_file=None, posting_api_token="a", curator_api_token="b")
-    assert (s.posting_api_token, s.curator_api_token) == ("a", "b")
+    env = _env(tmp_path, "".join(f"{name}=old-value\n" for name in RETIRED))
+    for cls in (PostingSettings, CuratorSettings, MetricsSettings):
+        settings = cls(_env_file=env)
+        assert "old-value" not in settings.model_dump_json(), cls
 
 
 def test_the_posting_app_writes_with_the_draft_model_and_scores_nothing(tmp_path, monkeypatch):

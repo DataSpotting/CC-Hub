@@ -11,10 +11,10 @@ touching a part, mapping its paths with the table below.
 **Phases 1 to 3 are done: one repository, one database, one process.** All three parts are
 on PostgreSQL (posting in `public`, the curator's tables prefixed `curator_`, metrics in a
 schema of its own, `metrics`; Alembic owns all three), run as one app (`uvicorn hub.main:app`)
-behind one login, and read one `.env`. **Phase 4 is under way** (the operator's "Continue",
-2026-12-06): the HTTP calls between the parts become direct calls. Done: the curator hands posts
-to posting directly, and the meme and quote card popup is same-origin ("Direct calls (phase 4)"
-below). Still HTTP to the process itself: metrics' pulls (`/api/export/*`). Phases 5 and 6 wait
+behind one login, and read one `.env`. **Phase 4 is done** (the operator's "Continue",
+2026-12-06): the parts call each other directly, with no HTTP, addresses or tokens between them
+("Direct calls (phase 4)" below). Left for later, as the plan says: metrics querying posting's and
+the curator's tables directly instead of copying them daily (its "4b"). Phases 5 and 6 wait
 for the operator.
 
 **The original repositories are never touched**: DataSpotting/CC-SocialPosting,
@@ -253,26 +253,25 @@ app's many absolute addresses and the curator's links into Compose are unchanged
   metrics pull loop (`hub.metrics.run.serve`) as a task, having checked its tables first so
   missing ones stop the hub as they stopped the metrics container. Shutdown is the reverse;
   a loop that dies is logged, never a reason to stop posting.
-- **Metrics still calls the other parts over HTTP, to the process itself** (until the rest of
-  phase 4): it pulls `http://127.0.0.1:8080` and `.../curator` (its defaults now). The curator's
-  hand-off and the meme popup need no addresses now (below).
+- **No part calls another over HTTP** (phase 4, below): the hand-off, the meme popup and the
+  metrics pull need no addresses or tokens.
 - **Header links.** Metrics' `POSTING_APP_URL` defaults to `/` and `CURATOR_APP_URL` to
   `/curator`; `_header_link` keeps posting's root as "" (a link), None hides one. The curator
   and posting read `METRICS_URL=/metrics`.
 
 **One settings file** (`.env` at the root, `.env.example`): each part's settings class reads
 it, each key once. Where two parts named one thing differently, the hub's name wins and the old
-one still works: the metrics part reads `METRICS_API_TOKEN` for both its tokens (never
-`CURATOR_API_TOKEN`, which was the curator's key to posting and went with the HTTP hand-off);
-posting's A/B wording and meme ideas use `DRAFT_MODEL`, else `OLLAMA_MODEL`
-(`settings.writing_model`), as the curator's drafts do. `tests/hub/test_settings.py` pins both.
+one still works: posting's A/B wording and meme ideas use `DRAFT_MODEL`, else `OLLAMA_MODEL`
+(`settings.writing_model`), as the curator's drafts do. Settings that only the HTTP calls
+between the parts needed are gone (`METRICS_API_TOKEN`, `CURATOR_API_TOKEN`, `CURATOR_ORIGIN`,
+`DROPLET_URL` and the rest); every class ignores unknown names, so an old `.env` that still has
+them loads. `tests/hub/test_settings.py` pins both.
 
 **One login and one guard** (`hub/core/guard.py`, `HubGuard`, outermost in the hub):
 - **Posting's login is the hub's**: Argon2 `ADMIN_PASSWORD_HASH`, its throttle, its
   `smp_session` cookie. The guard asks it for `/curator/...` and `/metrics/...`: a page without
   it goes to posting's `/login?next=` (which returns there), a POST or a part's `/api/` call
-  gets a 401. Open: each part's `/healthz` and `/static/`, and the curator's `/api/export/`,
-  which checks its own token. Posting still guards its own routes itself, as before. The
+  gets a 401. Open: each part's `/healthz` and `/static/`. Posting still guards its own routes itself, as before. The
   curator's and the metrics app's own logins are gone: `auth.py`, the login pages,
   `CURATOR_PASSWORD_HASH`/`SESSION_SECRET`, `METRICS_PASSWORD_HASH`/`SESSION_SECRET`,
   `curator hash-password`, `curator serve`, `python -m hub.metrics.web`, and
@@ -284,8 +283,6 @@ posting's A/B wording and meme ideas use `DRAFT_MODEL`, else `OLLAMA_MODEL`
   `CURATOR_ALLOWED_HOSTS` and `METRICS_ALLOWED_HOSTS`); an unsafe method whose Origin or Referer
   names another host:port is refused. Posting gains both: behind Cloudflare it had only
   SameSite cookies and nginx. The hub's calls to itself send neither header and use 127.0.0.1.
-  The curator's export no longer needs its "any Host with the token" exception: metrics
-  calls it on 127.0.0.1.
 - **The session cookie is Secure only over https**, read from the request (it followed
   `PUBLIC_BASE_URL` before, `cookies_secure` is gone): the hub is plain http on the home
   network and WireGuard, and a Secure cookie would never come back.
@@ -337,6 +334,30 @@ is always there now, so the sync stage and the page's rules refresh always run.
   everywhere, so no curator test can reach posting's database, and the `web` fixture waits for
   background sends before the next test truncates the tables. `calls` records `hand_over`,
   `validate`, `store_photo`, `statuses`, `reschedule <id>`, `cancel <id>` and `sleep <s>`.
+
+**Metrics reads posting's and the curator's data in the process** (`hub/metrics/posting_client.py`
+-> `hub/posting/services/export.py`, `hub/metrics/curator_client.py` -> `hub/curator/export.py`).
+The two exports were routes (`/api/export/*`) behind `METRICS_API_TOKEN`; their page builders are
+now functions -- posting's `export.page(db, stream, after_id=, since=, limit=)` for posts,
+engagement, followers, comments and tests, the curator's `export.posts_page(db, after_id=, limit=)`
+-- returning the same `{items, next_after_id, more}` pages. The clients keep their names and
+`pages()` and open a session of the part's own per page (posting's `database.SessionLocal`, the
+curator's `database.sessionmaker()`, both read at call time), so the pullers, the metrics tables and
+the daily copy are unchanged: the plan's "4a". `since` still arrives as the ISO text the puller
+always sent. Any failure reading a page becomes `PostingError` / `CuratorError`, which stops that
+stream with its reason as an unreachable app did. Gone: the routes and `ping`, `METRICS_API_TOKEN`
+in all three parts (posting's `require_metrics_token` and `_check_bearer`, the curator's token
+check and `serve_problems`, whose only check was that `EMAIL_FEED_TOKEN` differed from it), the
+hub's open path for the curator's export, metrics' `POSTING_URL`, `CURATOR_URL`, their tokens and
+timeouts, the admin page's two token forms and checks (a token still saved in `app_secret` under
+those names is ignored), and the puller's "older posting app answers 404" branches, which cannot
+happen in one process. Posting and the curator are always pulled now (they were off without a
+token); `python -m hub.metrics.pull` reads them from the database with the hub's `.env` and needs no
+running hub. Tests: each part's export tests call the function, the metrics fakes are in-process
+sources (`FakePosting.page`, `FakeCurator.page`, with `down` for a database that cannot be read),
+and one test in each part runs the metrics client against the real export. Checked by hand on a
+smoke database: the pull CLI stored the post a curator story had become, joined to its story.
+All 2,451 tests pass (10 fewer: the token, route and older-app cases).
 
 **The meme and quote card popup is same-origin** (`hub/core/mount.py`: `POSTING_PREFIX` "",
 `CURATOR_PREFIX` "/curator", `METRICS_PREFIX` "/metrics", the hub's own mount points, now read by

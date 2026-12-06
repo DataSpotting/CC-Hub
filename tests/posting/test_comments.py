@@ -21,7 +21,7 @@ from hub.posting.services.platforms.base import (
 )
 from hub.posting.timeutils import utcnow
 from tests.posting.test_engagement import FakeAdapter, _mock, _published
-from tests.posting.test_export import AUTH, client  # noqa: F401 (the fixture)
+from tests.posting.test_export import export  # noqa: F401 (the fixture)
 
 DAY = timedelta(days=1)
 
@@ -242,7 +242,7 @@ async def test_a_platform_without_comments_is_not_asked(session, fake):
 # --- The export ---------------------------------------------------------------------------
 
 
-async def test_the_export_pages_comments_and_re_reads_by_when_they_were_read(client, session):  # noqa: F811
+async def test_the_export_pages_comments_and_re_reads_by_when_they_were_read(export, session):  # noqa: F811
     t = datetime(2026, 11, 1, 12, 0)
     post = PublishedPost(platform="bluesky", external_id="at://p", posted_at=t - DAY, text_sent="x")
     session.add(post)
@@ -254,11 +254,10 @@ async def test_the_export_pages_comments_and_re_reads_by_when_they_were_read(cli
                     author_handle="me", parent_external_id="at://c1", posted_at=t, own=True, fetched_at=t + 6 * DAY),
     ])
     await session.commit()
-    first = (await client.get("/api/export/comments?limit=1", headers=AUTH)).json()
+    first = await export("comments", limit=1)
     assert first["more"] is True and first["items"][0]["external_id"] == "at://c1"
     assert first["items"][0]["posted_at"] == "2026-11-01T12:00:00+00:00" and first["items"][0]["own"] is False
-    rest = (await client.get(f"/api/export/comments?after_id={first['next_after_id']}", headers=AUTH)).json()
+    rest = await export("comments", after_id=first["next_after_id"])
     assert [(i["external_id"], i["parent_external_id"], i["own"]) for i in rest["items"]] == [("at://c2", "at://c1", True)]
-    recent = (await client.get("/api/export/comments?since=2026-11-05T00:00:00%2B00:00", headers=AUTH)).json()
+    recent = await export("comments", since="2026-11-05T00:00:00+00:00")
     assert [i["external_id"] for i in recent["items"]] == ["at://c2"]
-    assert (await client.get("/api/export/comments")).status_code == 401

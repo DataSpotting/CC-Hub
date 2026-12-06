@@ -1,0 +1,147 @@
+# CC-Hub on the home server: posting, the curator and metrics as one app.
+# Setup, first start and day-to-day commands: deploy/docker/README.md.
+#
+# Nothing here is reachable from the internet (the operator's decision): nginx is published
+# on the server's LAN address only, and the phone reaches it through WireGuard as it reached
+# the curator before. No cloudflared, no tunnel, nothing port-forwarded on the router.
+#
+#   LAN / WireGuard ── 192.168.1.208:8001 ── nginx ──web── app ──db── postgres
+#                                                            │
+#                                                            └── egress (the platforms, Google,
+#                                                                GDELT, YouTube, R2, and the PC:
+#                                                                Ollama and the page reader)
+#
+# Every path is absolute, so this file can be used in place or through a symlink at
+# /srv/stacks/hub/compose.yaml. HUB_BIND moves the published address (README, "Settings").
+
+name: hub
+
+# nginx's address on `web` is the one address the app believes X-Forwarded-For from. The
+# app has one too, because nginx resolves `app` once at start and a recreated container
+# would otherwise move away from it. If a subnet clashes with your LAN, change it here.
+x-addresses:
+  nginx-web: &nginx_web_ip 172.31.243.10
+  app-web: &app_web_ip 172.31.243.20
+
+x-service: &service
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  # Docker's default log driver never rotates.
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "5"}
+
+services:
+  postgres:
+    <<: *service
+    # PostgreSQL 17 with pgvector (and, as in every postgres image, citext and unaccent).
+    # Pinned by tag and digest, like the others; moving it is a deliberate change.
+    image: pgvector/pgvector:0.8.1-pg17@sha256:3e8b3adfd27b5707128f60956f62a793c3c9326ea8cfaf0eab7adccb5d700b21
+    # The image's own postgres user. Started as it, the entrypoint needs no root to chown
+    # or step down, so no capability has to come back.
+    user: "999:999"
+    # POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB. Read literally (format: raw): in
+    # Compose's default format a $ starts a variable, and a password with one changed
+    # silently. Kept in the container's environment on purpose: the nightly pg_dump runs
+    # through `docker compose exec` as that user.
+    env_file:
+      - path: /srv/stacks/hub/postgres.env
+        format: raw
+    environment:
+      TZ: UTC
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - /srv/data/hub/postgres:/var/lib/postgresql/data
+    tmpfs:
+      - /var/run/postgresql:uid=999,gid=999,mode=0755
+      - /tmp:uid=999,gid=999,mode=0700
+    # PostgreSQL sizes shared memory from /dev/shm; Docker's 64 MB default is tight.
+    shm_size: 256m
+    networks: [db]
+    healthcheck:
+      # Over TCP, so the entrypoint's first-run server (listening on the socket only)
+      # does not count as up.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+
+  app:
+    <<: *service
+    build:
+      context: /srv/src/CC-Hub
+      dockerfile: deploy/docker/Dockerfile
+    image: cc-hub:local
+    user: "10001:10001"
+    env_file:
+      - path: /srv/stacks/hub/hub.env
+        format: raw
+    environment:
+      # Set here so hub.env cannot move them.
+      MEDIA_ROOT: /data/media
+      CURATOR_DATA_DIR: /data/curator
+      FORWARDED_ALLOW_IPS: *nginx_web_ip
+    volumes:
+      - /srv/data/hub/media:/data/media
+      - /srv/data/hub/curator:/data/curator
+    tmpfs:
+      # python-multipart spools uploads over 1 MB here; a 32 MB request fits several
+      # times over.
+      - /tmp:size=256m,mode=1777
+    # The scheduler drains posts mid-send for up to 20 s (SHUTDOWN_DRAIN_SECONDS);
+    # Docker's default 10 s would kill them first.
+    stop_grace_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      db: {}
+      web:
+        ipv4_address: *app_web_ip
+      egress: {}
+
+  nginx:
+    <<: *service
+    image: nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+    user: "101:101"
+    # Straight to nginx: the image's entrypoint scripts rewrite files under /etc/nginx,
+    # which a read-only root refuses, and the config is ours.
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    volumes:
+      - /srv/src/CC-Hub/deploy/docker/nginx.conf:/etc/nginx/nginx.conf:ro
+    tmpfs:
+      - /tmp:mode=1777
+    # The LAN address only, never 0.0.0.0: a bare port would also be published on every
+    # other interface the server has. WireGuard peers reach this same address.
+    ports:
+      - "${HUB_BIND:-192.168.1.208:8001}:8081"
+    depends_on:
+      app:
+        condition: service_healthy
+    networks:
+      web:
+        ipv4_address: *nginx_web_ip
+      front: {}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/nginx-health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+networks:
+  db:
+    internal: true
+  web:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.243.0/24
+  # The app's way out. Its own network, not shared: every container on a network can reach
+  # every other, so nothing else joins it.
+  egress: {}
+  # nginx's, only because Docker publishes no port for a container whose networks are all
+  # internal. nginx opens no connections out.
+  front: {}

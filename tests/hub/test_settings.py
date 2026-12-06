@@ -38,3 +38,15 @@ def test_the_posting_app_writes_with_the_draft_model_and_scores_nothing(tmp_path
     assert CuratorSettings(_env_file=both).ollama_model == "small-scorer"
     only = _env(tmp_path, "OLLAMA_MODEL=small-scorer\nDRAFT_MODEL=\n")
     assert PostingSettings(_env_file=only).writing_model == "small-scorer", "blank DRAFT_MODEL: the curator's rule"
+
+
+def test_every_part_puts_the_database_password_into_the_url(tmp_path, monkeypatch):
+    """The deploy keeps the password out of DATABASE_URL (an @ or % in it would break the
+    URL); a part that ignored DATABASE_PASSWORD would connect without one and be refused."""
+    for name in ("DATABASE_URL", "DATABASE_PASSWORD"):
+        monkeypatch.delenv(name, raising=False)
+    env = _env(tmp_path, "DATABASE_URL=postgresql+asyncpg://hub@postgres:5432/hub\n"
+                         "DATABASE_PASSWORD=p@ss%word\n")
+    for cls in (PostingSettings, CuratorSettings, MetricsSettings):
+        assert cls(_env_file=env).database_url == (
+            "postgresql+asyncpg://hub:p%40ss%25word@postgres:5432/hub"), cls

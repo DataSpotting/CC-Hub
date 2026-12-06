@@ -14,8 +14,11 @@ schema of its own, `metrics`; Alembic owns all three), run as one app (`uvicorn 
 behind one login, and read one `.env`. **Phase 4 is done** (the operator's "Continue",
 2026-12-06): the parts call each other directly, with no HTTP, addresses or tokens between them
 ("Direct calls (phase 4)" below). Left for later, as the plan says: metrics querying posting's and
-the curator's tables directly instead of copying them daily (its "4b"). Phases 5 and 6 wait
-for the operator.
+the curator's tables directly instead of copying them daily (its "4b"). **Phase 5 is done**
+("One copy of each" below). **Phase 6 is prepared**: the deployment (`deploy/docker/`), the
+import of the old data (`scripts/import_legacy.py`), backups and the cutover runbook
+(`docs/cutover.md`), each run end to end in Docker here on fake data. The cutover itself --
+stopping the old stacks, the R2 bucket, removing the tunnel hostname -- is the operator's.
 
 **The original repositories are never touched**: DataSpotting/CC-SocialPosting,
 CC-NewsCurator, CC-CypherMetrics and CC-CyWebsite (the operator's rule). CC-Hub was built from
@@ -64,6 +67,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt ruff==0.17.6
 .venv/bin/python -m pytest tests/posting      # needs PostgreSQL on 127.0.0.1:5433, user hub/devpass
 .venv/bin/python -m pytest tests/hub          # the hub as one app; no database of its own
 .venv/bin/python -m pytest                    # all four, in one run
+LEGACY_MYSQL_TEST_URL=mysql://user@127.0.0.1:3307/db .venv/bin/python -m pytest tests/hub/test_legacy_import.py  # the import against a scratch MySQL database, which it empties (password: LEGACY_MYSQL_PASSWORD); skipped without
 .venv/bin/ruff check hub/posting hub/curator hub/core hub/main.py scripts/posting tests/curator tests/hub migrations
 .venv/bin/alembic upgrade head && .venv/bin/uvicorn hub.main:app --port 8080   # the hub, with .env filled in
 ```
@@ -425,6 +429,43 @@ are signed with SigV4 by hand over httpx (`signed_headers`, checked against AWS'
 example): an SDK would be the largest dependency in the app for two calls. **Only run against
 fakes here**: check the first real Threads and Instagram photo posts. Tests that post photos to
 either call `tests/posting/r2_fake.use_r2(monkeypatch)`.
+
+## Deployment and the cutover (phase 6)
+
+`deploy/docker/README.md` is the server's manual and `docs/cutover.md` the move from the three old
+stacks; the old deploy files stay in `legacy/*/deploy/` for the record.
+- **Three containers** (`compose.yaml`): `postgres` (pgvector 0.8.1 on PostgreSQL 17, pinned by
+  digest), `app` (one uvicorn worker) and `nginx`, published on `${HUB_BIND:-192.168.1.208:8001}`
+  only. No cloudflared. Networks: `db` and `web` internal, `egress` the app's alone, `front`
+  nginx's (Docker publishes no port for a container on internal networks only). Each container is
+  read-only, a fixed uid (999, 10001, 101), `cap_drop: ALL`; the app writes `/data/media`,
+  `/data/curator` and a tmpfs `/tmp`. Both env files are `format: raw`, as posting's were.
+- **nginx sends `Host $http_host`**, port included: `ALLOWED_HOSTS` is matched with its port, and
+  `$host` drops it, so every request would be refused. No HSTS (plain http) and no
+  `/media/generated/` (R2 replaced it).
+- **`DATABASE_PASSWORD` works in all three parts** (`hub/core/dburl.py`). Only posting applied it
+  before; the curator and metrics read the password from the URL alone, so a password in its own
+  setting reached posting and no one else.
+- **The import** (`hub/legacy_import.py`, `scripts/import_legacy.py`) reads posting's and metrics'
+  MySQL dumps, loaded into a throwaway MySQL (`compose.import.yaml`, `import-mysql.sh`), and the
+  curator's SQLite file, which it copies with its `-wal` into scratch space first (the folder is
+  mounted read-only, and SQLite cannot open a WAL database without writing beside it). Columns are
+  matched by name and converted by the hub's column type; ids are kept and sequences reset; old
+  columns with no place are listed, never guessed at. All of it is one transaction, loaded with
+  `session_replication_role = replica` (foreign keys off while tables arrive in any order) and
+  then every foreign key checked: a broken link rolls everything back unless
+  `--keep-broken-links`. NUL characters, which PostgreSQL text and JSONB refuse, are dropped and
+  counted. It refuses a database holding rows, apart from the rows the metrics migration seeds
+  (`SEEDED`), which the old ones replace. Files are copied after the commit, skipping any of the
+  same size, so an interrupted copy can be rerun. pymysql is in `requirements.txt` for this alone.
+- **`DRY_RUN` is no way to check a cutover**: a dry run "sends" a due post to nobody and marks it
+  posted. The rehearsal (`compose.restore-test.yaml` plus `compose.import.yaml`: no route out) is.
+- **Backups** are `pg_dump -Fc` through `docker compose exec`, plus the media, the curator folder
+  and both env files; the restore test restores one with `pg_restore`.
+- **Built here without Debian's mirror**: Claude's cloud container could not reach
+  `deb.debian.org` (the Dockerfile's one `apt-get`, for `fonts-dejavu-core`) and Docker Hub
+  limited pulls, so images came from `mirror.gcr.io` (same digests) and the local build skipped
+  the font. The server builds `Dockerfile` as written.
 
 ## Decided by the operator (2026-12-06)
 

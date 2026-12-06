@@ -1,0 +1,17 @@
+# BuildKit reads this file for deploy/docker/Dockerfile in place of a root
+# .dockerignore. The image copies named directories only, so this mostly keeps
+# secrets and media out of the build context sent to the daemon.
+.git
+.env
+*.env
+.venv
+venv
+media
+tests
+docs
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.ruff_cache
+.devserver.*
+hub/curator/data

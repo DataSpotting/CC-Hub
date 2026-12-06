@@ -16,6 +16,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from hub.core.dburl import with_password
+
 CURATOR_ROOT = Path(__file__).resolve().parent
 #: The repository root: the hub has one env file there, read by all three parts.
 PROJECT_ROOT = CURATOR_ROOT.parents[1]
@@ -32,6 +34,8 @@ class CuratorSettings(BaseSettings):
     #: The hub's PostgreSQL database, shared with the posting app (the same
     #: ``DATABASE_URL``); the curator's tables are the ``curator_`` ones.
     database_url: str = "postgresql+asyncpg://hub:devpass@127.0.0.1:5433/hub"
+    #: The password on its own, as posting reads it (``hub/core/dburl.py``).
+    database_password: str = ""
     #: Where photos (``media``) and downloaded rating files (``ratings``)
     #: live. Unset: ``hub/curator/data``.
     curator_data_dir: Path | None = None
@@ -148,6 +152,11 @@ class CuratorSettings(BaseSettings):
         if value is None or not str(value).strip():
             return None
         return value if value.is_absolute() else (CURATOR_ROOT / value).resolve()
+
+    @model_validator(mode="after")
+    def _apply_database_password(self):
+        self.database_url = with_password(self.database_url, self.database_password)
+        return self
 
     @model_validator(mode="after")
     def _storage_paths(self) -> CuratorSettings:

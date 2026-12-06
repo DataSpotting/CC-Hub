@@ -1,0 +1,47 @@
+# Added to compose.yaml for the cutover import only (docs/cutover.md):
+#
+#   docker compose -f compose.yaml -f compose.import.yaml up -d --wait legacy-mysql
+#   docker compose -f compose.yaml -f compose.import.yaml run --rm app python scripts/import_legacy.py ...
+#   docker compose -f compose.yaml -f compose.import.yaml rm -sf legacy-mysql
+#
+# legacy-mysql is a throwaway MySQL that loads the old dumps at its first start and is removed
+# afterwards; it is on `db` only (internal: no way out), with a password that guards nothing.
+# The old data is mounted read-only everywhere: the import reads, never writes.
+#
+#   /srv/data/hub/import/posting.sql.gz   the posting app's final dump (social_media_posting)
+#   /srv/data/hub/import/metrics.sql.gz   the metrics app's final dump (cypher_metrics)
+#   /srv/data/curator/                    the old curator's folder: curator.db (and -wal), media/, ratings/
+#   /srv/data/posting/media/              the old posting app's photos
+
+services:
+  legacy-mysql:
+    # The posting stack's own MySQL, so the dumps load as they were made.
+    image: mysql:8.4.11@sha256:0f51e63e537a1f176423fa03ef559aabe6fa4372a53160a44bc7e75da7d15364
+    environment:
+      MYSQL_ROOT_PASSWORD: import
+      TZ: UTC
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-time-zone=+00:00
+    volumes:
+      - /srv/data/hub/import:/import:ro
+      - /srv/src/CC-Hub/deploy/docker/import-mysql.sh:/docker-entrypoint-initdb.d/import-mysql.sh:ro
+    tmpfs:
+      - /tmp
+    networks: [db]
+    healthcheck:
+      # Over TCP: the first-start server that loads the dumps has networking off, so this
+      # only passes once they are in and the real server is up.
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+      start_period: 120s
+
+  app:
+    environment:
+      LEGACY_MYSQL_PASSWORD: import
+    volumes:
+      - /srv/data/curator:/import/curator:ro
+      - /srv/data/posting/media:/import/posting-media:ro

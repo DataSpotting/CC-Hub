@@ -12,8 +12,10 @@ from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from hub.core.dburl import with_password
 
 #: The repository root: the hub has one env file there, read by all three parts.
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -42,6 +44,8 @@ class Settings(BaseSettings):
     # posting app and the curator; the metrics tables are in a schema of their own
     # (hub/metrics/schema.py says why). The tests give each test its own schema.
     database_url: str = "postgresql+asyncpg://hub:devpass@127.0.0.1:5433/hub"
+    #: The password on its own, as posting reads it (``hub/core/dburl.py``).
+    database_password: str = ""
     metrics_db_schema: str = "metrics"
 
     # --- YouTube. Blank turns the YouTube pull off. The refresh token comes from
@@ -81,6 +85,11 @@ class Settings(BaseSettings):
     #: same site, posting at the root and the curator under /curator.
     posting_app_url: str = "/"
     curator_app_url: str = "/curator"
+
+    @model_validator(mode="after")
+    def _apply_database_password(self):
+        self.database_url = with_password(self.database_url, self.database_password)
+        return self
 
     @field_validator("app_timezone")
     @classmethod

@@ -1,0 +1,111 @@
+# CC-Hub from a restored backup, with no way out to the internet, to prove a backup restores --
+# on Windows (WSL 2 + Docker Desktop) or anywhere. Steps: deploy/docker/README.md, "Restore test".
+# Also the cutover rehearsal (docs/cutover.md): the same isolation, with the old data imported.
+#
+#   HUB_SRC      the repository checkout (builds the image, holds nginx.conf)
+#   RESTORE_DIR  holds hub.env, postgres.env, postgres/ (empty at first), media/, curator/
+#
+# The app and PostgreSQL are on internal networks only: no route out, so nothing in the
+# restored database can post, renew a token, pull YouTube or reach the PC. nginx is the one
+# thing with a non-internal network, `front`, because Docker publishes no port for a container
+# that is only on internal networks; it is published on 127.0.0.1 alone and opens nothing out.
+
+name: hub-restore
+
+x-addresses:
+  nginx-web: &nginx_web_ip 172.31.253.10
+  app-web: &app_web_ip 172.31.253.20
+
+x-service: &service
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  postgres:
+    <<: *service
+    image: pgvector/pgvector:0.8.1-pg17@sha256:3e8b3adfd27b5707128f60956f62a793c3c9326ea8cfaf0eab7adccb5d700b21
+    user: "999:999"
+    env_file:
+      - path: ${RESTORE_DIR:?set RESTORE_DIR}/postgres.env
+        format: raw
+    environment:
+      TZ: UTC
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - ${RESTORE_DIR:?set RESTORE_DIR}/postgres:/var/lib/postgresql/data
+      # The dump to restore, read-only (README: hub.dump).
+      - ${RESTORE_DIR:?set RESTORE_DIR}/hub.dump:/restore/hub.dump:ro
+    tmpfs:
+      - /var/run/postgresql:uid=999,gid=999,mode=0755
+      - /tmp:uid=999,gid=999,mode=0700
+    shm_size: 256m
+    networks: [db]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+
+  app:
+    <<: *service
+    build:
+      context: ${HUB_SRC:?set HUB_SRC}
+      dockerfile: deploy/docker/Dockerfile
+    image: cc-hub:local
+    user: "10001:10001"
+    env_file:
+      - path: ${RESTORE_DIR:?set RESTORE_DIR}/hub.env
+        format: raw
+    environment:
+      MEDIA_ROOT: /data/media
+      CURATOR_DATA_DIR: /data/curator
+      FORWARDED_ALLOW_IPS: *nginx_web_ip
+      # Whatever hub.env says: a restored copy never posts. With no route out it could not
+      # anyway; this makes the dashboard say so too.
+      DRY_RUN: "true"
+      # The browser reaches this copy at localhost:8081.
+      ALLOWED_HOSTS: "localhost:8081,127.0.0.1:8081"
+    volumes:
+      - ${RESTORE_DIR:?set RESTORE_DIR}/media:/data/media
+      - ${RESTORE_DIR:?set RESTORE_DIR}/curator:/data/curator
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    stop_grace_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      db: {}
+      web:
+        ipv4_address: *app_web_ip
+
+  nginx:
+    <<: *service
+    image: nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+    user: "101:101"
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    volumes:
+      - ${HUB_SRC:?set HUB_SRC}/deploy/docker/nginx.conf:/etc/nginx/nginx.conf:ro
+    tmpfs:
+      - /tmp:mode=1777
+    ports:
+      - "127.0.0.1:8081:8081"
+    depends_on:
+      app:
+        condition: service_healthy
+    networks:
+      web:
+        ipv4_address: *nginx_web_ip
+      front: {}
+
+networks:
+  db:
+    internal: true
+  web:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.253.0/24
+  front: {}

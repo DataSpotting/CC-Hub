@@ -9,7 +9,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from sqlalchemy.engine import make_url
+
+from hub.core.dburl import with_password
 
 # The repository root: where .env and media/ live, as they did before the
 # posting app moved into hub/posting/.
@@ -137,9 +138,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _apply_database_password(self) -> Settings:
-        if self.database_password:
-            url = make_url(self.database_url).set(password=self.database_password)
-            self.database_url = url.render_as_string(hide_password=False)
+        self.database_url = with_password(self.database_url, self.database_password)
         return self
 
     @field_validator("media_root")

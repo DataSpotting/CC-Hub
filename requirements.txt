@@ -4,8 +4,8 @@
 # floors the curator and metrics app were built on (2.12, 2.0.41); SQLAlchemy
 # stays on 2.0 because 2.1 changes the API.
 #
-# Posting and the curator are on PostgreSQL (asyncpg). Metrics (MySQL) keeps
-# its drivers until it moves too.
+# All three parts are on PostgreSQL (asyncpg). pymysql is only for reading the old
+# MySQL databases once, at the cutover (scripts/import_legacy.py).
 
 # Web
 fastapi==0.115.6
@@ -21,6 +21,7 @@ sqlalchemy[asyncio]==2.0.59
 asyncpg==0.30.0      # PostgreSQL
 aiosqlite==0.17.0     # not used by the hub; asyncpraw 7.8.1 requires it and caps it at 0.17
 alembic==1.14.0
+pymysql==1.1.1       # scripts/import_legacy.py only: reads the old MySQL databases at the cutover
 
 # Scheduling
 apscheduler==3.11.0

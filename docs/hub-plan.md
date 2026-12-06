@@ -136,6 +136,8 @@ What keeping them separate costs:
   - moves curator media to `MEDIA_ROOT/curator/`.
 
   It only **reads** the backups. The old databases are never written to.
+
+  *As built (phase 6):* no pgloader. The script reads the dumps loaded into a throwaway MySQL and the curator's SQLite itself, converting each column by the hub's own type, in one transaction with every link checked (`hub/legacy_import.py`; CLAUDE.md, "Deployment and the cutover"). The curator's photos and ratings go to `CURATOR_DATA_DIR`, where the hub's curator reads them, not `MEDIA_ROOT/curator/`.
 - **Backups:** `pg_dump -Fc` through `docker compose exec`. Update the nightly backup and the restore-test compose to match.
 
 ## This session: what "start" covers
@@ -224,6 +226,8 @@ Phase 1 only. The goal is a working CC-Hub repo with the three histories and the
      4. Start the hub and verify.
    - **Rolling back** means starting the old stacks again. Keep them for a few weeks.
    - Remove the `post.cypherreport.com` tunnel hostname from Cloudflare only after the hub is proven.
+
+   *Status (2026-12-06):* prepared, not carried out. `deploy/docker/` (with its README), the import, the backups and the rehearsal are written and were run end to end in Docker on fake data; the steps are `docs/cutover.md`. The rehearsal uses no `DRY_RUN` on the real hub: a dry run marks due posts as posted. Creating the R2 bucket, the cutover and removing the tunnel hostname are the operator's.
 7. **Afterwards:** whether to archive the old posting and metrics repos is the operator's decision. CC-NewsCurator carries on as the standalone edition.
 
 ## Checklist: what must still work

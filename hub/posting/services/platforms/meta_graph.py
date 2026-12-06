@@ -16,6 +16,7 @@ from pathlib import Path
 import httpx
 
 from hub.posting.config import settings
+from hub.posting.services import r2
 from hub.posting.services.platforms.base import (
     SENT_THEN_LOST,
     PlatformError,
@@ -57,19 +58,50 @@ def is_container_not_ready(error: PlatformError) -> bool:
     return (body.get("code"), body.get("error_subcode")) == CONTAINER_NOT_READY
 
 
-def public_url_for(path: Path) -> str | None:
-    """The address Meta can fetch an image from, or None if it has none.
+def no_r2(platform: str) -> str:
+    """Why ``platform`` cannot take a photo while R2 is not set up."""
+    return (
+        f"{platform} fetches photos from a public address, and R2 is not set up "
+        "(R2_ACCOUNT_ID, R2_BUCKET, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY and an https "
+        "R2_PUBLIC_URL in the hub's settings). Text posts work without it."
+    )
 
-    Only generated cards are public -- Nginx serves /media/generated/ without
-    a login, because this is exactly what it is for. Uploads and author photos
-    are deliberately not, so they cannot be sent to Threads or Instagram at all.
+
+def public_url_for(path: Path) -> str | None:
+    """The address Meta will fetch an image from, or None if it can have none.
+
+    Only the sendable copies under ``generated/`` (an image post's JPEGs, quote cards) are
+    ever put in R2, and only when R2 is set up; uploads and author photos never leave the
+    hub, so they cannot be sent to Threads or Instagram at all. Nothing is uploaded here:
+    ``fetchable_url`` does that, just before the container that names it is made.
     """
+    if not r2.configured():
+        return None
     try:
         resolved = Path(path).resolve()
         resolved.relative_to(settings.generated_dir.resolve())
     except (OSError, ValueError):
         return None
-    return f"{settings.public_base_url}/media/generated/{resolved.name}"
+    return r2.public_url(resolved)
+
+
+async def fetchable_url(path: Path) -> str:
+    """Put ``path`` in R2 and return the address Meta fetches it from.
+
+    Uploaded at send time, not when the copy is made, so a photo is public only for the
+    minute between its post and ``clear_post_media``. The name is the same every time, so a
+    retry overwrites rather than adds. A failed upload is retryable: nothing is posted yet.
+    """
+    url = public_url_for(path)
+    if url is None:
+        raise PlatformError(
+            f"{Path(path).name} cannot be made public for Meta to fetch.",
+            invalid_content=True,
+        )
+    try:
+        return await r2.put(Path(path).resolve())
+    except r2.R2Error as exc:
+        raise PlatformError(f"The photo could not be put in R2: {exc}", retryable=True) from exc
 
 
 def appsecret_proof(app_secret: str, access_token: str) -> str:

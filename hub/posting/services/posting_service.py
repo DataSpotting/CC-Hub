@@ -24,8 +24,9 @@ from sqlalchemy import func, select, update
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from hub.posting.config import settings
 from hub.posting.models import AuthorImage, PostLog, PublishedPost, Quote, ScheduledPost
-from hub.posting.services import hashtags, thread_split
+from hub.posting.services import hashtags, r2, thread_split
 from hub.posting.services.content_builder import (
     ContentUnavailable,
     build_content,
@@ -1330,6 +1331,11 @@ async def clear_post_media(session: AsyncSession, post_id: int) -> int:
     files = image_post_files(post)
     present = [path for path in files if path.is_file()]
     discard([str(path) for path in present])
+    # Their R2 copies too, if Threads or Instagram had them: R2 holds only sendable copies,
+    # and only of files that were made. Never fails the cleanup; the bucket's one-day rule
+    # catches anything left.
+    generated = settings.generated_dir.resolve()
+    await r2.delete([path for path in present if path.resolve().parent == generated])
 
     deleted = {str(path) for path in files}
     options = dict(post.options or {})

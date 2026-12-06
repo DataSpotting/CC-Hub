@@ -5,8 +5,8 @@ and pinned version Facebook uses, not graph.threads.net -- but the flow it
 takes is Threads' shape, not Facebook's: create a media container from an
 image URL, wait for Meta to finish fetching and processing it, then publish
 the container. Meta fetches the image itself rather than accepting bytes, so
-this only works when PUBLIC_BASE_URL is a public HTTPS address serving
-/media/generated/, exactly like Threads.
+each photo is put in R2 just before its container is made
+(``meta_graph.fetchable_url``), exactly like Threads.
 
 Two things Threads does not have to deal with: Instagram has no text-only
 post type at all (``validate`` refuses one outright), and only ever accepts
@@ -56,11 +56,13 @@ from hub.posting.services.platforms.meta_graph import (
     TIMEOUT,
     appsecret_proof,
     debug_token,
+    fetchable_url,
     graph_error,
     graph_get,
     graph_insights,
     is_container_not_ready,
     network_error,
+    no_r2,
     public_url_for,
 )
 from hub.posting.services.platforms.metrics_http import MAX_PAGES, as_int, parse_time
@@ -157,7 +159,7 @@ class InstagramAdapter(PlatformAdapter):
 
     notes = (
         "One image required -- Instagram has no text-only post. JPEG only, "
-        "fetched from a public HTTPS address (the droplet); a caption over "
+        "fetched by Meta from R2; a caption over "
         "2200 characters is rejected. Capped at 100 posts per rolling 24h."
     )
 
@@ -221,12 +223,7 @@ class InstagramAdapter(PlatformAdapter):
                 )
 
         if not settings.media_is_public:
-            raise PlatformError(
-                "Instagram fetches images from a public HTTPS address, and "
-                f"PUBLIC_BASE_URL ({settings.public_base_url}) is not one Meta can "
-                "reach. Posting to Instagram only works from the droplet.",
-                invalid_content=True,
-            )
+            raise PlatformError(no_r2("Instagram"), invalid_content=True)
         for path in content.image_paths:
             if public_url_for(path) is None:
                 raise PlatformError(
@@ -322,7 +319,7 @@ class InstagramAdapter(PlatformAdapter):
         children: list[str] = []
         for image in images:
             params: dict[str, Any] = {
-                "image_url": public_url_for(image),
+                "image_url": await fetchable_url(image),
                 "is_carousel_item": "true",
                 **self._auth(),
             }
@@ -401,7 +398,7 @@ class InstagramAdapter(PlatformAdapter):
         handle = me.get("username") or me.get("id") or "?"
         detail = f"Connected as @{handle}"
         if not settings.media_is_public:
-            detail += ". PUBLIC_BASE_URL needs to be a public HTTPS address to post"
+            detail += ". Posting needs R2 set up: Instagram takes photos only"
         return VerifyResult(ok=True, detail=detail, account=handle)
 
     async def post(
@@ -445,7 +442,7 @@ class InstagramAdapter(PlatformAdapter):
         async with self._client() as client:
             if len(images) == 1:
                 params: dict[str, Any] = {
-                    "image_url": public_url_for(images[0]),
+                    "image_url": await fetchable_url(images[0]),
                     "caption": caption,
                     **self._auth(),
                 }

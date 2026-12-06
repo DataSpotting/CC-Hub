@@ -30,6 +30,7 @@ from hub.posting.services.platforms.dryrun import DryRunAdapter
 from hub.posting.services.platforms.facebook import FacebookAdapter
 from hub.posting.services.platforms.threads import ThreadsAdapter
 from hub.posting.timeutils import utcnow
+from tests.posting.r2_fake import use_r2
 
 LINK = "https://www.reuters.com/markets/us/fed-holds-rates-steady-2026-09-30/"
 DEFAULTS = {
@@ -643,7 +644,7 @@ def _png_bytes() -> bytes:
 def media_root(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "media_root", tmp_path)
     # Threads and Instagram fetch photos by URL, so they need a public one.
-    monkeypatch.setattr(settings, "public_base_url", "https://posts.example.com")
+    use_r2(monkeypatch)
     return tmp_path
 
 

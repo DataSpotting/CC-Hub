@@ -2,8 +2,8 @@
 
 Publishing is two steps: create a media container, then publish it. Text
 posts work from anywhere. Image posts do not send bytes -- Meta fetches the
-image from a URL -- so they only work when PUBLIC_BASE_URL is a public HTTPS
-address serving /media/generated/, which in practice means the droplet.
+image from a URL -- so each photo is put in R2 just before its container is made
+(``meta_graph.fetchable_url``), and image posts need R2 set up.
 
 Tokens are long-lived but not forever: 60 days, renewable once a token is at
 least a day old. ``refresh_credentials`` does the renewing and
@@ -41,11 +41,13 @@ from hub.posting.services.platforms.base import (
 )
 from hub.posting.services.platforms.meta_graph import (
     TIMEOUT,
+    fetchable_url,
     graph_error,
     graph_get,
     graph_insights,
     is_container_not_ready,
     network_error,
+    no_r2,
     public_url_for,
 )
 from hub.posting.services.platforms.metrics_http import MAX_PAGES, as_int, parse_time
@@ -128,8 +130,8 @@ class ThreadsAdapter(PlatformAdapter):
     )
 
     notes = (
-        "500 characters, with emoji counting as several. Images need the app on "
-        "a public HTTPS address (the droplet); text works anywhere. Token renews "
+        "500 characters, with emoji counting as several. Images need R2 set up "
+        "(Meta fetches them from there); text works anywhere. Token renews "
         "itself weekly. An optional topic tag helps the post be found by topic."
     )
 
@@ -161,13 +163,7 @@ class ThreadsAdapter(PlatformAdapter):
                 invalid_content=True,
             )
         if not settings.media_is_public:
-            raise PlatformError(
-                "Threads fetches images from a public HTTPS address, and "
-                f"PUBLIC_BASE_URL ({settings.public_base_url}) is not one Meta can "
-                "reach. Image posts to Threads work from the droplet; text posts "
-                "work anywhere.",
-                invalid_content=True,
-            )
+            raise PlatformError(no_r2("Threads"), invalid_content=True)
         for path in content.image_paths:
             if public_url_for(path) is None:
                 raise PlatformError(
@@ -314,10 +310,7 @@ class ThreadsAdapter(PlatformAdapter):
         handle = me.get("username") or me.get("id") or "?"
         detail = f"Connected as @{handle}"
         if not settings.media_is_public:
-            detail += (
-                ". Text posts will work; image posts need PUBLIC_BASE_URL to be "
-                "a public HTTPS address"
-            )
+            detail += ". Text posts will work; image posts need R2 set up"
         return VerifyResult(ok=True, detail=detail, account=handle)
 
     async def post(
@@ -380,7 +373,7 @@ class ThreadsAdapter(PlatformAdapter):
         if not images:
             return {"media_type": "TEXT"}
         if len(images) == 1:
-            return {"media_type": "IMAGE", "image_url": public_url_for(images[0])}
+            return {"media_type": "IMAGE", "image_url": await fetchable_url(images[0])}
         # One container per image first; the carousel then names them. Each is
         # polled before the parent can refer to it.
         children = []
@@ -392,7 +385,7 @@ class ThreadsAdapter(PlatformAdapter):
                 action="carousel item",
                 params={
                     "media_type": "IMAGE",
-                    "image_url": public_url_for(image),
+                    "image_url": await fetchable_url(image),
                     "is_carousel_item": "true",
                     "access_token": token,
                 },
@@ -413,12 +406,7 @@ class ThreadsAdapter(PlatformAdapter):
                 invalid_content=True,
             )
         if not settings.media_is_public:
-            raise PlatformError(
-                "Threads fetches images from a public HTTPS address, and "
-                f"PUBLIC_BASE_URL ({settings.public_base_url}) is not one Meta can "
-                "reach. Image posts to Threads work from the droplet.",
-                invalid_content=True,
-            )
+            raise PlatformError(no_r2("Threads"), invalid_content=True)
         for path in images:
             if public_url_for(path) is None:
                 raise PlatformError(

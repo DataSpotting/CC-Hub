@@ -166,8 +166,8 @@ this wins.
   make. Gone with SQLite: `_upgrade_schema` (columns added in place at start-up), `drop_retired`
   and `DROPPED_COLUMNS`/`DROPPED_TABLES` (with their backup), WAL and the pragmas,
   `CURATOR_DB_PATH`. A schema change is now an Alembic migration, as in the posting app.
-- **JSON is JSONB**, `none_as_null` kept where it was. Headline embeddings stay float32 bytes
-  (`bytea`) for now; moving them to pgvector is phase 5.
+- **JSON is JSONB**, `none_as_null` kept where it was. Embeddings are pgvector columns (phase 5,
+  below).
 - **SQLite behaviours kept:** `LIKE` ignored case, so the column searches that used `.contains`
   use `.icontains` (Ratings page, `ratings find`; `articles.parse_search` already used ILIKE).
   NULLs sorted last when descending and first when ascending, so the nullable sorts say so
@@ -372,6 +372,59 @@ curator's links to posting always and to metrics when `METRICS_URL` is set. The 
 dialog on the draft page"; the popup was kept because the makers are posting's pages and scripts,
 and moving them is phase 5's deduplication. Checked in Chromium: a picture delivered in the popup
 lands in the draft's photos.
+
+## One copy of each (phase 5)
+
+Done 2026-12-06 (the operator's "go until done"). What the parts had twice is in `hub/core`;
+each part keeps a thin module of its own with its settings and wording, re-exporting the core's
+names so its callers and tests changed little. A test patches the core module, not the binding:
+`monkeypatch.setattr(netguard, "resolve_addresses", ...)`, `core_reader.judge(...)`.
+
+| `hub/core/` | Was | Each part keeps |
+|---|---|---|
+| `tones.py` | `curator/tones.py`, posting's `summary_tones.py` | nothing: both import it |
+| `timeutils.py` | both `timeutils.py` | its `timeutils` passing its own zone; both display formats |
+| `netguard.py` | `fulltext.is_public`, Bluesky's `_public` | -- |
+| `pagereader.py` | `curator/pcreader.py`, posting's `page_reader.py` | its `READER_*` settings |
+| `article_text.py` | `fulltext.py`'s reading, posting's `article_text.py`, both Google News decoders | its wording (`COMPOSE` / `DRAFT`): the Link box vs "try a gift link" |
+| `ollama.py` | the curator's client in `scoring.py`, posting's `services/ollama.py` | posting: `chat_json` and its one `OllamaUnavailable` |
+| `threads.py` | `curator/threads.py`'s parser, posting's `thread_marks.py` | the curator: thread settings and `[link n]` checks |
+| `ab_wording.py` | `curator/ab.py`'s rewrite, posting's `ab_wording.py` | the limit, length counting and refusal wording |
+| `vector.py` | -- (new) | -- |
+
+- **The Ollama client is the curator's**, as decided: posting's buttons now get its short connect
+  timeout, `num_predict` on every call and a context window sized to the prompt
+  (`fit_context`). Posting's `OLLAMA_CONNECT_SECONDS` went with its client.
+- **`@tags` are cleaned to letters, digits and underscores in both parts** (posting's rule; the
+  curator had kept what was typed).
+- **One `image_drop.js`**, posting's, with a `scope` option: the curator's draft page has one form
+  per draft, so its paste listener goes on that form. The curator page loads it from `/static/`
+  through `posting_static_url`.
+- **Similarity is in pgvector.** `curator_articles.title_embedding` and `curator_trends.embedding`
+  are `vector` columns with no fixed size (`EMBED_MODEL` can change; vectors of another size are
+  never compared, `vector.same_size`). `hub/core/vector.py` is the type, without numpy: it binds
+  `"[...]"` text and reads back `array('f')`. Stored unit-length, so the inner product (`<#>`,
+  negated) is the cosine. For you's background, scores and "Because you liked" are SQL, and
+  cross-board trend links are one self-join; **story folding still groups in Python**, because it
+  is greedy and depends on which leader is taken first, which no join expresses. No index yet:
+  a week is ~14,000 rows, a sequential scan of which takes milliseconds; add HNSW if it grows.
+  Tests need the extension, which the curator's `conftest.py` creates.
+- **Threads and Instagram photos go through R2** (`hub/posting/services/r2.py`, below).
+
+**R2.** Meta fetches a post's photo from a public https address, and nothing in the hub is public.
+`meta_graph.fetchable_url` puts a sendable copy (only files under `generated/`; uploads and
+author photos never leave the hub) in a public R2 bucket just before the container that names it
+is made, and `clear_post_media` deletes it with the files a minute after the post. The name is an
+HMAC of the file's name under the secret key: the same each time, so a retry overwrites and the
+cleanup can work it out after the file is gone, and no one without the key can guess one. A
+failed upload is retryable (nothing is posted yet); a failed delete only logs, and a **one-day
+lifecycle rule on the bucket** is the backstop -- it also clears a quote card's copy, which
+`clear_post_media` never sees because cards are a cache kept on disk. `media_is_public` is now
+"all five `R2_*` settings, with an https `R2_PUBLIC_URL`"; `PUBLIC_BASE_URL` is gone. Requests
+are signed with SigV4 by hand over httpx (`signed_headers`, checked against AWS's published
+example): an SDK would be the largest dependency in the app for two calls. **Only run against
+fakes here**: check the first real Threads and Instagram photo posts. Tests that post photos to
+either call `tests/posting/r2_fake.use_r2(monkeypatch)`.
 
 ## Decided by the operator (2026-12-06)
 

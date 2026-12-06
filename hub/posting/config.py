@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ipaddress
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -38,7 +37,6 @@ class Settings(BaseSettings):
     app_host: str = "127.0.0.1"
     app_port: int = 8080
     app_timezone: str = "America/New_York"
-    public_base_url: str = "http://127.0.0.1:8080"
     log_level: str = "INFO"
 
     # --- Safety ---
@@ -92,6 +90,18 @@ class Settings(BaseSettings):
     reader_url: str = ""
     reader_token: str = ""
 
+    # --- Photos for Threads and Instagram: Cloudflare R2 (hub/posting/services/r2.py) ---
+    #: Meta fetches a post's photo from a public https address, and nothing in the hub is
+    #: public, so those photos are put in a public R2 bucket for the minute it takes.
+    #: Account id (the dashboard's R2 page), the bucket, an R2 API token's S3 key pair with
+    #: Object Read & Write on that one bucket, and the bucket's public address (its r2.dev
+    #: URL or a custom domain). All five, or Threads and Instagram take text posts only.
+    r2_account_id: str = ""
+    r2_bucket: str = ""
+    r2_access_key_id: str = ""
+    r2_secret_access_key: str = ""
+    r2_public_url: str = ""
+
     # --- Media ---
     media_root: Path = PROJECT_ROOT / "media"
     max_upload_mb: int = 25
@@ -132,11 +142,6 @@ class Settings(BaseSettings):
             self.database_url = url.render_as_string(hide_password=False)
         return self
 
-    @field_validator("public_base_url")
-    @classmethod
-    def _strip_trailing_slash(cls, value: str) -> str:
-        return value.rstrip("/")
-
     @field_validator("media_root")
     @classmethod
     def _absolute_media_root(cls, value: Path) -> Path:
@@ -149,23 +154,18 @@ class Settings(BaseSettings):
 
     @property
     def media_is_public(self) -> bool:
-        """Whether Meta's servers could fetch a file from PUBLIC_BASE_URL.
+        """Whether Meta's servers could fetch a photo: whether R2 is set up.
 
-        Threads and Instagram take an image *URL* and fetch it themselves, so
-        a localhost or private address is not a slow failure but a certain
-        one -- better refused up front with a reason than sent to fail inside
-        Meta with an opaque error.
+        Threads and Instagram take an image *URL* and fetch it themselves. The hub is on the
+        home network only, so the address is R2's (``services/r2.py``); without it an image
+        post to either is refused up front with a reason, not sent to fail inside Meta.
         """
-        parsed = urlsplit(self.public_base_url)
-        host = parsed.hostname or ""
-        if parsed.scheme != "https" or not host:
+        values = (self.r2_account_id, self.r2_bucket, self.r2_access_key_id,
+                  self.r2_secret_access_key, self.r2_public_url)
+        if not all(v.strip() for v in values):
             return False
-        if host == "localhost" or host.endswith((".local", ".internal", ".lan")):
-            return False
-        try:
-            return ipaddress.ip_address(host).is_global
-        except ValueError:
-            return True  # a hostname; assume it resolves publicly
+        parsed = urlsplit(self.r2_public_url.strip())
+        return parsed.scheme == "https" and bool(parsed.hostname)
 
     @property
     def allowed_host_set(self) -> set[str]:

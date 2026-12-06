@@ -20,6 +20,7 @@ from hub.posting.services.platforms.facebook import FacebookAdapter
 from hub.posting.services.platforms.mastodon import MastodonAdapter
 from hub.posting.services.platforms.threads import ThreadsAdapter
 from hub.posting.timeutils import format_local_input, utcnow
+from tests.posting.r2_fake import use_r2
 
 
 @pytest.fixture(autouse=True)
@@ -238,7 +239,7 @@ def use_adapter(monkeypatch):
 
 
 async def test_replies_are_sent_with_their_photos_and_topics(session, media, use_adapter, monkeypatch):
-    monkeypatch.setattr(settings, "public_base_url", "https://example.org")
+    use_r2(monkeypatch)
     adapter = Recorder(ThreadsAdapter({}))
     use_adapter(adapter)
     post = await _post(

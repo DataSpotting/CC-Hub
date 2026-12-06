@@ -19,6 +19,7 @@ from PIL import Image
 from hub.posting.services.platforms import facebook, meta_graph
 from hub.posting.services.platforms.base import PlatformError, PostContent
 from hub.posting.services.platforms.facebook import FacebookAdapter
+from tests.posting.r2_fake import r2_url, use_r2
 
 
 @pytest.fixture
@@ -404,8 +405,8 @@ def account(**overrides):
 
 @pytest.fixture
 def public(monkeypatch, tmp_path):
-    """A droplet: public HTTPS, with generated cards under a known directory."""
-    monkeypatch.setattr(settings, "public_base_url", "https://posts.example.com")
+    """R2 set up, with generated cards under a known directory."""
+    use_r2(monkeypatch)
     monkeypatch.setattr(settings, "media_root", tmp_path)
     settings.ensure_media_dirs()
     card = settings.generated_dir / "quote-1-square-abc.jpg"
@@ -525,14 +526,13 @@ async def test_a_missing_permalink_does_not_fail_a_published_post(monkeypatch):
 def test_an_image_is_refused_when_meta_cannot_reach_it(monkeypatch, tmp_path):
     """Locally, Threads image posts are refused with a reason rather than sent
     to fail inside Meta."""
-    monkeypatch.setattr(settings, "public_base_url", "http://127.0.0.1:8080")
     card = tmp_path / "card.png"
     Image.new("RGB", (60, 60)).save(card)
 
     with pytest.raises(PlatformError) as caught:
         account().validate(PostContent(text="x", image_paths=[card]))
     assert caught.value.invalid_content
-    assert "PUBLIC_BASE_URL" in caught.value.message
+    assert "R2" in caught.value.message
 
 
 def test_an_image_that_is_not_a_generated_card_is_refused(public, tmp_path):
@@ -545,9 +545,7 @@ def test_an_image_that_is_not_a_generated_card_is_refused(public, tmp_path):
 
 
 def test_a_generated_card_maps_to_its_public_url(public):
-    assert threads.public_url_for(public) == (
-        "https://posts.example.com/media/generated/quote-1-square-abc.jpg"
-    )
+    assert threads.public_url_for(public) == r2_url(public)
 
 
 async def test_an_image_post_waits_for_the_container(monkeypatch, public):
@@ -573,7 +571,7 @@ async def test_an_image_post_waits_for_the_container(monkeypatch, public):
     await account().post(PostContent(text="Card.", image_paths=[public]))
 
     assert sent["media_type"] == "IMAGE"
-    assert sent["image_url"].startswith("https://posts.example.com/media/generated/")
+    assert sent["image_url"] == r2_url(public)
     assert checks["n"] == 3
 
 
@@ -684,14 +682,13 @@ async def test_other_publish_errors_are_not_retried_in_the_adapter(monkeypatch):
 
 
 async def test_threads_verify_reports_the_handle_and_the_image_caveat(monkeypatch):
-    monkeypatch.setattr(settings, "public_base_url", "http://127.0.0.1:8080")
     threads_client(
         monkeypatch,
         lambda request: httpx.Response(200, json={"id": "1", "username": "quotehub"}),
     )
     result = await account().verify()
     assert result.ok and result.account == "quotehub"
-    assert "image posts need PUBLIC_BASE_URL" in result.detail
+    assert "image posts need R2" in result.detail
 
 
 async def test_threads_refresh_returns_the_new_token(monkeypatch):
@@ -898,13 +895,12 @@ def test_instagram_refuses_a_non_jpeg_image(public):
 
 
 def test_instagram_refuses_an_image_when_meta_cannot_reach_it(monkeypatch, tmp_path):
-    monkeypatch.setattr(settings, "public_base_url", "http://127.0.0.1:8080")
     card = tmp_path / "card.jpg"
     Image.new("RGB", (60, 60)).save(card)
     with pytest.raises(PlatformError) as caught:
         ig_account().validate(PostContent(text="x", image_paths=[card]))
     assert caught.value.invalid_content
-    assert "PUBLIC_BASE_URL" in caught.value.message
+    assert "R2" in caught.value.message
 
 
 def test_instagram_refuses_an_image_that_is_not_a_generated_card(public, tmp_path):
@@ -937,7 +933,7 @@ async def test_an_instagram_post_is_created_polled_then_published(monkeypatch, p
         "an image post was published unchecked"
     )
     assert create[1] == f"/{meta_graph.GRAPH_VERSION}/17841400/media"
-    assert create[2]["image_url"].startswith("https://posts.example.com/media/generated/")
+    assert create[2]["image_url"].startswith("https://media.example.com/")
     assert create[2]["caption"] == "A quote."
     assert publish[1] == f"/{meta_graph.GRAPH_VERSION}/17841400/media_publish"
     assert publish[2]["creation_id"] == "container-1"

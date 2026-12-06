@@ -21,6 +21,7 @@ from hub.posting.services.platforms import instagram
 from hub.posting.services.platforms.base import PostContent
 from hub.posting.services.platforms.instagram import InstagramAdapter
 from hub.posting.timeutils import utcnow
+from tests.posting.r2_fake import r2_url, use_r2
 
 
 @pytest.fixture(autouse=True)
@@ -158,7 +159,7 @@ def _instagram(monkeypatch, handler):
         ),
     )
     monkeypatch.setattr(instagram, "CONTAINER_POLL_SECONDS", 0)
-    monkeypatch.setattr(settings, "public_base_url", "https://posts.example.com")
+    use_r2(monkeypatch)
 
 
 async def test_instagram_posts_a_cropped_copy_of_an_out_of_range_photo(monkeypatch, tmp_path):
@@ -181,7 +182,7 @@ async def test_instagram_posts_a_cropped_copy_of_an_out_of_range_photo(monkeypat
     adapter = InstagramAdapter({"ig_user_id": "1", "access_token": "tok"})
     await adapter.post(PostContent(text="hi", image_paths=[tall]))
 
-    assert seen["image_url"].endswith("/media/generated/post-7-ig.jpg")
+    assert seen["image_url"] == r2_url(settings.generated_dir / "post-7-ig.jpg")
     with Image.open(settings.generated_dir / "post-7-ig.jpg") as cropped:
         assert cropped.size == (1000, 1250)
     with Image.open(tall) as original:
@@ -223,6 +224,20 @@ async def test_files_are_deleted_a_minute_after_the_post_has_gone_out(session, t
     row = await session.get(ScheduledPost, post_id)
     assert "image_paths" not in (row.options or {})
     assert row.generated_image_path is None
+
+
+async def test_clearing_media_deletes_the_r2_copies_too(session, tmp_path, monkeypatch):
+    """What Threads or Instagram fetched goes from R2 with the files: the sendable copies,
+    never the upload, which was never there."""
+    bucket = use_r2(monkeypatch)
+    source = _photo(tmp_path / "upload.jpg")
+    post = await _image_post(session, source)
+    post_id = post.id
+    assert (await posting_service.execute_post(session, post)).status == "posted"
+
+    await posting_service.clear_post_media(session, post_id)
+
+    assert [p.name for p in bucket["deleted"]] == [public_image_path(post_id).name]
 
 
 async def test_clearing_media_leaves_a_post_that_is_not_posted_alone(session, tmp_path):
@@ -560,7 +575,7 @@ async def test_instagram_posts_several_photos_as_a_carousel(monkeypatch):
     assert all(c["alt_text"] == "a scene" for c in children)
     assert parent["children"] == "c1,c2,c3" and parent["caption"] == "three photos"
     assert seen[-1] == {"publish": "c4"}  # the parent, not a child
-    assert children[1]["image_url"].endswith("post-91-ig.jpg")  # the tall one was cropped
+    assert children[1]["image_url"] == r2_url(settings.generated_dir / "post-91-ig.jpg")  # the tall one was cropped
     assert result.response["images"] == 3
 
 
@@ -574,11 +589,11 @@ async def test_a_single_photo_is_still_not_a_carousel(monkeypatch):
     )
 
     assert "is_carousel_item" not in seen[0] and "media_type" not in seen[0]
-    assert seen[0]["image_url"].endswith("post-5.jpg")
+    assert seen[0]["image_url"] == r2_url(settings.generated_dir / "post-5.jpg")
 
 
 def test_instagram_validates_every_photo_not_just_the_first(monkeypatch):
-    monkeypatch.setattr(settings, "public_base_url", "https://posts.example.com")
+    use_r2(monkeypatch)
     good = settings.generated_dir / "post-1.jpg"
     bad = settings.generated_dir / "post-2.png"
     _photo(good)
@@ -604,7 +619,7 @@ async def test_threads_posts_several_photos_as_a_carousel(monkeypatch):
             base_url=threads.HOST, transport=httpx.MockTransport(_meta_handler(seen))
         ),
     )
-    monkeypatch.setattr(settings, "public_base_url", "https://posts.example.com")
+    use_r2(monkeypatch)
     photos = [_photo(settings.generated_dir / f"post-8{n}.jpg") for n in range(2)]
 
     await ThreadsAdapter({"access_token": "tok"}).post(
@@ -631,7 +646,7 @@ async def test_a_photo_on_a_text_post_passes_instagram_and_threads(
     URL, and only generated/ is public."""
     from hub.posting.services.platforms.threads import ThreadsAdapter
 
-    monkeypatch.setattr(settings, "public_base_url", "https://posts.example.com")
+    use_r2(monkeypatch)
     source = _photo(settings.uploads_dir / "shot.png", fmt="PNG")
     post = await _image_post(
         session, source, content_type=content_type, custom_text="Look at this"
@@ -656,7 +671,7 @@ async def test_instagram_publishes_a_text_posts_photo_from_its_public_copy(
     await InstagramAdapter({"ig_user_id": "1", "access_token": "tok"}).post(content)
 
     created = next(p for p in seen if "image_url" in p)
-    assert created["image_url"] == f"https://posts.example.com/media/generated/post-{post.id}.jpg"
+    assert created["image_url"] == r2_url(settings.generated_dir / f"post-{post.id}.jpg")
 
 
 async def test_a_missing_photo_on_a_text_post_is_left_out_not_fatal(session, tmp_path):

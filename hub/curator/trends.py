@@ -70,7 +70,7 @@ async def boards(
                 await session.scalars(
                     select(Trend)
                     .where(Trend.source == key, Trend.detected_at == detected_at)
-                    .order_by(Trend.rank, Trend.id)
+                    .order_by(Trend.rank.asc().nulls_first(), Trend.id)
                 )
             ).all()
         )
@@ -140,7 +140,7 @@ async def clusters(
         if len(row.boards) < min_boards:
             continue
         items = list(
-            (await session.scalars(select(Trend).where(Trend.id.in_(row.members)).order_by(Trend.source, Trend.rank))).all()
+            (await session.scalars(select(Trend).where(Trend.id.in_(row.members)).order_by(Trend.source, Trend.rank.asc().nulls_first()))).all()
         )
         result.append(Cluster(row.id, row.label, row.detected_at, list(row.boards), row.platforms, row.method, items))
         if limit and len(result) >= limit:

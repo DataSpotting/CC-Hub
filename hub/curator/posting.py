@@ -559,7 +559,7 @@ async def sync(
                             & (PublishedPost.approved_at < now - STALE_SENDING)
                         )
                     )
-                    .order_by(PublishedPost.approved_at, PublishedPost.id)
+                    .order_by(PublishedPost.approved_at.asc().nulls_first(), PublishedPost.id)
                 )
             ).all()
         )

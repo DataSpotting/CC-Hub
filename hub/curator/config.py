@@ -26,13 +26,12 @@ class CuratorSettings(BaseSettings):
     )
 
     # --- Storage ---
-    #: Where the database, photos (``media``) and downloaded rating files
-    #: (``ratings``) live. Unset: the database's folder, as before it existed.
+    #: The hub's PostgreSQL database, shared with the posting app (the same
+    #: ``DATABASE_URL``); the curator's tables are the ``curator_`` ones.
+    database_url: str = "postgresql+asyncpg://hub:devpass@127.0.0.1:5433/hub"
+    #: Where photos (``media``) and downloaded rating files (``ratings``)
+    #: live. Unset: ``hub/curator/data``.
     curator_data_dir: Path | None = None
-    # A path, not a URL: the operator edits this on Windows, where a
-    # sqlite:/// URL with backslashes is an easy thing to get wrong.
-    #: Unset: ``curator.db`` in the data folder, else ``curator/data``.
-    curator_db_path: Path | None = None
 
     # --- Web UI ---
     # Localhost unless a password is set: ``serve_problems`` refuses anything
@@ -170,7 +169,7 @@ class CuratorSettings(BaseSettings):
             raise ValueError(f"APP_TIMEZONE {value!r} is not a valid IANA name") from exc
         return value
 
-    @field_validator("curator_db_path", "curator_data_dir")
+    @field_validator("curator_data_dir")
     @classmethod
     def _absolute_path(cls, value: Path | None) -> Path | None:
         if value is None or not str(value).strip():
@@ -179,12 +178,8 @@ class CuratorSettings(BaseSettings):
 
     @model_validator(mode="after")
     def _storage_paths(self) -> CuratorSettings:
-        # Each follows the other when unset, so one setting moves both and an
-        # existing .env with only CURATOR_DB_PATH keeps its photos beside it.
-        if self.curator_db_path is None:
-            self.curator_db_path = (self.curator_data_dir or CURATOR_ROOT / "data") / "curator.db"
         if self.curator_data_dir is None:
-            self.curator_data_dir = self.curator_db_path.parent
+            self.curator_data_dir = CURATOR_ROOT / "data"
         return self
 
     @field_validator("ollama_url", "droplet_url", "droplet_public_url", "metrics_url", "reader_url")
@@ -293,10 +288,6 @@ class CuratorSettings(BaseSettings):
                 problems.append(f"CURATOR_ALLOWED_HOSTS entry {host!r} must be host:port, "
                                 "exactly as the browser's address bar has it.")
         return problems
-
-    @property
-    def database_url(self) -> str:
-        return f"sqlite+aiosqlite:///{self.curator_db_path.as_posix()}"
 
 
 _WINDOW = re.compile(r"^\s*(\d{1,2}):(\d{2})\s*[-\u2013\u2014]\s*(\d{1,2}):(\d{2})\s*$")

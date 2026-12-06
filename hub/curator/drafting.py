@@ -339,7 +339,7 @@ async def approved_examples(
                 PublishedPost.text.is_not(None),
                 same_kind,
             )
-            .order_by(PublishedPost.approved_at.desc(), PublishedPost.id.desc())
+            .order_by(PublishedPost.approved_at.desc().nulls_last(), PublishedPost.id.desc())
             .limit(EXAMPLE_POSTS)
         )
     ).all()

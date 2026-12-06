@@ -1171,7 +1171,7 @@ async def posts_page(request: Request, db: AsyncSession = Depends(database.get_d
     order = (
         (PublishedPost.scheduled_for, PublishedPost.id)
         if tab == "scheduled"
-        else (PublishedPost.approved_at.desc(), PublishedPost.id.desc())
+        else (PublishedPost.approved_at.desc().nulls_last(), PublishedPost.id.desc())
     )
     rows = (
         await db.scalars(

@@ -15,6 +15,10 @@ Adapted from PART B of the News Curator spec, with these changes:
   engagement metrics (Phase 3) land without a schema change.
 
 All datetimes are naive UTC.
+
+In the hub every table is prefixed ``curator_``: they share one PostgreSQL
+database with the posting app, which has a ``published_posts`` of its own.
+JSON is JSONB, as in the posting app.
 """
 
 from __future__ import annotations
@@ -22,7 +26,6 @@ from __future__ import annotations
 from datetime import datetime
 
 from sqlalchemy import (
-    JSON,
     Boolean,
     DateTime,
     Float,
@@ -35,6 +38,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from hub.curator.database import Base
@@ -50,7 +54,7 @@ EMAIL_SOURCE = "email"
 
 
 class Source(Base):
-    __tablename__ = "sources"
+    __tablename__ = "curator_sources"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
@@ -59,7 +63,7 @@ class Source(Base):
     #: {"url": feed} for rss, {"query": "..."} for search and newsapi, empty
     #: for a publisher. A search query is written as for Google: words,
     #: "phrases", OR, and -word to leave out.
-    config: Mapped[dict | None] = mapped_column(JSON)
+    config: Mapped[dict | None] = mapped_column(JSONB)
     #: 0-1. Shown to the model as a prior on factuality; set by the operator.
     credibility: Mapped[float] = mapped_column(Float, default=0.5, nullable=False)
     #: The outlet as a post credits it -- "according to NPR" -- when the source's
@@ -78,13 +82,13 @@ class Source(Base):
     #: list can filter on it in SQL and the scorer can skip unrated outlets;
     #: the durable record of a choice the operator made is ``SourceBridge``.
     outlet_rating_id: Mapped[int | None] = mapped_column(
-        ForeignKey("outlet_ratings.id", ondelete="SET NULL")
+        ForeignKey("curator_outlet_ratings.id", ondelete="SET NULL")
     )
 
     articles: Mapped[list[Article]] = relationship(back_populates="source")
     rating: Mapped[OutletRating | None] = relationship(lazy="joined")
 
-    __table_args__ = (Index("ix_sources_outlet_rating_id", "outlet_rating_id"),)
+    __table_args__ = (Index("ix_curator_sources_outlet_rating_id", "outlet_rating_id"),)
 
     @property
     def credit(self) -> str:
@@ -107,18 +111,18 @@ class Source(Base):
 
 
 class Topic(Base):
-    __tablename__ = "topics"
+    __tablename__ = "curator_topics"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
     category: Mapped[str | None] = mapped_column(String(100))
     description: Mapped[str | None] = mapped_column(Text)
-    keywords: Mapped[list | None] = mapped_column(JSON)
+    keywords: Mapped[list | None] = mapped_column(JSONB)
     #: Stored for later weighting; Phase 1 scoring does not read it.
     weight: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
     #: Hashtags a post about this kind of story carries, without "#", in
     #: priority order (each platform fits as many as it has room for).
-    hashtags: Mapped[list | None] = mapped_column(JSON)
+    hashtags: Mapped[list | None] = mapped_column(JSONB)
     #: Threads allows one topic per post; this is the one for these stories.
     threads_topic: Mapped[str | None] = mapped_column(String(100))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
@@ -128,26 +132,26 @@ class Topic(Base):
 
 
 class Article(Base):
-    __tablename__ = "articles"
+    __tablename__ = "curator_articles"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     title: Mapped[str] = mapped_column(String(500), nullable=False)
     url: Mapped[str] = mapped_column(String(2048), nullable=False)
     url_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     title_hash: Mapped[str] = mapped_column(String(64), nullable=False)
-    source_id: Mapped[int] = mapped_column(ForeignKey("sources.id"), nullable=False)
+    source_id: Mapped[int] = mapped_column(ForeignKey("curator_sources.id"), nullable=False)
     summary: Mapped[str | None] = mapped_column(Text)
     content: Mapped[str | None] = mapped_column(Text)
     published_at: Mapped[datetime | None] = mapped_column(DateTime)
     fetched_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     topic_id: Mapped[int | None] = mapped_column(
-        ForeignKey("topics.id", ondelete="SET NULL")
+        ForeignKey("curator_topics.id", ondelete="SET NULL")
     )
     category: Mapped[str | None] = mapped_column(String(100))
     #: Set when the same story was already stored from another source. A
     #: duplicate is kept (its source may matter later) but never scored.
     duplicate_of_id: Mapped[int | None] = mapped_column(
-        ForeignKey("articles.id", ondelete="SET NULL")
+        ForeignKey("curator_articles.id", ondelete="SET NULL")
     )
     #: Why the last scoring attempt failed, so an unscored article can say why:
     #: kind is "ollama" (not reachable -- tried first next run), "reply" (the
@@ -173,7 +177,7 @@ class Article(Base):
     for_you_best: Mapped[float | None] = mapped_column(Float)
     #: Outlets whose copies of this story were pruned (``housekeeping``): the
     #: copies go after a few days, and "also reported by" should not go with them.
-    also_reported: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
+    also_reported: Mapped[list | None] = mapped_column(JSONB(none_as_null=True))
     #: The operator's "Prevent prune" tick. The prune clears it once the story
     #: has a post, which keeps it for good anyway.
     keep_from_prune: Mapped[bool] = mapped_column(
@@ -184,10 +188,10 @@ class Article(Base):
     #: add a unique column); ``email_feed.store_items`` checks it instead.
     item_ref: Mapped[str | None] = mapped_column(String(255))
     #: Email items only: the PC's three key points, a list of strings.
-    key_points: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
+    key_points: Mapped[list | None] = mapped_column(JSONB(none_as_null=True))
     #: Email items only: what the PC said that has no column -- the one-line
     #: reason, read priority, and the topics as the PC named them.
-    email_meta: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    email_meta: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     #: The article's own text, read from its page for a summary
     #: (``curator.fulltext``), and the address it was read from. Deferred: it can
     #: be long and only summarising reads it. Cleared a few hours after it was
@@ -214,17 +218,17 @@ class Article(Base):
     )
 
     __table_args__ = (
-        Index("ix_articles_title_hash", "title_hash"),
+        Index("ix_curator_articles_title_hash", "title_hash"),
         # Foreign keys are on and this column is ON DELETE SET NULL, so without
         # an index every deleted article scanned the whole table for its copies:
         # the first big prune took a minute. "Also reported by" filters on it too.
-        Index("ix_articles_duplicate_of_id", "duplicate_of_id"),
-        Index("ix_articles_fetched_at", "fetched_at"),
-        Index("ix_articles_published_at", "published_at"),
-        Index("ix_articles_category", "category"),
-        Index("ix_articles_for_you", "for_you"),
-        Index("ix_articles_item_ref", "item_ref"),
-        Index("ix_articles_for_you_best", "for_you_best"),
+        Index("ix_curator_articles_duplicate_of_id", "duplicate_of_id"),
+        Index("ix_curator_articles_fetched_at", "fetched_at"),
+        Index("ix_curator_articles_published_at", "published_at"),
+        Index("ix_curator_articles_category", "category"),
+        Index("ix_curator_articles_for_you", "for_you"),
+        Index("ix_curator_articles_item_ref", "item_ref"),
+        Index("ix_curator_articles_for_you_best", "for_you_best"),
     )
 
     @property
@@ -238,11 +242,11 @@ class Article(Base):
 
 
 class ArticleScore(Base):
-    __tablename__ = "article_scores"
+    __tablename__ = "curator_article_scores"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     article_id: Mapped[int] = mapped_column(
-        ForeignKey("articles.id", ondelete="CASCADE"), unique=True, nullable=False
+        ForeignKey("curator_articles.id", ondelete="CASCADE"), unique=True, nullable=False
     )
     #: 1-5, as the model answered.
     relevance: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -263,7 +267,7 @@ class ArticleScore(Base):
 
     article: Mapped[Article] = relationship(back_populates="score")
 
-    __table_args__ = (Index("ix_article_scores_combined", "combined_score"),)
+    __table_args__ = (Index("ix_curator_article_scores_combined", "combined_score"),)
 
 
 #: Why the operator rated a story as they did, picked from a fixed list so the
@@ -310,11 +314,11 @@ RATING_REASONS = tuple(reason for _, reasons in REASON_GROUPS for reason in reas
 class ArticleRating(Base):
     """The operator's judgement of an article: the training signal."""
 
-    __tablename__ = "article_ratings"
+    __tablename__ = "curator_article_ratings"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     article_id: Mapped[int] = mapped_column(
-        ForeignKey("articles.id", ondelete="CASCADE"), nullable=False
+        ForeignKey("curator_articles.id", ondelete="CASCADE"), nullable=False
     )
     #: 1 = boring, 5 = must read.
     interest: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -327,7 +331,7 @@ class ArticleRating(Base):
     #: Entries from RATING_REASONS; NULL when none were picked, and on rows made
     #: before the list existed. ``none_as_null``: plain JSON stores None as the
     #: text 'null', which ``IS NULL`` does not see.
-    reasons: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
+    reasons: Mapped[list | None] = mapped_column(JSONB(none_as_null=True))
     #: The model that had scored the article when it was rated.
     model_version: Mapped[str | None] = mapped_column(String(100))
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
@@ -335,13 +339,13 @@ class ArticleRating(Base):
     article: Mapped[Article] = relationship(back_populates="ratings")
 
     __table_args__ = (
-        Index("ix_article_ratings_article_id", "article_id"),
-        Index("ix_article_ratings_created_at", "created_at"),
+        Index("ix_curator_article_ratings_article_id", "article_id"),
+        Index("ix_curator_article_ratings_created_at", "created_at"),
     )
 
 
 class Trend(Base):
-    __tablename__ = "trends"
+    __tablename__ = "curator_trends"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     source: Mapped[str] = mapped_column(String(50), nullable=False)
@@ -357,9 +361,9 @@ class Trend(Base):
     url: Mapped[str | None] = mapped_column(String(2048))
     detail: Mapped[str | None] = mapped_column(String(255))
     #: The text's embedding (``crosstrends``), kept so an item is embedded once.
-    embedding: Mapped[list | None] = mapped_column(JSON)
+    embedding: Mapped[list | None] = mapped_column(JSONB)
 
-    __table_args__ = (Index("ix_trends_detected_at", "detected_at"),)
+    __table_args__ = (Index("ix_curator_trends_detected_at", "detected_at"),)
 
 
 class TrendCluster(Base):
@@ -369,21 +373,21 @@ class TrendCluster(Base):
     and older ones are kept for ``TREND_WINDOW`` so scoring can still use them.
     """
 
-    __tablename__ = "trend_clusters"
+    __tablename__ = "curator_trend_clusters"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     detected_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     label: Mapped[str] = mapped_column(String(200), nullable=False)
     #: Board keys the topic is on, and how many platforms those make.
-    boards: Mapped[list] = mapped_column(JSON, nullable=False)
+    boards: Mapped[list] = mapped_column(JSONB, nullable=False)
     platforms: Mapped[int] = mapped_column(Integer, nullable=False)
     #: Ids of the ``Trend`` rows grouped, for the links.
-    members: Mapped[list] = mapped_column(JSON, nullable=False)
+    members: Mapped[list] = mapped_column(JSONB, nullable=False)
     score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     #: "embedding" or "words" (the fallback when Ollama could not embed).
     method: Mapped[str] = mapped_column(String(12), default="embedding", nullable=False)
 
-    __table_args__ = (Index("ix_trend_clusters_detected_at", "detected_at"),)
+    __table_args__ = (Index("ix_curator_trend_clusters_detected_at", "detected_at"),)
 
 
 #: Where a post is in its life. ``draft`` -> ``rejected``, or ``draft`` ->
@@ -411,21 +415,21 @@ class PublishedPost(Base):
     it ends up approving are the clearest statement of their voice.
     """
 
-    __tablename__ = "published_posts"
+    __tablename__ = "curator_published_posts"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     article_id: Mapped[int | None] = mapped_column(
-        ForeignKey("articles.id", ondelete="SET NULL")
+        ForeignKey("curator_articles.id", ondelete="SET NULL")
     )
     headline: Mapped[str | None] = mapped_column(String(500))
     #: As the model wrote it, kept to compare with what was approved.
     body: Mapped[str | None] = mapped_column(Text)
     #: The post text as it stands: the draft, then the operator's edit of it.
     text: Mapped[str | None] = mapped_column(Text)
-    hashtags: Mapped[list | None] = mapped_column(JSON)
+    hashtags: Mapped[list | None] = mapped_column(JSONB)
     topic: Mapped[str | None] = mapped_column(String(100))
     #: {"bluesky": {}, "facebook": {"link_placement": "comment"}}
-    platforms: Mapped[list | dict | None] = mapped_column(JSON)
+    platforms: Mapped[list | dict | None] = mapped_column(JSONB)
     #: Sent with the request so a retried hand-off cannot post twice.
     idempotency_key: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     droplet_post_id: Mapped[int | None] = mapped_column(Integer)
@@ -444,32 +448,32 @@ class PublishedPost(Base):
     scheduled_for: Mapped[datetime | None] = mapped_column(DateTime)
     posted_at: Mapped[datetime | None] = mapped_column(DateTime)
     #: The droplet's answer per platform: status, permalink, link-comment note.
-    results: Mapped[dict | None] = mapped_column(JSON)
+    results: Mapped[dict | None] = mapped_column(JSONB)
     #: The address the post links to, when it is not the article's own: the
     #: article's real address in place of a Google News link, or a gift link
     #: from a subscription. None uses ``article.url``.
     link: Mapped[str | None] = mapped_column(String(2048))
     #: Photos to post with it: [{"file": name under data/media, "media_id":
     #: the droplet's id once uploaded, else null}] (see curator/media.py).
-    images: Mapped[list | None] = mapped_column(JSON)
+    images: Mapped[list | None] = mapped_column(JSONB)
     #: "article" (None on older rows): shares the story with its link.
     #: "summary": the operator's summary and commentary, no link. "commentary":
     #: only their own words. All three stay tied to the article and its rating.
     kind: Mapped[str | None] = mapped_column(String(20))
     #: Links after the story's own, in order: placed with [link 2], [link 3]...
     #: in the text, or closing the post where none is typed.
-    extra_links: Mapped[list | None] = mapped_column(JSON)
+    extra_links: Mapped[list | None] = mapped_column(JSONB)
     #: How it threads where a platform does: {"auto": split only where too
     #: long, "numbered": add 1/3, "link": "first" or "last" post}. The split
     #: points themselves are "---" lines in ``text`` (curator/threads.py).
-    thread: Mapped[dict | None] = mapped_column(JSON)
+    thread: Mapped[dict | None] = mapped_column(JSONB)
     #: One version of an A/B test (``curator/ab.py``): the test's ``ref`` shared with its
     #: twin, this version's ``label``, ``change``, ``twin_id``... None for an ordinary post.
-    ab: Mapped[dict | None] = mapped_column(JSON)
+    ab: Mapped[dict | None] = mapped_column(JSONB)
     #: A summary's tone (``curator.tones``): the key it was last drafted in.
     #: None for other kinds and for summaries from before tones.
     tone: Mapped[str | None] = mapped_column(String(20))
-    metrics: Mapped[dict | None] = mapped_column(JSON)
+    metrics: Mapped[dict | None] = mapped_column(JSONB)
     metrics_updated_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.current_timestamp(), nullable=False
@@ -477,7 +481,7 @@ class PublishedPost(Base):
 
     article: Mapped[Article | None] = relationship(lazy="joined")
 
-    __table_args__ = (Index("ix_published_posts_status", "status"),)
+    __table_args__ = (Index("ix_curator_published_posts_status", "status"),)
 
 
 POST_KINDS = {
@@ -506,10 +510,10 @@ class AppState(Base):
     in memory would reset with each one.
     """
 
-    __tablename__ = "app_state"
+    __tablename__ = "curator_app_state"
 
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
-    value: Mapped[dict | None] = mapped_column(JSON)
+    value: Mapped[dict | None] = mapped_column(JSONB)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
@@ -529,7 +533,7 @@ class OutletRating(Base):
     mapping can be fixed without a re-download.
     """
 
-    __tablename__ = "outlet_ratings"
+    __tablename__ = "curator_outlet_ratings"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     #: "mbfc", ...
@@ -560,9 +564,9 @@ class OutletRating(Base):
     retrieved_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
     __table_args__ = (
-        UniqueConstraint("provider", "provider_id", name="uq_outlet_ratings_provider_id"),
-        Index("ix_outlet_ratings_domain", "domain"),
-        Index("ix_outlet_ratings_name_key", "name_key"),
+        UniqueConstraint("provider", "provider_id", name="uq_curator_outlet_ratings_provider_id"),
+        Index("ix_curator_outlet_ratings_domain", "domain"),
+        Index("ix_curator_outlet_ratings_name_key", "name_key"),
     )
 
 
@@ -576,7 +580,7 @@ class SourceBridge(Base):
     automatic rule. ``Source.outlet_rating_id`` is the resolved copy.
     """
 
-    __tablename__ = "source_bridges"
+    __tablename__ = "curator_source_bridges"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name_key: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -586,4 +590,4 @@ class SourceBridge(Base):
         DateTime, server_default=func.current_timestamp(), nullable=False
     )
 
-    __table_args__ = (UniqueConstraint("name_key", name="uq_source_bridges_name_key"),)
+    __table_args__ = (UniqueConstraint("name_key", name="uq_curator_source_bridges_name_key"),)

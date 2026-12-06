@@ -281,8 +281,8 @@ async def _print_find(session, terms: list[str]) -> None:
     clauses = []
     for key, raw in keys:
         if key:
-            clauses.append(OutletRating.name_key.contains(key))
-        clauses.append(OutletRating.domain.contains(raw))
+            clauses.append(OutletRating.name_key.icontains(key))
+        clauses.append(OutletRating.domain.icontains(raw))
     rows = (await session.scalars(
         select(OutletRating).where(or_(*clauses)).order_by(OutletRating.outlet_name).limit(61)
     )).all()
@@ -447,7 +447,7 @@ async def _run(args) -> int:
     await database.init_db()
     try:
         if args.command == "init":
-            print(f"Database ready at {settings.curator_db_path}")
+            print("Database ready: the curator's tables are in place.")
         elif args.command == "seed":
             from hub.curator.seed import seed
 

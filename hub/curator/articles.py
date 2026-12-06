@@ -217,16 +217,17 @@ async def list_articles(
 
     page = max(filters.page, 1)
     order = (
-        (Article.for_you.desc(),)
+        (Article.for_you.desc().nulls_last(),)
         if filters.for_you == "recent"
-        else (Article.for_you_best.desc(),)
+        else (Article.for_you_best.desc().nulls_last(),)
         if filters.for_you
         # Unscored last, then best first.
         else (ArticleScore.combined_score.is_(None), ArticleScore.combined_score.desc())
     )
     rows = await session.scalars(
-        # Ties to the newest.
-        query.order_by(*order, Article.published_at.desc(), Article.id.desc())
+        # Ties to the newest. NULLs last, explicitly: SQLite put them last in a
+        # descending sort, PostgreSQL puts them first.
+        query.order_by(*order, Article.published_at.desc().nulls_last(), Article.id.desc())
         .offset((page - 1) * PAGE_SIZE)
         .limit(PAGE_SIZE)
     )

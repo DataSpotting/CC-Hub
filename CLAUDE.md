@@ -8,11 +8,11 @@ touching a part, mapping its paths with the table below.
 
 ## Where this stands
 
-**Phase 1 is done (one repository, one package layout) and phase 2a: posting runs on
-PostgreSQL.** The curator is still on SQLite and metrics on MySQL; phase 2b moves them into the
-same PostgreSQL database. The parts still talk over HTTP (`/api/curator/*`, `/api/export/*`),
-and each still has its own login, settings and entry point. After phase 2 comes one process,
-then the HTTP calls between parts replaced by direct calls.
+**Phase 1 is done (one repository, one package layout); posting and the curator run on
+PostgreSQL, in one database.** Metrics is still on MySQL and moves next. The parts still talk
+over HTTP (`/api/curator/*`, `/api/export/*`), and each still has its own login, settings and
+entry point. After phase 2 comes one process, then the HTTP calls between parts replaced by
+direct calls.
 
 **The original repositories are never touched**: DataSpotting/CC-SocialPosting,
 CC-NewsCurator, CC-CypherMetrics and CC-CyWebsite (the operator's rule). CC-Hub was built from
@@ -47,14 +47,15 @@ Path anchors that moved with the code:
   package.
 - `hub/metrics/migrate.py`: `MIGRATIONS_DIR` is beside the package (`hub/metrics/migrations/`).
 - Scripts in `scripts/<part>/` put the repository root on `sys.path` (`parents[2]`).
-- The curator still finds `.env`, `data/`, templates and static files from its own package
-  folder (`CURATOR_ROOT`, `hub/curator/`), as before.
+- The curator still finds `.env`, `data/` (photos and rating files), templates and static files
+  from its own package folder (`CURATOR_ROOT`, `hub/curator/`), as before. Its database is
+  `DATABASE_URL`, the same as the posting app's.
 
 ## Environment
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt ruff==0.17.6
-.venv/bin/python -m pytest tests/curator      # SQLite in temp dirs; no services
+.venv/bin/python -m pytest tests/curator      # needs PostgreSQL, as posting does
 .venv/bin/python -m pytest tests/metrics      # starts its own throwaway mysqld if one is installed
 .venv/bin/python -m pytest tests/posting      # needs PostgreSQL on 127.0.0.1:5433, user hub/devpass
 .venv/bin/ruff check hub/posting hub/curator scripts/posting tests/curator migrations
@@ -63,7 +64,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt ruff==0.17.6
 Run the suites one part at a time; each has its own `conftest.py` and database.
 
 The posting suite creates and drops `hub_posting_test` itself (`TEST_DB_NAME`), with the
-`citext`, `unaccent` and `vector` extensions, on the server `DATABASE_URL` names (default
+`citext`, `unaccent` and `vector` extensions, and the curator's `hub_curator_test`
+(`CURATOR_TEST_DB_NAME`), on the server `DATABASE_URL` names (default
 `postgresql+asyncpg://hub:devpass@127.0.0.1:5433/hub`). The role must be allowed to create
 databases and extensions. Production will be `pgvector/pgvector:pg17`; Claude's cloud container
 had PostgreSQL 16 plus `postgresql-16-pgvector`, and posting uses nothing that differs between
@@ -79,7 +81,8 @@ su postgres -c "$P/pg_ctl -D $D -l /var/lib/postgresql-hubtest/log -o '-p 5433 -
 **Test results when the repository was assembled (2026-12-06; Python 3.13, MySQL 8.0.46):**
 - Posting: 1,548 passed on MySQL; after the move, 1,552 on PostgreSQL 16.15 (the four new ones
   pin the MySQL behaviours listed below).
-- Curator: 688 passed.
+- Curator: 688 passed on SQLite; 674 on PostgreSQL (the 15 tests of the SQLite in-place schema
+  upgrade went with it, and two new ones pin SQLite behaviours listed below).
 - Metrics: 209 passed and 6 failed. **The same 6 fail in the untouched CC-CypherMetrics on the
   same setup, so they predate the merge.** Likely causes, not yet confirmed:
   - Four `test_analysis_update.py` / `test_web.py` page tests ask for `?period=28` counted
@@ -145,6 +148,34 @@ MySQL behaviour the app relied on was kept, and the new tests that pin them are 
 - **Tests** clean up with one `TRUNCATE ... CASCADE` (transactional here; MySQL's was DDL).
   Ids are not restarted: the in-memory scheduler keeps jobs named by post id across tests, and a
   reused id found another test's job.
+
+## The curator on PostgreSQL (phase 2b)
+
+`docs/curator/CLAUDE.md` describes the SQLite edition (CC-NewsCurator); where it disagrees,
+this wins.
+- **Tables are prefixed `curator_`** (`curator_articles`, `curator_published_posts`, ...), and
+  so are their index and constraint names; the classes are unchanged. Raw SQL must use the
+  prefixed names.
+- **Alembic owns the schema** (`migrations/versions/0002_curator.py`; `migrations/env.py`
+  compares against both parts' metadata). `database.init_db` only checks the tables exist and
+  says to run `alembic upgrade head`: making them itself would leave Alembic tables it did not
+  make. Gone with SQLite: `_upgrade_schema` (columns added in place at start-up), `drop_retired`
+  and `DROPPED_COLUMNS`/`DROPPED_TABLES` (with their backup), WAL and the pragmas,
+  `CURATOR_DB_PATH`. A schema change is now an Alembic migration, as in the posting app.
+- **JSON is JSONB**, `none_as_null` kept where it was. Headline embeddings stay float32 bytes
+  (`bytea`) for now; moving them to pgvector is phase 5.
+- **SQLite behaviours kept:** `LIKE` ignored case, so the column searches that used `.contains`
+  use `.icontains` (Ratings page, `ratings find`; `articles.parse_search` already used ILIKE).
+  NULLs sorted last when descending and first when ascending, so the nullable sorts say so
+  (`published_at`, `for_you`, `for_you_best`, `approved_at`, `Trend.rank`; test in
+  `test_features.py`).
+- **Lengths are enforced now.** SQLite stored any length in a `VARCHAR(n)`; PostgreSQL refuses
+  it. The curator already trims what it takes from feeds, searches, trend boards, email and
+  forms; the MBFC import now trims each field to its column too (`ratings/store._fitted`),
+  so one odd record cannot fail a yearly import.
+- **Tests**: one database for the run, `TRUNCATE ... RESTART IDENTITY` before each test (ids
+  from 1, as a fresh SQLite file gave), and first any other connection to it is ended: a test
+  that leaves one open in a transaction otherwise blocks the next test's TRUNCATE for ever.
 
 ## Decided by the operator (2026-12-06)
 

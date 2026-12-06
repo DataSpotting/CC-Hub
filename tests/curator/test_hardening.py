@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
-import sqlite3
 import uuid
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
@@ -13,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 from sqlalchemy import select
 
-from hub.curator import collection, database, drafting, posting
+from hub.curator import collection, drafting, posting
 from hub.curator.collection import collect_articles, search_days
 from hub.curator.collectors.base import CollectedArticle
 from hub.curator.droplet import DropletClient
@@ -257,37 +255,6 @@ async def test_prune_clears_photos_no_post_needs(session, media_folder):
     assert result.photos == 2
     kept = await fresh(session, turned_down.id)
     assert kept.images is None and kept.text, "its words stay; only the photo goes"
-
-
-async def test_a_column_added_in_place_keeps_its_foreign_key(tmp_path):
-    path = tmp_path / "curator.db"
-    database.configure(f"sqlite+aiosqlite:///{path.as_posix()}")
-    try:
-        await database.init_db()
-    finally:
-        await database.dispose()
-
-    # Rebuild ``sources`` as a database from before ratings had it.
-    conn = sqlite3.connect(path)
-    sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'sources'").fetchone()[0]
-    kept = [line for line in sql.split("\n") if "outlet_rating_id" not in line]
-    old_sql = re.sub(r",\s*\n\)", "\n)", "\n".join(kept))
-    conn.execute("PRAGMA foreign_keys=OFF")
-    conn.execute("DROP TABLE sources")
-    conn.execute(old_sql)
-    conn.commit()
-    conn.close()
-
-    database.configure(f"sqlite+aiosqlite:///{path.as_posix()}")
-    try:
-        changed = await database.init_db()
-    finally:
-        await database.dispose()
-    assert "sources.outlet_rating_id" in changed
-    conn = sqlite3.connect(path)
-    keys = conn.execute("PRAGMA foreign_key_list(sources)").fetchall()
-    conn.close()
-    assert [(k[2], k[3], k[6]) for k in keys] == [("outlet_ratings", "outlet_rating_id", "SET NULL")]
 
 
 # --- Drafting with Ollama on another machine ------------------------------------

@@ -1,12 +1,19 @@
 """Curator test fixtures.
 
-Each test gets its own SQLite file in a temp directory, so nothing touches
-``curator/data`` and no test can see another's rows. No MySQL is needed:
-these run with ``pytest curator/tests`` on the operator's machine too.
+The tests run against a real PostgreSQL database, ``hub_curator_test``,
+created once per run on the server ``DATABASE_URL`` names and dropped at the
+end. Each test starts from empty tables with ids from 1 (``TRUNCATE ...
+RESTART IDENTITY``), as the per-test SQLite files of the standalone edition
+gave it, so no test can see another's rows.
+
+On loop scoping: an async engine's connections belong to the loop that
+opened them, so each test configures and disposes its own engine, and the
+once-per-run schema setup runs in its own ``asyncio.run()``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import AsyncIterator
 from datetime import datetime
@@ -20,11 +27,47 @@ os.environ["APP_TIMEZONE"] = "America/Chicago"
 import httpx
 import pytest
 import pytest_asyncio
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
 
-from hub.curator import database
-from hub.curator.config import get_settings
+TEST_DB_NAME = os.environ.get("CURATOR_TEST_DB_NAME", "hub_curator_test")
+_dev_url = os.environ.get("DATABASE_URL", "postgresql+asyncpg://hub:devpass@127.0.0.1:5433/hub")
+SERVER_URL = _dev_url.rsplit("/", 1)[0] + "/"
+TEST_DATABASE_URL = SERVER_URL + TEST_DB_NAME
+#: CREATE and DROP DATABASE need a connection to some other database.
+ADMIN_URL = SERVER_URL + "postgres"
+os.environ["DATABASE_URL"] = TEST_DATABASE_URL
+
+from hub.curator import database, models  # noqa: E402,F401  (models registers the tables)
+from hub.curator.config import get_settings  # noqa: E402
 
 get_settings.cache_clear()
+
+
+async def _build_schema() -> None:
+    admin = create_async_engine(ADMIN_URL, isolation_level="AUTOCOMMIT")
+    async with admin.connect() as conn:
+        await conn.execute(text(f"DROP DATABASE IF EXISTS {TEST_DB_NAME} WITH (FORCE)"))
+        await conn.execute(text(f"CREATE DATABASE {TEST_DB_NAME} ENCODING 'UTF8'"))
+    await admin.dispose()
+    engine = create_async_engine(TEST_DATABASE_URL)
+    async with engine.begin() as conn:
+        await conn.run_sync(database.Base.metadata.create_all)
+    await engine.dispose()
+
+
+async def _drop_database() -> None:
+    admin = create_async_engine(ADMIN_URL, isolation_level="AUTOCOMMIT")
+    async with admin.connect() as conn:
+        await conn.execute(text(f"DROP DATABASE IF EXISTS {TEST_DB_NAME} WITH (FORCE)"))
+    await admin.dispose()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def test_database():
+    asyncio.run(_build_schema())
+    yield
+    asyncio.run(_drop_database())
 
 #: A fixed "now" for anything that depends on the clock.
 NOW = datetime(2026, 9, 29, 15, 0, 0)
@@ -38,9 +81,18 @@ def fixture_bytes(name: str) -> bytes:
 
 
 @pytest_asyncio.fixture
-async def db(tmp_path) -> AsyncIterator:
-    maker = database.configure(f"sqlite+aiosqlite:///{(tmp_path / 'test.db').as_posix()}")
-    await database.init_db()
+async def db() -> AsyncIterator:
+    maker = database.configure(TEST_DATABASE_URL)
+    tables = ", ".join(t.name for t in database.Base.metadata.sorted_tables)
+    async with database.engine().begin() as conn:
+        # A connection an earlier test left open in a transaction (a background
+        # send, an engine it made itself) holds locks the TRUNCATE would wait on
+        # for ever. Each test had its own SQLite file before, so it never mattered.
+        await conn.execute(text(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+            " WHERE datname = current_database() AND pid <> pg_backend_pid()"))
+        await conn.execute(text("SET LOCAL lock_timeout = '10s'"))
+        await conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
     try:
         yield maker
     finally:

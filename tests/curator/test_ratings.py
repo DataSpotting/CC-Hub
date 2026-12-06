@@ -317,6 +317,16 @@ async def test_storing_twice_changes_nothing_the_second_time(session):
     assert stored.retrieved_at == NOW  # still when it last *changed*
 
 
+
+async def test_an_over_long_field_is_trimmed_to_fit_not_a_failed_import(session):
+    # SQLite stored any length; PostgreSQL refuses what overflows a column.
+    long = record(**{"Media Type": "Newspaper " * 20, "Country": "U" * 300})
+    first = await upsert_rows(session, parse_mbfc([long]).rows, now=NOW)
+    again = await upsert_rows(session, parse_mbfc([long]).rows, now=NOW + timedelta(days=400))
+    assert (first.added, again.unchanged) == (1, 1)  # the trimmed value is what compares
+    stored = await session.scalar(select(OutletRating))
+    assert len(stored.media_type) == 60 and len(stored.country) == 120
+
 async def test_a_changed_rating_is_updated_and_redated(session):
     await upsert_rows(session, parse_mbfc([record()]).rows, now=NOW)
     later = NOW + timedelta(days=365)

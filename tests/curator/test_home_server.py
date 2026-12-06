@@ -64,13 +64,11 @@ def test_a_bad_score_window_is_refused(raw):
         parse_window(raw)
 
 
-def test_the_data_folder_and_the_database_follow_each_other(tmp_path):
-    only_dir = CuratorSettings(_env_file=None, curator_data_dir=tmp_path)
-    assert only_dir.curator_db_path == tmp_path / "curator.db"
-    only_db = CuratorSettings(_env_file=None, curator_db_path=tmp_path / "x" / "c.db")
-    assert only_db.curator_data_dir == tmp_path / "x"
-    both = CuratorSettings(_env_file=None, curator_data_dir=tmp_path / "d", curator_db_path=tmp_path / "e.db")
-    assert (both.curator_data_dir, both.curator_db_path) == (tmp_path / "d", tmp_path / "e.db")
+def test_the_data_folder_defaults_to_the_package_folder(tmp_path):
+    from hub.curator.config import CURATOR_ROOT
+
+    assert CuratorSettings(_env_file=None).curator_data_dir == CURATOR_ROOT / "data"
+    assert CuratorSettings(_env_file=None, curator_data_dir=tmp_path).curator_data_dir == tmp_path
 
 
 def test_photos_and_rating_files_live_in_the_data_folder(tmp_path, monkeypatch):

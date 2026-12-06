@@ -4,8 +4,8 @@
 # floors the curator and metrics app were built on (2.12, 2.0.41); SQLAlchemy
 # stays on 2.0 because 2.1 changes the API.
 #
-# Posting is on PostgreSQL (asyncpg). Metrics (MySQL) and the curator (SQLite)
-# keep their drivers until phase 2b moves them too.
+# Posting and the curator are on PostgreSQL (asyncpg). Metrics (MySQL) keeps
+# its drivers until it moves too.
 
 # Web
 fastapi==0.115.6
@@ -18,10 +18,10 @@ itsdangerous==2.2.0
 pydantic==2.12.5
 pydantic-settings==2.7.1
 sqlalchemy[asyncio]==2.0.59
-asyncpg==0.30.0      # posting (PostgreSQL)
+asyncpg==0.30.0      # PostgreSQL
 asyncmy==0.2.10      # metrics, until phase 2b
 pymysql==1.2.4        # metrics migrations (sync)
-aiosqlite==0.17.0     # curator, until the PostgreSQL move; asyncpraw 7.8.1 caps it at 0.17
+aiosqlite==0.17.0     # not used by the hub; asyncpraw 7.8.1 requires it and caps it at 0.17
 alembic==1.14.0
 
 # Scheduling

@@ -38,7 +38,9 @@ async def unrated_sources(
         .group_by(Source.id)
     )
     if text and text.strip():
-        query = query.where(Source.name.contains(text.strip()))
+        # icontains: SQLite's LIKE ignored case and the page was built on it;
+        # PostgreSQL's does not.
+        query = query.where(Source.name.icontains(text.strip()))
     total = await session.scalar(select(func.count()).select_from(query.subquery()))
     rows = await session.execute(query.order_by(func.count(Article.id).desc(), Source.name).limit(limit))
     return [UnratedSource(*row) for row in rows.all()], int(total or 0)
@@ -61,10 +63,10 @@ async def search_outlets(
     raw = (text or "").strip().lower()
     if not raw:
         return []
-    clauses = [OutletRating.domain.contains(raw)]
+    clauses = [OutletRating.domain.icontains(raw)]
     key = name_key(raw)
     if key:
-        clauses.append(OutletRating.name_key.contains(key))
+        clauses.append(OutletRating.name_key.icontains(key))
     rows = await session.scalars(
         select(OutletRating).where(or_(*clauses)).order_by(OutletRating.outlet_name).limit(limit)
     )

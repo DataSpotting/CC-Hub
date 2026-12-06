@@ -446,30 +446,6 @@ async def test_approving_a_post_about_an_email_item_is_refused(web, session, on,
     assert fake.submitted == []
 
 
-async def test_the_schema_upgrade_adds_the_email_columns_to_an_old_database(tmp_path):
-    import sqlite3
-
-    from hub.curator import database
-
-    path = tmp_path / "old.db"
-    maker = database.configure(f"sqlite+aiosqlite:///{path.as_posix()}")
-    await database.init_db()
-    await database.dispose()
-    db = sqlite3.connect(path)
-    db.execute("DROP INDEX IF EXISTS ix_articles_item_ref")
-    db.execute("ALTER TABLE articles DROP COLUMN item_ref")
-    db.execute("ALTER TABLE articles DROP COLUMN key_points")
-    db.execute("ALTER TABLE articles DROP COLUMN email_meta")
-    db.commit()
-    db.close()
-    database.configure(f"sqlite+aiosqlite:///{path.as_posix()}")
-    await database.init_db()
-    await database.dispose()
-    columns = {row[1] for row in sqlite3.connect(path).execute("PRAGMA table_info(articles)")}
-    assert {"item_ref", "key_points", "email_meta"} <= columns
-    assert maker is not None
-
-
 # --- the contract, field for field ------------------------------------------------------
 
 

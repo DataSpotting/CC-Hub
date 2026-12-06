@@ -123,7 +123,7 @@ async def test_no_reasons_is_a_real_null_not_the_text_null(session):
     await rate_article(session, article.id, 3, 3, "", now=NOW)
     await session.commit()
     raw = await session.scalar(text(
-        "SELECT reasons IS NULL FROM article_ratings WHERE article_id = :id"), {"id": article.id})
+        "SELECT reasons IS NULL FROM curator_article_ratings WHERE article_id = :id"), {"id": article.id})
     assert raw == 1
 
 
@@ -261,7 +261,7 @@ async def test_clearing_reasons_stores_null(session):
     await set_reasons(session, article_id, ["funny"])
     await set_reasons(session, article_id, [])
     raw = await session.scalar(text(
-        "SELECT reasons IS NULL FROM article_ratings WHERE article_id = :id"), {"id": article_id})
+        "SELECT reasons IS NULL FROM curator_article_ratings WHERE article_id = :id"), {"id": article_id})
     assert raw == 1
 
 

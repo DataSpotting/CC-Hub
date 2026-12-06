@@ -7,7 +7,7 @@ import uuid
 import pytest
 from sqlalchemy import func, select, text
 
-from hub.curator import database, drafting, posting
+from hub.curator import drafting, posting
 from hub.curator.models import ArticleRating, ArticleScore, PublishedPost, Topic
 from hub.curator.scoring import OllamaClient
 from tests.curator.conftest import NOW, make_article, make_source, mock_client
@@ -294,7 +294,7 @@ async def test_a_resend_reuses_the_key_and_cannot_post_twice(db, session, postin
     client = fake.client(posting_settings)
     await posting.send_posts(db, client, [post_id], follow_up=False)
     # As if the answer had been lost: send it again.
-    await session.execute(text("UPDATE published_posts SET status='approved' WHERE id=:i"),
+    await session.execute(text("UPDATE curator_published_posts SET status='approved' WHERE id=:i"),
                           {"i": post_id})
     await session.commit()
     await posting.send_posts(db, client, [post_id], follow_up=False)
@@ -354,48 +354,7 @@ def test_edits_are_validated():
                             link_placement={})
 
 
-# --- the schema upgrade on a Phase 1 database ----------------------------------
-
-
-async def test_upgrade_adds_new_columns_to_a_phase_one_database(tmp_path):
-    from sqlalchemy.ext.asyncio import create_async_engine
-
-    url = f"sqlite+aiosqlite:///{(tmp_path / 'old.db').as_posix()}"
-    old = create_async_engine(url)
-    async with old.begin() as conn:
-        # The Phase 1 shape of the tables that have since grown.
-        await conn.execute(text(
-            "CREATE TABLE sources (id INTEGER PRIMARY KEY, name VARCHAR(255) UNIQUE NOT NULL,"
-            " source_type VARCHAR(20) NOT NULL, config JSON, credibility FLOAT NOT NULL,"
-            " is_active BOOLEAN NOT NULL, last_checked DATETIME, last_error TEXT,"
-            " created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL)"))
-        await conn.execute(text(
-            "INSERT INTO sources (name, source_type, credibility, is_active)"
-            " VALUES ('NPR World', 'rss', 0.85, 1)"))
-        await conn.execute(text(
-            "CREATE TABLE published_posts (id INTEGER PRIMARY KEY, article_id INTEGER,"
-            " headline VARCHAR(500), body TEXT, platforms JSON,"
-            " idempotency_key VARCHAR(64) UNIQUE NOT NULL, droplet_post_id INTEGER,"
-            " status VARCHAR(20) NOT NULL, posted_at DATETIME, metrics JSON,"
-            " metrics_updated_at DATETIME,"
-            " created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL)"))
-    await old.dispose()
-
-    database.configure(url)
-    try:
-        added = await database.init_db()
-        assert "sources.attribution" in added
-        assert "published_posts.text" in added
-        assert "published_posts.draft_note" in added
-        again = await database.init_db()
-        assert again == []  # idempotent
-        async with database.sessionmaker()() as session:
-            name = await session.scalar(text("SELECT name FROM sources"))
-            assert name == "NPR World"  # data kept
-            indexes = (await session.execute(text("PRAGMA index_list('published_posts')"))).all()
-            assert any(row[1] == "ix_published_posts_status" for row in indexes)
-    finally:
-        await database.dispose()
+# --- seeding a database made before the newer fields --------------------------
 
 
 async def test_seed_fills_new_fields_on_old_rows_without_overwriting(session, settings):

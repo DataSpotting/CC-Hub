@@ -72,6 +72,19 @@ async def _search(session, **kw):
     return sorted(a.title for a in rows)
 
 
+
+async def test_an_article_with_no_published_time_sorts_after_the_dated_ones(session):
+    # SQLite put NULLs last in a descending sort and the list was built on it;
+    # PostgreSQL puts them first unless told otherwise.
+    source = await make_source(session)
+    undated = await make_article(session, source, "No date")
+    dated = await make_article(session, source, "Dated")
+    dated.published_at = NOW
+    await session.commit()
+    rows, _total = await list_articles(session, ArticleFilters(days=0), now=NOW)
+    assert [a.title for a in rows] == ["Dated", "No date"]
+    assert undated.published_at is None
+
 async def test_keywords_all_must_match_in_any_order_with_phrases_and_exclusions(session):
     reuters = await make_source(session, "Reuters World")
     local = await make_source(session, "KUT")

@@ -14,6 +14,8 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 from sqlalchemy.pool import NullPool
 
+from hub.curator import models as curator_models  # noqa: F401  (registers its tables)
+from hub.curator.database import Base as CuratorBase
 from hub.posting import models  # noqa: F401  (import registers the models)
 from hub.posting.config import settings
 from hub.posting.database import Base
@@ -26,7 +28,9 @@ config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-target_metadata = Base.metadata
+#: Every part's tables, one database. Each part keeps its own declarative base
+#: until the parts are merged; Alembic compares against all of them.
+target_metadata = [Base.metadata, CuratorBase.metadata]
 
 
 def run_migrations_offline() -> None:

@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+{% block title %}Sources &amp; topics{% endblock %}
+{% block content %}
+<h1>Sources</h1>
+<p class="muted">
+  Credibility (0–1) is shown to the model as a hint about how far to trust a source.
+  <em>Credit as</em> is how a post names the outlet — “according to NPR” — when the source's own name reads badly; blank uses the name.
+  A <em>search</em> asks Google News, written as you would search Google: words, "phrases", OR, and -word to leave one out. If Google fails it asks GDELT, then NewsAPI if a key is set, and says which it used.
+  Publishers are the outlets a search found articles from; they are never fetched directly, and start with the credibility of a feed you credit to the same name.
+  NewsAPI: {% if newsapi_configured %}{{ newsapi_used }} of {{ newsapi_budget }} requests used today (UTC).{% else %}no key set in <code>curator/.env</code> (it is only a backup).{% endif %}
+</p>
+
+<table class="table">
+  <thead>
+    <tr><th>Source</th><th>Type</th><th>Feed or query · credit as · credibility · on</th><th></th><th></th><th>Articles</th><th>Last check</th><th></th></tr>
+  </thead>
+  <tbody>
+    {% for source in sources %}
+    <tr>
+      <td>
+        <strong>{{ source.name }}</strong>
+        {% if source.last_error %}<div class="error-text">{{ source.last_error }}</div>{% endif %}
+      </td>
+      <td>{{ source.source_type }}</td>
+      <td colspan="3">
+        <form method="post" action="/sources/{{ source.id }}/update" class="inline-form">
+          {% if source.source_type == 'rss' %}
+          <input type="url" name="target" value="{{ (source.config or {}).get('url', '') }}" aria-label="Feed URL">
+          {% elif source.source_type in ('search', 'newsapi') %}
+          <input type="text" name="target" value="{{ (source.config or {}).get('query', '') }}" aria-label="Search query">
+          {% else %}
+          <span class="muted">—</span>
+          {% endif %}
+          <input type="text" name="attribution" value="{{ source.attribution or '' }}" placeholder="{{ source.name }}" aria-label="Credit as" title="How a post names this outlet: according to …" class="short">
+          <input type="number" name="credibility" min="0" max="1" step="0.05" value="{{ '%.2f' % source.credibility }}" aria-label="Credibility" class="num">
+          <input type="checkbox" name="is_active" {{ 'checked' if source.is_active }} aria-label="Active">
+          <button type="submit" class="btn btn-ghost btn-sm">Save</button>
+        </form>
+      </td>
+      <td>{{ article_counts.get(source.id, 0) }}</td>
+      <td>{{ source.last_checked | local }}</td>
+      <td>
+        <details class="delete">
+          <summary class="btn btn-ghost btn-sm">Delete</summary>
+          <form method="post" action="/sources/{{ source.id }}/delete">
+            {% if article_counts.get(source.id) %}
+            <label class="check"><input type="checkbox" name="confirm"> Also delete its {{ article_counts.get(source.id) }} articles, with their scores and ratings</label>
+            {% else %}
+            <span class="muted">Nothing is stored from it.</span>
+            {% endif %}
+            <button type="submit" class="btn btn-ghost btn-sm">Delete {{ source.name }}</button>
+          </form>
+        </details>
+      </td>
+    </tr>
+    {% else %}
+    <tr><td colspan="8" class="muted">No sources yet. Run <code>python -m curator seed</code>, or add one below.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+
+<form method="post" action="/sources/add" class="card add-form">
+  <h2>Add a source</h2>
+  <label>Name <input type="text" name="name" required maxlength="255"></label>
+  <label>Type
+    <select name="source_type">
+      <option value="rss">RSS feed</option>
+      <option value="search">Search (Google News; GDELT if that fails)</option>
+      <option value="newsapi">NewsAPI search (needs a key)</option>
+    </select>
+  </label>
+  <label class="wide">Feed URL, or what to search for <input type="text" name="target" required placeholder='"Federal Reserve" OR FOMC -crypto'></label>
+  <label>Credibility <input type="number" name="credibility" min="0" max="1" step="0.05" value="0.5" class="num"></label>
+  <button type="submit" class="btn btn-primary btn-sm">Add source</button>
+</form>
+
+<h1>Topics</h1>
+<p class="muted">Your interests. The model scores relevance against these and files each article under the best match.</p>
+
+<table class="table">
+  <thead><tr><th>Topic</th><th colspan="4">Category · description · keywords · hashtags · Threads topic · on</th><th></th></tr></thead>
+  <tbody>
+    {% for topic in topics %}
+    <tr>
+      <td><strong>{{ topic.name }}</strong></td>
+      <td colspan="4">
+        <form method="post" action="/topics/{{ topic.id }}/update" class="inline-form">
+          <input type="text" name="category" value="{{ topic.category or '' }}" placeholder="Category" aria-label="Category" class="short">
+          <input type="text" name="description" value="{{ topic.description or '' }}" placeholder="Description" aria-label="Description">
+          <input type="text" name="keywords" value="{{ (topic.keywords or []) | join(', ') }}" placeholder="Keywords" aria-label="Keywords">
+          <input type="text" name="hashtags" value="{{ (topic.hashtags or []) | join(' ') }}" placeholder="Economy FederalReserve" aria-label="Hashtags" title="Hashtags a post about this kind of story carries" class="short">
+          <input type="text" name="threads_topic" value="{{ topic.threads_topic or '' }}" placeholder="News" aria-label="Threads topic" title="Threads allows one topic per post" class="short">
+          <input type="checkbox" name="is_active" {{ 'checked' if topic.is_active }} aria-label="Active">
+          <button type="submit" class="btn btn-ghost btn-sm">Save</button>
+        </form>
+      </td>
+      <td>
+        <form method="post" action="/topics/{{ topic.id }}/delete">
+          <button type="submit" class="btn btn-ghost btn-sm">Delete</button>
+        </form>
+      </td>
+    </tr>
+    {% else %}
+    <tr><td colspan="6" class="muted">No topics yet.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+
+<form method="post" action="/topics/add" class="card add-form">
+  <h2>Add a topic</h2>
+  <label>Name <input type="text" name="name" required maxlength="255"></label>
+  <label>Category <input type="text" name="category" maxlength="100"></label>
+  <label class="wide">Description <input type="text" name="description"></label>
+  <label class="wide">Keywords <input type="text" name="keywords" placeholder="fed, interest rates, fomc"></label>
+  <label>Hashtags <input type="text" name="hashtags" placeholder="Economy FederalReserve"></label>
+  <label>Threads topic <input type="text" name="threads_topic" placeholder="Economy"></label>
+  <button type="submit" class="btn btn-primary btn-sm">Add topic</button>
+</form>
+{% endblock %}

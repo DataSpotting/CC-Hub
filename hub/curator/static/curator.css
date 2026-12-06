@@ -1,0 +1,307 @@
+/* News Curator. Hand-written; same palette as the posting dashboard. */
+
+:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --border: #dfe3e8;
+  --text: #1c2024;
+  --muted: #6b7280;
+  --accent: #2563eb;
+  --accent-dark: #1d4ed8;
+  --ok: #15803d;
+  --ok-bg: #dcfce7;
+  --warn: #a16207;
+  --warn-bg: #fef3c7;
+  --err: #b91c1c;
+  --err-bg: #fee2e2;
+  --info-bg: #dbeafe;
+  --radius: 8px;
+  --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 1px 3px rgba(16, 24, 40, .1);
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14161a;
+    --surface: #1d2025;
+    --border: #2f343b;
+    --text: #e8eaed;
+    --muted: #9aa3ae;
+    --accent: #60a5fa;
+    --accent-dark: #3b82f6;
+    --ok: #4ade80;
+    --ok-bg: #14321f;
+    --warn: #fbbf24;
+    --warn-bg: #3a2e0c;
+    --err: #f87171;
+    --err-bg: #3b1616;
+    --info-bg: #1e2a3d;
+  }
+}
+
+/* The UA rule is plain display:none, which a display of our own overrides. */
+[hidden] { display: none !important; }
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+a { color: var(--accent); }
+code { font-family: var(--mono); font-size: .9em; }
+h1 { font-size: 1.4rem; margin: 1.2rem 0 .4rem; }
+h2 { font-size: 1.05rem; margin: 0 0 .3rem; }
+.muted { color: var(--muted); }
+
+.topbar {
+  display: flex; align-items: center; gap: 1.5rem;
+  padding: .6rem 1.2rem; background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.brand { font-weight: 700; color: var(--text); text-decoration: none; }
+/* Wraps: on a phone the links ran off the screen. */
+.nav { display: flex; flex-wrap: wrap; gap: .2rem 1rem; }
+.nav a { color: var(--muted); text-decoration: none; padding: .2rem 0; }
+.nav a.active { color: var(--text); border-bottom: 2px solid var(--accent); }
+/* The posting and metrics apps: other apps, so quieter than this one's pages. */
+.nav a.other-app { font-size: .9em; }
+.logout { margin: 0 0 0 auto; }
+.login-form { max-width: 22rem; margin: 3rem auto 0; display: flex; flex-direction: column; gap: .8rem; }
+.login-form label { display: flex; flex-direction: column; gap: .3rem; }
+
+.container { max-width: 1200px; margin: 0 auto; padding: 0 1rem 3rem; }
+.layout { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 1.5rem; }
+@media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+
+.flash { padding: .6rem .9rem; border-radius: var(--radius); margin: 1rem 0 0; }
+.flash-ok { background: var(--ok-bg); color: var(--ok); }
+.flash-err { background: var(--err-bg); color: var(--err); }
+.error-text { color: var(--err); font-size: .85rem; }
+
+.btn {
+  display: inline-block; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--surface); color: var(--text); padding: .45rem .9rem;
+  font: inherit; cursor: pointer; text-decoration: none;
+}
+.btn-sm { padding: .25rem .65rem; font-size: .88rem; }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn-primary:hover { background: var(--accent-dark); }
+.btn-ghost { background: transparent; }
+
+.page-head p { margin: 0 0 .5rem; }
+.run-buttons { display: flex; gap: .4rem; flex-wrap: wrap; }
+.run-buttons form { margin: 0; }
+
+.filters, .rate-form, .add-form, .inline-form {
+  display: flex; flex-wrap: wrap; gap: .6rem; align-items: flex-end;
+}
+.filters { margin: 1rem 0; padding: .7rem; background: var(--surface);
+  border: 1px solid var(--border); border-radius: var(--radius); }
+label { display: flex; flex-direction: column; font-size: .82rem; color: var(--muted); gap: .15rem; }
+label.check { flex-direction: row; align-items: center; gap: .35rem; }
+label.wide { flex: 1 1 100%; }
+/* The reasons: a drop-down that opens in place, its three groups side by side. Always
+   open, the 24 boxes made the rating form two dozen lines tall. The full row keeps
+   Interest and Factuality on their own line above it. */
+.reason-picker { flex: 1 1 100%; }
+/* details.: outranks ".rate summary", the rating box's own toggle, which it sits inside. */
+details.reason-picker > summary {
+  list-style: none; cursor: pointer; display: flex; align-items: baseline; gap: .5rem;
+  font-size: .88rem; color: var(--text); background: var(--bg);
+  border: 1px solid var(--border); border-radius: 6px; padding: .35rem .6rem;
+}
+details.reason-picker > summary::-webkit-details-marker { display: none; }
+details.reason-picker > summary::after { content: "▾"; margin-left: auto; color: var(--muted); }
+details.reason-picker[open] > summary { border-radius: 6px 6px 0 0; }
+details.reason-picker[open] > summary::after { content: "▴"; }
+.reason-legend { font-weight: 600; }
+.reason-picked { color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reason-columns {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem 1.2rem;
+  border: 1px solid var(--border); border-top: 0; border-radius: 0 0 6px 6px; padding: .55rem .7rem;
+}
+/* min-width: a fieldset will not shrink below its content in a grid otherwise. */
+.reason-group { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: .2rem; }
+.reason-group legend { padding: 0; margin-bottom: .2rem; font-size: .82rem; font-weight: 600; color: var(--text); }
+@media (max-width: 640px) { .reason-columns { grid-template-columns: 1fr; } }
+input, select, textarea {
+  font: inherit; color: var(--text); background: var(--bg);
+  border: 1px solid var(--border); border-radius: 6px; padding: .3rem .45rem;
+}
+.inline-form input[type=text], .inline-form input[type=url] { flex: 1 1 12rem; min-width: 8rem; }
+.inline-form .short { flex: 0 1 8rem; }
+input.num { width: 5.5rem; }
+
+.articles { list-style: none; padding: 0; margin: 0; }
+.article {
+  display: flex; gap: 1rem; padding: 1rem; margin-bottom: .75rem;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); box-shadow: var(--shadow);
+}
+.article-body { min-width: 0; flex: 1; }
+.article h2 a { color: var(--text); text-decoration: none; }
+.article h2 a:hover { text-decoration: underline; }
+.meta { margin: 0 0 .4rem; color: var(--muted); font-size: .85rem; }
+.summary { margin: 0 0 .4rem; }
+.reasoning { margin: 0 0 .4rem; font-size: .9rem; }
+.tag { background: var(--bg); border: 1px solid var(--border); border-radius: 999px;
+  padding: 0 .5rem; font-size: .78rem; }
+.tag-trend { color: var(--warn); background: var(--warn-bg); border-color: transparent; }
+.tag-lasting { color: var(--ok); background: var(--ok-bg); border-color: transparent; }
+
+.score {
+  flex: 0 0 3.2rem; height: 3.2rem; border-radius: 50%;
+  display: grid; place-items: center; font-weight: 700; font-size: 1.1rem;
+}
+.score-high { background: var(--ok-bg); color: var(--ok); }
+.score-mid { background: var(--warn-bg); color: var(--warn); }
+.score-low, .score-none { background: var(--bg); color: var(--muted); }
+/* For you: its match and the usual score, one above the other, each labelled. */
+.scores { flex: 0 0 3.2rem; display: flex; flex-direction: column; align-items: center; gap: .15rem; }
+.scores .score { flex: none; width: 3.2rem; }
+.score-label { font-size: .7rem; color: var(--muted); margin-bottom: .3rem; }
+.score-foryou { background: var(--info-bg); color: var(--accent-dark); }
+.because { margin: 0 0 .4rem; font-size: .88rem; color: var(--muted); }
+.keep-form { display: flex; align-items: center; gap: .5rem; margin: .1rem 0 .3rem; }
+.keep-form label.check { font-size: .85rem; }
+.keep-note { margin: .1rem 0 .3rem; font-size: .85rem; }
+
+.rate summary { cursor: pointer; color: var(--accent); font-size: .9rem; }
+.rate-form { margin-top: .5rem; }
+.rate-form textarea { width: 100%; }
+
+.panel { background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 1rem; align-self: start; margin-top: 1.2rem; }
+.trends { padding-left: 1.3rem; margin: 0; font-size: .9rem; }
+.empty { padding: 2rem; text-align: center; background: var(--surface);
+  border: 1px dashed var(--border); border-radius: var(--radius); }
+.pager { display: flex; gap: 1rem; align-items: center; justify-content: center; margin: 1rem 0; }
+
+.table { width: 100%; border-collapse: collapse; background: var(--surface);
+  border: 1px solid var(--border); border-radius: var(--radius); font-size: .9rem; }
+.table th, .table td { padding: .5rem .6rem; border-bottom: 1px solid var(--border);
+  text-align: left; vertical-align: top; }
+.table form { margin: 0; }
+.card { background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 1rem; margin: 1rem 0 2rem; }
+.card h2 { flex: 1 1 100%; }
+
+/* Posts page */
+.tabs { display: flex; gap: 1rem; align-items: center; margin: .8rem 0 1rem; flex-wrap: wrap; }
+.tabs a { color: var(--muted); text-decoration: none; padding: .2rem 0; }
+.tabs a.active { color: var(--text); border-bottom: 2px solid var(--accent); }
+.tabs form { margin: 0 0 0 auto; }
+.ok-text { color: var(--ok); }
+.draft-edit { display: flex; flex-wrap: wrap; gap: .6rem; align-items: flex-end; margin-top: .4rem; }
+.draft-edit textarea { width: 100%; }
+.draft-form { margin: 0 0 .3rem; }
+/* The summary button and its tone sit together, as one choice. */
+.tone-pick { display: inline-flex; gap: .25rem; align-items: center; }
+.tone-pick select { font-size: .85em; padding: .1rem .2rem; }
+.style-note { margin: 0 0 1rem; }
+.style-note textarea { width: 100%; box-sizing: border-box; }
+fieldset.platforms { flex: 1 1 100%; border: 1px solid var(--border); border-radius: var(--radius);
+  padding: .4rem .7rem; display: flex; flex-direction: column; gap: .2rem; }
+fieldset.platforms legend { font-size: .82rem; color: var(--muted); }
+.outcomes { margin: .3rem 0; padding-left: 1.2rem; font-size: .9rem; }
+.status-draft { background: var(--bg); }
+.status-sending, .status-approved, .status-queued, .status-scheduled { color: var(--warn); background: var(--warn-bg); border-color: transparent; }
+.status-posted { color: var(--ok); background: var(--ok-bg); border-color: transparent; }
+.status-failed, .status-partial, .status-skipped { color: var(--err); background: var(--err-bg); border-color: transparent; }
+.draft-edit input[name=hashtags] { min-width: 18rem; }
+
+.schedule { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin: .4rem 0 0; }
+.draft-edit fieldset.schedule { flex: 1 1 100%; }
+fieldset.schedule { border: 1px solid var(--border); border-radius: 6px; padding: .4rem .6rem .6rem; }
+.goes-out { margin: .2rem 0; }
+
+/* --- Post to: platform chips, after the posting dashboard's Compose page --- */
+fieldset.platforms { gap: .35rem; }
+.platform-chip {
+  display: flex; flex-direction: row; align-items: center; gap: .45rem; margin: 0;
+  padding: .35rem .7rem; border: 1px solid var(--border); border-radius: 999px;
+  background: var(--surface); font-size: .88rem; font-weight: 600;
+  cursor: pointer; user-select: none; flex-wrap: wrap;
+}
+.platform-chip:hover { border-color: var(--accent); }
+.platform-chip:has(input:checked) { border-color: var(--accent); background: var(--info-bg); color: var(--accent); }
+.platform-chip:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.platform-chip input { position: absolute; opacity: 0; width: 0; height: 0; margin: 0; }
+.platform-icon { flex: none; }
+.platform-chip:not(:has(input:checked)) .platform-icon { color: var(--muted); }
+.platform-chip .chip-name { white-space: nowrap; }
+.platform-chip .chip-note, .platform-chip .chip-verdict { font-weight: 400; font-size: .78rem; }
+/* The count sits at the right edge of the chip: "212/300". */
+.platform-chip .chip-count {
+  flex: none; margin-left: auto; font-weight: 400; font-size: .78rem;
+  color: var(--muted); font-variant-numeric: tabular-nums;
+  padding: .05rem .4rem; border-radius: 6px;
+}
+.platform-chip.warn .chip-count { background: var(--warn-bg); color: var(--warn); font-weight: 600; }
+.platform-chip.over { border-color: var(--err); }
+.platform-chip.over .chip-count { background: var(--err-bg); color: var(--err); font-weight: 600; }
+
+/* --- Photos on a post --- */
+.photos { flex: 1 1 100%; display: flex; flex-direction: column; gap: .4rem; }
+.drop-zone {
+  border: 2px dashed var(--border); border-radius: var(--radius);
+  padding: .6rem; text-align: center; color: var(--muted); cursor: pointer; font-size: .9rem;
+}
+.drop-zone.dragging { border-color: var(--accent); background: var(--info-bg); color: var(--text); }
+.file-input { display: none; }
+.thumb-strip { display: flex; flex-wrap: wrap; gap: .5rem; }
+.thumb-strip:empty { display: none; }
+.thumb-strip figure { position: relative; margin: 0; }
+.thumb-strip img {
+  width: 84px; height: 84px; object-fit: cover; display: block;
+  border-radius: 6px; border: 1px solid var(--border);
+}
+.thumb-strip button {
+  position: absolute; top: 2px; right: 2px; border: 0; border-radius: 50%;
+  width: 1.4rem; height: 1.4rem; background: rgba(0, 0, 0, .65); color: #fff;
+  cursor: pointer; line-height: 1; padding: 0;
+}
+
+/* The thread a draft will be cut into, under its text box. */
+.thread-preview { border-left: 3px solid var(--border); padding: .2rem 0 .2rem .75rem; }
+.thread-preview p { margin: 0 0 .3rem; }
+.thread-preview ol { margin: 0; padding-left: 1.4rem; }
+.thread-preview li { margin: .25rem 0; }
+.thread-preview .part-text { white-space: pre-wrap; }
+.warn-text { color: var(--warn); }
+
+/* Outlet ratings (Media Bias/Fact Check): one chip, coloured by factual band. */
+.band { border-radius: 999px; padding: 0 .5rem; font-size: .78rem; border: 1px solid var(--border);
+  background: var(--bg); text-decoration: none; white-space: nowrap; }
+.band-very-high, .band-high { color: var(--ok); background: var(--ok-bg); border-color: transparent; }
+.band-mostly-factual { color: var(--accent-dark); background: var(--info-bg); border-color: transparent; }
+.band-mixed { color: var(--warn); background: var(--warn-bg); border-color: transparent; }
+.band-low, .band-very-low { color: var(--err); background: var(--err-bg); border-color: transparent; }
+a.band-none { color: var(--muted); }
+a.band-none:hover { text-decoration: underline; }
+.rating-forms { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.rating-forms details { margin: 0; }
+.rating-forms summary { cursor: pointer; font-size: .88rem; color: var(--accent); }
+.finder { margin: 1rem 0; padding: .8rem; background: var(--surface);
+  border: 1px solid var(--border); border-radius: var(--radius); }
+
+details.delete summary { list-style: none; cursor: pointer; display: inline-block; }
+details.delete summary::-webkit-details-marker { display: none; }
+details.delete form { display: grid; gap: .4rem; margin-top: .4rem; min-width: 14rem; }
+
+.board-title { margin: .9rem 0 .3rem; font-size: .95rem; }
+.board .trends li { margin-bottom: .25rem; }
+.trend-actions { margin-left: .4rem; font-size: .8rem; }
+.trend-actions a { margin-right: .4rem; }
+a.agency { color: inherit; text-decoration: underline dotted; }
+
+.not-scored { color: var(--muted); }
+
+.model-trial { margin: .4rem 0; }
+.model-trial summary { cursor: pointer; color: var(--accent); }
+.trial-models { display: flex; flex-wrap: wrap; gap: .3rem 1rem; margin: .4rem 0; }
+.trial-results { display: grid; gap: .6rem; margin-top: .6rem; }
+.trial-card { border: 1px solid var(--border); border-radius: var(--radius); padding: .6rem .8rem; background: var(--surface); }
+.trial-text { white-space: pre-wrap; margin: .4rem 0; }

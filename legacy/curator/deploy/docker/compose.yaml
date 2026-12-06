@@ -1,0 +1,53 @@
+# The news curator on the home server. Run from this folder:
+#   docker compose up -d --build
+# See README.md beside this file.
+name: curator
+
+services:
+  curator:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: cc-newscurator:local
+    restart: unless-stopped
+    init: true
+    env_file:
+      - /srv/stacks/curator/curator.env
+    # Fixed here so the env file cannot put the data outside the volume or
+    # the page on the wrong address.
+    environment:
+      CURATOR_DATA_DIR: /data
+      CURATOR_DB_PATH: /data/curator.db
+      CURATOR_HOST: 0.0.0.0
+      CURATOR_PORT: "8001"
+      RUN_JOBS_IN_SERVER: "true"
+    volumes:
+      - /srv/data/curator:/data
+    # Writes only /data and /tmp.
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # The home network and WireGuard reach it here, and nowhere else.
+    ports:
+      - "192.168.1.208:8001:8001"
+    networks:
+      - egress
+      - posting-api
+    # A scoring or send in progress gets time to finish its article.
+    stop_grace_period: 30s
+
+networks:
+  # This stack's own way out, to the news sources and to Ollama on the PC.
+  # Not shared: anything on a network can reach everything else on it. No
+  # subnet pinned; Docker's default pool is inside what the firewall allows.
+  egress:
+    driver: bridge
+  # Created by the posting stack (internal: true). The posting app is
+  # http://posting-app:8080 on it.
+  posting-api:
+    external: true

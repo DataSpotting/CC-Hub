@@ -1,0 +1,336 @@
+{% extends "base.html" %}
+{% from "_platform_icons.html" import platform_icon %}
+{% from "_reasons.html" import reason_picker %}
+{% block title %}Posts{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Posts</h1>
+  <p class="muted">
+    Drafts are written for articles scoring {{ '%g' % threshold }} or more (or from <em>Draft a post</em> on Articles).
+    Approving wakes the droplet, waits {{ '%g' % wake_seconds }}s, then posts.
+    Scheduling hands the post over the same way, and the droplet holds it until its time &mdash; this PC can be off by then.
+  </p>
+  {% if not posting_configured %}
+  <div class="flash flash-err">Posting is not set up: add <code>DROPLET_URL</code> and <code>CURATOR_API_TOKEN</code> to <code>curator/.env</code> and restart. You can still edit drafts.</div>
+  {% endif %}
+  <nav class="tabs">
+    {% for name, label in [("drafts", "Drafts"), ("scheduled", "Scheduled"), ("sent", "Sent"), ("rejected", "Rejected")] %}
+    <a href="/posts?tab={{ name }}" class="{{ 'active' if tab == name }}">{{ label }} <span class="muted">{{ tab_counts[name] }}</span></a>
+    {% endfor %}
+    {% if tab in ('sent', 'scheduled') %}
+    <form method="post" action="/posts/refresh" class="inline-form"><input type="hidden" name="tab" value="{{ tab }}"><button type="submit" class="btn btn-ghost btn-sm">Refresh status</button></form>
+    {% endif %}
+  </nav>
+</div>
+
+{% if tab == 'drafts' %}
+<details class="style-note">
+  <summary>Your style note <span class="muted">— {{ 'rules every draft and summary follows' if style_note else 'none yet: add rules the model should always follow' }}</span></summary>
+  <form method="post" action="/settings/style-note">
+    <p class="small muted">Plain rules in your own words, one per line, e.g. "Say Texans, not residents", "Never 'slams' or 'blasts'", "End on what happens next".
+      They go into every draft and summary prompt, beside your 20 most recent approved posts of the same kind (and, for a summary, the same tone).</p>
+    <textarea name="style_note" rows="5" maxlength="{{ max_style_note }}">{{ style_note }}</textarea>
+    <button type="submit" class="btn btn-sm">Save the style note</button>
+  </form>
+</details>
+{% endif %}
+
+{% if not cards %}
+<div class="empty"><p>Nothing here.</p></div>
+{% endif %}
+
+<ol class="articles">
+  {% for card in cards %}
+  {% set post = card.post %}
+  {% set article = post.article %}
+  <li class="article post-card" id="p{{ post.id }}">
+    <div class="article-body">
+      <p class="meta">
+        <span class="tag status-{{ post.status }}">{{ 'Sending…' if post.status == 'sending' else post.status }}</span>
+        {% if card.kind != 'article' %}<span class="tag">{{ 'summary' if card.kind == 'summary' else 'commentary' }}{% if card.kind == 'summary' and tone_label(post.tone) %} · {{ tone_label(post.tone) }}{% endif %}</span>{% endif %}
+        {% if card.parts or card.thread.auto %}<span class="tag">thread</span>{% endif %}
+        {% if article %}
+        · <a href="{{ article.url }}" target="_blank" rel="noopener noreferrer">{{ article.title }}</a>
+        · {{ article.source.credit }}
+        {% if article.score %}· score {{ '%.0f' % article.score.combined_score }}{% endif %}
+        {% else %}
+        · <span class="muted">article pruned</span>
+        {% endif %}
+      </p>
+
+      {% if post.draft_note %}<p class="flash flash-err">Check this draft: {{ post.draft_note }}</p>{% endif %}
+      {% if post.last_error %}<p class="flash flash-err">{{ post.last_error }}</p>{% endif %}
+
+      {% if post.status == 'draft' %}
+      <form method="post" action="/posts/{{ post.id }}/save" class="draft-edit" enctype="multipart/form-data">
+        <label class="wide">What it is
+          <select name="kind" data-post-kind>
+            {% for key, label in post_kinds.items() %}
+            <option value="{{ key }}" {{ 'selected' if card.kind == key }}>{{ label }}</option>
+            {% endfor %}
+          </select>
+          <span class="muted" data-when-kind="article">The link to the article goes with the post.</span>
+          <span class="muted" data-when-kind="summary">No link is sent. Redraft reads the whole article and writes a briefing of up to 500 characters.</span>
+          <span class="muted" data-when-kind="commentary">No link is sent: your own words, still tied to this story and its rating.</span>
+        </label>
+        <label class="wide" data-when-kind="summary">Tone <span class="muted">— Redraft and Try other models write it in this one</span>
+          {% set selected_tone = post.tone %}{% include "_tone_select.html" %}
+        </label>
+        <label class="wide">Post text <span class="muted">— each platform's count is on the right below: the text plus the link where the link sits in the post. A line of <code>---</code> starts the next post of a thread. Paste a photo here to attach it.</span>
+          <textarea name="text" rows="{{ 8 if card.parts else 4 }}" maxlength="5000" required data-post-text>{{ post.text or '' }}</textarea>
+        </label>
+        <p class="wide hint small muted">In a thread, lines at the top of a post set things for that post alone:
+          <code>@photo 2</code> (or <code>@photos 1,3</code>) puts those attached photos on it &mdash; photos you don't place go on the first post &mdash;
+          <code>@tags #economy #markets</code> adds its own hashtags, and <code>@topic Economy</code> gives it its own Threads topic.
+          A GIF goes in a post of its own.</p>
+        <div class="wide thread-preview" data-thread-preview {{ 'hidden' if not card.part_texts }}>
+          {% if card.part_texts %}
+          <p class="small"><strong>A thread of {{ card.part_texts | length }} posts</strong> on Bluesky, Mastodon and Threads; one post on Facebook and Instagram.</p>
+          <ol>
+            {% for part in card.part_texts %}<li><span class="part-text">{{ part }}</span> <span class="muted small">{{ part | length }} characters</span></li>{% endfor %}
+          </ol>
+          {% endif %}
+        </div>
+        <label class="wide" data-when-kind="article summary">Link <span class="muted" data-when-kind="article">— the article's own address, or a gift link from your subscription. Blank uses the article's.</span><span class="muted" data-when-kind="summary">— where the summary reads the article from: its own address or a gift link. Not sent with the post. Blank uses the article's.</span>
+          <input type="url" name="link" maxlength="2048" value="{{ post.link or '' }}" placeholder="{{ post.article.url if post.article else '' }}" data-post-link>
+        </label>
+        <label class="wide">More links <span class="muted">— one per line, optional. Type <code>[link 1]</code> (the article), <code>[link 2]</code>... in the text where each goes; any you don't place close the post. The article keeps its preview card. Threads takes no link in a thread's first post.</span>
+          <textarea name="extra_links" rows="2" placeholder="https://...">{{ (post.extra_links or []) | join('\n') }}</textarea>
+        </label>
+        <fieldset class="wide thread-options">
+          <legend>Thread <span class="muted">— on Bluesky, Mastodon and Threads; Facebook and Instagram get it as one post</span></legend>
+          <input type="hidden" name="thread_shown" value="1">
+          <label class="check"><input type="checkbox" name="thread_auto" {{ 'checked' if card.thread.auto }} data-thread-auto> Make it a thread where it is too long</label>
+          <label class="check"><input type="checkbox" name="thread_numbered" {{ 'checked' if card.thread.numbered }}> Number the posts (1/3)</label>
+          <label data-when-kind="article">Without a <code>[link]</code> marker, the link goes on the
+            <select name="thread_link">
+              <option value="first" {{ 'selected' if card.thread.link == 'first' }}>first post</option>
+              <option value="last" {{ 'selected' if card.thread.link == 'last' }}>last post</option>
+            </select>
+            <span class="muted">(always the last on Threads)</span>
+          </label>
+        </fieldset>
+        {# Shown for every kind: rating the story is worth doing whatever the post is. #}
+        <fieldset class="wide rating-inline">
+          <legend>Rate the story
+            <span class="muted" data-when-kind="summary commentary">— needed before a post without its link goes out</span>
+            <span class="muted" data-when-kind="article">— optional; saved with the draft</span>
+          </legend>
+          {% if card.rating %}
+          <p class="small">You rated it interest {{ card.rating.interest }}/5, factuality {{ card.rating.factuality }}/5{% if card.rating.reasons %} ({{ card.rating.reasons | join(', ') }}){% endif %}. Pick new values to rate it again.</p>
+          {% endif %}
+          <label>Interest
+            <select name="interest">
+              <option value="">—</option>
+              {% for n, label in [(1, "1 · boring"), (2, "2"), (3, "3"), (4, "4"), (5, "5 · must read")] %}<option value="{{ n }}">{{ label }}</option>{% endfor %}
+            </select>
+          </label>
+          <label>Factuality
+            <select name="factuality">
+              <option value="">—</option>
+              {% for n, label in [(1, "1 · not credible"), (2, "2"), (3, "3"), (4, "4"), (5, "5 · verified")] %}<option value="{{ n }}">{{ label }}</option>{% endfor %}
+            </select>
+          </label>
+          {{ reason_picker("Why?") }}
+          <label class="wide">Note <span class="muted">(optional, shown to the model as an example)</span>
+            <textarea name="feedback" rows="2" maxlength="4000"></textarea>
+          </label>
+        </fieldset>
+        <div class="wide photos">
+          {% if card.images %}
+          <div class="thumb-strip">
+            {% for image in card.images %}
+            <figure>
+              <img src="/posts/{{ post.id }}/images/{{ image.file }}" alt="Attached photo {{ loop.index }}">
+              <figcaption class="small muted">Photo {{ loop.index }}</figcaption>
+              <button type="submit" formaction="/posts/{{ post.id }}/images/{{ image.file }}/delete" formnovalidate
+                      aria-label="Remove photo {{ loop.index }}" title="Remove">×</button>
+            </figure>
+            {% endfor %}
+          </div>
+          {% endif %}
+          {% if card.images | length < max_images %}
+          <div class="drop-zone" data-drop-zone tabindex="0" role="button">
+            Paste, drop or <u>choose</u> photos <span class="muted">(up to {{ max_images - card.images | length }} more; any photo, added as a JPEG &mdash; a GIF stays a GIF)</span>
+          </div>
+          <input type="file" name="images" accept="image/*" multiple
+                 data-drop-input data-max="{{ max_images - card.images | length }}" class="file-input">
+          <div class="thumb-strip" data-drop-strip></div>
+          {% endif %}
+        </div>
+        <label>Hashtags <input type="text" name="hashtags" value="{{ ('#' ~ (post.hashtags or []) | join(' #')) if post.hashtags else '' }}" placeholder="#Economy #News"></label>
+        <label>Threads topic <input type="text" name="topic" value="{{ post.topic or '' }}" placeholder="News" class="short"></label>
+        <fieldset class="platforms">
+          <legend>Post to</legend>
+          {% for name in card.choices %}
+          {% set counter = card.counters.get(name) %}
+          {% set used = card.length + (counter.link_cost if counter else 0) %}
+          {% set verdict = card.check.get(name) %}
+          {% set threads_here = counter and counter.threads and (card.parts or card.thread.auto) %}
+          <label class="platform-chip{% if counter and name in card.chosen and used > counter.limit and not threads_here %} over{% endif %}">
+            <input type="checkbox" name="platforms" value="{{ name }}" {{ 'checked' if name in card.chosen }} data-platform-toggle>
+            {{ platform_icon(name) }}
+            <span class="chip-name">{{ platform_names.get(name, name | title) }}</span>
+            {% set placed = card.placement.get(name) %}
+            {% if card.kind == 'article' %}
+            <span class="chip-note muted">link {{ 'in first comment' if placed == 'comment' else 'as preview card' if placed == 'card' else 'in post' }}</span>
+            {% endif %}
+            {% if name == 'instagram' and not card.images %}<span class="chip-note muted">needs a photo</span>{% endif %}
+            {% if verdict %}
+              {% if verdict.ok %}<span class="ok-text chip-verdict" title="The droplet's last check">✓ checked{% if verdict.thread %}, {{ verdict.thread | length }} posts{% endif %}</span>
+              {% for warning in verdict.warnings or [] %}<span class="warn-text chip-verdict">⚠ {{ warning }}</span>{% endfor %}
+              {% else %}<span class="error-text chip-verdict">✗ {{ verdict.error }}</span>{% endif %}
+            {% endif %}
+            {% if counter %}
+            <span class="chip-count" data-counter="{{ name }}" data-limit="{{ counter.limit }}" data-link-cost="{{ counter.link_cost }}"
+                  data-threads="{{ '1' if counter.threads else '' }}"
+                  title="{{ counter.limit - used }} left">{{ used }}/{{ counter.limit }}{% if threads_here and used > counter.limit %} · thread{% endif %}</span>
+            {% endif %}
+          </label>
+          {% endfor %}
+        </fieldset>
+        <div class="run-buttons">
+          <button type="submit" class="btn btn-ghost btn-sm">Save</button>
+          <button type="submit" formaction="/posts/{{ post.id }}/check" class="btn btn-ghost btn-sm">Check</button>
+          {% set shown = (post.text or post.headline or '') %}
+          {% set meme_url = compose_url("meme", words=(post.headline or shown), text=shown, link=(post.link or (article.url if article else '')), credit=(article.source.credit if article else '')) if shown else '' %}
+          {% if meme_url %}
+          <button type="button" class="btn btn-ghost btn-sm" data-maker="{{ compose_url('meme', words=(post.headline or shown), text=shown, link=(post.link or (article.url if article else '')), credit=(article.source.credit if article else ''), send_back=True) }}" title="Opens the posting app's meme maker with this post's words in it; the finished meme is added to this draft's photos">Make a meme</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-maker="{{ compose_url('card', words=(post.headline or shown), text=shown, link=(post.link or (article.url if article else '')), credit=(article.source.credit if article else ''), send_back=True) }}" title="Opens the posting app's quote card maker with this post's words in it; the finished card is added to this draft's photos">Make a quote card</button>
+          {% endif %}
+          {% if card.kind != 'commentary' %}
+          <button type="submit" formaction="/posts/{{ post.id }}/redraft" class="btn btn-ghost btn-sm" formnovalidate>Redraft</button>
+          {% endif %}
+          <button type="submit" formaction="/posts/{{ post.id }}/approve" class="btn btn-primary btn-sm">Approve &amp; post now</button>
+        </div>
+        {% if card.kind != 'commentary' and post.article %}
+        <details class="wide model-trial" data-trial-url="/posts/{{ post.id }}/try-model">
+          <summary>Try other models</summary>
+          <p class="muted small">Pick installed models; each writes this draft in turn and its version appears here as it finishes. Nothing is saved until you use one and press Save. A model's first answer includes loading time.</p>
+          <div data-trial-models class="trial-models"><span class="muted">Loading the installed models…</span></div>
+          <div class="run-buttons">
+            <button type="button" class="btn btn-sm" data-trial-run>Write with the ticked models</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-trial-stop hidden>Stop</button>
+          </div>
+          <div data-trial-results class="trial-results" aria-live="polite"></div>
+        </details>
+        {% endif %}
+        <fieldset class="schedule wide">
+          <legend>Or schedule it <span class="muted">— approves it for later</span></legend>
+          <input type="datetime-local" name="scheduled_for" min="{{ schedule_min }}" aria-label="Date and time">
+          <button type="submit" formaction="/posts/{{ post.id }}/schedule" name="when" value="exact" class="btn btn-sm">Schedule</button>
+          {% for key, label in quick_picks.items() %}
+          <button type="submit" formaction="/posts/{{ post.id }}/schedule" name="when" value="{{ key }}" class="btn btn-ghost btn-sm" formnovalidate>{{ label }}</button>
+          {% endfor %}
+        </fieldset>
+        {% if post.ab %}
+        <fieldset class="schedule wide ab-pair">
+          <legend>A/B test: this is version {{ post.ab.label }} <span class="muted">— {{ post.ab.description }}</span></legend>
+          <p class="small muted">Its twin is <a href="#p{{ post.ab.twin_id }}">post #{{ post.ab.twin_id }}</a>{% if post.ab.expectation %}; you expect: {{ post.ab.expectation }}{% endif %}.
+            Schedule both together: the first at the time picked above, the other some hours later. Which version goes first alternates from test to test.</p>
+          <label>Hours between them <input type="number" name="ab_gap_hours" min="1" max="48" value="{{ ab_gap }}"></label>
+          <button type="submit" formaction="/posts/{{ post.id }}/ab/schedule" name="when" value="exact" class="btn btn-sm">Schedule both from the time above</button>
+          {% for key, label in quick_picks.items() %}
+          <button type="submit" formaction="/posts/{{ post.id }}/ab/schedule" name="when" value="{{ key }}" class="btn btn-ghost btn-sm" formnovalidate>Both from {{ label|lower }}</button>
+          {% endfor %}
+        </fieldset>
+        {% else %}
+        <details class="ab-make wide">
+          <summary>Make an A/B test <span class="muted">— post a second version that differs in one thing</span></summary>
+          <p class="small muted">Tick one platform. For a photo, meme or hashtag test this draft is B (with it) and the other version, A, is made without.
+            For a wording test this draft is A and the drafting model writes B in the style you pick; read and edit it before sending.</p>
+          <label>What it tests <select name="ab_change">{% for key, label in ab_changes.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
+          <label>How to reword it (wording tests) <select name="ab_style">{% for key, s in ab_styles.items() %}<option value="{{ key }}">{{ s[0] }}</option>{% endfor %}</select></label>
+          <label class="wide">What do you expect, and why? <textarea name="ab_expectation" rows="2" maxlength="2000"></textarea></label>
+          <label class="wide">Test name <span class="muted">(optional)</span> <input type="text" name="ab_name" maxlength="200"></label>
+          <button type="submit" formaction="/posts/{{ post.id }}/ab" class="btn btn-sm">Make the other version</button>
+        </details>
+        {% endif %}
+      </form>
+      <details class="rate">
+        <summary>Reject</summary>
+        <form method="post" action="/posts/{{ post.id }}/reject" class="rate-form">
+          <label class="wide">Why reject? <textarea name="reason" rows="2" maxlength="2000"></textarea></label>
+          {{ reason_picker("If the story isn't worth posting, why?", hint="recorded with the low rating") }}
+          <label class="check"><input type="checkbox" name="not_newsworthy"> The story isn't worth posting (also records a low rating)</label>
+          <button type="submit" class="btn btn-sm">Reject</button>
+        </form>
+      </details>
+
+      {% else %}
+      {% if post.status == 'scheduled' %}
+      <p class="goes-out">Goes out <strong>{{ post.scheduled_for | local }}</strong></p>
+      {% elif post.scheduled_for and post.status in ('sending', 'approved') %}
+      <p class="goes-out">To go out {{ post.scheduled_for | local }}</p>
+      {% endif %}
+      <p class="summary">{{ post.text }}</p>
+      {% if (post.results or {}).get('edited_on_droplet') %}
+      <p class="meta">Edited on the droplet: this is the wording that goes out, and the one later drafts learn from.</p>
+      {% endif %}
+      {% if card.images %}
+      <div class="thumb-strip">
+        {% for image in card.images %}
+        <figure><img src="/posts/{{ post.id }}/images/{{ image.file }}" alt="Attached photo {{ loop.index }}"></figure>
+        {% endfor %}
+      </div>
+      {% endif %}
+      <p class="meta">
+        {% if post.hashtags %}#{{ post.hashtags | join(' #') }} · {% endif %}
+        {% if post.topic %}Threads topic: {{ post.topic }} · {% endif %}
+        {% if post.approved_at %}approved {{ post.approved_at | local }}{% endif %}
+        {% if post.posted_at %} · posted {{ post.posted_at | local }}{% endif %}
+        {% if post.rejection_reason %}Rejected: {{ post.rejection_reason }}{% endif %}
+      </p>
+      {% if card.outcome %}
+      <ul class="outcomes">
+        {% for name, result in card.outcome.items() %}
+        <li>
+          <strong>{{ name }}</strong>:
+          {% if result.status == 'success' %}
+            <span class="ok-text">posted</span>
+            {% if result.permalink %}— <a href="{{ result.permalink }}" target="_blank" rel="noopener noreferrer">view</a>{% endif %}
+            {% if result.link_comment and result.link_comment.startswith('failed') %}
+              — <span class="error-text">link comment failed, add it by hand ({{ result.link_comment[8:] }})</span>
+            {% elif result.link_comment %}— link in first comment{% endif %}
+            {% set engagement = (post.metrics or {}).get(name) or {} %}
+            {% set r = latest_reading(post, name) %}
+            {% if r %}
+              {% set parts = [] %}{% for key in ('likes', 'reposts', 'replies', 'quotes', 'views') %}{% if r[key] is not none %}{% set _ = parts.append(r[key] ~ ' ' ~ key) %}{% endif %}{% endfor %}
+              <span class="engagement">— {{ parts | join(' · ') or 'no numbers yet' }}
+              <span class="muted">({{ 'day ' ~ r.checkpoint if r.checkpoint else 'latest' }})</span></span>
+            {% endif %}
+            {% if engagement and engagement.get('live') == false %}— <span class="error-text">removed from the account</span>{% endif %}
+          {% else %}
+            <span class="error-text">{{ result.status }}{% if result.error %}: {{ result.error }}{% endif %}</span>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      <div class="run-buttons">
+        {% if post.status == 'approved' %}
+        <form method="post" action="/posts/{{ post.id }}/retry"><button type="submit" class="btn btn-primary btn-sm">Send now</button></form>
+        {% endif %}
+        {% if post.status in ('approved', 'queued') %}
+        <form method="post" action="/posts/{{ post.id }}/cancel"><button type="submit" class="btn btn-ghost btn-sm">Cancel</button></form>
+        {% endif %}
+      </div>
+      {% if post.status == 'scheduled' %}
+      <form method="post" action="/posts/{{ post.id }}/reschedule" class="schedule">
+        <input type="datetime-local" name="scheduled_for" value="{{ local_input(post.scheduled_for) }}" min="{{ schedule_min }}" aria-label="New date and time">
+        <button type="submit" name="when" value="exact" class="btn btn-sm">Change time</button>
+        {% for key, label in quick_picks.items() %}
+        <button type="submit" name="when" value="{{ key }}" class="btn btn-ghost btn-sm" formnovalidate>{{ label }}</button>
+        {% endfor %}
+        <button type="submit" formaction="/posts/{{ post.id }}/cancel" class="btn btn-ghost btn-sm" title="Withdraws it from the droplet and puts it back in Drafts">Cancel &amp; back to drafts</button>
+      </form>
+      {% endif %}
+      {% endif %}
+    </div>
+  </li>
+  {% endfor %}
+</ol>
+<div id="maker-config" data-origin="{{ droplet_origin() }}" hidden></div>
+<script src="{{ static_url('js/image_drop.js') }}"></script>
+<script src="{{ static_url('js/posts.js') }}"></script>
+{% endblock %}

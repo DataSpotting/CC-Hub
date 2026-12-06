@@ -1,0 +1,12 @@
+{
+  "_note": "Curator source name -> the outlet's address as MBFC lists it (its 'Source URL'). The operator's decision that two names are the same outlet; edit freely. Keys starting with _ are ignored.",
+  "AP News": "apnews.com",
+  "WSJ": "wsj.com",
+  "BBC": "bbc.com",
+  "PBS": "pbs.org",
+  "San Antonio Express-News": "expressnews.com",
+  "ABC News - Breaking News, Latest News and Videos": "abcnews.com",
+  "Dallas News": "dallasnews.com",
+  "Anadolu Ajansı": "aa.com.tr",
+  "Deadline": "deadline.com"
+}

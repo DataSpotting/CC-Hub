@@ -1,0 +1,17 @@
+.env
+*.env
+!.env.example
+
+# The local database: articles, scores, ratings. Back it up; never commit it.
+curator/data/
+
+__pycache__/
+*.py[cod]
+.venv/
+.venv-curator/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+.DS_Store
+*.log

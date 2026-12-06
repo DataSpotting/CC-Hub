@@ -1,0 +1,21 @@
+{#- The rating's "why": a drop-down that opens in place, its groups side by side.
+    ``picked`` ticks those already chosen and names them on the closed box. -#}
+{% macro reason_picker(legend, picked=None, hint="pick any that fit", open=False) -%}
+<details class="reason-picker" {{ 'open' if open }}>
+  <summary>
+    <span class="reason-legend">{{ legend }}</span>
+    {% if picked %}<span class="reason-picked">{{ picked[:3] | join(', ') }}{% if picked | length > 3 %} +{{ picked | length - 3 }} more{% endif %}</span>
+    {% else %}<span class="muted">{{ hint }}</span>{% endif %}
+  </summary>
+  <div class="reason-columns">
+    {% for group, reasons in REASON_GROUPS %}
+    <fieldset class="reason-group">
+      <legend>{{ group }}</legend>
+      {% for reason in reasons %}
+      <label class="check"><input type="checkbox" name="reasons" value="{{ reason }}" {{ 'checked' if picked and reason in picked }}> {{ reason }}</label>
+      {% endfor %}
+    </fieldset>
+    {% endfor %}
+  </div>
+</details>
+{%- endmacro %}

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Example World News</title>
+    <link>https://news.example.com/</link>
+    <description>World news</description>
+    <item>
+      <title>Fed holds interest rates steady as inflation cools</title>
+      <link>https://news.example.com/fed-holds?utm_source=rss&amp;utm_medium=feed&amp;id=42</link>
+      <description>&lt;p&gt;The Federal Reserve left rates &lt;b&gt;unchanged&lt;/b&gt; on Wednesday.&lt;/p&gt;</description>
+      <pubDate>Tue, 29 Sep 2026 13:30:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>NATO ministers meet in Brussels</title>
+      <link>https://news.example.com/nato#comments</link>
+      <description>Defence ministers discussed spending.</description>
+      <pubDate>Tue, 29 Sep 2026 09:00:00 -0400</pubDate>
+    </item>
+    <item>
+      <title>An item with no link</title>
+      <description>Should be dropped.</description>
+    </item>
+    <item>
+      <title>A script link</title>
+      <link>javascript:alert(1)</link>
+    </item>
+  </channel>
+</rss>

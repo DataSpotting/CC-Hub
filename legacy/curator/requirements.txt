@@ -1,0 +1,44 @@
+# The news curator, for the operator's own machine (Windows, macOS or Linux).
+# No MySQL driver, no Pillow, no platform SDKs: those belong to the posting
+# app (DataSpotting/CC-SocialPosting), which runs on the droplet.
+#
+# Python 3.11 to 3.14. Every dependency installs from a pre-built wheel, so
+# no compiler is needed:
+#
+#   py -m venv .venv-curator
+#   .venv-curator\Scripts\pip install -r requirements.txt
+#
+# Ranges rather than exact pins, on purpose. Exact pins broke the first
+# install on Python 3.14: the pinned pydantic-core had no Windows wheel for
+# it, so pip tried to compile it from Rust source. A floor plus a
+# major-version cap lets pip pick whichever release has a wheel for the
+# Python at hand.
+
+# --- Web page ---
+fastapi>=0.115,<1
+uvicorn>=0.34,<1
+jinja2>=3.1.5,<4
+python-multipart>=0.0.20
+
+# --- Config ---
+pydantic>=2.12,<3
+pydantic-settings>=2.7,<3
+
+# --- Storage ---
+# The 2.0 line: 2.1 is a feature release with changes of its own.
+sqlalchemy[asyncio]>=2.0.41,<2.1
+aiosqlite>=0.20,<1
+
+# --- Scheduling ---
+# 4.x is a rewrite with a different API.
+apscheduler>=3.11,<4
+# Windows has no IANA timezone database of its own; newer is always better.
+tzdata
+
+# --- Collecting and Ollama ---
+httpx>=0.28,<1
+feedparser>=6.0.11,<7
+
+# --- Testing ---
+pytest>=8.3
+pytest-asyncio>=0.25

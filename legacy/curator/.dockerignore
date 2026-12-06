@@ -1,0 +1,16 @@
+# Only requirements.txt and curator/ go into the image (deploy/docker/Dockerfile).
+.git
+.venv
+.venv-curator
+venv
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.ruff_cache
+# Settings and data stay on the host: /srv/stacks/curator/curator.env, /srv/data/curator.
+.env
+*.env
+curator/data
+curator/tests
+docs
+deploy

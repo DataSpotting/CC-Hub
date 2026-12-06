@@ -1,0 +1,31 @@
+[tool.ruff]
+line-length = 90
+target-version = "py311"
+exclude = [".venv", ".venv-curator", ".venv-reader"]
+
+[tool.ruff.lint]
+# The same rules as CC-SocialPosting, so the two read alike.
+select = [
+    "E",    # pycodestyle
+    "F",    # pyflakes
+    "I",    # import sorting
+    "UP",   # pyupgrade
+    "B",    # bugbear
+    "C4",   # comprehensions
+    "PIE",  # misc lints
+    "RUF",  # ruff-specific
+]
+ignore = [
+    # Depends(...) in a default argument is the FastAPI idiom, not a bug.
+    "B008",
+    # Quoted annotations are needed for forward references in models.
+    "UP037",
+    # Long lines are already caught by E501 at the configured width.
+    "E501",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["curator/tests", "pagereader/tests"]
+filterwarnings = ["ignore::DeprecationWarning"]

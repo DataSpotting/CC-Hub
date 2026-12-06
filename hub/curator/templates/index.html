@@ -1,0 +1,328 @@
+{% extends "base.html" %}
+{% from "_reasons.html" import reason_picker %}
+{% block title %}Articles{% endblock %}
+{% block content %}
+<div class="layout">
+  <section>
+    <div class="page-head">
+      {% if filters.for_you %}
+      <h1>For you</h1>
+      {% set only = '&only=email' if filters.for_you_email else '' %}
+      <nav class="tabs">
+        {% for name, label in [("recent", "Last 7 days"), ("older", "Older than 7 days"), ("timeless", "Timeless")] %}
+        <a href="/?feed=for-you{% if name != 'recent' %}&view={{ name }}{% endif %}{{ only }}" class="{{ 'active' if filters.for_you == name }}">{{ label }}</a>
+        {% endfor %}
+      </nav>
+      {% if email_enabled() or filters.for_you_email %}
+      <nav class="tabs" aria-label="Source">
+        <a href="/?feed=for-you{% if filters.for_you != 'recent' %}&view={{ filters.for_you }}{% endif %}" class="{{ 'active' if not filters.for_you_email }}">All sources</a>
+        <a href="/?feed=for-you{% if filters.for_you != 'recent' %}&view={{ filters.for_you }}{% endif %}&only=email" class="{{ 'active' if filters.for_you_email }}">Newsletters only</a>
+      </nav>
+      {% endif %}
+      {% set fy = for_you_status or {} %}
+      {% if filters.for_you == 'older' %}
+      <p class="muted">Stories recommended while they were new (a best match of 75 or more), now older than a week, best first. They are kept at least 30 days from when they were gathered (lasting ones 180); the number is the best match they had.</p>
+      {% elif filters.for_you == 'timeless' %}
+      <p class="muted">Recommended stories the scoring model judged of lasting interest (studies, reports, guidance), of any age, best first. They are kept 180 days, the newest 500 past a month.</p>
+      {% else %}
+      <p class="muted">
+        {% if not fy %}Not ranked yet: press Refresh, or wait for the next run.
+        {% elif fy.state == 'cold' %}For you needs <strong>{{ fy.needed }} more rated {{ 'story' if fy.needed == 1 else 'stories' }}</strong> (you have {{ fy.rated }}{% if not fy.liked %}, and at least one rated 4 or 5{% endif %}). Rate stories on the <a href="/">Articles</a> page; it starts on the next run.
+        {% elif fy.state == 'empty' %}Nothing from this week has a headline embedding to rank yet.
+        {% else %}This week's {{ fy.ranked }} articles, ranked by how much each resembles the {{ fy.liked }} {{ 'story' if fy.liked == 1 else 'stories' }} you liked{% if fy.disliked %}, and unlike the {{ fy.disliked }} you didn't{% endif %}. Rated and posted stories are left out.{% endif %}
+        {% if for_you_at %}Ranked {{ for_you_at | local }}.{% endif %}
+      </p>
+      {% endif %}
+      {% if fy.note %}<p class="reasoning not-scored">Some headlines could not be embedded: {{ fy.note }}</p>{% endif %}
+      <div class="run-buttons">
+        <form method="post" action="/run/foryou">
+          <button type="submit" class="btn btn-ghost btn-sm" title="Rank this week's articles again from your ratings">Refresh</button>
+        </form>
+      </div>
+      {% elif filters.bubble %}
+      <h1>Break the bubble</h1>
+      <p class="muted">
+        Reporting from outlets rated <strong>high</strong> or <strong>very high</strong> for factual accuracy, from the last 7 days, never newsletters. It ignores what you usually like, on purpose. Stories on topics trending on {{ wide_boards }} or more boards come first, then everything else by the outlet's reliability. Rated and posted stories are left out, so rating one takes it off.
+        {% if bubble.clusters %}{{ bubble.trending | length }} of the {{ total }} shown stories are on {{ bubble.clusters | length }} widely trending {{ 'topic' if bubble.clusters | length == 1 else 'topics' }}.
+        {% else %}No topic is trending on {{ wide_boards }}+ boards right now, so this is just the most reliable recent reporting.{% endif %}
+      </p>
+      {% elif filters.email %}
+      <h1>Email</h1>
+      <p class="muted">
+        Newsletter issues your PC summarised, {{ stats.email }} stored. They are private: never scored by outlet, drafted or posted. Rate them like any story and <a href="/?feed=for-you">For you</a> learns from it.
+        {% if email_status.at %}Last pulled {{ email_status.at | local }}{% if email_status.stored is not none %} ({{ email_status.stored }} new){% endif %}.{% elif not email_enabled() %}EMAIL_FEED_URL is not set, so nothing is pulled.{% else %}Not pulled yet: press Collect.{% endif %}
+        {% if email_pull_times %}Pulled at {{ email_pull_times | join(', ') }} each day; the PC's feed is only up after its digest runs.{% endif %}
+      </p>
+      {% if email_status.error %}<p class="reasoning not-scored"><strong>Last pull failed:</strong> {{ email_status.error }} Nothing is lost: new issues wait on the PC.</p>{% endif %}
+      {% else %}
+      <h1>Articles</h1>
+      <p class="muted">
+        {{ stats.articles }} stored · {{ stats.scored }} scored · {{ stats.rated }} rated{% if stats.no_reasons %} (<a href="/?rated=noreasons">{{ stats.no_reasons }} without reasons</a>){% endif %}.
+        {{ queue.waiting }} waiting to be scored{% if queue.oldest %} (oldest {{ queue.oldest | local }}){% endif %}{% if queue.ollama_retry %}, {{ queue.ollama_retry }} first next run because Ollama was down{% endif %}{% if queue.reply_failed %}, {{ queue.reply_failed }} the model could not read{% endif %};
+        {{ queue.unrated + queue.no_number }} are from outlets with no usable rating.
+        {% if scheduler.busy %}<strong>A run is in progress.</strong>{% endif %}
+        {% if scheduler.last_run %}Last run {{ scheduler.last_run | local }}.{% endif %}
+        {% if scheduler.next_run() %}Next {{ scheduler.next_run().replace(tzinfo=None) | local }}.{% endif %}
+      </p>
+      {% set si = scoring_info %}
+      <p class="muted scoring-info">
+        {% if si.window %}Scoring window {{ si.window }} ({{ 'open now' if si.in_window else 'closed now' }}).{% endif %}
+        Ollama {{ 'answers' if si.ollama else 'does not answer' }}.
+        Scoring last finished {{ si.last_done | local if si.last_done else 'never' }}{% if si.last_done %} ({{ si.scored or 0 }} scored){% endif %}.
+        {% if si.last_failed %}A later run at {{ si.last_failed | local }} stopped early{% if si.last_failed_why %}: {{ si.last_failed_why }}{% endif %}.{% endif %}
+        Next scoring {{ si.next | local if si.next else 'not scheduled' }}{% if si.window and si.next %}, if anything is waiting and Ollama answers{% endif %}.
+        {% if si.ran_today %}It has run today, so Catch up is not needed.{% endif %}
+      </p>
+      <div class="run-buttons">
+        {% for stage, label in [("all", "Run everything now"), ("collect", "Collect"), ("trends", "Trends"), ("catch-up", "Catch up"), ("draft", "Draft posts"), ("sync", "Send & sync")] %}
+        <form method="post" action="/run/{{ stage }}">
+          <button type="submit" class="btn {{ 'btn-primary' if stage == 'all' else 'btn-ghost' }} btn-sm"{% if stage == 'catch-up' %} title="Score what is waiting, unless scoring already ran today"{% endif %}>{{ label }}</button>
+        </form>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </div>
+
+    {% if not filters.bubble %}
+    <form class="filters" method="get" action="/">
+      {% if filters.email %}<input type="hidden" name="feed" value="email">{% endif %}
+      {% if filters.for_you %}<input type="hidden" name="feed" value="for-you">{% if filters.for_you != 'recent' %}<input type="hidden" name="view" value="{{ filters.for_you }}">{% endif %}{% if filters.for_you_email %}<input type="hidden" name="only" value="email">{% endif %}{% endif %}
+      <label class="wide">Search articles
+        <input type="search" name="q" value="{{ filters.q or '' }}" placeholder='fed "rate cut" -crypto' title="Every word must appear in the title, summary or outlet. &quot;Quotes&quot; keep a phrase together; -word leaves one out.">
+      </label>
+      <label>News agency
+        <input type="text" name="agency" list="agencies" value="{{ filters.agency or '' }}" placeholder="Any" autocomplete="off">
+        <datalist id="agencies">
+          {% for name, count in agencies %}<option value="{{ name }}">{{ name }} ({{ count }})</option>{% endfor %}
+        </datalist>
+      </label>
+      <label>Topic
+        <select name="topic">
+          <option value="">All</option>
+          {% for topic in topics %}
+          <option value="{{ topic.id }}" {{ 'selected' if filters.topic_id == topic.id }}>{{ topic.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Min score
+        <input type="number" name="min_score" min="0" max="100" step="5" value="{{ filters.min_score if filters.min_score is not none else '' }}">
+      </label>
+      {% if not filters.for_you %}{# For you leaves rated stories out already #}
+      <label>Rated
+        <select name="rated">
+          <option value="">Either</option>
+          <option value="no" {{ 'selected' if filters.rated == 'no' }}>Not yet</option>
+          <option value="yes" {{ 'selected' if filters.rated == 'yes' }}>Rated</option>
+          <option value="noreasons" {{ 'selected' if filters.rated == 'noreasons' }}>Rated, no reasons yet</option>
+        </select>
+      </label>
+      {% endif %}
+      <label>Scored
+        <select name="scored">
+          <option value="">Either</option>
+          <option value="yes" {{ 'selected' if filters.scored == 'yes' }}>Scored</option>
+          <option value="no" {{ 'selected' if filters.scored == 'no' }}>Not yet</option>
+        </select>
+      </label>
+      <label>MBFC factual
+        <select name="mbfc">
+          <option value="">Any</option>
+          {% for band in bands %}
+          <option value="{{ band }}" {{ 'selected' if filters.mbfc == band }}>{{ band | title }}</option>
+          {% endfor %}
+          <option value="unrated" {{ 'selected' if filters.mbfc == 'unrated' }}>Unrated (not scored)</option>
+        </select>
+      </label>
+      <label>Fetched within
+        <select name="days">
+          <option value="" {{ 'selected' if request.query_params.get('days') in (none, '') }}>Default</option>
+          {% for d, label in [(1, "1 day"), (3, "3 days"), (7, "7 days"), (30, "30 days"), (0, "Any time")] %}
+          <option value="{{ d }}" {{ 'selected' if request.query_params.get('days') not in (none, '') and (filters.days or 0) == d }}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" name="dupes" value="1" {{ 'checked' if filters.show_duplicates }}> Duplicates</label>
+      <button type="submit" class="btn btn-sm">Filter</button>
+    </form>
+    {% endif %}
+
+    {% if not articles %}
+    <div class="empty">
+      <p>{% if filters.bubble %}No highly reliable outlet has an unrated story from the last 7 days.{% elif filters.for_you %}Nothing in For you{% if for_you_status and for_you_status.state == 'ready' %} matches these filters{% endif %}.{% else %}No articles match.{% endif %}</p>
+      {% if filters.q %}<p><a class="btn btn-sm" href="/search?q={{ filters.q | urlencode }}">Search the web for “{{ filters.q }}”</a></p>{% endif %}
+      <p class="muted">New here? Run <code>python -m curator seed</code>, then press <em>Run everything now</em>.</p>
+    </div>
+    {% endif %}
+
+    <ol class="articles">
+      {% for article in articles %}
+      {% set score = article.score %}
+      {% set rating = article.latest_rating %}
+      <li class="article" id="a{{ article.id }}">
+        {% if filters.for_you %}
+        <div class="scores">
+          {% if filters.for_you == 'recent' %}
+          <div class="score score-foryou" title="For you: ranks above this share of the week's articles, by how much it resembles what you liked">{{ '%.0f' % article.for_you if article.for_you is not none else '—' }}</div>
+          <span class="score-label">for you</span>
+          {% else %}
+          <div class="score score-foryou" title="The best For you match it had while it was new">{{ '%.0f' % article.for_you_best if article.for_you_best is not none else '—' }}</div>
+          <span class="score-label">best match</span>
+          {% endif %}
+          <div class="score {{ (score.combined_score if score else none) | score_class }}" title="Combined score, 0-100">{{ '%.0f' % score.combined_score if score else '—' }}</div>
+          <span class="score-label">score</span>
+        </div>
+        {% else %}
+        <div class="score {{ (score.combined_score if score else none) | score_class }}" title="Combined score, 0-100">
+          {{ '%.0f' % score.combined_score if score else '—' }}
+        </div>
+        {% endif %}
+        <div class="article-body">
+          <h2>{% if article.is_email and not email_has_real_link(article) %}{{ article.title }}{% else %}<a href="{{ article.url }}" target="_blank" rel="noopener noreferrer">{{ article.title }}</a>{% endif %}</h2>
+          <p class="meta">
+            <a class="agency" href="/?{{ 'feed=email&' if article.is_email }}agency={{ article.source.name | urlencode }}&days=0" title="Only articles from {{ article.source.name }}">{{ article.source.name }}</a>
+            {% set outlet = article.source.rating %}
+            {% set band = outlet | band %}
+            {% if article.is_email %}<span class="tag" title="From your mailbox: private, never scored by outlet or posted">email</span>
+            {% elif band %}<span class="band band-{{ band | band_class }}" title="Media Bias/Fact Check rates this outlet's factual reporting {{ band | title }}{% if outlet.lean %}; political lean {{ outlet.lean }}{% endif %}">MBFC {{ band | title }}{% if outlet.lean %} · {{ outlet.lean }}{% endif %}</span>
+            {% else %}<a class="band band-none" href="/ratings?q={{ article.source.name | urlencode }}" title="No outside rating for this outlet, so its articles are not scored. Link it to a rated outlet or rate it yourself.">unrated</a>{% endif %}
+            · {{ (article.published_at or article.fetched_at) | local }}
+            {% if article.topic %}· <span class="tag">{{ article.topic.name }}</span>{% endif %}
+            {% if score and score.shelf_life == 'lasting' %}· <span class="tag tag-lasting" title="The scoring model judged it of lasting interest; if For you recommends it, it is kept 180 days">lasting</span>{% endif %}
+            {% if score and score.trending_match %}· <span class="tag tag-trend" title="Matches a current trend">↑ {{ score.trending_match }}</span>{% endif %}
+            {% if article.id in wide_for %}{% set w = wide_for[article.id] %}· <span class="tag tag-trend" title="This topic is on {{ w.boards | length }} trending boards">↑ trending on {{ w.boards | length }} boards: {{ w.label }}</span>{% endif %}
+            {% if article.duplicate_of_id %}· <span class="tag">duplicate</span>{% endif %}
+            {% set others = (also_by.get(article.id) or []) | reject('equalto', article.source.name) | list %}
+            {% if others %}· <a class="tag" href="/?copies={{ article.id }}" title="Also reported by {{ others | join(', ') }}; their copies are folded into this one and not scored">also reported by {{ others[:2] | join(', ') }}{% if others | length > 2 %} +{{ others | length - 2 }}{% endif %}</a>{% endif %}
+          </p>
+          {% if article.id in because %}<p class="because">Because you liked “{{ because[article.id] }}”</p>{% endif %}
+          {% if article.is_email %}
+          <p class="summary">{{ article.summary }}</p>
+          {% if article.key_points %}<ul class="key-points">{% for point in article.key_points %}<li>{{ point }}</li>{% endfor %}</ul>{% endif %}
+          {% set meta = article.email_meta or {} %}
+          {% if meta.reason or meta.read_priority %}<p class="reasoning"><span class="muted">Read priority {{ meta.read_priority or '—' }}/5.</span> {{ meta.reason or '' }}</p>{% endif %}
+          {% if meta.suspected_injection %}<p class="reasoning not-scored"><strong>Warning:</strong> the PC flagged this issue as possibly trying to instruct a model. Read it yourself.</p>{% endif %}
+          {% elif article.summary %}<p class="summary">{{ article.summary[:400] }}{{ '…' if article.summary|length > 400 }}</p>{% endif %}
+          {% if not score and not article.is_email %}
+          {% set why = unscored_reason(article) %}
+          <p class="reasoning not-scored" data-reason="{{ why.code }}">
+            <strong>Not scored:</strong> {{ why.text }}{% if why.at %} <span class="muted">({{ why.at | local }})</span>{% endif %}
+            {% if why.rate_outlet %}<a href="/ratings?q={{ article.source.name | urlencode }}">Rate this outlet</a>{% else %}
+            <button type="submit" form="score-{{ article.id }}" class="btn btn-ghost btn-sm" title="Ask Ollama to score it right now">Score now</button>{% endif %}
+          </p>
+          <form id="score-{{ article.id }}" method="post" action="/articles/{{ article.id }}/score" hidden>
+            <input type="hidden" name="next" value="{{ here }}">
+          </form>
+          {% endif %}
+          {% if score %}
+          <p class="reasoning">
+            <span class="muted">Relevance {{ score.relevance }}/5{% if score.source_reliability is not none %} · outlet reliability {{ '%.0f' % (score.source_reliability * 100) }}%{% endif %} · {{ score.model_version }}.</span>
+            {{ score.reasoning or '' }}
+          </p>
+          {% endif %}
+
+          {% if not article.is_email %}
+          <form method="post" action="/articles/{{ article.id }}/draft" class="draft-form">
+            <button type="submit" name="kind" value="article" class="btn btn-ghost btn-sm" title="The model writes a post that shares the article and its link">Draft a post</button>
+            <span class="tone-pick">
+              <button type="submit" name="kind" value="summary" class="btn btn-ghost btn-sm" title="The model reads the whole article and writes a briefing of up to 500 characters in the tone you pick. No link is sent.">Draft a summary</button>
+              {% include "_tone_select.html" %}
+            </span>
+            <button type="submit" name="kind" value="commentary" class="btn btn-ghost btn-sm" title="A blank post for your own thoughts. No link is sent; the post stays tied to this story.">Write my own</button>
+            {% set meme_url = compose_url("meme", words=article.title, text=article.title, link=article.url, credit=article.source.credit) %}
+            {% if meme_url %}
+            <a class="btn btn-ghost btn-sm" href="{{ meme_url }}" target="_blank" rel="noopener" title="Opens the posting app's meme maker with this headline in it">Make a meme</a>
+            <a class="btn btn-ghost btn-sm" href="{{ compose_url('card', words=article.title, text=article.title, link=article.url, credit=article.source.credit) }}" target="_blank" rel="noopener" title="Opens the posting app's quote card maker with this headline in it">Make a quote card</a>
+            {% endif %}
+          </form>
+          {% endif %}
+
+          {% if article.id in with_posts %}
+          <p class="keep-note muted" title="A story with a post is never pruned">Kept: it has a post.</p>
+          {% else %}
+          <form method="post" action="/articles/{{ article.id }}/keep" class="keep-form">
+            <input type="hidden" name="next" value="{{ here }}">
+            <label class="check" title="Keep this story past the usual prune until you untick it or give it a post"><input type="checkbox" name="keep" value="1" data-keep {{ 'checked' if article.keep_from_prune }}> Prevent prune</label>
+            <noscript><button type="submit" class="btn btn-ghost btn-sm">Save</button></noscript>
+          </form>
+          {% endif %}
+
+          <details class="rate" {{ 'open' if (not rating and score and score.combined_score >= 65) or filters.rated == 'noreasons' }}>
+            <summary>
+              {% if rating %}You rated: interest {{ rating.interest }}/5, factuality {{ rating.factuality }}/5 — change{% else %}Rate this{% endif %}
+            </summary>
+            <form method="post" action="/articles/{{ article.id }}/rate" class="rate-form">
+              <input type="hidden" name="next" value="{{ here }}">
+              <label>Interest
+                <select name="interest" required>
+                  {% for n, label in [(1, "1 · boring"), (2, "2"), (3, "3"), (4, "4"), (5, "5 · must read")] %}
+                  <option value="{{ n }}" {{ 'selected' if (rating.interest if rating else 3) == n }}>{{ label }}</option>
+                  {% endfor %}
+                </select>
+              </label>
+              <label>Factuality
+                <select name="factuality" required>
+                  {% for n, label in [(1, "1 · not credible"), (2, "2"), (3, "3"), (4, "4"), (5, "5 · verified")] %}
+                  <option value="{{ n }}" {{ 'selected' if (rating.factuality if rating else 3) == n }}>{{ label }}</option>
+                  {% endfor %}
+                </select>
+              </label>
+              {{ reason_picker("Why?", rating.reasons if rating else None, open=filters.rated == 'noreasons') }}
+              <label class="wide">Note <span class="muted">(optional, shown to the model as an example)</span>
+                <textarea name="feedback" rows="2" maxlength="4000">{{ (rating.feedback_text or '') if rating else '' }}</textarea>
+              </label>
+              <button type="submit" class="btn btn-primary btn-sm">Save rating</button>
+              {% if rating %}
+              <button type="submit" formaction="/articles/{{ article.id }}/reasons" class="btn btn-sm"
+                      title="Changes only the reasons on your rating; its score, note and date stay as they are">Update reasons only</button>
+              {% endif %}
+            </form>
+          </details>
+        </div>
+      </li>
+      {% endfor %}
+    </ol>
+
+    {% if total > page_size %}
+    <nav class="pager">
+      {% if filters.page > 1 %}<a class="btn btn-ghost btn-sm" href="/?{{ query_without_page }}&page={{ filters.page - 1 }}">← Newer</a>{% endif %}
+      <span class="muted">Page {{ filters.page }} of {{ ((total - 1) // page_size) + 1 }}</span>
+      {% if filters.page * page_size < total %}<a class="btn btn-ghost btn-sm" href="/?{{ query_without_page }}&page={{ filters.page + 1 }}">Older →</a>{% endif %}
+    </nav>
+    {% endif %}
+  </section>
+
+  <aside class="panel">
+    {% if wide %}
+    <h2>Trending widely</h2>
+    <p class="muted">The same topic on several boards.</p>
+    <ul class="trends wide">
+      {% for cluster in wide %}
+      <li>
+        <strong>{{ cluster.label }}</strong>
+        <span class="muted">{{ cluster.boards | length }} boards</span>
+        <span class="trend-actions">
+          <a href="/?q={{ cluster.label | urlencode }}" title="Articles I have already pulled">mine</a>
+          <a href="/search?q={{ cluster.label | urlencode }}" title="Search the web for it">web</a>
+        </span>
+      </li>
+      {% endfor %}
+    </ul>
+    <p><a href="/trends?lens=across">All of them →</a></p>
+    {% endif %}
+    <h2>Trending in news &amp; politics</h2>
+    {% if trends_status.error %}<p class="flash flash-err">{{ trends_status.error }}</p>{% endif %}
+    {% for board in trend_boards %}
+    <h3 class="board-title">{{ board.label }}</h3>
+    <ol class="trends">
+      {% for trend in board.items %}
+      <li>{% if trend.url %}<a href="{{ trend.url }}" target="_blank" rel="noopener noreferrer">{{ trend.name }}</a>{% else %}<a href="/search?q={{ trend.name | urlencode }}">{{ trend.name }}</a>{% endif %}{% if trend.detail %} <span class="muted">{{ trend.detail }}</span>{% endif %}</li>
+      {% endfor %}
+    </ol>
+    {% else %}
+    <p class="muted">Nothing from the last day yet. Press <em>Trends</em> above.</p>
+    {% endfor %}
+    <p><a href="/trends">Every platform, side by side →</a></p>
+  </aside>
+</div>
+<script src="{{ static_url('js/articles.js') }}"></script>
+{% endblock %}

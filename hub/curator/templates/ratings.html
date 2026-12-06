@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+{% block title %}Ratings{% endblock %}
+{% block content %}
+<h1>Outlet ratings</h1>
+<p class="muted">
+  An article is scored only when its outlet has an outside rating from Media Bias/Fact Check.
+  {{ rated_total }} sources with articles are rated; {{ unrated_total }}{% if text %} matching “{{ text }}”{% endif %} are not, so their articles stay unscored.
+  For each, <em>link it</em> to the MBFC outlet it really is (names differ: “AP News” is “Associated Press”),
+  or <em>rate it yourself</em> from the outlet's page on mediabiasfactcheck.com or your own judgement.
+  Either is remembered by name, so future articles from that source are scored automatically.
+</p>
+
+<form class="filters" method="get" action="/ratings">
+  <label>Find a source <input type="search" name="q" value="{{ text }}" placeholder="part of a name"></label>
+  <button type="submit" class="btn btn-sm">Filter</button>
+  {% if text %}<a class="btn btn-ghost btn-sm" href="/ratings">Clear</a>{% endif %}
+</form>
+
+{% if finder_source %}
+<section class="finder" id="finder">
+  <h2>Link “{{ finder_source.name }}” to a rated outlet</h2>
+  <form method="get" action="/ratings" class="inline-form">
+    <input type="hidden" name="for" value="{{ finder_source.id }}">
+    {% if text %}<input type="hidden" name="q" value="{{ text }}">{% endif %}
+    <label>Search MBFC's outlets by name or address
+      <input type="search" name="find" value="{{ find or finder_source.name }}" placeholder="e.g. associated press, or apnews.com">
+    </label>
+    <button type="submit" class="btn btn-sm">Search</button>
+    <a class="btn btn-ghost btn-sm" href="/ratings{{ '?q=' ~ (text | urlencode) if text }}">Close</a>
+  </form>
+  {% if find %}
+    {% if results %}
+    <table class="table">
+      <thead><tr><th>Outlet</th><th>Address</th><th>Factual reporting</th><th>Lean</th><th></th></tr></thead>
+      <tbody>
+        {% for outlet in results %}
+        {% set band = outlet | band %}
+        <tr>
+          <td><strong>{{ outlet.outlet_name }}</strong> <span class="muted">({{ outlet.provider }})</span></td>
+          <td>{{ outlet.domain or '—' }}</td>
+          <td>{% if band %}<span class="band band-{{ band | band_class }}">{{ band | title }}</span>{% else %}<span class="muted">none</span>{% endif %}</td>
+          <td>{{ outlet.lean or '—' }}</td>
+          <td>
+            <form method="post" action="/ratings/{{ finder_source.id }}/link">
+              <input type="hidden" name="rating_id" value="{{ outlet.id }}">
+              <input type="hidden" name="next" value="{{ here }}">
+              <button type="submit" class="btn btn-primary btn-sm">This is it</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="muted">No stored outlet matches “{{ find }}”. Try a shorter word, or the outlet's web address.</p>
+    {% endif %}
+  {% endif %}
+</section>
+{% endif %}
+
+<table class="table">
+  <thead><tr><th>Unrated source</th><th>Articles</th><th>Link or rate</th></tr></thead>
+  <tbody>
+    {% for source in unrated %}
+    <tr>
+      <td><strong>{{ source.name }}</strong> <span class="muted">{{ source.source_type }}</span></td>
+      <td>{{ source.articles }}</td>
+      <td>
+        <div class="rating-forms">
+          <a class="btn btn-ghost btn-sm" href="/ratings?for={{ source.id }}&find={{ source.name | urlencode }}{{ '&q=' ~ (text | urlencode) if text }}#finder">Find in MBFC</a>
+          <details>
+            <summary>Rate it myself</summary>
+            <form method="post" action="/ratings/{{ source.id }}/manual" class="inline-form">
+              <input type="hidden" name="next" value="{{ here }}">
+              <label>Factual reporting
+                <select name="reliability">
+                  <option value="">—</option>
+                  {% for label in reliability_labels %}<option>{{ label }}</option>{% endfor %}
+                </select>
+              </label>
+              <label>or MBFC's number (0 best – 10)
+                <input type="number" name="number" min="0" max="10" step="0.1" class="num">
+              </label>
+              <label>Lean
+                <select name="lean">
+                  <option value="">—</option>
+                  {% for label in lean_labels %}<option>{{ label }}</option>{% endfor %}
+                </select>
+              </label>
+              <button type="submit" class="btn btn-primary btn-sm">Save rating</button>
+            </form>
+          </details>
+        </div>
+      </td>
+    </tr>
+    {% else %}
+    <tr><td colspan="3" class="muted">Every source with articles is rated{% if text %} (for that search){% endif %}.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% if unrated_total > unrated | length %}
+<p class="muted">Showing the {{ unrated | length }} busiest of {{ unrated_total }}. Search by name to find others.</p>
+{% endif %}
+
+<h2>Linked by you</h2>
+{% if bridges %}
+<table class="table">
+  <thead><tr><th>Source</th><th>Is</th><th>Factual reporting</th><th>Lean</th><th></th></tr></thead>
+  <tbody>
+    {% for source, outlet in bridges %}
+    {% set band = outlet | band %}
+    <tr>
+      <td><strong>{{ source.name }}</strong></td>
+      <td>{{ outlet.outlet_name }} <span class="muted">({{ outlet.provider }})</span></td>
+      <td>{% if band %}<span class="band band-{{ band | band_class }}">{{ band | title }}</span>{% else %}—{% endif %}</td>
+      <td>{{ outlet.lean or '—' }}</td>
+      <td>
+        <form method="post" action="/ratings/{{ source.id }}/unlink">
+          <input type="hidden" name="next" value="{{ here }}">
+          <button type="submit" class="btn btn-ghost btn-sm">Unlink</button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="muted">None yet. A link you make above is listed here, and can be undone.</p>
+{% endif %}
+{% endblock %}

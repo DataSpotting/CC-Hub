@@ -1450,7 +1450,7 @@ async def approve_post(post_id: int, request: Request,
         return _redirect("/posts", error="That draft can no longer be approved.")
     if not get_settings().posting_configured:
         return _redirect("/posts", error="Posting is not set up: add DROPLET_URL and "
-                                         "CURATOR_API_TOKEN to curator/.env.")
+                                         "CURATOR_API_TOKEN to the hub's .env.")
     try:
         await _save_form(db, post, await request.form(), sending=True)
     except posting.EditRejected as exc:
@@ -1496,7 +1496,7 @@ async def schedule_post(post_id: int, request: Request,
         return _redirect("/posts", error="That draft can no longer be scheduled.")
     if not get_settings().posting_configured:
         return _redirect("/posts", error="Posting is not set up: add DROPLET_URL and "
-                                         "CURATOR_API_TOKEN to curator/.env.")
+                                         "CURATOR_API_TOKEN to the hub's .env.")
     form = await request.form()
     try:
         await _save_form(db, post, form, sending=True)
@@ -1572,7 +1572,7 @@ async def schedule_ab_pair(post_id: int, request: Request, db: AsyncSession = De
         return _redirect("/posts", error="Both versions must still be drafts to schedule them together.")
     if not get_settings().posting_configured:
         return _redirect("/posts", error="Posting is not set up: add DROPLET_URL and "
-                                         "CURATOR_API_TOKEN to curator/.env.")
+                                         "CURATOR_API_TOKEN to the hub's .env.")
     form = await request.form()
     try:
         await _save_form(db, post, form, sending=True)

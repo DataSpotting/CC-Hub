@@ -122,7 +122,7 @@ async def _fetch(
 
     if source.source_type == "newsapi":
         if not settings.newsapi_key:
-            raise CollectorError("NEWSAPI_KEY is not set in curator/.env.")
+            raise CollectorError("NEWSAPI_KEY is not set in the hub's .env.")
         if await newsapi_requests_today(session, now) >= settings.newsapi_daily_budget:
             raise CollectorError(
                 f"Today's NewsAPI budget of {settings.newsapi_daily_budget} requests "

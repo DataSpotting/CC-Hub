@@ -126,7 +126,7 @@ class DropletClient:
         if not self.settings.posting_configured:
             raise DropletUnavailable(
                 "Posting is not set up: DROPLET_URL and CURATOR_API_TOKEN are empty "
-                "in curator/.env."
+                "in the hub's .env."
             )
         return httpx.AsyncClient(
             base_url=self.settings.droplet_url,
@@ -151,7 +151,7 @@ class DropletClient:
             # post waits until the operator fixes the token.
             raise DropletUnavailable(
                 "The droplet refused the token: CURATOR_API_TOKEN differs between "
-                "curator/.env and the posting app's .env."
+                "the curator's and the posting app's settings."
             )
         if response.status_code == 503:
             raise DropletUnavailable(_detail(response, "The droplet's curator API is off."))

@@ -77,8 +77,8 @@ async def pick_model(wanted: str | None, transport=None) -> str:
         if wanted in installed:
             return wanted
         raise OllamaUnavailable(f"Ollama does not have {wanted!r}. Pick one it lists.")
-    if settings.ollama_model in installed:
-        return settings.ollama_model
+    if settings.writing_model in installed:
+        return settings.writing_model
     return installed[0]
 
 

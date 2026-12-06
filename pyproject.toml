@@ -36,5 +36,5 @@ known-first-party = ["hub", "tests"]
 asyncio_mode = "auto"
 # Fixtures are function-scoped; see the note in tests/posting/conftest.py.
 asyncio_default_fixture_loop_scope = "function"
-testpaths = ["tests/posting", "tests/curator", "tests/metrics"]
+testpaths = ["tests/posting", "tests/curator", "tests/metrics", "tests/hub"]
 filterwarnings = ["ignore::DeprecationWarning"]

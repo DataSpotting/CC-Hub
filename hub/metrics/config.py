@@ -9,14 +9,21 @@ from __future__ import annotations
 import re
 from datetime import time
 from functools import lru_cache
+from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+#: The repository root: the hub has one env file there, read by all three parts.
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    # populate_by_name: the two tokens below are read from the env under another name, and the
+    # code and tests still set them by their own.
+    model_config = SettingsConfigDict(env_file=PROJECT_ROOT / ".env", env_file_encoding="utf-8", extra="ignore",
+                                      populate_by_name=True)
 
     #: The operator's time zone is Central (CST/CDT), America/Chicago -- the
     #: curator already uses it and the posting app is meant to. Not a fixed
@@ -59,8 +66,9 @@ class Settings(BaseSettings):
 
     # --- The posting app, pulled from over the internal network.
     posting_url: str = "http://posting-app:8080"
-    #: Same value as METRICS_API_TOKEN in the posting app. Blank: pulling is off.
-    posting_api_token: str = ""
+    #: The posting app's METRICS_API_TOKEN, which in the hub's one env file is simply that.
+    #: POSTING_API_TOKEN still works. Blank: pulling is off.
+    posting_api_token: str = Field("", validation_alias=AliasChoices("METRICS_API_TOKEN", "POSTING_API_TOKEN"))
     posting_timeout_seconds: float = 30.0
     posting_page_size: int = 500
     #: Posts and follower days are re-read over this window each run, because a
@@ -72,8 +80,9 @@ class Settings(BaseSettings):
 
     # --- The curator, pulled from over the posting stack's internal network (its Docker name).
     curator_url: str = "http://curator:8001"
-    #: Same value as METRICS_API_TOKEN in the curator. Blank: pulling from the curator is off.
-    curator_api_token: str = ""
+    #: The curator's METRICS_API_TOKEN. Never read as CURATOR_API_TOKEN: in the hub's one env file
+    #: that is the curator's key to the posting app, a different token. Blank: pulling is off.
+    curator_api_token: str = Field("", validation_alias=AliasChoices("METRICS_API_TOKEN"))
     curator_timeout_seconds: float = 30.0
 
     # --- The dashboard (``python -m hub.metrics.web``). Made by

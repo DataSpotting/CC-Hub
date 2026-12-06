@@ -565,7 +565,7 @@ async def _stories(args, settings) -> int:
           f" (matched by {report.method}"
           + (f", threshold {settings.story_match_threshold}" if report.method == "embedding" else "") + ").")
     if args.dry_run and report.groups:
-        print("Too eager? Raise STORY_MATCH_THRESHOLD in curator/.env; missing some? Lower it.")
+        print("Too eager? Raise STORY_MATCH_THRESHOLD in the hub's .env; missing some? Lower it.")
     return 0
 
 
@@ -619,7 +619,7 @@ def _hash_password() -> int:
     if getpass.getpass("The same again: ") != password:
         print("The two did not match; nothing was made.")
         return 1
-    print("\nPut these two lines in the settings (curator/.env, or the server's env file):\n")
+    print("\nPut these two lines in the settings (the hub's .env, or the server's env file):\n")
     print(f"CURATOR_PASSWORD_HASH={hash_password(password)}")
     print(f"CURATOR_SESSION_SECRET={secrets.token_urlsafe(32)}")
     print("\nA new secret logs every browser out; so does a new password.")

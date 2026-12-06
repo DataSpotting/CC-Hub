@@ -84,6 +84,10 @@ class Settings(BaseSettings):
     #: first on the page; any model Ollama lists can be chosen there.
     ollama_url: str = ""
     ollama_model: str = ""
+    #: The model that writes (A/B wording, meme ideas, summaries), as the curator's drafts use
+    #: it: one env file now, where OLLAMA_MODEL is the curator's *scoring* model. Blank falls
+    #: back to OLLAMA_MODEL, the same rule as the curator's.
+    draft_model: str = ""
     #: Connecting gets a short timeout -- a PC that is off never refuses, it just does not
     #: answer -- and only the answer itself the long one.
     ollama_connect_seconds: float = 8.0
@@ -214,6 +218,10 @@ class Settings(BaseSettings):
             self.library_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def writing_model(self) -> str:
+        return self.draft_model.strip() or self.ollama_model.strip()
 
     def missing_secrets(self) -> list[str]:
         """Names of secrets that must be set before the app can serve traffic."""

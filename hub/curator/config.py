@@ -1,7 +1,8 @@
-"""Curator settings, loaded from ``curator/.env``.
+"""Curator settings, loaded from the hub's one ``.env`` at the repository root.
 
-Separate from the posting app's ``app.config`` on purpose: this runs on a
-different machine, with different secrets, and must not need that app's.
+A class of its own until the parts' settings merge; it reads the same file as the
+posting app's and the metrics app's, so a name the parts share means the same thing
+in each (CLAUDE.md, "One process").
 """
 
 from __future__ import annotations
@@ -16,11 +17,13 @@ from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 CURATOR_ROOT = Path(__file__).resolve().parent
+#: The repository root: the hub has one env file there, read by all three parts.
+PROJECT_ROOT = CURATOR_ROOT.parents[1]
 
 
 class CuratorSettings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=CURATOR_ROOT / ".env",
+        env_file=PROJECT_ROOT / ".env",
         env_file_encoding="utf-8",
         extra="ignore",
     )

@@ -234,7 +234,7 @@ async def ab_models(_user: str = Depends(require_login)):
         names = await ollama.models()
     except ollama.OllamaUnavailable as exc:
         return JSONResponse({"error": str(exc)}, status_code=503)
-    return {"models": names, "default": settings.ollama_model if settings.ollama_model in names else None}
+    return {"models": names, "default": settings.writing_model if settings.writing_model in names else None}
 
 
 @router.post("/api/ab/rewrite")

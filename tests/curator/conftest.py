@@ -18,7 +18,7 @@ import os
 from collections.abc import AsyncIterator
 from datetime import datetime
 
-# Before anything reads settings: never pick up a developer's curator/.env
+# Before anything reads settings: never pick up a developer's .env
 # keys, and never start the scheduler inside a test.
 os.environ["NEWSAPI_KEY"] = ""
 os.environ["RUN_JOBS_IN_SERVER"] = "false"

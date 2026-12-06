@@ -1,18 +1,18 @@
-"""From an approved draft to a post on the droplet, and back to its outcome.
+"""From an approved draft to a post in the posting part, and back to its outcome.
 
-Sending always goes: wake the droplet, wait ``DROPLET_WAKE_SECONDS``, submit.
-Several posts sent together share one wake. What happens to a post depends on
-what went wrong, if anything:
+Posting was another app, on "the droplet" (hence ``droplet_post_id`` and the
+wording in places); in the hub the hand-off is a call in this process
+(``hub.curator.handoff``). What happens to a post depends on what went wrong, if
+anything:
 
-- the droplet took it: ``queued``, with its id there, and ``sync`` later
-  reads how each platform went -- or ``scheduled``, when the operator picked a
-  later time: the droplet holds it and posts it then, whether or not this PC
-  is on;
-- the droplet refused it (too long for a platform, no credentials there): back
-  to ``draft``, with each platform's reason, for the operator to edit;
-- the droplet could not be reached: ``approved``, waiting -- the next cycle
-  sends it again, with the same idempotency key, so a hand-off that did arrive
-  the first time cannot post twice.
+- posting took it: ``queued``, with its id there, and ``sync`` later reads how
+  each platform went -- or ``scheduled``, when the operator picked a later time:
+  posting holds it and posts it then;
+- posting refused it (too long for a platform, no credentials there): back to
+  ``draft``, with each platform's reason, for the operator to edit;
+- posting failed for a reason of its own: ``approved``, waiting -- the next
+  cycle sends it again, with the same idempotency key, so a hand-off that did
+  arrive the first time cannot post twice.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from hub.curator import links, media, private, threads
 from hub.curator.articles import RatingRejected, reasons_from
-from hub.curator.droplet import DropletClient, DropletRejected, DropletUnavailable
+from hub.curator.handoff import PostingClient, PostingRejected, PostingUnavailable
 from hub.curator.models import LIVE_STATUSES as ON_DROPLET
 from hub.curator.models import Article, ArticleRating, PublishedPost, post_kind, post_link
 from hub.curator.timeutils import to_naive_utc, utcnow
@@ -144,7 +144,7 @@ def _droplet_meta(own: dict) -> dict:
     return {key: own[key] for key in ("images", "hashtags", "topic") if own.get(key)}
 
 
-async def upload_images(session: AsyncSession, client: DropletClient, post: PublishedPost) -> None:
+async def upload_images(session: AsyncSession, client: PostingClient, post: PublishedPost) -> None:
     """Upload each photo the droplet does not have yet, keeping its id at once.
 
     Committed photo by photo: if the third upload fails, the first two are
@@ -167,7 +167,7 @@ async def upload_images(session: AsyncSession, client: DropletClient, post: Publ
         await session.commit()
 
 
-async def with_images(session: AsyncSession, client: DropletClient, post: PublishedPost, call):
+async def with_images(session: AsyncSession, client: PostingClient, post: PublishedPost, call):
     """``call(payload)`` once the post's photos are on the droplet.
 
     The droplet clears uploads no post refers to, so a photo uploaded long
@@ -178,7 +178,7 @@ async def with_images(session: AsyncSession, client: DropletClient, post: Publis
         await upload_images(session, client, post)
         try:
             return await call(payload_for(post))
-        except DropletRejected as exc:
+        except PostingRejected as exc:
             if attempt == 2 or not exc.unknown_images:
                 raise
             media.forget_uploads(post, exc.unknown_images)
@@ -296,25 +296,15 @@ class SendReport:
 
 async def send_posts(
     maker: async_sessionmaker[AsyncSession],
-    client: DropletClient,
+    client: PostingClient,
     post_ids: list[int],
     *,
     follow_up: bool = True,
     now: datetime | None = None,
 ) -> SendReport:
-    """Wake the droplet once, then hand over each post in turn."""
+    """Hand over each post in turn."""
     report = SendReport()
     if not post_ids:
-        return report
-
-    try:
-        await client.wake_and_wait()
-    except DropletUnavailable as exc:
-        report.error = str(exc)
-        async with maker() as session:
-            for post_id in post_ids:
-                await _wait_for_droplet(session, post_id, str(exc))
-        report.waiting.extend(post_ids)
         return report
 
     for index, post_id in enumerate(post_ids):
@@ -330,15 +320,15 @@ async def send_posts(
                 await session.commit()
                 report.refused.append(post_id)
                 continue
-            except DropletRejected as exc:
+            except PostingRejected as exc:
                 post.status = "draft"
                 post.last_error = "; ".join(exc.reasons())[:2_000]
                 post.results = {"check": exc.platforms}
                 await session.commit()
                 report.refused.append(post_id)
                 continue
-            except DropletUnavailable as exc:
-                # It went away mid-batch: this post and the rest wait.
+            except PostingUnavailable as exc:
+                # Posting is failing: this post and the rest wait.
                 report.error = str(exc)
                 for later in post_ids[index:]:
                     await _wait_for_droplet(session, later, str(exc))
@@ -376,12 +366,12 @@ async def _wait_for_droplet(session: AsyncSession, post_id: int, reason: str) ->
     post = await session.get(PublishedPost, post_id)
     if post is not None and post.status in ("sending", "approved"):
         post.status = "approved"
-        post.last_error = f"Waiting for the droplet: {reason}"[:2_000]
+        post.last_error = f"Waiting for posting: {reason}"[:2_000]
         await session.commit()
 
 
 async def refresh_statuses(
-    session: AsyncSession, client: DropletClient, *, now: datetime | None = None
+    session: AsyncSession, client: PostingClient, *, now: datetime | None = None
 ) -> int:
     """Read back the outcomes of posts on the droplet.
 
@@ -458,7 +448,7 @@ ENGAGEMENT_METRICS = ("likes", "reposts", "replies", "quotes", "views", "saves")
 
 
 async def refresh_engagement(
-    session: AsyncSession, client: DropletClient, *, now: datetime | None = None
+    session: AsyncSession, client: PostingClient, *, now: datetime | None = None
 ) -> int:
     """Copy each recent post's numbers from the droplet into ``metrics``.
 
@@ -543,7 +533,7 @@ class SyncReport:
 
 
 async def sync(
-    maker: async_sessionmaker[AsyncSession], client: DropletClient, *, now: datetime | None = None
+    maker: async_sessionmaker[AsyncSession], client: PostingClient, *, now: datetime | None = None
 ) -> SyncReport:
     """Send what is waiting, then read back what is queued."""
     now = now or utcnow()
@@ -573,7 +563,7 @@ async def sync(
             report.still_queued = await refresh_statuses(session, client, now=now)
         async with maker() as session:
             report.engagement_updated = await refresh_engagement(session, client, now=now)
-    except DropletUnavailable as exc:
+    except PostingUnavailable as exc:
         report.error = str(exc)
     return report
 
@@ -629,7 +619,7 @@ async def reject(
 
 async def reschedule(
     session: AsyncSession,
-    client: DropletClient,
+    client: PostingClient,
     post: PublishedPost,
     when: datetime,
     *,
@@ -637,8 +627,8 @@ async def reschedule(
 ) -> None:
     """Move a scheduled post. The droplet first: it is the one that will post it.
 
-    Raises EditRejected for a bad time, DropletRejected when the droplet will
-    not move it (it has started sending), DropletUnavailable when it cannot be
+    Raises EditRejected for a bad time, PostingRejected when the droplet will
+    not move it (it has started sending), PostingUnavailable when it cannot be
     reached -- in every case nothing changes here.
     """
     if post.status != "scheduled" or not post.droplet_post_id:
@@ -651,7 +641,7 @@ async def reschedule(
     await session.commit()
 
 
-async def cancel(session: AsyncSession, client: DropletClient, post: PublishedPost) -> None:
+async def cancel(session: AsyncSession, client: PostingClient, post: PublishedPost) -> None:
     """Withdraw a post. On the droplet too, if it is there.
 
     A scheduled post comes back to Drafts, so it can be edited and approved

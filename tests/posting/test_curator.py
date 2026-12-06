@@ -1,4 +1,4 @@
-"""The news curator's hand-off: its API, and where a post's link ends up.
+"""The news curator's hand-off (``services/curator_handoff``), and where a post's link ends up.
 
 Posting runs through the real registry under DRY_RUN (set by conftest), so
 each platform's own validate() and character counting apply -- Bluesky's
@@ -9,19 +9,20 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import UTC
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import parse_qs
 
 import httpx
 import pytest
 import pytest_asyncio
-from httpx import ASGITransport, AsyncClient
+from pydantic import TypeAdapter
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from hub.posting.config import settings
 from hub.posting.models import PostLog, PublishedPost, ScheduledPost
-from hub.posting.services import posting_service
+from hub.posting.services import curator_handoff, posting_service
 from hub.posting.services.platforms import facebook, threads
 from hub.posting.services.platforms.base import PlatformError, PostContent, PostResult
 from hub.posting.services.platforms.bluesky import BlueskyAdapter
@@ -30,8 +31,6 @@ from hub.posting.services.platforms.facebook import FacebookAdapter
 from hub.posting.services.platforms.threads import ThreadsAdapter
 from hub.posting.timeutils import utcnow
 
-TOKEN = "curator-test-token-0123456789"
-AUTH = {"Authorization": f"Bearer {TOKEN}"}
 LINK = "https://www.reuters.com/markets/us/fed-holds-rates-steady-2026-09-30/"
 DEFAULTS = {
     "bluesky": {},
@@ -41,36 +40,90 @@ DEFAULTS = {
 }
 
 
+class Reply:
+    """A hand-off's outcome, named by the status codes the HTTP API answered with (201 made,
+    200 a repeat or a check, 422 refused, 409 already gone, 404 no such post), so the cases
+    written against ``/api/curator/*`` read as they did."""
+
+    def __init__(self, status_code: int, body: dict) -> None:
+        self.status_code = status_code
+        self._body = body
+        self.text = json.dumps(body, default=str)
+
+    def json(self) -> dict:
+        return self._body
+
+
+STATUS = {"invalid": 422, "conflict": 409, "not_found": 404}
+
+
+class Handoff:
+    """Posting's hand-off functions as the curator calls them: one session per call."""
+
+    def __init__(self, maker) -> None:
+        self.maker = maker
+
+    async def _call(self, fn, *args, ok=200) -> Reply:
+        async with self.maker() as db:
+            try:
+                answer = await fn(db, *args)
+            except curator_handoff.HandoffRefused as exc:
+                return Reply(STATUS[exc.kind], {"error": str(exc), "platforms": exc.platforms,
+                                               "unknown_images": exc.unknown_images})
+        return Reply(ok, answer)
+
+    async def platforms(self) -> Reply:
+        return await self._call(curator_handoff.platforms)
+
+    async def post(self, payload: dict) -> Reply:
+        async with self.maker() as db:
+            try:
+                answer = await curator_handoff.hand_over(db, payload)
+            except curator_handoff.HandoffRefused as exc:
+                return Reply(422, {"error": str(exc), "platforms": exc.platforms,
+                                   "unknown_images": exc.unknown_images})
+        made = "duplicate" not in answer and "ok" not in answer
+        return Reply(201 if made else 200, answer)
+
+    async def statuses(self, ids) -> Reply:
+        wanted = [int(i) for i in str(ids).split(",") if i.strip().isdigit()]
+        async def listed(db):
+            return {"posts": await curator_handoff.statuses(db, wanted)}
+        return await self._call(listed)
+
+    async def reschedule(self, post_id: int, body: dict) -> Reply:
+        when = TypeAdapter(datetime).validate_python(body["scheduled_time"])
+        return await self._call(curator_handoff.reschedule, post_id, when)
+
+    async def cancel(self, post_id: int) -> Reply:
+        return await self._call(curator_handoff.cancel, post_id)
+
+    async def store(self, data: bytes, content_type: str, folder: Path) -> Reply:
+        source = folder / f"{uuid.uuid4().hex}.img"
+        source.write_bytes(data)
+        try:
+            return Reply(201, {"media_id": await curator_handoff.store_photo(source, content_type)})
+        except curator_handoff.HandoffRefused as exc:
+            return Reply(422, {"error": str(exc)})
+
+
 @pytest_asyncio.fixture
-async def client(engine, monkeypatch):
-    from hub.posting import main as app_main
-
-    async def noop():
-        return None
-
-    monkeypatch.setattr(app_main.scheduler_service, "start", noop)
-    monkeypatch.setattr(app_main.scheduler_service, "stop", noop)
-    monkeypatch.setattr(app_main, "dispose_engine", noop)
-    monkeypatch.setattr(settings, "curator_api_token", TOKEN)
-
-    transport = ASGITransport(app=app_main.app)
-    async with AsyncClient(transport=transport, base_url="http://testserver") as c:
-        yield c
+async def handoff(engine):
+    return Handoff(async_sessionmaker(bind=engine, expire_on_commit=False))
 
 
 @pytest.fixture
 def registered(monkeypatch):
     """Record scheduler registrations instead of scheduling anything."""
-    from hub.posting.routes import curator as curator_routes
 
     calls = {"register": [], "unregister": []}
     monkeypatch.setattr(
-        curator_routes.scheduler_service,
+        curator_handoff.scheduler_service,
         "register",
         lambda post_id, when: calls["register"].append(post_id),
     )
     monkeypatch.setattr(
-        curator_routes.scheduler_service,
+        curator_handoff.scheduler_service,
         "unregister",
         lambda post_id: calls["unregister"].append(post_id),
     )
@@ -92,33 +145,8 @@ def body(**overrides):
     return data
 
 
-# --- auth ---
-
-
-async def test_the_api_is_off_without_a_token(client, monkeypatch):
-    monkeypatch.setattr(settings, "curator_api_token", "")
-    response = await client.get("/api/curator/platforms", headers=AUTH)
-    assert response.status_code == 503
-
-
-@pytest.mark.parametrize(
-    "headers",
-    [{}, {"Authorization": "Bearer wrong"}, {"Authorization": TOKEN},
-     {"Authorization": f"Basic {TOKEN}"}],
-)
-async def test_a_wrong_or_missing_token_is_refused(client, headers):
-    response = await client.get("/api/curator/platforms", headers=headers)
-    assert response.status_code == 401
-
-
-async def test_the_login_cookie_is_not_enough(client):
-    # The curator API is token-only; a dashboard session must not stand in.
-    response = await client.post("/api/curator/posts", json=body())
-    assert response.status_code == 401
-
-
-async def test_platforms_lists_link_placement(client):
-    response = await client.get("/api/curator/platforms", headers=AUTH)
+async def test_platforms_lists_link_placement(handoff):
+    response = await handoff.platforms()
     assert response.status_code == 200
     by_name = {p["name"]: p for p in response.json()["platforms"]}
     assert by_name["facebook"]["link_placement"] == "comment"
@@ -130,10 +158,8 @@ async def test_platforms_lists_link_placement(client):
 # --- creating posts ---
 
 
-async def test_validate_only_writes_nothing(client, session, registered):
-    response = await client.post(
-        "/api/curator/posts", json=body(validate_only=True), headers=AUTH
-    )
+async def test_validate_only_writes_nothing(handoff, session, registered):
+    response = await handoff.post(body(validate_only=True))
     assert response.status_code == 200
     verdicts = response.json()["platforms"]
     assert all(v["ok"] for v in verdicts.values())
@@ -144,8 +170,8 @@ async def test_validate_only_writes_nothing(client, session, registered):
     assert registered["register"] == []
 
 
-async def test_a_post_is_created_and_scheduled_now(client, session, registered):
-    response = await client.post("/api/curator/posts", json=body(), headers=AUTH)
+async def test_a_post_is_created_and_scheduled_now(handoff, session, registered):
+    response = await handoff.post(body())
     assert response.status_code == 201, response.text
     post_id = response.json()["id"]
     await session.rollback()
@@ -161,10 +187,10 @@ async def test_a_post_is_created_and_scheduled_now(client, session, registered):
     assert registered["register"] == [post_id]
 
 
-async def test_the_same_key_twice_makes_one_post(client, session, registered):
+async def test_the_same_key_twice_makes_one_post(handoff, session, registered):
     payload = body()
-    first = await client.post("/api/curator/posts", json=payload, headers=AUTH)
-    second = await client.post("/api/curator/posts", json=payload, headers=AUTH)
+    first = await handoff.post(payload)
+    second = await handoff.post(payload)
     assert first.status_code == 201
     assert second.status_code == 200
     assert second.json()["duplicate"] is True
@@ -174,13 +200,11 @@ async def test_the_same_key_twice_makes_one_post(client, session, registered):
     assert registered["register"] == [first.json()["id"]]
 
 
-async def test_too_long_for_bluesky_names_bluesky_only(client, session, registered):
+async def test_too_long_for_bluesky_names_bluesky_only(handoff, session, registered):
     # 310 characters: over Bluesky's 300 by the text alone (its link is a
     # card, costing nothing). Facebook and Threads have room to spare.
     text = "According to Reuters, " + "x" * 288
-    response = await client.post(
-        "/api/curator/posts", json=body(text=text, hashtags=[]), headers=AUTH
-    )
+    response = await handoff.post(body(text=text, hashtags=[]))
     assert response.status_code == 422
     verdicts = response.json()["platforms"]
     assert verdicts["bluesky"]["ok"] is False
@@ -191,42 +215,34 @@ async def test_too_long_for_bluesky_names_bluesky_only(client, session, register
     assert (await session.scalars(select(ScheduledPost))).all() == []
 
 
-async def test_mastodon_counts_the_link_as_23(client):
+async def test_mastodon_counts_the_link_as_23(handoff):
     long_link = "https://example.com/" + "a" * 200
     text = "y" * 470  # + blank line + 23 for the link = 495
-    response = await client.post(
-        "/api/curator/posts",
-        json=body(text=text, link=long_link, hashtags=[], platforms={"mastodon": {}},
-                  validate_only=True),
-        headers=AUTH,
-    )
+    response = await handoff.post(body(text=text, link=long_link, hashtags=[], platforms={"mastodon": {}},
+                  validate_only=True))
     verdict = response.json()["platforms"]["mastodon"]
     assert verdict["ok"] is True
     assert verdict["length"] == 495
 
 
 @pytest.mark.parametrize("link", ["javascript:alert(1)", "ftp://example.com/x", "not a link"])
-async def test_a_non_web_link_is_refused(client, registered, link):
-    response = await client.post("/api/curator/posts", json=body(link=link), headers=AUTH)
+async def test_a_non_web_link_is_refused(handoff, registered, link):
+    response = await handoff.post(body(link=link))
     assert response.status_code == 422
     assert registered["register"] == []
 
 
-async def test_an_unknown_platform_is_refused(client, registered):
-    response = await client.post(
-        "/api/curator/posts", json=body(platforms={"myspace": {}}), headers=AUTH
-    )
+async def test_an_unknown_platform_is_refused(handoff, registered):
+    response = await handoff.post(body(platforms={"myspace": {}}))
     assert response.status_code == 422
     assert "myspace" in response.json()["platforms"]
 
 
-async def test_an_unconfigured_platform_is_refused_when_live(client, monkeypatch, registered):
+async def test_an_unconfigured_platform_is_refused_when_live(handoff, monkeypatch, registered):
     # Live, a platform with no credentials would quietly become a dry run and
     # the curator would think it posted.
     monkeypatch.setattr(settings, "dry_run", False)
-    response = await client.post(
-        "/api/curator/posts", json=body(platforms={"bluesky": {}}), headers=AUTH
-    )
+    response = await handoff.post(body(platforms={"bluesky": {}}))
     assert response.status_code == 422
     assert "credentials" in response.json()["platforms"]["bluesky"]["error"]
 
@@ -372,7 +388,7 @@ async def test_a_failed_link_comment_never_fails_the_post(session, monkeypatch):
 # --- status and cancel ---
 
 
-async def test_status_reports_permalinks_and_comment_outcome(client, session):
+async def test_status_reports_permalinks_and_comment_outcome(handoff, session):
     post = await _news_post(session)
     post_id = post.id
     await posting_service.execute_post(session, post)
@@ -384,9 +400,7 @@ async def test_status_reports_permalinks_and_comment_outcome(client, session):
     await session.commit()
     other_id = other.id
 
-    response = await client.get(
-        f"/api/curator/posts?ids={post_id},{other_id},junk", headers=AUTH
-    )
+    response = await handoff.statuses(f"{post_id},{other_id},junk")
     posts = response.json()["posts"]
     assert [p["id"] for p in posts] == [post_id]  # only curator posts
     platforms = posts[0]["platforms"]
@@ -396,13 +410,13 @@ async def test_status_reports_permalinks_and_comment_outcome(client, session):
     assert platforms["facebook"]["link_comment"].startswith("ok")
 
 
-async def test_cancel_a_pending_curator_post(client, session, registered):
-    created = await client.post("/api/curator/posts", json=body(), headers=AUTH)
+async def test_cancel_a_pending_curator_post(handoff, session, registered):
+    created = await handoff.post(body())
     post_id = created.json()["id"]
-    response = await client.post(f"/api/curator/posts/{post_id}/cancel", headers=AUTH)
+    response = await handoff.cancel(post_id)
     assert response.json()["status"] == "cancelled"
     assert registered["unregister"] == [post_id]
-    again = await client.post(f"/api/curator/posts/{post_id}/cancel", headers=AUTH)
+    again = await handoff.cancel(post_id)
     assert again.status_code == 409
 
 
@@ -497,18 +511,15 @@ def _iso(dt):
     return dt.replace(microsecond=0).isoformat()
 
 
-async def test_a_post_can_be_scheduled_for_later(client, session, monkeypatch):
+async def test_a_post_can_be_scheduled_for_later(handoff, session, monkeypatch):
     from datetime import timedelta
 
-    from hub.posting.routes import curator as curator_routes
 
     calls = []
-    monkeypatch.setattr(curator_routes.scheduler_service, "register",
+    monkeypatch.setattr(curator_handoff.scheduler_service, "register",
                         lambda post_id, when: calls.append((post_id, when)))
     when = utcnow().replace(microsecond=0) + timedelta(hours=3)
-    response = await client.post(
-        "/api/curator/posts", json=body(scheduled_time=_iso(when) + "Z"), headers=AUTH
-    )
+    response = await handoff.post(body(scheduled_time=_iso(when) + "Z"))
     assert response.status_code == 201, response.text
     post_id = response.json()["id"]
     await session.rollback()
@@ -518,35 +529,31 @@ async def test_a_post_can_be_scheduled_for_later(client, session, monkeypatch):
     assert calls == [(post_id, when)]
 
 
-async def test_an_aware_time_is_converted_to_utc(client, session, registered):
+async def test_an_aware_time_is_converted_to_utc(handoff, session, registered):
     from datetime import timedelta, timezone
 
     when_utc = utcnow().replace(microsecond=0) + timedelta(days=1)
     chicago = when_utc.replace(tzinfo=UTC).astimezone(timezone(timedelta(hours=-5)))
-    response = await client.post(
-        "/api/curator/posts", json=body(scheduled_time=chicago.isoformat()), headers=AUTH
-    )
+    response = await handoff.post(body(scheduled_time=chicago.isoformat()))
     post_id = response.json()["id"]
     await session.rollback()
     assert (await session.get(ScheduledPost, post_id)).scheduled_time == when_utc
 
 
-async def test_no_time_means_now(client, session, registered):
+async def test_no_time_means_now(handoff, session, registered):
     before = utcnow().replace(microsecond=0)
-    response = await client.post("/api/curator/posts", json=body(), headers=AUTH)
+    response = await handoff.post(body())
     await session.rollback()
     post = await session.get(ScheduledPost, response.json()["id"])
     assert post.scheduled_time >= before
     assert post.scheduled_time <= utcnow()
 
 
-async def test_a_past_time_is_refused(client, session, registered):
+async def test_a_past_time_is_refused(handoff, session, registered):
     from datetime import timedelta
 
     past = utcnow() - timedelta(hours=1)
-    response = await client.post(
-        "/api/curator/posts", json=body(scheduled_time=_iso(past)), headers=AUTH
-    )
+    response = await handoff.post(body(scheduled_time=_iso(past)))
     assert response.status_code == 422
     assert "passed" in response.json()["error"]
     await session.rollback()
@@ -554,41 +561,36 @@ async def test_a_past_time_is_refused(client, session, registered):
     assert registered["register"] == []
 
 
-async def test_a_time_more_than_a_year_away_is_refused(client, registered):
+async def test_a_time_more_than_a_year_away_is_refused(handoff, registered):
     from datetime import timedelta
 
     far = utcnow() + timedelta(days=400)
-    response = await client.post(
-        "/api/curator/posts", json=body(scheduled_time=_iso(far)), headers=AUTH
-    )
+    response = await handoff.post(body(scheduled_time=_iso(far)))
     assert response.status_code == 422
 
 
-async def test_a_duplicate_key_keeps_the_original_time(client, session, registered):
+async def test_a_duplicate_key_keeps_the_original_time(handoff, session, registered):
     from datetime import timedelta
 
     first_time = utcnow().replace(microsecond=0) + timedelta(hours=2)
     payload = body(scheduled_time=_iso(first_time))
-    first = await client.post("/api/curator/posts", json=payload, headers=AUTH)
+    first = await handoff.post(payload)
     payload["scheduled_time"] = _iso(first_time + timedelta(hours=5))
-    again = await client.post("/api/curator/posts", json=payload, headers=AUTH)
+    again = await handoff.post(payload)
     assert again.json()["duplicate"] is True
     await session.rollback()
     post = await session.get(ScheduledPost, first.json()["id"])
     assert post.scheduled_time == first_time
 
 
-async def test_reschedule_moves_the_post_and_its_job(client, session, registered):
+async def test_reschedule_moves_the_post_and_its_job(handoff, session, registered):
     from datetime import timedelta
 
-    created = await client.post("/api/curator/posts", json=body(
-        scheduled_time=_iso(utcnow() + timedelta(hours=1))), headers=AUTH)
+    created = await handoff.post(body(
+        scheduled_time=_iso(utcnow() + timedelta(hours=1))))
     post_id = created.json()["id"]
     new_time = utcnow().replace(microsecond=0) + timedelta(hours=6)
-    response = await client.post(
-        f"/api/curator/posts/{post_id}/reschedule",
-        json={"scheduled_time": _iso(new_time)}, headers=AUTH,
-    )
+    response = await handoff.reschedule(post_id, {"scheduled_time": _iso(new_time)})
     assert response.status_code == 200, response.text
     assert response.json()["scheduled_time"] == new_time.isoformat()
     await session.rollback()
@@ -597,17 +599,15 @@ async def test_reschedule_moves_the_post_and_its_job(client, session, registered
 
 
 async def test_reschedule_refuses_a_past_time_a_sent_post_and_other_posts(
-    client, session, registered
+    handoff, session, registered
 ):
     from datetime import timedelta
 
-    created = await client.post("/api/curator/posts", json=body(), headers=AUTH)
+    created = await handoff.post(body())
     post_id = created.json()["id"]
     later = {"scheduled_time": _iso(utcnow() + timedelta(hours=2))}
 
-    past = await client.post(f"/api/curator/posts/{post_id}/reschedule",
-                             json={"scheduled_time": _iso(utcnow() - timedelta(hours=2))},
-                             headers=AUTH)
+    past = await handoff.reschedule(post_id, {"scheduled_time": _iso(utcnow() - timedelta(hours=2))})
     assert past.status_code == 422
 
     await session.rollback()
@@ -620,11 +620,9 @@ async def test_reschedule_refuses_a_past_time_a_sent_post_and_other_posts(
     await session.commit()
     other_id = other.id
 
-    sent = await client.post(f"/api/curator/posts/{post_id}/reschedule", json=later,
-                             headers=AUTH)
+    sent = await handoff.reschedule(post_id, later)
     assert sent.status_code == 409
-    manual = await client.post(f"/api/curator/posts/{other_id}/reschedule", json=later,
-                               headers=AUTH)
+    manual = await handoff.reschedule(other_id, later)
     assert manual.status_code == 404
 
 
@@ -649,19 +647,14 @@ def media_root(tmp_path, monkeypatch):
     return tmp_path
 
 
-async def _upload(client, data=None, content_type="image/png", headers=AUTH):
-    files = {"image": ("shot.png", data if data is not None else _png_bytes(), content_type)}
-    return await client.post("/api/curator/media", files=files, headers=headers)
+async def _upload(handoff, data=None, content_type="image/png"):
+    folder = settings.media_root / "curator-side"
+    folder.mkdir(exist_ok=True)
+    return await handoff.store(data if data is not None else _png_bytes(), content_type, folder)
 
 
-async def test_media_upload_needs_the_token(client, media_root):
-    response = await _upload(client, headers={})
-    assert response.status_code == 401
-    assert not settings.uploads_dir.exists() or not any(settings.uploads_dir.iterdir())
-
-
-async def test_media_upload_stores_an_image_and_names_it(client, media_root):
-    response = await _upload(client)
+async def test_media_upload_stores_an_image_and_names_it(handoff, media_root):
+    response = await _upload(handoff)
     assert response.status_code == 201, response.text
     media_id = response.json()["media_id"]
     assert media_id.endswith(".png") and "/" not in media_id
@@ -672,17 +665,15 @@ async def test_media_upload_stores_an_image_and_names_it(client, media_root):
     ("data", "content_type"),
     [(b"not an image at all", "image/png"), (b"%PDF-1.4", "application/pdf")],
 )
-async def test_media_upload_refuses_what_is_not_an_image(client, media_root, data, content_type):
-    response = await _upload(client, data, content_type)
+async def test_media_upload_refuses_what_is_not_an_image(handoff, media_root, data, content_type):
+    response = await _upload(handoff, data, content_type)
     assert response.status_code == 422
     assert not any(settings.uploads_dir.glob("*"))
 
 
-async def test_a_post_carries_its_uploaded_images(client, session, registered, media_root):
-    media_id = (await _upload(client)).json()["media_id"]
-    response = await client.post(
-        "/api/curator/posts", json=body(images=[media_id]), headers=AUTH
-    )
+async def test_a_post_carries_its_uploaded_images(handoff, session, registered, media_root):
+    media_id = (await _upload(handoff)).json()["media_id"]
+    response = await handoff.post(body(images=[media_id]))
     assert response.status_code == 201, response.text
     await session.rollback()
     post = await session.get(ScheduledPost, response.json()["id"])
@@ -692,35 +683,31 @@ async def test_a_post_carries_its_uploaded_images(client, session, registered, m
 
 
 @pytest.mark.parametrize("media_id", ["missing.png", "../secrets.png", "/etc/passwd", ".hidden"])
-async def test_unknown_or_pathlike_images_are_refused(client, session, registered, media_root,
+async def test_unknown_or_pathlike_images_are_refused(handoff, session, registered, media_root,
                                                       media_id):
-    response = await client.post(
-        "/api/curator/posts", json=body(images=[media_id]), headers=AUTH
-    )
+    response = await handoff.post(body(images=[media_id]))
     assert response.status_code == 422
     assert response.json()["unknown_images"] == [media_id]
     await session.rollback()
     assert (await session.scalars(select(ScheduledPost))).all() == []
 
 
-async def test_more_images_than_bluesky_takes_are_trimmed_for_it(client, registered,
+async def test_more_images_than_bluesky_takes_are_trimmed_for_it(handoff, registered,
                                                                   media_root):
-    ids = [(await _upload(client)).json()["media_id"] for _ in range(5)]
-    response = await client.post(
-        "/api/curator/posts", json=body(images=ids, validate_only=True), headers=AUTH
-    )
+    ids = [(await _upload(handoff)).json()["media_id"] for _ in range(5)]
+    response = await handoff.post(body(images=ids, validate_only=True))
     # As from Compose: each platform sends the first photos it has room for.
     assert all(v["ok"] for v in response.json()["platforms"].values()), response.text
 
 
-async def test_platforms_report_their_image_limit(client):
-    response = await client.get("/api/curator/platforms", headers=AUTH)
+async def test_platforms_report_their_image_limit(handoff):
+    response = await handoff.platforms()
     by_name = {p["name"]: p for p in response.json()["platforms"]}
     assert by_name["bluesky"]["max_images"] == 4
 
 
-async def test_platforms_report_bluesky_s_link_card(client):
-    response = await client.get("/api/curator/platforms", headers=AUTH)
+async def test_platforms_report_bluesky_s_link_card(handoff):
+    response = await handoff.platforms()
     by_name = {p["name"]: p for p in response.json()["platforms"]}
     assert by_name["bluesky"]["supports_link_card"] is True
     assert by_name["bluesky"]["link_placement"] == "card"
@@ -733,10 +720,8 @@ async def test_platforms_report_bluesky_s_link_card(client):
 LONG = " ".join(f"Sentence number {i} says a little more about the story." for i in range(1, 16))
 
 
-async def test_a_post_without_a_link_is_a_curator_post_all_the_same(client, session, registered):
-    response = await client.post(
-        "/api/curator/posts", json=body(link=None, text="My own take on the Fed."), headers=AUTH
-    )
+async def test_a_post_without_a_link_is_a_curator_post_all_the_same(handoff, session, registered):
+    response = await handoff.post(body(link=None, text="My own take on the Fed."))
     assert response.status_code == 201, response.text
     verdicts = response.json()["platforms"]
     assert all(v["ok"] and v["link_placement"] is None for v in verdicts.values())
@@ -751,30 +736,26 @@ async def test_a_post_without_a_link_is_a_curator_post_all_the_same(client, sess
     assert all("http" not in row.text_sent for row in rows.values())
     assert not any("link_comment" in (row.extra or {}) for row in rows.values())
     # An empty link is no link, not a refusal.
-    response = await client.post("/api/curator/posts", json=body(link=""), headers=AUTH)
+    response = await handoff.post(body(link=""))
     assert response.status_code == 201
 
 
-async def test_a_thread_is_stored_and_split_where_platforms_thread(client, session, registered):
+async def test_a_thread_is_stored_and_split_where_platforms_thread(handoff, session, registered):
     parts = ["First, what happened. " * 6, "Then what I make of it. " * 6, "And what to watch. " * 6]
-    response = await client.post(
-        "/api/curator/posts",
-        json=body(thread=parts, thread_numbered=True, validate_only=True),
-        headers=AUTH,
-    )
+    response = await handoff.post(body(thread=parts, thread_numbered=True, validate_only=True))
     verdicts = response.json()["platforms"]
     assert all(v["ok"] for v in verdicts.values()), verdicts
     assert len(verdicts["bluesky"]["thread"]) == 3
     assert verdicts["bluesky"]["thread"][0].endswith("1/3")
     assert "thread" not in verdicts["facebook"]
 
-    response = await client.post("/api/curator/posts", json=body(thread=parts), headers=AUTH)
+    response = await handoff.post(body(thread=parts))
     await session.rollback()
     post = await session.get(ScheduledPost, response.json()["id"])
     assert post.options["thread"]["parts"] == [p.strip() for p in parts]
     assert post.custom_text == "\n\n".join(p.strip() for p in parts)
 
-    listed = await client.get("/api/curator/posts", params={"ids": post.id}, headers=AUTH)
+    listed = await handoff.statuses(post.id)
     (entry,) = listed.json()["posts"]
     assert entry["content"]["thread"] == [p.strip() for p in parts]
 
@@ -817,21 +798,15 @@ def test_a_thread_s_link_can_close_it_instead():
     assert shaped.link_placement == "comment"
 
 
-async def test_auto_thread_splits_only_where_it_is_too_long(client, session, registered):
-    response = await client.post(
-        "/api/curator/posts",
-        json=body(text=LONG, auto_thread=True, thread_link="last", validate_only=True),
-        headers=AUTH,
-    )
+async def test_auto_thread_splits_only_where_it_is_too_long(handoff, session, registered):
+    response = await handoff.post(body(text=LONG, auto_thread=True, thread_link="last", validate_only=True))
     verdicts = response.json()["platforms"]
     assert all(v["ok"] for v in verdicts.values()), verdicts
     assert len(verdicts["bluesky"]["thread"]) > 1
     assert verdicts["bluesky"]["link_placement"] == "thread_last"
     assert "thread" not in verdicts["facebook"]
 
-    response = await client.post(
-        "/api/curator/posts", json=body(text=LONG, auto_thread=True, thread_link="last"), headers=AUTH
-    )
+    response = await handoff.post(body(text=LONG, auto_thread=True, thread_link="last"))
     await session.rollback()
     post = await session.get(ScheduledPost, response.json()["id"])
     assert post.options["auto_thread"] is True and post.options["thread_link"] == "last"
@@ -839,21 +814,19 @@ async def test_auto_thread_splits_only_where_it_is_too_long(client, session, reg
     assert outcome.status == "posted", outcome.message
 
 
-async def _media(client, color):
+async def _media(handoff, color):
     import io
 
     from PIL import Image
 
     buffer = io.BytesIO()
     Image.new("RGB", (40, 30), color).save(buffer, "PNG")
-    return (await _upload(client, buffer.getvalue())).json()["media_id"]
+    return (await _upload(handoff, buffer.getvalue())).json()["media_id"]
 
 
-async def test_a_thread_carries_each_posts_photo_hashtags_and_topic(client, session, registered, media_root):
-    first, second = await _media(client, (200, 0, 0)), await _media(client, (0, 200, 0))
-    response = await client.post(
-        "/api/curator/posts",
-        json=body(
+async def test_a_thread_carries_each_posts_photo_hashtags_and_topic(handoff, session, registered, media_root):
+    first, second = await _media(handoff, (200, 0, 0)), await _media(handoff, (0, 200, 0))
+    response = await handoff.post(body(
             thread=["One.", "", "Two.", "Three."],
             images=[first, second],
             thread_meta=[
@@ -861,9 +834,7 @@ async def test_a_thread_carries_each_posts_photo_hashtags_and_topic(client, sess
                 {"topic": "dropped with its blank post"},
                 {"images": [1], "topic": "Markets"},
             ],
-        ),
-        headers=AUTH,
-    )
+        ))
     assert response.status_code == 201, response.json()
     await session.rollback()
     post = await session.get(ScheduledPost, response.json()["id"])
@@ -873,7 +844,7 @@ async def test_a_thread_carries_each_posts_photo_hashtags_and_topic(client, sess
         {"images": [1], "topic": "Markets"},
         {},
     ]
-    listed = await client.get("/api/curator/posts", params={"ids": post.id}, headers=AUTH)
+    listed = await handoff.statuses(post.id)
     assert listed.json()["posts"][0]["content"]["thread_meta"][1] == {"images": [1], "topic": "Markets"}
 
 
@@ -885,24 +856,20 @@ async def test_a_thread_carries_each_posts_photo_hashtags_and_topic(client, sess
         ([{"topic": "x" * 60}], "topic"),
     ],
 )
-async def test_bad_thread_meta_is_refused_not_healed(client, registered, media_root, meta, words):
-    media = await _media(client, (1, 2, 3))
-    response = await client.post(
-        "/api/curator/posts",
-        json=body(thread=["One.", "Two."], images=[media], thread_meta=meta),
-        headers=AUTH,
-    )
+async def test_bad_thread_meta_is_refused_not_healed(handoff, registered, media_root, meta, words):
+    media = await _media(handoff, (1, 2, 3))
+    response = await handoff.post(body(thread=["One.", "Two."], images=[media], thread_meta=meta))
     assert response.status_code == 422 and words in response.json()["error"]
 
 
 async def test_two_posts_naming_one_photo_each_get_their_own_file(
-    client, session, registered, media_root
+    handoff, session, registered, media_root
 ):
     """Regression: both posts pointed at one file, and the first to go out (or
     be cancelled) deleted the second's photo with its own."""
-    media_id = (await _upload(client)).json()["media_id"]
-    first = await client.post("/api/curator/posts", json=body(images=[media_id]), headers=AUTH)
-    second = await client.post("/api/curator/posts", json=body(images=[media_id]), headers=AUTH)
+    media_id = (await _upload(handoff)).json()["media_id"]
+    first = await handoff.post(body(images=[media_id]))
+    second = await handoff.post(body(images=[media_id]))
     assert first.status_code == second.status_code == 201, second.text
 
     await session.rollback()
@@ -915,20 +882,20 @@ async def test_two_posts_naming_one_photo_each_get_their_own_file(
 # --- A/B tests handed over by the curator ---
 
 
-async def test_two_versions_with_one_ref_make_one_test(client, session, registered):
+async def test_two_versions_with_one_ref_make_one_test(handoff, session, registered):
     from hub.posting.models import PostTest
     from hub.posting.services import ab_tests
 
     ab = {"ref": "pair-0123456789", "change": "wording", "name": "Fed: question or statement",
           "expectation": "The question wins"}
-    first = await client.post("/api/curator/posts", headers=AUTH, json=body(
+    first = await handoff.post(body(
         platforms={"bluesky": {}}, ab={**ab, "label": "A", "description": "as written"}))
-    second = await client.post("/api/curator/posts", headers=AUTH, json=body(
+    second = await handoff.post(body(
         platforms={"bluesky": {}}, text="Did the Fed hold rates again? According to Reuters, yes.",
         ab={**ab, "label": "B", "description": "new wording: as a question"}))
     assert first.status_code == 201 and second.status_code == 201, second.text
     # A retried hand-off changes nothing.
-    again = await client.post("/api/curator/posts", headers=AUTH, json=body(
+    again = await handoff.post(body(
         idempotency_key="x" * 20, platforms={"bluesky": {}}, ab={**ab, "label": "B"}))
     assert again.status_code == 201
 
@@ -940,20 +907,57 @@ async def test_two_versions_with_one_ref_make_one_test(client, session, register
     assert {v.label: len(v.members) for v in loaded.variants} == {"A": 1, "B": 2}
 
 
-async def test_an_ab_version_goes_to_one_platform(client, session, registered):
-    answer = await client.post("/api/curator/posts", headers=AUTH, json=body(
+async def test_an_ab_version_goes_to_one_platform(handoff, session, registered):
+    answer = await handoff.post(body(
         ab={"ref": "pair-0123456789", "label": "A", "change": "photo"}))
     assert answer.status_code == 422 and "one platform" in answer.json()["error"]
 
 
-async def test_a_third_running_test_is_refused_but_its_twin_joins(client, session, registered):
+async def test_a_third_running_test_is_refused_but_its_twin_joins(handoff, session, registered):
     for n in range(2):
-        made = await client.post("/api/curator/posts", headers=AUTH, json=body(
+        made = await handoff.post(body(
             platforms={"bluesky": {}}, ab={"ref": f"pair-{n:012d}", "label": "A", "change": "photo"}))
         assert made.status_code == 201
-    third = await client.post("/api/curator/posts", headers=AUTH, json=body(
+    third = await handoff.post(body(
         platforms={"bluesky": {}}, ab={"ref": "pair-999999999999", "label": "A", "change": "photo"}))
     assert third.status_code == 422 and "already has 2 tests running" in third.json()["error"]
-    twin = await client.post("/api/curator/posts", headers=AUTH, json=body(
+    twin = await handoff.post(body(
         platforms={"bluesky": {}}, ab={"ref": "pair-000000000000", "label": "B", "change": "photo"}))
     assert twin.status_code == 201, "the second version of a test already running is never refused"
+
+
+# --- the curator's own client, against the real hand-off ---
+
+
+async def test_the_curator_client_reaches_the_hand_off_in_process(session, registered, media_root):
+    """``hub.curator.handoff.PostingClient`` as the curator uses it, with no fake between it
+    and these functions: a photo, a post, its status, a refusal, a move and a cancel."""
+    from datetime import timedelta
+
+    from hub.curator.handoff import PostingClient, PostingRejected
+
+    client = PostingClient()
+    folder = settings.media_root / "curator-side"
+    folder.mkdir()
+    photo = folder / "a.png"
+    photo.write_bytes(_png_bytes())
+    media_id = await client.upload_media(photo, "image/png")
+    assert photo.is_file(), "the curator keeps its own copy"
+
+    later = utcnow() + timedelta(hours=3)
+    sent = await client.submit(body(images=[media_id], scheduled_time=_iso(later)))
+    assert sent.droplet_post_id and sent.platforms["mastodon"]["ok"] is True
+    (status,) = await client.statuses([sent.droplet_post_id])
+    assert status["status"] == "pending" and status["content"]["edited_at"] is None
+
+    moved = await client.reschedule(sent.droplet_post_id, _iso(later + timedelta(hours=1)))
+    assert moved == (later + timedelta(hours=1)).replace(microsecond=0).isoformat()
+    assert await client.cancel(sent.droplet_post_id) == "cancelled"
+    with pytest.raises(PostingRejected, match="only a pending post"):
+        await client.cancel(sent.droplet_post_id)
+    with pytest.raises(PostingRejected) as refused:
+        await client.submit(body(text="x" * 400, hashtags=[], platforms={"bluesky": {}}))
+    assert refused.value.reasons() and "bluesky" in refused.value.reasons()[0]
+    with pytest.raises(PostingRejected) as gone:
+        await client.submit(body(images=["missing.png"]))
+    assert gone.value.unknown_images == ["missing.png"]

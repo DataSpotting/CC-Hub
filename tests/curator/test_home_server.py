@@ -17,7 +17,7 @@ from hub.curator import web as web_module
 from hub.curator import window as score_window
 from hub.curator.collection import get_state, set_state
 from hub.curator.config import CuratorSettings, parse_window
-from hub.curator.droplet import compose_url, droplet_origin
+from hub.curator.handoff import compose_url, droplet_origin
 from hub.curator.models import ArticleScore, Trend
 from hub.curator.scoring import OllamaClient, ScoringReport, score_pending
 from hub.curator.timeutils import utcnow
@@ -83,34 +83,14 @@ def test_photos_and_rating_files_live_in_the_data_folder(tmp_path, monkeypatch):
 
 def test_an_email_feed_token_must_be_its_own_secret(settings):
     assert settings.serve_problems() == []
-    same = _settings(settings, email_feed_token="t" * 20, curator_api_token="t" * 20)
+    same = _settings(settings, email_feed_token="t" * 20, metrics_api_token="t" * 20)
     assert any("EMAIL_FEED_TOKEN" in p for p in same.serve_problems())
 
 
 def test_links_and_the_popup_origin_use_the_public_address(settings):
-    split = _settings(settings, droplet_url="http://posting-app:8080",
-                      droplet_public_url="https://post.cypherreport.com")
+    split = _settings(settings, droplet_public_url="https://post.cypherreport.com")
     assert droplet_origin(split) == "https://post.cypherreport.com"
     assert compose_url(split, "meme", words="x").startswith("https://post.cypherreport.com/compose?")
-    # Unset, the public address is the API address, as before.
-    one = _settings(settings, droplet_url="https://posts.example.com", droplet_public_url="")
-    assert droplet_origin(one) == "https://posts.example.com"
-    assert compose_url(one, "card", words="x").startswith("https://posts.example.com/compose?")
-
-
-async def test_the_api_address_is_what_the_client_calls(settings):
-    from hub.curator.droplet import DropletClient
-
-    seen = []
-
-    def handler(request):
-        seen.append(str(request.url))
-        return httpx.Response(200, json={"ok": True})
-
-    split = _settings(settings, droplet_url="http://posting-app:8080",
-                      droplet_public_url="https://post.cypherreport.com", curator_api_token="t")
-    await DropletClient(split, transport=httpx.MockTransport(handler)).wake()
-    assert seen == ["http://posting-app:8080/health"]
 
 
 # --- The scoring window --------------------------------------------------------------

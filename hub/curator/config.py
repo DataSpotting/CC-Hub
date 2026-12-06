@@ -98,22 +98,16 @@ class CuratorSettings(BaseSettings):
     #: 0 turns the draft stage off: no model is asked.
     drafts_per_cycle: int = 10
 
-    # --- Posting through the droplet ---
-    #: Where this app reaches the posting app's API: hand-offs, status, /health.
-    #: May be an internal address (http://posting-app:8080 inside Docker).
-    droplet_url: str = ""
-    #: The address a browser opens it at: Compose links, and the origin a
-    #: picture handed back from its popup must come from. Blank: DROPLET_URL.
+    # --- Posting (the posting part, called in this process: ``hub/curator/handoff.py``) ---
+    #: The address a browser opens posting at: Compose links, and the origin a
+    #: picture handed back from its popup must come from.
     droplet_public_url: str = ""
-    #: Same value as CURATOR_API_TOKEN in the posting app's .env.
-    curator_api_token: str = ""
     #: The metrics app's own token for this app's read-only export (``curator/export.py``); the same
     #: value goes in the metrics app's admin page or ``CURATOR_API_TOKEN`` there. Blank: export off.
-    #: Never the posting app's ``CURATOR_API_TOKEN``, which is this app's key to the posting app.
     metrics_api_token: str = ""
     #: Where the PC serves its newsletter digests (``curator/email_feed.py``), e.g.
     #: http://192.168.1.77:8765. Blank turns email items off. The token is this
-    #: feed's own: never the login, ``CURATOR_API_TOKEN`` or ``METRICS_API_TOKEN``.
+    #: feed's own: never the login or ``METRICS_API_TOKEN``.
     email_feed_url: str = ""
     email_feed_token: str = ""
     #: The PC's page reader (``pagereader/``), e.g. http://192.168.1.77:11435: a real
@@ -137,12 +131,6 @@ class CuratorSettings(BaseSettings):
     #: The metrics app's dashboard (CC-CypherMetrics, e.g. http://192.168.1.208:8002), linked from
     #: the header beside the posting app (``droplet_public_url``). Blank hides the link.
     metrics_url: str = ""
-    #: Ping the droplet, wait this long, then post. The droplet never sleeps,
-    #: but after a long idle spell its first request is the slow one --
-    #: database connections and TLS re-established -- and the ping also
-    #: confirms it is up before a post is handed over.
-    droplet_wake_seconds: float = 10.0
-    droplet_timeout_seconds: float = 30.0
     #: Where approved posts go unless a draft says otherwise.
     post_platforms: str = "bluesky,mastodon,facebook,threads"
     #: Platforms whose link goes in the first comment rather than the post.
@@ -173,7 +161,7 @@ class CuratorSettings(BaseSettings):
             self.curator_data_dir = CURATOR_ROOT / "data"
         return self
 
-    @field_validator("ollama_url", "droplet_url", "droplet_public_url", "metrics_url", "reader_url")
+    @field_validator("ollama_url", "droplet_public_url", "metrics_url", "reader_url")
     @classmethod
     def _strip_trailing_slash(cls, value: str) -> str:
         return value.strip().rstrip("/")
@@ -222,12 +210,8 @@ class CuratorSettings(BaseSettings):
         return set(_names(self.link_card_platforms))
 
     @property
-    def posting_configured(self) -> bool:
-        return bool(self.droplet_url.strip() and self.curator_api_token.strip())
-
-    @property
     def droplet_public(self) -> str:
-        return self.droplet_public_url or self.droplet_url
+        return self.droplet_public_url
 
     @property
     def score_window_times(self) -> tuple[time, time] | None:
@@ -242,9 +226,9 @@ class CuratorSettings(BaseSettings):
         hub's guard's business now (posting's login, ALLOWED_HOSTS), not the curator's."""
         problems = []
         feed_token = self.email_feed_token.strip()
-        if feed_token and feed_token in (self.curator_api_token.strip(), self.metrics_api_token.strip()):
+        if feed_token and feed_token == self.metrics_api_token.strip():
             problems.append("EMAIL_FEED_TOKEN must be its own secret: it is the same as "
-                            "CURATOR_API_TOKEN or METRICS_API_TOKEN.")
+                            "METRICS_API_TOKEN.")
         return problems
 
 

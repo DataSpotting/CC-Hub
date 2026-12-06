@@ -14,7 +14,6 @@ from sqlalchemy import select
 from hub.curator import collection, drafting, posting
 from hub.curator.collection import collect_articles, search_days
 from hub.curator.collectors.base import CollectedArticle
-from hub.curator.droplet import DropletClient
 from hub.curator.models import Article, ArticleRating, PublishedPost, Source
 from hub.curator.scoring import OllamaClient, OllamaError
 from tests.curator import test_posts_page
@@ -116,16 +115,16 @@ def test_a_reading_is_never_lost_to_an_answer_without_it():
     assert merged["bluesky"]["live"] is False
 
 
-async def test_a_hand_off_the_droplet_calls_malformed_goes_back_to_draft(db, session, settings):
-    configured = settings.model_copy(update={"droplet_url": "https://droplet.test", "curator_api_token": "tok"})
+async def test_a_hand_off_posting_calls_malformed_goes_back_to_draft(db, session, settings):
+    from hub.posting.services.curator_handoff import HandoffRefused
+
     fake = FakeDroplet()
 
-    def handler(request):
-        if request.url.path == "/api/curator/posts" and request.method == "POST":
-            return httpx.Response(400, json={"error": "text must be a string"})
-        return fake.handler(request)
+    async def malformed(payload):
+        raise HandoffRefused("text must be a string")
 
-    client = DropletClient(configured, transport=httpx.MockTransport(handler), sleep=fake.sleep)
+    fake.hand_over = malformed
+    client = fake.client(settings)
     post = await _draft(session)
     post.status = "approved"
     await session.commit()
@@ -313,15 +312,12 @@ async def test_a_slow_ollama_says_what_timed_out(settings):
     assert "longer than" in message and ollama.model in message
 
 
-async def test_a_platform_list_that_is_not_json_keeps_the_cached_rules(settings):
-    from hub.curator.droplet import DropletUnavailable
+async def test_a_posting_failure_is_unavailable_not_a_crash(settings):
+    from hub.curator.handoff import PostingUnavailable
 
-    configured = settings.model_copy(update={"droplet_url": "http://droplet.test",
-                                             "curator_api_token": "t"})
-    transport = httpx.MockTransport(lambda request: httpx.Response(200, text="<html>bad gateway</html>"))
     try:
-        await DropletClient(configured, transport=transport).platforms()
-    except DropletUnavailable as exc:
-        assert "not JSON" in str(exc)
+        await FakeDroplet(down=True).client(settings).platforms()
+    except PostingUnavailable as exc:
+        assert "database is down" in str(exc)
     else:
-        raise AssertionError("a page that is not JSON must not pass as the platform list")
+        raise AssertionError("a failure inside posting must reach the caller as PostingUnavailable")

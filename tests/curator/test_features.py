@@ -342,9 +342,9 @@ async def test_a_platform_name_the_app_no_longer_knows_is_passed_over(session, s
 def test_compose_url_hands_the_story_to_the_posting_app(settings):
     from urllib.parse import parse_qs, urlsplit
 
-    from hub.curator.droplet import compose_url
+    from hub.curator.handoff import compose_url
 
-    configured = settings.model_copy(update={"droplet_url": "https://posts.example.com"})
+    configured = settings.model_copy(update={"droplet_public_url": "https://posts.example.com"})
     url = compose_url(configured, "card", words="Fed holds rates", text="Fed holds rates",
                       link="https://reuters.com/a?x=1&y=2", credit="Reuters")
     parts = urlsplit(url)
@@ -354,7 +354,7 @@ def test_compose_url_hands_the_story_to_the_posting_app(settings):
                      "link": "https://reuters.com/a?x=1&y=2", "credit": "Reuters"}
     # Google's link is not one to post; no droplet means no button.
     assert "link=" not in compose_url(configured, "meme", words="x", link="https://news.google.com/rss/articles/A")
-    assert compose_url(settings.model_copy(update={"droplet_url": ""}), "meme", words="x") == ""
+    assert compose_url(settings.model_copy(update={"droplet_public_url": ""}), "meme", words="x") == ""
 
 
 async def test_articles_offer_the_meme_and_card_makers_when_a_droplet_is_set(web, session, monkeypatch):
@@ -363,7 +363,7 @@ async def test_articles_offer_the_meme_and_card_makers_when_a_droplet_is_set(web
     source = await make_source(session, "Reuters")
     await make_article(session, source, "Fed holds rates")
     assert "Make a meme" not in (await web.get("/?days=0")).text
-    configured = web_module.get_settings().model_copy(update={"droplet_url": "https://posts.example.com"})
+    configured = web_module.get_settings().model_copy(update={"droplet_public_url": "https://posts.example.com"})
     monkeypatch.setattr(web_module, "get_settings", lambda: configured)
     page = (await web.get("/?days=0")).text
     assert "https://posts.example.com/compose?open=meme" in page.replace("&amp;", "&")

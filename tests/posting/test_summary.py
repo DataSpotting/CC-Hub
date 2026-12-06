@@ -15,7 +15,7 @@ from sqlalchemy import select
 from hub.posting.config import settings
 from hub.posting.models import ScheduledPost
 from hub.posting.services import article_text, ollama, summary, summary_tones
-from tests.posting import test_ab_wording, test_curator, test_export
+from tests.posting import test_ab_wording, test_curator
 
 client = test_ab_wording.client
 registered = test_curator.registered
@@ -240,25 +240,15 @@ async def test_compose_offers_it_with_ollama_and_keeps_the_tone_on_the_post(clie
     assert 'id="summarise-run"' not in (await client.get("/compose")).text
 
 
-async def test_a_curator_summary_keeps_its_tone(engine, monkeypatch, registered, session):
-    from httpx import ASGITransport, AsyncClient
+async def test_a_curator_summary_keeps_its_tone(engine, registered, session):
+    from sqlalchemy.ext.asyncio import async_sessionmaker
 
-    from hub.posting import main as app_main
-
-    async def noop():
-        return None
-
-    monkeypatch.setattr(app_main.scheduler_service, "start", noop)
-    monkeypatch.setattr(app_main.scheduler_service, "stop", noop)
-    monkeypatch.setattr(app_main, "dispose_engine", noop)
-    monkeypatch.setattr(settings, "curator_api_token", test_curator.TOKEN)
-    monkeypatch.setattr(settings, "metrics_api_token", test_export.TOKEN)
-    async with AsyncClient(transport=ASGITransport(app=app_main.app), base_url="http://testserver") as c:
-        for tone in ("worried", "nonsense"):
-            answer = await c.post("/api/curator/posts", headers=test_curator.AUTH, json=test_curator.body(
-                idempotency_key=uuid.uuid4().hex, link=None, text=GOOD, summary_tone=tone,
-                platforms={"mastodon": {}}))
-            assert answer.status_code in (200, 201), answer.text
+    handoff = test_curator.Handoff(async_sessionmaker(bind=engine, expire_on_commit=False))
+    for tone in ("worried", "nonsense"):
+        answer = await handoff.post(test_curator.body(
+            idempotency_key=uuid.uuid4().hex, link=None, text=GOOD, summary_tone=tone,
+            platforms={"mastodon": {}}))
+        assert answer.status_code in (200, 201), answer.text
     await session.rollback()
     posts = (await session.execute(select(ScheduledPost).order_by(ScheduledPost.id))).scalars().all()
     assert [(p.options or {}).get("summary_tone") for p in posts] == ["worried", None]

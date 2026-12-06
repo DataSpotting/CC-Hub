@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from hub.curator import posting
-from hub.curator.droplet import DropletRejected
+from hub.curator.handoff import PostingRejected
 from hub.curator.models import PublishedPost
 from hub.curator.timeutils import (
     format_local_input,
@@ -25,11 +25,7 @@ CHICAGO = ZoneInfo("America/Chicago")
 
 @pytest.fixture
 def posting_settings(settings):
-    return settings.model_copy(update={
-        "droplet_url": "https://droplet.test",
-        "curator_api_token": "tok",
-        "droplet_wake_seconds": 10.0,
-    })
+    return settings
 
 
 async def fresh(session, post_id):
@@ -115,14 +111,14 @@ async def test_the_payload_carries_the_time_in_utc(session):
     assert posting.payload_for(post)["scheduled_time"] is None
 
 
-async def test_a_scheduled_send_wakes_hands_over_and_does_not_wait(db, session, posting_settings):
+async def test_a_scheduled_send_hands_over_and_does_not_wait(db, session, posting_settings):
     post = await _post(session, scheduled_for=NOW + timedelta(days=1))
     post_id = post.id
     fake = FakeDroplet()
     report = await posting.send_posts(db, fake.client(posting_settings), [post_id], now=NOW)
 
     assert report.queued == [post_id]
-    assert fake.calls == ["GET /health", "sleep 10", "POST /api/curator/posts"]
+    assert fake.calls == ["hand_over"]
     assert fake.submitted[0]["scheduled_time"] == "2026-09-30T15:00:00+00:00"
     post = await fresh(session, post_id)
     assert post.status == "scheduled"
@@ -197,7 +193,7 @@ async def test_a_post_already_sent_cannot_be_moved(db, session, posting_settings
     post = await _scheduled(db, session, posting_settings, fake)
     post_id, was = post.id, post.scheduled_for
     fake.post_it(100)
-    with pytest.raises(DropletRejected):
+    with pytest.raises(PostingRejected):
         await posting.reschedule(session, fake.client(posting_settings), post,
                                  NOW + timedelta(days=1), now=NOW)
     await session.rollback()

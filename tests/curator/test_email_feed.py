@@ -420,9 +420,7 @@ async def test_a_post_about_an_email_item_cannot_be_checked_or_sent(db, session,
         await posting.check_ready_to_send(session, post)
 
     droplet = FakeDroplet()
-    configured = settings.model_copy(update={
-        "droplet_url": "https://droplet.test", "curator_api_token": "tok", "droplet_wake_seconds": 10.0})
-    report = await posting.send_posts(db, droplet.client(configured), [post_id], follow_up=False)
+    report = await posting.send_posts(db, droplet.client(settings), [post_id], follow_up=False)
     assert report.queued == [] and report.refused == [post_id]
     assert droplet.submitted == []
     await session.refresh(post)
@@ -434,10 +432,8 @@ async def test_approving_a_post_about_an_email_item_is_refused(web, session, on,
     post = await _forced_post(session, article)
     post.status = "draft"
     await session.commit()
-    configured = settings.model_copy(update={"droplet_url": "https://droplet.test", "curator_api_token": "tok"})
     fake = FakeDroplet()
-    monkeypatch.setattr(web_module, "get_settings", lambda: configured)
-    monkeypatch.setattr(web_module, "make_droplet", lambda: fake.client(configured))
+    monkeypatch.setattr(web_module, "make_posting", lambda: fake.client(settings))
     response = await web.post(f"/posts/{post.id}/approve", data={
         "text": "Hello", "hashtags": "", "topic": "", "platforms": ["bluesky"]}, headers=LOCAL)
     assert response.status_code == 303
@@ -489,10 +485,10 @@ async def test_the_pull_asks_within_the_pcs_limits(session, on):
 
 
 def test_the_feed_token_must_be_its_own_secret(settings):
-    base = settings.model_copy(update={"curator_api_token": "api-token-xyz", "metrics_api_token": "metrics-abc"})
+    base = settings.model_copy(update={"metrics_api_token": "metrics-abc"})
     assert not [p for p in base.model_copy(update={"email_feed_token": "feed-own-secret"}).serve_problems()
                 if "EMAIL_FEED_TOKEN" in p]
-    for clash in ("api-token-xyz", "metrics-abc"):
+    for clash in ("metrics-abc",):
         problems = base.model_copy(update={"email_feed_token": clash}).serve_problems()
         assert any("EMAIL_FEED_TOKEN" in p for p in problems)
 

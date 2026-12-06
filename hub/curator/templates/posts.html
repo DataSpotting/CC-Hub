@@ -7,12 +7,9 @@
   <h1>Posts</h1>
   <p class="muted">
     Drafts are written for articles scoring {{ '%g' % threshold }} or more (or from <em>Draft a post</em> on Articles).
-    Approving wakes the droplet, waits {{ '%g' % wake_seconds }}s, then posts.
-    Scheduling hands the post over the same way, and the droplet holds it until its time &mdash; this PC can be off by then.
+    Approving hands the post to posting, which sends it at once.
+    Scheduling hands it over the same way, and posting holds it until its time.
   </p>
-  {% if not posting_configured %}
-  <div class="flash flash-err">Posting is not set up: add <code>DROPLET_URL</code> and <code>CURATOR_API_TOKEN</code> to <code>curator/.env</code> and restart. You can still edit drafts.</div>
-  {% endif %}
   <nav class="tabs">
     {% for name, label in [("drafts", "Drafts"), ("scheduled", "Scheduled"), ("sent", "Sent"), ("rejected", "Rejected")] %}
     <a href="{{ ROOT() }}/posts?tab={{ name }}" class="{{ 'active' if tab == name }}">{{ label }} <span class="muted">{{ tab_counts[name] }}</span></a>
@@ -177,7 +174,7 @@
             {% endif %}
             {% if name == 'instagram' and not card.images %}<span class="chip-note muted">needs a photo</span>{% endif %}
             {% if verdict %}
-              {% if verdict.ok %}<span class="ok-text chip-verdict" title="The droplet's last check">✓ checked{% if verdict.thread %}, {{ verdict.thread | length }} posts{% endif %}</span>
+              {% if verdict.ok %}<span class="ok-text chip-verdict" title="Posting's last check">✓ checked{% if verdict.thread %}, {{ verdict.thread | length }} posts{% endif %}</span>
               {% for warning in verdict.warnings or [] %}<span class="warn-text chip-verdict">⚠ {{ warning }}</span>{% endfor %}
               {% else %}<span class="error-text chip-verdict">✗ {{ verdict.error }}</span>{% endif %}
             {% endif %}
@@ -265,7 +262,7 @@
       {% endif %}
       <p class="summary">{{ post.text }}</p>
       {% if (post.results or {}).get('edited_on_droplet') %}
-      <p class="meta">Edited on the droplet: this is the wording that goes out, and the one later drafts learn from.</p>
+      <p class="meta">Edited in posting: this is the wording that goes out, and the one later drafts learn from.</p>
       {% endif %}
       {% if card.images %}
       <div class="thumb-strip">
@@ -322,7 +319,7 @@
         {% for key, label in quick_picks.items() %}
         <button type="submit" name="when" value="{{ key }}" class="btn btn-ghost btn-sm" formnovalidate>{{ label }}</button>
         {% endfor %}
-        <button type="submit" formaction="{{ ROOT() }}/posts/{{ post.id }}/cancel" class="btn btn-ghost btn-sm" title="Withdraws it from the droplet and puts it back in Drafts">Cancel &amp; back to drafts</button>
+        <button type="submit" formaction="{{ ROOT() }}/posts/{{ post.id }}/cancel" class="btn btn-ghost btn-sm" title="Withdraws it from posting and puts it back in Drafts">Cancel &amp; back to drafts</button>
       </form>
       {% endif %}
       {% endif %}

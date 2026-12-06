@@ -63,10 +63,10 @@ from hub.curator.collection import (
 )
 from hub.curator.collectors.base import CollectedArticle, CollectorError
 from hub.curator.config import get_settings
-from hub.curator.droplet import (
-    DropletClient,
-    DropletError,
-    DropletRejected,
+from hub.curator.handoff import (
+    PostingClient,
+    PostingError,
+    PostingRejected,
     compose_url,
     droplet_origin,
 )
@@ -129,9 +129,9 @@ POST_TABS = {
 }
 
 
-def make_droplet() -> DropletClient:
-    """The droplet client the pages use. A function so tests can swap it."""
-    return DropletClient(get_settings())
+def make_posting() -> PostingClient:
+    """The client the pages hand posts to posting with. A function so tests can swap it."""
+    return PostingClient(get_settings())
 
 def make_web_client() -> httpx.AsyncClient:
     """The client for searching the web. A function so tests can swap it."""
@@ -948,46 +948,44 @@ async def delete_topic(topic_id: int, db: AsyncSession = Depends(database.get_db
 
 
 def _start_send(request: Request, post_ids: list[int]) -> None:
-    """Send in the background: wake, wait, submit takes ten seconds or more."""
+    """Send in the background: photos, the checks and the follow-up polls take a while."""
     task = asyncio.create_task(
-        posting.send_posts(database.sessionmaker(), make_droplet(), post_ids)
+        posting.send_posts(database.sessionmaker(), make_posting(), post_ids)
     )
     tasks: set = request.app.state.send_tasks
     tasks.add(task)
     task.add_done_callback(tasks.discard)
 
 
-#: How long the droplet's platform rules are trusted before the page asks again.
+#: How long posting's platform rules are trusted before the page asks again.
 RULES_MAX_AGE = timedelta(minutes=10)
 RULES_CHECKED_KEY = "droplet_platforms_checked"
 
 
 async def _rules(db: AsyncSession) -> dict[str, drafting.PlatformRule]:
-    """The platforms' limits and link placement, kept fresh from the droplet.
+    """The platforms' limits and link placement, kept fresh from posting.
 
-    Only the drafting job used to ask the droplet, so rules cached before it
-    learnt Bluesky's link card went on counting a link inside the post: the
-    counters and the length budget then stopped a post at about 200 characters
-    on Bluesky for as long as no job had run since the droplet was updated. The
-    attempt is made at most every ``RULES_MAX_AGE`` -- failures included, so a
-    droplet that is off does not slow every page -- and a failed one just leaves
-    the cached rules in use.
+    Only the drafting job used to ask, so rules cached before posting learnt
+    Bluesky's link card went on counting a link inside the post: the counters and
+    the length budget then stopped a post at about 200 characters on Bluesky for
+    as long as no job had run since. The attempt is made at most every
+    ``RULES_MAX_AGE`` (it was an HTTP call when posting was another machine; now it
+    reads posting's credentials), and a failed one just leaves the cached rules in use.
     """
     settings = get_settings()
     fetched = None
-    if settings.posting_configured:
-        checked = (await get_state(db, RULES_CHECKED_KEY)).get("at")
+    checked = (await get_state(db, RULES_CHECKED_KEY)).get("at")
+    try:
+        due = checked is None or utcnow() - datetime.fromisoformat(checked) > RULES_MAX_AGE
+    except ValueError:
+        due = True
+    if due:
+        await set_state(db, RULES_CHECKED_KEY, {"at": utcnow().isoformat()})
+        await db.commit()
         try:
-            due = checked is None or utcnow() - datetime.fromisoformat(checked) > RULES_MAX_AGE
-        except ValueError:
-            due = True
-        if due:
-            await set_state(db, RULES_CHECKED_KEY, {"at": utcnow().isoformat()})
-            await db.commit()
-            try:
-                fetched = await make_droplet().platforms()
-            except DropletError as exc:
-                logger.info("Could not refresh the platform rules: %s", exc)
+            fetched = await make_posting().platforms()
+        except PostingError as exc:
+            logger.info("Could not refresh the platform rules: %s", exc)
     return await drafting.platform_rules(db, settings, fetched)
 
 
@@ -1096,8 +1094,6 @@ async def posts_page(request: Request, db: AsyncSession = Depends(database.get_d
                 name: sum(counts.get(s, 0) for s in statuses)
                 for name, statuses in POST_TABS.items()
             },
-            "posting_configured": settings.posting_configured,
-            "wake_seconds": settings.droplet_wake_seconds,
             "threshold": settings.suggest_threshold,
             "quick_picks": QUICK_PICKS,
             "platform_names": PLATFORM_NAMES,
@@ -1286,22 +1282,22 @@ async def try_model(post_id: int, request: Request, db: AsyncSession = Depends(d
 
 @app.post("/posts/{post_id}/check")
 async def check_post(post_id: int, request: Request, db: AsyncSession = Depends(database.get_db)):
-    """Save the edits and ask the droplet whether every platform would take it."""
+    """Save the edits and ask posting whether every platform would take it."""
     post = await _post_or_none(db, post_id)
     if post is None or post.status != "draft":
         return _redirect("/posts", error="That draft can no longer be edited.")
     try:
         await _save_form(db, post, await request.form())
         await db.commit()
-        client = make_droplet()
+        client = make_posting()
         verdict = await posting.with_images(db, client, post, client.validate)
     except posting.EditRejected as exc:
         return _redirect("/posts", error=str(exc), anchor=f"p{post_id}")
-    except DropletRejected as exc:
+    except PostingRejected as exc:
         post.results = {**(post.results or {}), "check": exc.platforms}
         await db.commit()
         return _redirect("/posts", error="; ".join(exc.reasons()), anchor=f"p{post_id}")
-    except DropletError as exc:
+    except PostingError as exc:
         return _redirect("/posts", error=str(exc), anchor=f"p{post_id}")
     post.results = {**(post.results or {}), "check": verdict.get("platforms") or {}}
     await db.commit()
@@ -1317,9 +1313,6 @@ async def approve_post(post_id: int, request: Request,
     post = await _post_or_none(db, post_id)
     if post is None or post.status != "draft":
         return _redirect("/posts", error="That draft can no longer be approved.")
-    if not get_settings().posting_configured:
-        return _redirect("/posts", error="Posting is not set up: add DROPLET_URL and "
-                                         "CURATOR_API_TOKEN to the hub's .env.")
     try:
         await _save_form(db, post, await request.form(), sending=True)
     except posting.EditRejected as exc:
@@ -1332,10 +1325,9 @@ async def approve_post(post_id: int, request: Request,
     post.last_error = None
     await db.commit()
     _start_send(request, [post_id])
-    seconds = get_settings().droplet_wake_seconds
     return _redirect(
         "/posts",
-        msg=f"Sending: waking the droplet, {seconds:g}s pause, then posting. Refresh shortly.",
+        msg="Sending now. Refresh shortly.",
         anchor=f"p{post_id}",
     )
 
@@ -1359,13 +1351,10 @@ def _picked_time(form) -> datetime:
 @app.post("/posts/{post_id}/schedule")
 async def schedule_post(post_id: int, request: Request,
                         db: AsyncSession = Depends(database.get_db)):
-    """Approve for later: the droplet is handed the post now and holds it till then."""
+    """Approve for later: posting is handed the post now and holds it till then."""
     post = await _post_or_none(db, post_id)
     if post is None or post.status != "draft":
         return _redirect("/posts", error="That draft can no longer be scheduled.")
-    if not get_settings().posting_configured:
-        return _redirect("/posts", error="Posting is not set up: add DROPLET_URL and "
-                                         "CURATOR_API_TOKEN to the hub's .env.")
     form = await request.form()
     try:
         await _save_form(db, post, form, sending=True)
@@ -1380,10 +1369,10 @@ async def schedule_post(post_id: int, request: Request,
     post.last_error = None
     await db.commit()
     _start_send(request, [post_id])
-    # It stays here, "Sending", for the wake pause; Scheduled would be empty.
+    # It stays here, "Sending", until the hand-off is done; Scheduled would be empty.
     return _redirect(
         "/posts",
-        msg=f"Handing it to the droplet to post {format_local(when)}. "
+        msg=f"Handing it to posting for {format_local(when)}. "
             "Refresh shortly and it moves to Scheduled.",
         anchor=f"p{post_id}",
     )
@@ -1439,9 +1428,6 @@ async def schedule_ab_pair(post_id: int, request: Request, db: AsyncSession = De
     twin = await _post_or_none(db, ab.twin_id(post)) if post is not None and ab.twin_id(post) else None
     if post is None or twin is None or post.status != "draft" or twin.status != "draft":
         return _redirect("/posts", error="Both versions must still be drafts to schedule them together.")
-    if not get_settings().posting_configured:
-        return _redirect("/posts", error="Posting is not set up: add DROPLET_URL and "
-                                         "CURATOR_API_TOKEN to the hub's .env.")
     form = await request.form()
     try:
         await _save_form(db, post, form, sending=True)
@@ -1470,7 +1456,7 @@ async def schedule_ab_pair(post_id: int, request: Request, db: AsyncSession = De
     second = "B" if first == "A" else "A"
     return _redirect(
         "/posts",
-        msg=f"Handing both to the droplet: {first} at {format_local(times[first])}, "
+        msg=f"Handing both to posting: {first} at {format_local(times[first])}, "
             f"{second} at {format_local(times[second])}. The posting app's Tests page will compare them.",
         anchor=f"p{post_id}",
     )
@@ -1484,10 +1470,10 @@ async def reschedule_post(post_id: int, request: Request,
         return _redirect("/posts?tab=scheduled", error="Only a scheduled post can be moved.")
     try:
         when = _picked_time(await request.form())
-        await posting.reschedule(db, make_droplet(), post, when)
+        await posting.reschedule(db, make_posting(), post, when)
     except posting.EditRejected as exc:
         return _redirect("/posts?tab=scheduled", error=str(exc), anchor=f"p{post_id}")
-    except DropletError as exc:
+    except PostingError as exc:
         return _redirect("/posts?tab=scheduled", error=f"Could not move it: {exc}",
                          anchor=f"p{post_id}")
     return _redirect("/posts?tab=scheduled", msg=f"Moved to {format_local(when)}.",
@@ -1556,7 +1542,7 @@ async def reject_post(post_id: int, request: Request, db: AsyncSession = Depends
 async def retry_post(post_id: int, request: Request, db: AsyncSession = Depends(database.get_db)):
     post = await _post_or_none(db, post_id)
     if post is None or post.status != "approved":
-        return _redirect("/posts", error="Only a post waiting for the droplet can be resent.")
+        return _redirect("/posts", error="Only a post waiting to be handed to posting can be resent.")
     post.status = "sending"
     await db.commit()
     _start_send(request, [post_id])
@@ -1571,11 +1557,11 @@ async def cancel_post(post_id: int, db: AsyncSession = Depends(database.get_db))
     scheduled = post.status == "scheduled"
     back = "/posts?tab=scheduled" if scheduled else "/posts?tab=sent"
     try:
-        await posting.cancel(db, make_droplet(), post)
-    except DropletError as exc:
+        await posting.cancel(db, make_posting(), post)
+    except PostingError as exc:
         return _redirect(back, error=f"Could not cancel: {exc}")
     if scheduled:
-        return _redirect("/posts", msg="Cancelled on the droplet; it is a draft again.",
+        return _redirect("/posts", msg="Cancelled in posting; it is a draft again.",
                          anchor=f"p{post_id}")
     return _redirect(back, msg="Cancelled.")
 
@@ -1585,8 +1571,8 @@ async def refresh_posts(request: Request, db: AsyncSession = Depends(database.ge
     tab = (await request.form()).get("tab")
     back = f"/posts?tab={tab}" if tab in POST_TABS else "/posts?tab=sent"
     try:
-        still = await posting.refresh_statuses(db, make_droplet())
-    except DropletError as exc:
+        still = await posting.refresh_statuses(db, make_posting())
+    except PostingError as exc:
         return _redirect(back, error=str(exc))
     return _redirect(back, msg=f"Updated. {still} still posting.")
 

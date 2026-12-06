@@ -568,11 +568,9 @@ async def test_refresh_now_queues_a_background_read(client, monkeypatch):
     assert response.status_code == 303 and added == ["engagement-refresh"]
 
 
-async def test_the_curator_is_given_every_reading(engine, session, monkeypatch):
-    from hub.posting import main
-    from hub.posting.config import settings
+async def test_the_curator_is_given_every_reading(session):
+    from hub.posting.services import curator_handoff
 
-    monkeypatch.setattr(settings, "curator_api_token", "tok")
     post = ScheduledPost(source="news_curator", content_type="news_link", platforms={"bluesky": {}},
                          scheduled_time=utcnow(), status="posted", external_ref="k1", custom_text="x")
     session.add(post)
@@ -582,10 +580,8 @@ async def test_the_curator_is_given_every_reading(engine, session, monkeypatch):
                                    fetched_at=utcnow(), likes=11, views=None))
     await session.commit()
 
-    async with AsyncClient(transport=ASGITransport(app=main.app), base_url="http://testserver") as c:
-        answer = (await c.get("/api/curator/posts", params={"ids": str(post.id)},
-                              headers={"Authorization": "Bearer tok"})).json()
-    entry = answer["posts"][0]["platforms"]["bluesky"]
+    answer = await curator_handoff.statuses(session, [post.id])
+    entry = answer[0]["platforms"]["bluesky"]
     assert entry["live"] is True
     assert entry["engagement"][0]["likes"] == 11 and entry["engagement"][0]["checkpoint"] == 7
     assert json.dumps(answer)

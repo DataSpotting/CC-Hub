@@ -1,14 +1,22 @@
-"""The news curator's API: how an approved story becomes a post here.
+"""How an approved story from the curator becomes a post here.
 
-The curator (DataSpotting/CC-news-curator) runs on the operator's PC; this app
-stays the only thing that holds platform credentials and posts. It hands over
-one story at a time and asks afterwards how it went. Everything here needs the
-curator's bearer token (``require_curator_token``), never the dashboard login.
+The curator (``hub/curator``) drafts and approves; this part stays the only one that holds
+platform credentials and posts. It used to hand stories over by HTTP (``/api/curator/*``,
+with its own token, a wake-up ping and a separate photo upload), when the two were apps on
+different machines. In the hub it calls these functions in the same process
+(``hub.curator.handoff``), each with a session of this part's own.
 
-Validation runs the text through ``posting_service.shape_for_platform`` -- the
-same step a real send uses -- so "this fits" here means it will fit when sent:
-the link placed in the text or held back for a comment, hashtags fitted, each
-platform's own way of counting characters.
+What the HTTP contract guaranteed still holds, because the curator relies on it:
+- **A hand-off is idempotent through ``scheduled_posts.external_ref``**, a unique column. The
+  curator sends a post again under the same key when it cannot tell whether the first one
+  arrived (the process stopped between the two commits); the second answers with the first.
+- **Validation runs the text through ``posting_service.shape_for_platform``** -- the same step
+  a real send uses -- so "this fits" means it will fit when sent.
+- **A refusal says why, per platform** (:class:`HandoffRefused`), and the curator puts the post
+  back in its drafts with the reasons.
+
+The two parts keep separate sessions (and so separate transactions): the curator's row and
+this one are committed one after the other, the key making the second commit safe to repeat.
 """
 
 from __future__ import annotations
@@ -22,16 +30,12 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, File, Query, UploadFile
-from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from hub.posting import form_values
 from hub.posting.config import settings
-from hub.posting.database import get_db
 from hub.posting.models import (
     EngagementSnapshot,
     PostLog,
@@ -39,7 +43,6 @@ from hub.posting.models import (
     PublishedPost,
     ScheduledPost,
 )
-from hub.posting.security import require_curator_token
 from hub.posting.services import post_check, posting_service, summary_tones
 from hub.posting.services.content_builder import (
     TOPIC_FORBIDDEN,
@@ -51,20 +54,33 @@ from hub.posting.services.platforms import registry
 from hub.posting.services.platforms.base import PostContent
 from hub.posting.services.scheduler_service import scheduler_service
 from hub.posting.timeutils import utcnow
-from hub.posting.uploads import UploadRejected, save_upload
+from hub.posting.uploads import UploadRejected, _verify_image
 
 logger = logging.getLogger(__name__)
-router = APIRouter(
-    prefix="/api/curator",
-    tags=["curator"],
-    dependencies=[Depends(require_curator_token)],
-)
+
+
+class HandoffRefused(Exception):
+    """The post (or the change to it) was refused. ``platforms`` says why, per platform.
+
+    ``kind`` is what the HTTP API answered with a status code: ``invalid`` (the post itself,
+    422), ``conflict`` (it has already gone out or been cancelled, 409) or ``not_found``.
+    ``unknown_images`` names photos this part no longer has, which storing again fixes.
+    """
+
+    def __init__(self, message: str, *, kind: str = "invalid",
+                 platforms: dict[str, Any] | None = None,
+                 unknown_images: list[str] | None = None) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.platforms = platforms or {}
+        self.unknown_images = list(unknown_images or [])
+
 
 SOURCE = "news_curator"
 MAX_TEXT = 5_000
 MAX_LINK = 2_048
-#: A requested time this close (either way) means "now". A little either side
-#: absorbs clock drift between the operator's PC and the droplet.
+#: A requested time this close (either way) means "now": the curator stamps its time a
+#: moment before the post is stored here.
 NOW_TOLERANCE = timedelta(minutes=1)
 #: Further in the past than this is refused rather than posted at once: the
 #: operator asked for a time, and "it already went out" would be a surprise.
@@ -129,10 +145,9 @@ class CuratorPost(BaseModel):
     platforms: dict[str, dict[str, Any]] = Field(min_length=1)
     #: Which article and outlet this is about, kept in the post's history.
     source: str | None = Field(default=None, max_length=255)
-    #: When to post; omitted means now. The post then waits here, on the
-    #: droplet's own scheduler, so the operator's PC can be off by then.
+    #: When to post; omitted means now. The post then waits on posting's scheduler.
     scheduled_time: datetime | None = None
-    #: media_ids from POST /api/curator/media, in the order they should show.
+    #: media ids from ``store_photo``, in the order they should show.
     images: list[str] = Field(default_factory=list, max_length=MAX_IMAGES)
     #: The posts of a thread as the operator split them; ``text`` is then
     #: ignored for their joined form. Two or more, or none.
@@ -197,10 +212,6 @@ class CuratorPost(BaseModel):
         return "\n\n".join(parts) if len(parts) >= 2 else self.text.strip()
 
 
-class Reschedule(BaseModel):
-    scheduled_time: datetime
-
-
 def resolve_time(raw: datetime | None, now: datetime) -> tuple[datetime | None, str | None]:
     """A requested time as naive UTC, or why it cannot be used.
 
@@ -238,7 +249,7 @@ def _is_web_link(link: str) -> bool:
 def resolve_images(media_ids: list[str]) -> tuple[list[Path], list[str]]:
     """The uploaded files these ids name, and the ids that name nothing.
 
-    An id is the bare file name ``save_upload`` generated. Anything with a
+    An id is the bare file name ``store_photo`` generated. Anything with a
     path in it is refused outright rather than resolved, so an id can never
     reach outside the uploads directory.
     """
@@ -318,8 +329,7 @@ def _summary(post: ScheduledPost) -> dict[str, Any]:
     }
 
 
-@router.get("/platforms")
-async def platforms(db: AsyncSession = Depends(get_db)):
+async def platforms(db: AsyncSession) -> dict[str, Any]:
     """What the curator may target, and the rules it should draft for."""
     items = []
     for name, cls in registry.ADAPTERS.items():
@@ -346,62 +356,64 @@ async def platforms(db: AsyncSession = Depends(get_db)):
     return {"dry_run": settings.dry_run, "platforms": items}
 
 
-@router.post("/posts")
-async def create_post(body: CuratorPost, db: AsyncSession = Depends(get_db)):
-    if any(not _is_web_link(extra) for extra in body.links):
-        return JSONResponse(
-            {"error": "Every link must be an http(s) address.", "platforms": {}},
-            status_code=422,
-        )
-    if body.link_or_none() is not None and not _is_web_link(body.link):
-        return JSONResponse(
-            {"error": "The link must be an http(s) address.", "platforms": {}},
-            status_code=422,
-        )
+def _read(payload: dict[str, Any]) -> CuratorPost:
+    """The hand-off as a ``CuratorPost``; a malformed one is the post's fault."""
+    try:
+        return CuratorPost.model_validate(payload)
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        where = ".".join(str(p) for p in first.get("loc", ()))
+        raise HandoffRefused(f"{where}: {first.get('msg')}" if where else str(first.get("msg"))) from exc
 
-    # A key already used means this is a retry of a hand-off that did arrive:
+
+async def hand_over(db: AsyncSession, payload: dict[str, Any]) -> dict[str, Any]:
+    """Check a post and, unless ``validate_only``, store and schedule it.
+
+    Returns ``{"ok", "platforms"}`` for a check (``ok`` False is an answer, not a refusal);
+    otherwise the post's ``id``, ``status`` and ``scheduled_time``, with ``platforms`` (each
+    platform's verdict) for a new post or ``duplicate`` True for one this key already made.
+    Raises :class:`HandoffRefused` for anything that cannot be stored as sent.
+    """
+    body = _read(payload)
+    if any(not _is_web_link(extra) for extra in body.links):
+        raise HandoffRefused("Every link must be an http(s) address.")
+    if body.link_or_none() is not None and not _is_web_link(body.link):
+        raise HandoffRefused("The link must be an http(s) address.")
+
+    # A key already used means this is a repeat of a hand-off that did arrive:
     # answer with that post, whatever this body says.
     existing = await db.scalar(
         select(ScheduledPost).where(ScheduledPost.external_ref == body.idempotency_key)
     )
     if existing is not None and not body.validate_only:
-        return JSONResponse({**_summary(existing), "duplicate": True}, status_code=200)
+        return {**_summary(existing), "duplicate": True}
 
     when, time_error = resolve_time(body.scheduled_time, utcnow())
     if time_error:
-        return JSONResponse({"error": time_error, "platforms": {}}, status_code=422)
+        raise HandoffRefused(time_error)
 
     if body.ab is not None:
         ab_problem = await _ab_problem(db, body)
         if ab_problem:
-            return JSONResponse({"error": ab_problem, "platforms": {}}, status_code=422)
+            raise HandoffRefused(ab_problem)
 
     images, unknown = resolve_images(body.images)
     if unknown:
-        # Named so the curator can upload those again: housekeeping clears
+        # Named so the curator can store those again: housekeeping clears
         # uploads no post refers to, and a hand-off can come long after.
-        return JSONResponse(
-            {
-                "error": "Some images are not here any more; upload them again.",
-                "unknown_images": unknown,
-                "platforms": {},
-            },
-            status_code=422,
-        )
+        raise HandoffRefused("Some images are not here any more; store them again.",
+                             unknown_images=unknown)
 
     problem = body.thread_meta_problem(len(images))
     if problem:
-        return JSONResponse({"error": problem, "platforms": {}}, status_code=422)
+        raise HandoffRefused(problem)
 
     verdicts, platforms = await _check(db, body, images)
     ok = all(v["ok"] for v in verdicts.values())
     if body.validate_only:
-        return JSONResponse({"ok": ok, "platforms": verdicts}, status_code=200)
+        return {"ok": ok, "platforms": verdicts}
     if not ok:
-        return JSONResponse(
-            {"error": "Not every platform would accept this post.", "platforms": verdicts},
-            status_code=422,
-        )
+        raise HandoffRefused("Not every platform would accept this post.", platforms=verdicts)
 
     images = await _own_copies(db, images)
     link = body.link_or_none()
@@ -453,7 +465,7 @@ async def create_post(body: CuratorPost, db: AsyncSession = Depends(get_db)):
         )
         if existing is None:
             raise
-        return JSONResponse({**_summary(existing), "duplicate": True}, status_code=200)
+        return {**_summary(existing), "duplicate": True}
 
     await db.refresh(post)
     scheduler_service.register(post.id, post.scheduled_time)
@@ -468,7 +480,7 @@ async def create_post(body: CuratorPost, db: AsyncSession = Depends(get_db)):
             await db.rollback()
             logger.exception("Curator post %s could not join A/B test %s", post_id, body.ab.ref)
         post = await db.get(ScheduledPost, post_id)
-    return JSONResponse({**_summary(post), "platforms": verdicts}, status_code=201)
+    return {**_summary(post), "platforms": verdicts}
 
 
 async def _ab_problem(db: AsyncSession, body: CuratorPost) -> str | None:
@@ -517,44 +529,49 @@ async def _join_test(db: AsyncSession, ab: CuratorAB, post_id: int) -> None:
     await db.commit()
 
 
-@router.post("/media")
-async def upload_media(image: UploadFile = File(...)):
-    """Store one photo for a post to come. Returns the id the post names it by.
+async def store_photo(source: Path, content_type: str) -> str:
+    """Copy one of the curator's photos here for a post to come. Returns its media id.
 
-    Uploaded on its own, ahead of the post, so the JSON hand-off and its
-    idempotency key stay as they were and a retried hand-off sends no photo
-    twice.
+    The id is the bare file name in the uploads folder, which ``hand_over`` reads back. A
+    copy, not the curator's own file: a post deletes its photos once it has gone out, and the
+    curator keeps its draft's. Checked as Compose's uploads are (type, size, decodable).
     """
-    settings.ensure_media_dirs()
+    suffix = ALLOWED_IMAGE_TYPES.get(content_type)
+    if suffix is None:
+        raise HandoffRefused(f"Photo refused: unsupported type {content_type!r}.")
     try:
-        target = await save_upload(
-            image,
-            directory=settings.uploads_dir,
-            allowed_types=ALLOWED_IMAGE_TYPES,
-            max_bytes=settings.max_upload_mb * 1024 * 1024,
-        )
+        size = source.stat().st_size
+    except OSError as exc:
+        raise HandoffRefused(f"Photo refused: {source.name} cannot be read ({exc}).") from exc
+    if size == 0:
+        raise HandoffRefused(f"Photo refused: {source.name} is empty.")
+    if size > settings.max_upload_mb * 1024 * 1024:
+        raise HandoffRefused(f"Photo refused: {source.name} is over the {settings.max_upload_mb} MB limit.")
+    settings.ensure_media_dirs()
+    target = settings.uploads_dir / f"{uuid.uuid4().hex}{suffix}"
+    try:
+        await asyncio.to_thread(shutil.copyfile, source, target)
+        await asyncio.to_thread(_verify_image, target, source.name)
     except UploadRejected as exc:
-        return JSONResponse({"error": str(exc)}, status_code=422)
+        target.unlink(missing_ok=True)
+        raise HandoffRefused(f"Photo refused: {exc}") from exc
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
     logger.info("Curator image stored as %s", target.name)
-    return JSONResponse({"media_id": target.name}, status_code=201)
+    return target.name
 
 
 ENGAGEMENT_METRICS = ("likes", "reposts", "replies", "quotes", "views", "saves")
+#: As many as one status answer covered over HTTP; the curator asks in batches of this.
+MAX_STATUS_IDS = 200
 
 
-@router.get("/posts")
-async def post_statuses(
-    ids: str = Query(..., description="Comma-separated post ids"),
-    db: AsyncSession = Depends(get_db),
-):
-    """How each post went, per platform. Curator posts only."""
-    wanted = []
-    for raw in ids.split(","):
-        if (post_id := form_values.digits(raw)) is not None:
-            wanted.append(post_id)
-    wanted = wanted[:200]
+async def statuses(db: AsyncSession, ids: list[int]) -> list[dict[str, Any]]:
+    """How each post went, per platform. Curator posts only; other ids are left out."""
+    wanted = [int(i) for i in ids][:MAX_STATUS_IDS]
     if not wanted:
-        return {"posts": []}
+        return []
 
     posts = (
         await db.scalars(
@@ -632,7 +649,7 @@ async def post_statuses(
                 "error": post.error_message,
                 "platforms": per_platform,
                 # The wording as it stands here. The operator can edit a curator
-                # post on the droplet; ``edited_at`` says they did, and the
+                # post on posting's edit page; ``edited_at`` says they did, and the
                 # curator then keeps this as the approved text.
                 "content": {
                     "text": post.custom_text,
@@ -648,23 +665,26 @@ async def post_statuses(
                 },
             }
         )
-    return {"posts": answer}
+    return answer
 
 
-@router.post("/posts/{post_id}/reschedule")
-async def reschedule(post_id: int, body: Reschedule, db: AsyncSession = Depends(get_db)):
-    """Move a curator post that has not gone out yet."""
+async def _pending_curator_post(db: AsyncSession, post_id: int, doing: str) -> ScheduledPost:
     post = await db.get(ScheduledPost, post_id)
     if post is None or post.source != SOURCE:
-        return JSONResponse({"error": "No such curator post."}, status_code=404)
+        raise HandoffRefused("No such curator post.", kind="not_found")
     if post.status != "pending":
-        return JSONResponse(
-            {"error": f"Post is {post.status}; only a pending post can be moved."},
-            status_code=409,
+        raise HandoffRefused(
+            f"Post is {post.status}; only a pending post can be {doing}.", kind="conflict"
         )
-    when, time_error = resolve_time(body.scheduled_time, utcnow())
+    return post
+
+
+async def reschedule(db: AsyncSession, post_id: int, scheduled_time: datetime) -> dict[str, Any]:
+    """Move a curator post that has not gone out yet."""
+    post = await _pending_curator_post(db, post_id, "moved")
+    when, time_error = resolve_time(scheduled_time, utcnow())
     if time_error:
-        return JSONResponse({"error": time_error}, status_code=422)
+        raise HandoffRefused(time_error)
     post.scheduled_time = when
     await db.commit()
     # Moves the existing job rather than adding a second one.
@@ -672,16 +692,8 @@ async def reschedule(post_id: int, body: Reschedule, db: AsyncSession = Depends(
     return _summary(post)
 
 
-@router.post("/posts/{post_id}/cancel")
-async def cancel(post_id: int, db: AsyncSession = Depends(get_db)):
-    post = await db.get(ScheduledPost, post_id)
-    if post is None or post.source != SOURCE:
-        return JSONResponse({"error": "No such curator post."}, status_code=404)
-    if post.status != "pending":
-        return JSONResponse(
-            {"error": f"Post is {post.status}; only a pending post can be cancelled."},
-            status_code=409,
-        )
+async def cancel(db: AsyncSession, post_id: int) -> dict[str, Any]:
+    post = await _pending_curator_post(db, post_id, "cancelled")
     post.status = "cancelled"
     await db.commit()
     scheduler_service.unregister(post_id)

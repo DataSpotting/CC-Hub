@@ -20,15 +20,13 @@ LOCAL = {"origin": "http://127.0.0.1:8001"}
 
 @pytest.fixture
 def droplet(monkeypatch, settings):
-    """Point the page at a fake droplet, with posting configured."""
+    """Point the page at a fake posting part, and at an address for its Compose page."""
     from hub.curator import web
 
-    configured = settings.model_copy(update={
-        "droplet_url": "https://droplet.test", "curator_api_token": "tok",
-    })
+    configured = settings.model_copy(update={"droplet_public_url": "https://droplet.test"})
     fake = FakeDroplet()
     monkeypatch.setattr(web, "get_settings", lambda: configured)
-    monkeypatch.setattr(web, "make_droplet", lambda: fake.client(configured))
+    monkeypatch.setattr(web, "make_posting", lambda: fake.client(configured))
     return fake
 
 
@@ -69,10 +67,9 @@ async def test_drafts_render_escaped(web, session):
     assert "<script>alert" not in page.text
     assert "&lt;b&gt;Bold" in page.text
     assert "link in first comment" in page.text  # facebook
-    assert "Posting is not set up" in page.text
 
 
-async def test_approve_wakes_the_droplet_then_posts(web, session, droplet):
+async def test_approve_hands_the_post_to_posting(web, session, droplet):
     post = await _draft(session)
     post_id = post.id
     response = await web.post(f"/posts/{post_id}/approve", data=form(), headers=LOCAL)
@@ -82,20 +79,13 @@ async def test_approve_wakes_the_droplet_then_posts(web, session, droplet):
     from hub.curator.web import app
 
     await posting.wait_for(app.state.send_tasks)
-    assert _sent(droplet)[:3] == ["GET /health", "sleep 10", "POST /api/curator/posts"]
+    assert _sent(droplet)[:1] == ["hand_over"]
     sent = droplet.submitted[0]
     assert sent["text"] == "The Fed held rates steady, according to Reuters."
     assert sent["hashtags"] == ["Economy", "FederalReserve"]
     post = await fresh(session, post_id)
     assert post.status == "posted"
     assert post.approved_at is not None
-
-
-async def test_approve_without_posting_configured_keeps_the_draft(web, session):
-    post = await _draft(session)
-    response = await web.post(f"/posts/{post.id}/approve", data=form(), headers=LOCAL)
-    assert "error=" in response.headers["location"]
-    assert (await fresh(session, post.id)).status == "draft"
 
 
 async def test_check_saves_edits_and_shows_each_platform(web, session, droplet):
@@ -191,7 +181,7 @@ async def test_schedule_with_a_quick_pick(web, session, droplet):
     from hub.curator.web import app
 
     await posting.wait_for(app.state.send_tasks)
-    assert _sent(droplet) == ["GET /health", "sleep 10", "POST /api/curator/posts"]
+    assert _sent(droplet) == ["hand_over"]
     assert droplet.submitted[0]["scheduled_time"].endswith(":00+00:00")
     post = await fresh(session, post_id)
     assert post.status == "scheduled"
@@ -258,7 +248,7 @@ async def test_change_the_time_from_the_scheduled_tab(web, session, droplet):
     assert "Moved+to" in response.headers["location"]
     post = await fresh(session, post_id)
     assert format_local_input(post.scheduled_for) == picked
-    assert droplet.calls[-1] == f"POST /api/curator/posts/{post.droplet_post_id}/reschedule"
+    assert droplet.calls[-1] == f"reschedule {post.droplet_post_id}"
 
 
 async def test_cancel_from_the_scheduled_tab_returns_it_to_drafts(web, session, droplet):
@@ -288,8 +278,9 @@ async def test_each_platform_shows_text_plus_link_against_its_limit(web, session
 
     post = await _draft(session)
     article_url = (await fresh(session, post.id)).article.url
-    rules = await drafting.platform_rules(session, settings)
     page = await web.get("/posts")
+    # As the page counted them: it refreshes the rules from posting first.
+    rules = await drafting.platform_rules(session, settings)
     bluesky = len(post.text) + drafting.link_cost("bluesky", article_url, rules["bluesky"])
     assert f'data-counter="bluesky" data-limit="{rules["bluesky"].limit}"' in page.text
     assert f"{bluesky}/{rules['bluesky'].limit}" in page.text
@@ -360,7 +351,7 @@ async def test_approving_uploads_the_photo_then_names_it_in_the_post(web, sessio
     from hub.curator.web import app
 
     await posting.wait_for(app.state.send_tasks)
-    assert droplet.calls.count("POST /api/curator/media") == 1
+    assert droplet.calls.count("store_photo") == 1
     assert droplet.submitted[0]["images"] == ["m1.png"]
     assert droplet.media["m1.png"].find(PNG) != -1
     post = await fresh(session, post_id)
@@ -370,8 +361,7 @@ async def test_approving_uploads_the_photo_then_names_it_in_the_post(web, sessio
 
 async def test_a_retry_reuses_uploaded_photos(session, droplet, settings):
     post = await _draft(session)
-    configured = settings.model_copy(update={"droplet_url": "https://droplet.test",
-                                             "curator_api_token": "tok"})
+    configured = settings
     client = droplet.client(configured)
     post.images = [{"file": "a.png", "media_id": "m9.png"}]
     droplet.media["m9.png"] = PNG
@@ -380,14 +370,13 @@ async def test_a_retry_reuses_uploaded_photos(session, droplet, settings):
 
     await posting.with_images(session, client, post, client.validate)
 
-    assert "POST /api/curator/media" not in droplet.calls
+    assert "store_photo" not in droplet.calls
 
 
 async def test_a_photo_the_droplet_lost_is_uploaded_again(session, droplet, settings,
                                                           media_folder):
     post = await _draft(session)
-    configured = settings.model_copy(update={"droplet_url": "https://droplet.test",
-                                             "curator_api_token": "tok"})
+    configured = settings
     client = droplet.client(configured)
     media_folder.mkdir(parents=True, exist_ok=True)
     (media_folder / "a.png").write_bytes(PNG)
@@ -399,22 +388,8 @@ async def test_a_photo_the_droplet_lost_is_uploaded_again(session, droplet, sett
     submitted = await posting.with_images(session, client, post, client.submit)
 
     assert submitted.droplet_post_id
-    assert droplet.calls.count("POST /api/curator/media") == 1
+    assert droplet.calls.count("store_photo") == 1
     assert post.images[0]["media_id"] == "m1.png"
-
-
-async def test_an_older_droplet_without_photos_leaves_the_post_waiting(web, session, droplet):
-    droplet.no_media = True
-    post = await _draft(session)
-    post_id = post.id
-    await web.post(f"/posts/{post_id}/approve", data=form(), files=[photo()], headers=LOCAL)
-    from hub.curator.web import app
-
-    await posting.wait_for(app.state.send_tasks)
-    post = await fresh(session, post_id)
-    assert post.status == "approved"
-    assert "cannot take photos yet" in post.last_error
-    assert droplet.submitted == []
 
 
 async def test_a_bluesky_card_link_costs_nothing_on_its_chip(web, session, settings):
@@ -433,7 +408,7 @@ async def test_a_bluesky_card_link_costs_nothing_on_its_chip(web, session, setti
 def _sent(droplet):
     """What was handed to the droplet, without the page's own refresh of the
     platform rules (an ordinary GET it makes at most every few minutes)."""
-    return [call for call in droplet.calls if call != "GET /api/curator/platforms"]
+    return [call for call in droplet.calls if call != "platforms"]
 
 
 async def test_the_page_refreshes_stale_platform_rules_from_the_droplet(web, session, droplet, monkeypatch):
@@ -456,7 +431,7 @@ async def test_the_page_refreshes_stale_platform_rules_from_the_droplet(web, ses
             return {"platforms": [{"name": "bluesky", "max_text_length": 300,
                                    "supports_link_card": True, "supports_threads": True}]}
 
-    monkeypatch.setattr(web_module, "make_droplet", lambda: Fresh())
+    monkeypatch.setattr(web_module, "make_posting", lambda: Fresh())
     rules = await web_module._rules(session)
     assert rules["bluesky"].link_placement == "card"
     await web_module._rules(session)

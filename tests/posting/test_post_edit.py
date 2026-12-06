@@ -284,23 +284,21 @@ async def test_a_curator_post_check_uses_its_own_link_and_photos(client, session
     assert "evil" not in verdict["text"]
 
 
-async def test_the_curator_reads_back_the_edited_wording(client, session, monkeypatch):
-    from hub.posting.config import settings as app_settings
+async def test_the_curator_reads_back_the_edited_wording(client, session):
+    from hub.posting.services import curator_handoff
 
-    monkeypatch.setattr(app_settings, "curator_api_token", "tok")
     post = await _curator_post(session)
     post_id = post.id
-    headers = {"Authorization": "Bearer tok"}
 
-    before = (await client.get("/api/curator/posts", params={"ids": post_id}, headers=headers)).json()
-    assert before["posts"][0]["content"]["edited_at"] is None
+    before = await curator_handoff.statuses(session, [post_id])
+    assert before[0]["content"]["edited_at"] is None
 
     await client.post(
         f"/posts/{post_id}/edit",
         data={"scheduled_time": _later(), "platforms": "mastodon", "custom_text": "Final words"},
     )
-    after = (await client.get("/api/curator/posts", params={"ids": post_id}, headers=headers)).json()
-    content = after["posts"][0]["content"]
+    await session.rollback()
+    content = (await curator_handoff.statuses(session, [post_id]))[0]["content"]
     assert content["text"] == "Final words"
     assert content["platforms"] == {"mastodon": {}}
     assert content["edited_at"]

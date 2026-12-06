@@ -18,7 +18,6 @@ from hub.posting.routes import (
     automation,
     calendar_view,
     credentials,
-    curator,
     export,
     gifs,
     library,
@@ -139,5 +138,4 @@ app.include_router(gifs.router)
 app.include_router(library.router)
 app.include_router(results.router)
 app.include_router(tests.router)
-app.include_router(curator.router)
 app.include_router(export.router)

@@ -11,9 +11,10 @@ touching a part, mapping its paths with the table below.
 **Phases 1 to 3 are done: one repository, one database, one process.** All three parts are
 on PostgreSQL (posting in `public`, the curator's tables prefixed `curator_`, metrics in a
 schema of its own, `metrics`; Alembic owns all three), run as one app (`uvicorn hub.main:app`)
-behind one login, and read one `.env`. The parts still talk to each other over HTTP, now to
-the process itself (`/api/curator/*`, `/api/export/*`). Next is phase 4: those calls become
-direct calls. Phases 4 to 6 wait for the operator.
+behind one login, and read one `.env`. **Phase 4 is under way** (the operator's "Continue",
+2026-12-06): the HTTP calls between the parts become direct calls. Done: the curator hands posts
+to posting directly ("Direct calls (phase 4)" below). Still HTTP to the process itself: metrics'
+pulls (`/api/export/*`) and the meme popup's origin settings. Phases 5 and 6 wait for the operator.
 
 **The original repositories are never touched**: DataSpotting/CC-SocialPosting,
 CC-NewsCurator, CC-CypherMetrics and CC-CyWebsite (the operator's rule). CC-Hub was built from
@@ -251,9 +252,9 @@ app's many absolute addresses and the curator's links into Compose are unchanged
   metrics pull loop (`hub.metrics.run.serve`) as a task, having checked its tables first so
   missing ones stop the hub as they stopped the metrics container. Shutdown is the reverse;
   a loop that dies is logged, never a reason to stop posting.
-- **The parts still call each other over HTTP, to the process itself** (until phase 4): metrics
-  pulls `http://127.0.0.1:8080` and `.../curator` (its defaults now), the curator hands posts to
-  `DROPLET_URL=http://127.0.0.1:8080`. `CURATOR_ORIGIN` is the curator page's address
+- **Metrics still calls the other parts over HTTP, to the process itself** (until the rest of
+  phase 4): it pulls `http://127.0.0.1:8080` and `.../curator` (its defaults now). The curator's
+  hand-off is a direct call now (below). `CURATOR_ORIGIN` is the curator page's address
   (`.../curator`): posting's header links to it, and the meme popup posts back to it, where only
   its origin counts (`postMessage` reads the origin of the URL it is given).
 - **Header links.** Metrics' `POSTING_APP_URL` defaults to `/` and `CURATOR_APP_URL` to
@@ -263,9 +264,9 @@ app's many absolute addresses and the curator's links into Compose are unchanged
 **One settings file** (`.env` at the root, `.env.example`): each part's settings class reads
 it, each key once. Where two parts named one thing differently, the hub's name wins and the old
 one still works: the metrics part reads `METRICS_API_TOKEN` for both its tokens (never
-`CURATOR_API_TOKEN`, which is the curator's key to posting); posting's A/B wording and meme
-ideas use `DRAFT_MODEL`, else `OLLAMA_MODEL` (`settings.writing_model`), as the curator's drafts
-do. `tests/hub/test_settings.py` pins both.
+`CURATOR_API_TOKEN`, which was the curator's key to posting and went with the HTTP hand-off);
+posting's A/B wording and meme ideas use `DRAFT_MODEL`, else `OLLAMA_MODEL`
+(`settings.writing_model`), as the curator's drafts do. `tests/hub/test_settings.py` pins both.
 
 **One login and one guard** (`hub/core/guard.py`, `HubGuard`, outermost in the hub):
 - **Posting's login is the hub's**: Argon2 `ADMIN_PASSWORD_HASH`, its throttle, its
@@ -300,6 +301,43 @@ every part answers, and a wrong Host or a cross-site POST gets a 403.
 
 **Fixed on the way:** the metrics app put a message after an `#anchor` (`/admin#keys?error=`),
 so the page never showed it; its header hid the Posting link once posting was at "/".
+
+## Direct calls (phase 4)
+
+**The curator hands posts to posting in the process** (`hub/curator/handoff.py` ->
+`hub/posting/services/curator_handoff.py`). What was `/api/curator/*` (six routes, posting's
+`routes/curator.py`) is now posting functions -- `platforms`, `hand_over` (check, or store and
+schedule), `store_photo`, `statuses`, `reschedule`, `cancel` -- each taking a posting session.
+The curator's `PostingClient` (was `DropletClient`, in `droplet.py`) keeps the old method names
+and answers, so `hub/curator/posting.py` changed little; its `LocalPosting` opens a posting
+session per call through `hub.posting.database.SessionLocal` (read at call time, so posting's
+tests can rebind it). Gone: the routes, `CURATOR_API_TOKEN` (both sides, and posting's check that
+it differs from `METRICS_API_TOKEN`), `DROPLET_URL`, `DROPLET_WAKE_SECONDS` and the wake-and-wait,
+`DROPLET_TIMEOUT_SECONDS`, `posting_configured` and the "Posting is not set up" refusals -- posting
+is always there now, so the sync stage and the page's rules refresh always run.
+- **Kept on purpose:** the idempotency key (`scheduled_posts.external_ref`, unique). The two parts
+  still have their own sessions, so the curator's row and posting's are two commits, not one
+  transaction (the plan said one): a send interrupted between them is sent again under the same
+  key and answered with the first post. Making them one transaction would need the curator to run
+  on posting's session, which phase 5's shared models make possible.
+- **Errors**: posting raises `HandoffRefused` (`kind` invalid / conflict / not_found, what the API
+  answered 422 / 409 / 404), with each platform's verdict and any `unknown_images`; the client
+  turns it into `PostingRejected` (back to draft, with the reasons). Anything else posting raises
+  -- its database down, a bug -- becomes `PostingUnavailable`, and the post waits as `approved`
+  with "Waiting for posting: <the error>", retried by the next sync, as an unreachable droplet was.
+- **Photos are still copied, not shared**: `store_photo` copies the curator's file into posting's
+  uploads under a new name, checked as an upload is (type, size, decodable), and the media id is
+  kept on the curator's post as before, so retries do not copy twice and the "posting cleared it,
+  store it again" path is unchanged. Posting deletes its copy after the send; the curator keeps
+  its own.
+- **Tests**: posting's `tests/posting/test_curator.py` drives the functions through a small
+  `Handoff` helper that names outcomes by the old status codes, so the cases read as before, plus
+  one test of the curator's own client against the real functions. In the curator's tests
+  `FakeDroplet` (`tests/curator/fakes.py`) is an in-process fake of `LocalPosting` that raises
+  posting's real `HandoffRefused`; an autouse fixture puts it in place of `LocalPosting`
+  everywhere, so no curator test can reach posting's database, and the `web` fixture waits for
+  background sends before the next test truncates the tables. `calls` records `hand_over`,
+  `validate`, `store_photo`, `statuses`, `reschedule <id>`, `cancel <id>` and `sleep <s>`.
 
 ## Decided by the operator (2026-12-06)
 

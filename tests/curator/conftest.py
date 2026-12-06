@@ -100,6 +100,17 @@ async def db() -> AsyncIterator:
 
 
 @pytest.fixture(autouse=True)
+def no_real_posting(monkeypatch):
+    """Posting is a fake in every curator test: the real one is the posting part's
+    database, which these tests never touch. A test that wants to look at what was
+    handed over passes its own ``FakeDroplet`` client."""
+    from hub.curator import handoff
+    from tests.curator.fakes import FakeDroplet
+
+    monkeypatch.setattr(handoff, "LocalPosting", FakeDroplet)
+
+
+@pytest.fixture(autouse=True)
 def media_folder(tmp_path, monkeypatch):
     """Photos go to the test's own folder, never the developer's data/media."""
     from hub.curator import media
@@ -140,6 +151,10 @@ async def web(db, settings, monkeypatch) -> AsyncIterator[httpx.AsyncClient]:
         transport=transport, base_url="http://127.0.0.1:8001", follow_redirects=False
     ) as client:
         yield client
+    # A send started by the test finishes inside it, not in the next test's database.
+    from hub.curator import posting
+
+    await posting.wait_for(app.state.send_tasks)
 
 
 @pytest.fixture

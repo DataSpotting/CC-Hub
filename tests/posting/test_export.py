@@ -8,7 +8,7 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
-from hub.posting.config import Settings, settings
+from hub.posting.config import settings
 from hub.posting.models import AccountSnapshot, EngagementSnapshot, PublishedPost
 
 TOKEN = "metrics-test-token-0123456789"
@@ -26,7 +26,6 @@ async def client(engine, monkeypatch):
     monkeypatch.setattr(app_main.scheduler_service, "stop", noop)
     monkeypatch.setattr(app_main, "dispose_engine", noop)
     monkeypatch.setattr(settings, "metrics_api_token", TOKEN)
-    monkeypatch.setattr(settings, "curator_api_token", "curator-test-token-0123456789")
     async with AsyncClient(transport=ASGITransport(app=app_main.app), base_url="http://testserver") as c:
         yield c
 
@@ -65,23 +64,12 @@ async def _seed(session):
 async def test_needs_the_metrics_token(client, path):
     assert (await client.get(path)).status_code == 401
     assert (await client.get(path, headers={"Authorization": "Bearer nope"})).status_code == 401
-    # The curator's token opens nothing here, nor the login.
-    assert (await client.get(path, headers={"Authorization": "Bearer curator-test-token-0123456789"})).status_code == 401
     assert (await client.get(path, headers=AUTH)).status_code == 200
 
 
 async def test_off_without_a_token(client, monkeypatch):
     monkeypatch.setattr(settings, "metrics_api_token", "")
     assert (await client.get("/api/export/ping", headers=AUTH)).status_code == 503
-
-
-async def test_the_metrics_token_does_not_open_the_curator_api(client):
-    assert (await client.get("/api/curator/posts?ids=1", headers=AUTH)).status_code == 401
-
-
-def test_the_two_tokens_must_differ():
-    with pytest.raises(ValueError, match="must differ"):
-        Settings(_env_file=None, metrics_api_token="same", curator_api_token="same")
 
 
 async def test_posts_show_threads_whole_and_removed_posts(client, session):

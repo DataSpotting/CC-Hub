@@ -358,7 +358,7 @@ async def test_the_draft_stage_and_buttons_ask_the_draft_model(session, settings
     article = await make_article(session, source, "Rates held")
     article_id = article.id
     monkeypatch.setattr(web_module, "get_settings", lambda: split)
-    monkeypatch.setattr(web_module, "make_droplet", lambda: None)
+    monkeypatch.setattr(web_module, "make_posting", lambda: None)
 
     async def no_rules(db):
         return {}

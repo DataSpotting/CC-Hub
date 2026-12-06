@@ -148,10 +148,8 @@ async def test_the_first_slot_alternates_from_pair_to_pair(session):
 def droplet(monkeypatch, settings):
     from hub.curator import web
 
-    configured = settings.model_copy(update={"droplet_url": "https://droplet.test", "curator_api_token": "tok"})
     fake = FakeDroplet()
-    monkeypatch.setattr(web, "get_settings", lambda: configured)
-    monkeypatch.setattr(web, "make_droplet", lambda: fake.client(configured))
+    monkeypatch.setattr(web, "make_posting", lambda: fake.client(settings))
     return fake
 
 

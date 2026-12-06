@@ -33,10 +33,10 @@ from hub.curator.collection import (
 from hub.curator.config import CuratorSettings
 from hub.curator.crosstrends import CrossReport, build_clusters
 from hub.curator.drafting import DraftReport, draft_client, draft_pending, platform_rules
-from hub.curator.droplet import DropletClient, DropletError
 from hub.curator.email_feed import collect_email
 from hub.curator.foryou import ForYouReport
 from hub.curator.foryou import refresh as refresh_for_you
+from hub.curator.handoff import PostingClient, PostingError
 from hub.curator.housekeeping import PruneResult, prune
 from hub.curator.posting import SyncReport, sync
 from hub.curator.scoring import (
@@ -85,7 +85,7 @@ async def run_cycle(
     dry_run: bool = False,
     score_limit: int | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
-    droplet: DropletClient | None = None,
+    droplet: PostingClient | None = None,
     window: bool = False,
     email: bool = True,
     now: datetime | None = None,
@@ -119,7 +119,7 @@ async def run_cycle(
             return None
 
     async with httpx.AsyncClient(limits=HTTP_LIMITS, transport=transport) as client:
-        droplet = droplet or DropletClient(settings, transport=transport)
+        droplet = droplet or PostingClient(settings)
 
         async def collect():
             async with maker() as session:
@@ -182,13 +182,12 @@ async def run_cycle(
             if windowed and not await ollama_answers(client, settings):
                 return DraftReport(skipped="Ollama does not answer; drafting waits for it.")
             fetched = None
-            if settings.posting_configured:
-                try:
-                    fetched = await droplet.platforms()
-                except DropletError as exc:
-                    # Drafting does not need the droplet; the cached or
-                    # built-in limits will do until it is back.
-                    note(f"Platform limits: {exc}")
+            try:
+                fetched = await droplet.platforms()
+            except PostingError as exc:
+                # Drafting does not need posting; the cached or built-in
+                # limits will do until it answers.
+                note(f"Platform limits: {exc}")
             async with maker() as session:
                 rules = await platform_rules(session, settings, fetched)
                 return await draft_pending(session, draft_client(client, settings), settings, rules)
@@ -214,7 +213,7 @@ async def run_cycle(
                 report.for_you = await stage("for you", rank_for_you)
         if "draft" in stages and not dry_run:
             report.drafting = await stage("draft", draft)
-        if "sync" in stages and not dry_run and settings.posting_configured:
+        if "sync" in stages and not dry_run:
             report.sync = await stage("sync", lambda: sync(maker, droplet))
         if "prune" in stages and not dry_run:
             report.pruned = await stage("prune", lambda: prune_if_due(settings))

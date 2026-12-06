@@ -16,11 +16,7 @@ from tests.curator.fakes import FakeDroplet, ollama_json
 
 @pytest.fixture
 def posting_settings(settings):
-    return settings.model_copy(update={
-        "droplet_url": "https://droplet.test",
-        "curator_api_token": "tok",
-        "droplet_wake_seconds": 10.0,
-    })
+    return settings
 
 
 def rules(settings):
@@ -224,7 +220,7 @@ async def _approved(session, *, status="sending", platforms=None):
     return post
 
 
-async def test_send_wakes_waits_then_submits(db, session, posting_settings):
+async def test_send_hands_the_post_over(db, session, posting_settings):
     post = await _approved(session)
     post_id = post.id
     fake = FakeDroplet()
@@ -232,7 +228,7 @@ async def test_send_wakes_waits_then_submits(db, session, posting_settings):
                                       follow_up=False)
 
     assert report.queued == [post_id]
-    assert fake.calls[:3] == ["GET /health", "sleep 10", "POST /api/curator/posts"]
+    assert fake.calls[:1] == ["hand_over"]
     sent = fake.submitted[0]
     assert sent["link"].startswith("https://news.test/")
     assert sent["source"] == "Reuters"
@@ -243,37 +239,32 @@ async def test_send_wakes_waits_then_submits(db, session, posting_settings):
     assert post.droplet_post_id == 100
 
 
-async def test_a_batch_wakes_the_droplet_once(db, session, posting_settings):
+async def test_a_batch_hands_over_each_post_without_waiting(db, session, posting_settings):
     ids = [(await _approved(session)).id for _ in range(3)]
     fake = FakeDroplet()
     await posting.send_posts(db, fake.client(posting_settings), ids, follow_up=False)
-    assert fake.calls.count("GET /health") == 1
-    assert fake.calls.count("sleep 10") == 1
-    assert fake.calls.count("POST /api/curator/posts") == 3
+    assert fake.calls == ["hand_over"] * 3
 
 
-async def test_an_unreachable_droplet_leaves_posts_waiting(db, session, posting_settings):
+async def test_a_failing_posting_leaves_posts_waiting(db, session, posting_settings):
     post = await _approved(session)
     post_id = post.id
     fake = FakeDroplet(down=True)
     report = await posting.send_posts(db, fake.client(posting_settings), [post_id])
     assert report.waiting == [post_id]
-    assert fake.submitted == []  # a failed wake never submits
+    assert fake.submitted == []
     post = await fresh(session, post_id)
     assert post.status == "approved"
-    assert "Waiting for the droplet" in post.last_error
+    assert "Waiting for posting" in post.last_error
 
 
-async def test_the_unreachable_message_names_the_address_but_not_the_token(
-    db, session, posting_settings
-):
+async def test_the_waiting_message_says_what_failed(db, session, posting_settings):
     post = await _approved(session)
     post_id = post.id
     fake = FakeDroplet(down=True)
     await posting.send_posts(db, fake.client(posting_settings), [post_id])
     post = await fresh(session, post_id)
-    assert "https://droplet.test" in post.last_error
-    assert posting_settings.curator_api_token not in post.last_error
+    assert "ConnectionRefusedError: posting's database is down" in post.last_error
 
 
 async def test_a_refusal_sends_it_back_to_draft_with_reasons(db, session, posting_settings):

@@ -16,15 +16,15 @@ def test_all_three_read_the_one_file_at_the_repository_root():
         assert cls.model_config["env_file"] == PROJECT_ROOT / ".env", cls
 
 
-def test_metrics_presents_the_metrics_token_to_both_exports_never_the_curator_s_key(tmp_path, monkeypatch):
+def test_metrics_presents_the_metrics_token_to_both_exports(tmp_path, monkeypatch):
     for name in ("METRICS_API_TOKEN", "POSTING_API_TOKEN", "CURATOR_API_TOKEN"):
         monkeypatch.delenv(name, raising=False)
+    # CURATOR_API_TOKEN was the curator's key to posting, gone with the HTTP hand-off; an old
+    # env file that still has it must not become metrics' key to the curator's export.
     env = _env(tmp_path, "CURATOR_API_TOKEN=curator-to-posting\nMETRICS_API_TOKEN=metrics-key\n")
     s = MetricsSettings(_env_file=env)
     assert s.posting_api_token == "metrics-key"
-    assert s.curator_api_token == "metrics-key", "CURATOR_API_TOKEN is the curator's key to posting"
-    # The curator itself still reads CURATOR_API_TOKEN as its key to the posting app.
-    assert CuratorSettings(_env_file=env).curator_api_token == "curator-to-posting"
+    assert s.curator_api_token == "metrics-key"
 
 
 def test_metrics_settings_can_still_be_set_by_their_own_names():

@@ -51,11 +51,7 @@ def main() -> int:
     print(f"CREDENTIAL_ENCRYPTION_KEY={encryption_key}")
     print(f"SESSION_SECRET={session_secret}")
     print(f"ADMIN_PASSWORD_HASH={password_hash}")
-    print(
-        "\n# The curator's key to posting and the metrics part's to the exports (until\n"
-        "# phase 4 makes them direct calls). Two different values; blank turns each off."
-    )
-    print(f"CURATOR_API_TOKEN={secrets.token_urlsafe(32)}")
+    print("\n# The metrics part's key to the exports (until phase 4 makes them direct calls).")
     print(f"METRICS_API_TOKEN={secrets.token_urlsafe(32)}")
     print("\n# Encrypts the keys saved on the metrics admin page.")
     print(f"METRICS_SECRET_KEY={Fernet.generate_key().decode()}")

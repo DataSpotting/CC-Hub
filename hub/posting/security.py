@@ -231,21 +231,10 @@ def _check_bearer(request: Request, expected: str, who: str, setting: str) -> No
         )
 
 
-def require_curator_token(request: Request) -> None:
-    """Dependency for the news curator's API: a bearer token, not the login.
-
-    Kept apart from the session on purpose -- the curator runs unattended on
-    another machine, and a leaked copy of its token must not open Settings or
-    the stored platform credentials. Off (503) until a token is configured.
-    """
-    _check_bearer(request, settings.curator_api_token, "curator", "CURATOR_API_TOKEN")
-
-
 def require_metrics_token(request: Request) -> None:
     """Dependency for the read-only export the metrics app pulls from.
 
-    Its own token, never the curator's: each app can be cut off alone, and a
-    leak of one does not open the other's routes. Off (503) until configured.
+    Off (503) until configured.
     """
     _check_bearer(request, settings.metrics_api_token, "metrics", "METRICS_API_TOKEN")
 

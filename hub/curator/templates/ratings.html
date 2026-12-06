@@ -10,23 +10,23 @@
   Either is remembered by name, so future articles from that source are scored automatically.
 </p>
 
-<form class="filters" method="get" action="/ratings">
+<form class="filters" method="get" action="{{ ROOT() }}/ratings">
   <label>Find a source <input type="search" name="q" value="{{ text }}" placeholder="part of a name"></label>
   <button type="submit" class="btn btn-sm">Filter</button>
-  {% if text %}<a class="btn btn-ghost btn-sm" href="/ratings">Clear</a>{% endif %}
+  {% if text %}<a class="btn btn-ghost btn-sm" href="{{ ROOT() }}/ratings">Clear</a>{% endif %}
 </form>
 
 {% if finder_source %}
 <section class="finder" id="finder">
   <h2>Link “{{ finder_source.name }}” to a rated outlet</h2>
-  <form method="get" action="/ratings" class="inline-form">
+  <form method="get" action="{{ ROOT() }}/ratings" class="inline-form">
     <input type="hidden" name="for" value="{{ finder_source.id }}">
     {% if text %}<input type="hidden" name="q" value="{{ text }}">{% endif %}
     <label>Search MBFC's outlets by name or address
       <input type="search" name="find" value="{{ find or finder_source.name }}" placeholder="e.g. associated press, or apnews.com">
     </label>
     <button type="submit" class="btn btn-sm">Search</button>
-    <a class="btn btn-ghost btn-sm" href="/ratings{{ '?q=' ~ (text | urlencode) if text }}">Close</a>
+    <a class="btn btn-ghost btn-sm" href="{{ ROOT() }}/ratings{{ '?q=' ~ (text | urlencode) if text }}">Close</a>
   </form>
   {% if find %}
     {% if results %}
@@ -41,7 +41,7 @@
           <td>{% if band %}<span class="band band-{{ band | band_class }}">{{ band | title }}</span>{% else %}<span class="muted">none</span>{% endif %}</td>
           <td>{{ outlet.lean or '—' }}</td>
           <td>
-            <form method="post" action="/ratings/{{ finder_source.id }}/link">
+            <form method="post" action="{{ ROOT() }}/ratings/{{ finder_source.id }}/link">
               <input type="hidden" name="rating_id" value="{{ outlet.id }}">
               <input type="hidden" name="next" value="{{ here }}">
               <button type="submit" class="btn btn-primary btn-sm">This is it</button>
@@ -67,10 +67,10 @@
       <td>{{ source.articles }}</td>
       <td>
         <div class="rating-forms">
-          <a class="btn btn-ghost btn-sm" href="/ratings?for={{ source.id }}&find={{ source.name | urlencode }}{{ '&q=' ~ (text | urlencode) if text }}#finder">Find in MBFC</a>
+          <a class="btn btn-ghost btn-sm" href="{{ ROOT() }}/ratings?for={{ source.id }}&find={{ source.name | urlencode }}{{ '&q=' ~ (text | urlencode) if text }}#finder">Find in MBFC</a>
           <details>
             <summary>Rate it myself</summary>
-            <form method="post" action="/ratings/{{ source.id }}/manual" class="inline-form">
+            <form method="post" action="{{ ROOT() }}/ratings/{{ source.id }}/manual" class="inline-form">
               <input type="hidden" name="next" value="{{ here }}">
               <label>Factual reporting
                 <select name="reliability">
@@ -115,7 +115,7 @@
       <td>{% if band %}<span class="band band-{{ band | band_class }}">{{ band | title }}</span>{% else %}—{% endif %}</td>
       <td>{{ outlet.lean or '—' }}</td>
       <td>
-        <form method="post" action="/ratings/{{ source.id }}/unlink">
+        <form method="post" action="{{ ROOT() }}/ratings/{{ source.id }}/unlink">
           <input type="hidden" name="next" value="{{ here }}">
           <button type="submit" class="btn btn-ghost btn-sm">Unlink</button>
         </form>

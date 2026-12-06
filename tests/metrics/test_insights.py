@@ -167,7 +167,8 @@ async def test_the_header_links_to_the_other_two_apps(site):  # noqa: F811
     client, *_ = site
     await login(client)
     page = (await client.get("/")).text
-    assert 'href="https://post.cypherreport.com/"' in page and 'href="http://192.168.1.208:8001/"' in page
+    # The hub's own parts: posting at the root, the curator under /curator.
+    assert 'href="/"' in page and 'href="/curator/"' in page
 
 
 def test_pace_is_each_posts_share_by_day_1_7_15_and_30_and_adds_up():

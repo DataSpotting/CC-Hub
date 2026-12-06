@@ -29,7 +29,7 @@
       B is always the version <em>with</em> the change (the photo, the link, the new wording), so “the change won” means B did.
       {{ counted }} finished test{{ 's' if counted != 1 }} counted{% if excluded %}, {{ excluded }} left out by you{% endif %}.</p>
   </div>
-  {% if posting_app_url %}<a class="secondary small" href="{{ posting_app_url }}/tests" rel="noopener">Tests in the posting app ↗</a>{% endif %}
+  {% if posting_app_url is not none %}<a class="secondary small" href="{{ posting_app_url }}/tests" rel="noopener">Tests in the posting app ↗</a>{% endif %}
 </div>
 
 {% if not tests %}

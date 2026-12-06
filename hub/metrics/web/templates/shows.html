@@ -7,14 +7,14 @@
   and appear on the Titles page. Changing one changes no data.</p>
 
 {% if not yt %}
-<div class="card"><p>No YouTube data yet. It appears after the first pull; see the <a href="/admin">admin page</a>.</p></div>
+<div class="card"><p>No YouTube data yet. It appears after the first pull; see the <a href="{{ ROOT() }}/admin">admin page</a>.</p></div>
 {% else %}
 <div class="filters">
   <div class="seg" role="group" aria-label="Kind">
-    {% for k in KINDS %}<a href="/shows?kind={{ k }}{{ '&period=' ~ period if period != 'all' }}" {% if k == kind %}aria-current="true"{% endif %}>{{ KIND_LONG[k] }}</a>{% endfor %}
+    {% for k in KINDS %}<a href="{{ ROOT() }}/shows?kind={{ k }}{{ '&period=' ~ period if period != 'all' }}" {% if k == kind %}aria-current="true"{% endif %}>{{ KIND_LONG[k] }}</a>{% endfor %}
   </div>
   <div class="seg" role="group" aria-label="Published in">
-    {%- for key, (label, _) in PERIODS.items() %}<a href="/shows?kind={{ kind }}&period={{ key }}" {% if key == period %}aria-current="true"{% endif %}>{{ label if key != "all" else "All videos" }}</a>{% endfor %}
+    {%- for key, (label, _) in PERIODS.items() %}<a href="{{ ROOT() }}/shows?kind={{ kind }}&period={{ key }}" {% if key == period %}aria-current="true"{% endif %}>{{ label if key != "all" else "All videos" }}</a>{% endfor %}
   </div>
 </div>
 
@@ -43,7 +43,7 @@
       <tr><td>{{ sh.name }}</td><td>{{ ("#" ~ sh.hashtag) if sh.hashtag else "–" }}</td>
         <td class="small">{% for pl in playlists if pl.show_id == sh.id %}{{ pl.title or pl.id }}{{ ", " if not loop.last }}{% else %}–{% endfor %}</td>
         <td class="num">{{ counts[sh.name]|full }}</td>
-        <td class="small"><a href="/videos?show={{ sh.id }}&period=all">Videos</a> · <a href="/shows?edit={{ sh.id }}#form">Edit</a></td></tr>
+        <td class="small"><a href="{{ ROOT() }}/videos?show={{ sh.id }}&period=all">Videos</a> · <a href="{{ ROOT() }}/shows?edit={{ sh.id }}#form">Edit</a></td></tr>
     {% else %}<tr><td colspan="5" class="muted">No shows yet.</td></tr>{% endfor %}</tbody>
   </table></div>
   <p class="note">Video counts are for the period above. Where a description carries more than one show's hashtag, the rarer one wins (a tag on every video says nothing);
@@ -53,7 +53,7 @@
 <div class="card" id="form">
   <h2>{{ "Change “" ~ form.name ~ "”" if form.id else "Add a show" }}</h2>
   {% for p in problems %}<div class="flash err" role="alert">{{ p }}</div>{% endfor %}
-  <form method="post" action="{{ '/shows/' ~ form.id if form.id else '/shows' }}" class="era-form">
+  <form method="post" action="{{ ROOT() }}{{ '/shows/' ~ form.id if form.id else '/shows' }}" class="era-form">
     <label class="field">Name<input type="text" name="name" value="{{ form.name or '' }}" maxlength="100" required></label>
     <label class="field">Hashtag <span class="muted">(optional, in the video's description)</span>
       <input type="text" name="hashtag" value="{{ form.hashtag or '' }}" maxlength="101" placeholder="#PraxisRun" list="tags"></label>
@@ -68,10 +68,10 @@
     </fieldset>
     {% else %}<p class="note">No playlists read yet: they arrive with the next pull.</p>{% endif %}
     <button class="primary" type="submit">{{ "Save changes" if form.id else "Add" }}</button>
-    {% if form.id %}<a class="small" href="/shows">Cancel</a>{% endif %}
+    {% if form.id %}<a class="small" href="{{ ROOT() }}/shows">Cancel</a>{% endif %}
   </form>
   {% if form.id %}
-  <form method="post" action="/shows/{{ form.id }}/delete" class="delete-form">
+  <form method="post" action="{{ ROOT() }}/shows/{{ form.id }}/delete" class="delete-form">
     <button type="submit">Delete “{{ form.name }}”</button>
   </form>
   {% endif %}

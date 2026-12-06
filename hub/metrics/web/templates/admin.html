@@ -13,7 +13,7 @@
       <h3>{{ title }}</h3>
       <p class="small">Last complete: {{ status.complete.get(source)|local }}
         {% if not configured[source] %}<br><span class="error-text">Off: its keys are not set (below).</span>{% endif %}</p>
-      <form method="post" action="/admin/pull" class="inline-form">
+      <form method="post" action="{{ ROOT() }}/admin/pull" class="inline-form">
         <input type="hidden" name="source" value="{{ source }}">
         <button type="submit" {% if not configured[source] %}disabled{% endif %}>Pull {{ title }} now</button>
       </form>
@@ -51,7 +51,7 @@
   </table></div>
 
   <div class="grid two">
-    <form method="post" action="/admin/keys/youtube" autocomplete="off">
+    <form method="post" action="{{ ROOT() }}/admin/keys/youtube" autocomplete="off">
       <h3>Replace the YouTube sign-in</h3>
       <p class="note">Fill in only what changed; blanks keep the current one. A new refresh token comes from running
         <code>scripts/youtube_auth.py</code> on your own computer.</p>
@@ -61,7 +61,7 @@
       <label class="check"><input type="checkbox" name="save_anyway" value="1"> Save even if the check fails</label>
       <button class="primary" type="submit" {% if not can_save %}disabled{% endif %}>Check and save</button>
     </form>
-    <form method="post" action="/admin/keys/curator" autocomplete="off">
+    <form method="post" action="{{ ROOT() }}/admin/keys/curator" autocomplete="off">
       <h3>Replace the curator token</h3>
       <p class="note">The same value as METRICS_API_TOKEN in the curator's settings. It brings your ratings of each story, the outlet and
         the story's score to the Posts page. Set it there first, recreate the curator, then save it here.</p>
@@ -71,7 +71,7 @@
       <label class="check"><input type="checkbox" name="save_anyway" value="1"> Save even if the check fails</label>
       <button class="primary" type="submit" {% if not can_save %}disabled{% endif %}>Check and save</button>
     </form>
-    <form method="post" action="/admin/keys/posting" autocomplete="off">
+    <form method="post" action="{{ ROOT() }}/admin/keys/posting" autocomplete="off">
       <h3>Replace the posting app token</h3>
       <p class="note">The same value as METRICS_API_TOKEN in the posting app's app.env. Change it there first, recreate the posting app, then save it here.</p>
       {% for k in keys if k.group == "posting" %}
@@ -85,7 +85,7 @@
   <div class="grid two" style="margin-top: 1rem">
     {% for group, title in (("youtube", "YouTube"), ("posting", "posting app"), ("curator", "curator")) %}
     {% if keys|selectattr("group", "equalto", group)|selectattr("updated_at")|list %}
-    <form method="post" action="/admin/keys/{{ group }}/forget">
+    <form method="post" action="{{ ROOT() }}/admin/keys/{{ group }}/forget">
       <button type="submit">Remove the {{ title }} keys saved here (use metrics.env's)</button>
     </form>
     {% endif %}

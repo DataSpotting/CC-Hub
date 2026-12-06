@@ -14,8 +14,8 @@
 <div class="filters">
   {{ periods(period, "/comments", extra, eras, era) }}
   {% if sources %}<div class="seg" role="group" aria-label="Where">
-    <a href="/comments?{{ when }}" {% if not where %}aria-current="true"{% endif %}>Everywhere</a>
-    {% for s in sources %}<a href="/comments?{{ when }}&where={{ s }}" {% if where == s %}aria-current="true"{% endif %}>{{ WHERE_NAMES[s] }}</a>{% endfor %}
+    <a href="{{ ROOT() }}/comments?{{ when }}" {% if not where %}aria-current="true"{% endif %}>Everywhere</a>
+    {% for s in sources %}<a href="{{ ROOT() }}/comments?{{ when }}&where={{ s }}" {% if where == s %}aria-current="true"{% endif %}>{{ WHERE_NAMES[s] }}</a>{% endfor %}
   </div>{% endif %}
 </div>
 

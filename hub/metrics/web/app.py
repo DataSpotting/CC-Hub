@@ -26,6 +26,8 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from hub.core import mount
+
 from .. import auth, vault
 from .. import eras as era_rules
 from .. import shows as show_rules
@@ -115,9 +117,9 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
             version = int((HERE / "static" / name).stat().st_mtime)
         except OSError:
             version = 0
-        return f"/static/{name}?v={version}"
+        return mount.url(f"/static/{name}?v={version}")
 
-    env.globals.update(KIND_NAMES=KIND_NAMES, KIND_ONE=KIND_ONE, KIND_SLOTS=KIND_SLOTS, UNITS=q.UNITS, PERIODS=q.PERIODS, static_url=static_url,
+    env.globals.update(KIND_NAMES=KIND_NAMES, KIND_ONE=KIND_ONE, KIND_SLOTS=KIND_SLOTS, UNITS=q.UNITS, PERIODS=q.PERIODS, static_url=static_url, ROOT=mount.ROOT,
                        ERA_KINDS=era_rules.KINDS, POSTING_URL=settings.posting_app_url.rstrip("/"),
                        CURATOR_URL=settings.curator_app_url.rstrip("/"), ADJ=insight_emotions.ADJECTIVES)
 
@@ -130,12 +132,12 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
     # Registered first so it runs second: a wrong Host is refused before it is asked to log in.
     @app.middleware("http")
     async def _login_required(request: Request, call_next):
-        path = request.url.path
+        path = mount.route_path(request)
         if path in OPEN_PATHS or path.startswith("/static/") or logged_in(request):
             return await call_next(request)
         if request.method in ("GET", "HEAD"):
             here = path + (f"?{request.url.query}" if request.url.query else "")
-            return RedirectResponse(f"/login?{urlencode({'next': here})}", status_code=303)
+            return RedirectResponse(mount.url(f"/login?{urlencode({'next': mount.url(here)})}"), status_code=303)
         return PlainTextResponse("Log in first.", status_code=401)  # a redirected POST would lose its form
 
     @app.middleware("http")
@@ -170,9 +172,12 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
         return value if value.startswith("/") and not value.startswith("//") and "\\" not in value else "/"
 
     def redirect(where: str, **flash: str) -> RedirectResponse:
+        # The message goes before any #anchor: after it, it was part of the fragment and the
+        # page never saw it ("/admin#keys?error=...").
+        where, _, anchor = where.partition("#")
         if flash:
             where += ("&" if "?" in where else "?") + urlencode({k: v for k, v in flash.items() if v})
-        return RedirectResponse(where, status_code=303)
+        return RedirectResponse(mount.url(where + (f"#{anchor}" if anchor else "")), status_code=303)
 
     def page(request: Request, name: str, http_status: int = 200, **context: Any) -> HTMLResponse:
         context.setdefault("msg", request.query_params.get("msg"))
@@ -241,7 +246,7 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
             """This page's address with some values changed (None removes one)."""
             merged = {k: v for k, v in params.items() if k not in changes}
             merged.update({k: v for k, v in changes.items() if v not in (None, "")})
-            return path + ("?" + urlencode(merged) if merged else "")
+            return mount.url(path + ("?" + urlencode(merged) if merged else ""))
         return link
 
     def annotate(chart: charts.LineChart, spans: list, eras: list[era_rules.Era]) -> None:
@@ -714,7 +719,8 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
                     counted=sum(1 for t in tests if t.counted), excluded=sum(1 for t in tests if t.excluded),
                     PLATFORM_NAMES=names, MIN_RESULTS=abtests.MIN_RESULTS, P_CALL=abtests.P_CALL,
                     result_line=abtests.result_line,
-                    posting_app_url=settings.posting_app_url.rstrip("/") if settings.posting_app_url else "")
+                    # None hides the link; "" is the hub's own root, where posting is.
+                    posting_app_url=settings.posting_app_url.rstrip("/") if settings.posting_app_url else None)
 
     # ---- shows ----------------------------------------------------------------
 
@@ -877,4 +883,5 @@ def create_app(settings: Settings, *, engine: AsyncEngine | None = None,
     async def not_found(request: Request, exc) -> Response:
         return page(request, "missing.html", 404, what="There is no page here.")
 
+    app.add_middleware(mount.RootPathMiddleware)  # added last, so outermost: before the guards
     return app

@@ -23,7 +23,7 @@
       </td>
       <td>{{ source.source_type }}</td>
       <td colspan="3">
-        <form method="post" action="/sources/{{ source.id }}/update" class="inline-form">
+        <form method="post" action="{{ ROOT() }}/sources/{{ source.id }}/update" class="inline-form">
           {% if source.source_type == 'rss' %}
           <input type="url" name="target" value="{{ (source.config or {}).get('url', '') }}" aria-label="Feed URL">
           {% elif source.source_type in ('search', 'newsapi') %}
@@ -42,7 +42,7 @@
       <td>
         <details class="delete">
           <summary class="btn btn-ghost btn-sm">Delete</summary>
-          <form method="post" action="/sources/{{ source.id }}/delete">
+          <form method="post" action="{{ ROOT() }}/sources/{{ source.id }}/delete">
             {% if article_counts.get(source.id) %}
             <label class="check"><input type="checkbox" name="confirm"> Also delete its {{ article_counts.get(source.id) }} articles, with their scores and ratings</label>
             {% else %}
@@ -59,7 +59,7 @@
   </tbody>
 </table>
 
-<form method="post" action="/sources/add" class="card add-form">
+<form method="post" action="{{ ROOT() }}/sources/add" class="card add-form">
   <h2>Add a source</h2>
   <label>Name <input type="text" name="name" required maxlength="255"></label>
   <label>Type
@@ -84,7 +84,7 @@
     <tr>
       <td><strong>{{ topic.name }}</strong></td>
       <td colspan="4">
-        <form method="post" action="/topics/{{ topic.id }}/update" class="inline-form">
+        <form method="post" action="{{ ROOT() }}/topics/{{ topic.id }}/update" class="inline-form">
           <input type="text" name="category" value="{{ topic.category or '' }}" placeholder="Category" aria-label="Category" class="short">
           <input type="text" name="description" value="{{ topic.description or '' }}" placeholder="Description" aria-label="Description">
           <input type="text" name="keywords" value="{{ (topic.keywords or []) | join(', ') }}" placeholder="Keywords" aria-label="Keywords">
@@ -95,7 +95,7 @@
         </form>
       </td>
       <td>
-        <form method="post" action="/topics/{{ topic.id }}/delete">
+        <form method="post" action="{{ ROOT() }}/topics/{{ topic.id }}/delete">
           <button type="submit" class="btn btn-ghost btn-sm">Delete</button>
         </form>
       </td>
@@ -106,7 +106,7 @@
   </tbody>
 </table>
 
-<form method="post" action="/topics/add" class="card add-form">
+<form method="post" action="{{ ROOT() }}/topics/add" class="card add-form">
   <h2>Add a topic</h2>
   <label>Name <input type="text" name="name" required maxlength="255"></label>
   <label>Category <input type="text" name="category" maxlength="100"></label>

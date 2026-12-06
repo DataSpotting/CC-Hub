@@ -2,7 +2,7 @@
 {% from "_macros.html" import periods, line_chart, hbars, kind, units %}
 {% block title %}{{ v.title }} · CypherMetrics{% endblock %}
 {% block content %}
-<p class="small"><a href="/videos">← Videos</a></p>
+<p class="small"><a href="{{ ROOT() }}/videos">← Videos</a></p>
 <div class="head">
   <div>
     <h1>{{ v.title }}</h1>
@@ -17,7 +17,7 @@
     <div class="delta">public count, {{ v.lifetime.taken_at|local if v.lifetime else "–" }}</div></div>
   <div class="tile"><div class="label">Likes</div><div class="value">{{ (v.lifetime.likes if v.lifetime else none)|compact }}</div></div>
   <div class="tile"><div class="label">Comments</div><div class="value">{{ (v.lifetime.comments if v.lifetime else none)|compact }}</div>
-    {% if comment_count %}<div class="delta"><a href="/comments?where=youtube&period=all">{{ comment_count|full }} read here</a></div>{% endif %}</div>
+    {% if comment_count %}<div class="delta"><a href="{{ ROOT() }}/comments?where=youtube&period=all">{{ comment_count|full }} read here</a></div>{% endif %}</div>
   <div class="tile"><div class="label">Thumbnail impressions, {{ w.label|lower if w else "" }}</div>
     <div class="value">{{ totals.impressions|compact if totals.impressions else "–" }}</div>
     <div class="delta">{% if totals.ctr is not none %}{{ (totals.ctr * 100)|full(1) }}% clicked through{% else %}no reach report for these days yet{% endif %}</div></div>

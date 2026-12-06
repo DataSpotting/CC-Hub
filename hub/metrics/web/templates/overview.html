@@ -12,7 +12,7 @@
 <div class="filters">{{ periods(period, "/", extra, eras, era) }}</div>
 
 {% if not yt %}
-<div class="card"><p>No YouTube data yet. It appears after the first pull; see the <a href="/admin">admin page</a>.</p></div>
+<div class="card"><p>No YouTube data yet. It appears after the first pull; see the <a href="{{ ROOT() }}/admin">admin page</a>.</p></div>
 {% else %}
 {% set label = w.length_label if w else "" %}
 <div class="tiles">
@@ -48,12 +48,12 @@
 
 <div class="grid two">
   <div class="card">
-    <div class="head"><h2>Top videos, {{ w.label if era else (w.label|lower if w else "") }}</h2><a class="small" href="/videos?{{ 'era=' ~ era.id if era else 'period=' ~ period }}">All videos</a></div>
+    <div class="head"><h2>Top videos, {{ w.label if era else (w.label|lower if w else "") }}</h2><a class="small" href="{{ ROOT() }}/videos?{{ 'era=' ~ era.id if era else 'period=' ~ period }}">All videos</a></div>
     {% if top %}
     <div class="table-wrap"><table>
       <thead><tr><th>Video</th><th class="num">Views</th><th class="num">Hours</th></tr></thead>
       <tbody>{% for v in top %}
-        <tr><td class="title"><a href="/videos/{{ v.key }}">{{ v.title }}</a><br>{{ kind(v.kind) }}</td>
+        <tr><td class="title"><a href="{{ ROOT() }}/videos/{{ v.key }}">{{ v.title }}</a><br>{{ kind(v.kind) }}</td>
             <td class="num">{{ v.views|full }}</td><td class="num">{{ v.hours|full(1) }}</td></tr>
       {% endfor %}</tbody>
     </table></div>
@@ -61,7 +61,7 @@
   </div>
 
   <div class="card">
-    <div class="head"><h2>Followers and interactions, by platform</h2><a class="small" href="/posts?period={{ period }}">Posts</a></div>
+    <div class="head"><h2>Followers and interactions, by platform</h2><a class="small" href="{{ ROOT() }}/posts?period={{ period }}">Posts</a></div>
     {% if social %}
     <h3>Followers</h3>
     <div class="table-wrap"><table>
@@ -89,5 +89,5 @@
 </div>
 {% endif %}
 
-<p class="note">Last complete pulls: posting {{ status.complete.get('posting')|local }}, YouTube {{ status.complete.get('youtube')|local }}. <a href="/admin#pulls">Pull details</a></p>
+<p class="note">Last complete pulls: posting {{ status.complete.get('posting')|local }}, YouTube {{ status.complete.get('youtube')|local }}. <a href="{{ ROOT() }}/admin#pulls">Pull details</a></p>
 {% endblock %}

@@ -36,6 +36,8 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from hub.core import mount
+from hub.core.mount import ROOT, RootPathMiddleware, route_path
 from hub.curator import (
     ab,
     auth,
@@ -158,11 +160,12 @@ def static_url(path: str) -> str:
     try:
         version = int((STATIC_DIR / path).stat().st_mtime)
     except OSError:
-        return f"/static/{path}"
-    return f"/static/{path}?v={version}"
+        return mount.url(f"/static/{path}")
+    return mount.url(f"/static/{path}?v={version}")
 
 
 templates.env.globals["static_url"] = static_url
+templates.env.globals["ROOT"] = ROOT
 templates.env.globals["REASON_GROUPS"] = REASON_GROUPS
 templates.env.globals["TONE_GROUPS"] = tones.GROUPS
 templates.env.globals["DEFAULT_TONE"] = tones.DEFAULT_TONE
@@ -224,6 +227,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="News Curator", lifespan=lifespan, docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+app.add_middleware(RootPathMiddleware)  # last added is outermost: before the guards below
 app.include_router(export.router)
 
 
@@ -254,14 +258,14 @@ def _logged_in(request: Request) -> bool:
 # wrong Host is refused before it is asked to log in.
 @app.middleware("http")
 async def _login_required(request: Request, call_next):
-    path = request.url.path
+    path = route_path(request)
     # The export carries its own token (the metrics app runs unattended); its route checks it.
     if (not get_settings().login_enabled or path in OPEN_PATHS
             or path.startswith((export.PREFIX, "/static/")) or _logged_in(request)):
         return await call_next(request)
     if request.method in ("GET", "HEAD") and not path.startswith("/api/"):
         here = path + (f"?{request.url.query}" if request.url.query else "")
-        return RedirectResponse(f"/login?{urlencode({'next': here})}", status_code=303)
+        return RedirectResponse(mount.url(f"/login?{urlencode({'next': mount.url(here)})}"), status_code=303)
     # A form or a script's call is never redirected: a POST would be lost on
     # the way, and a script wants a status, not a login page.
     return PlainTextResponse("Log in first.", status_code=401)
@@ -275,7 +279,7 @@ async def _local_only(request: Request, call_next):
     # The metrics app calls the export by its Docker name (curator:8001). The Host check is a guard
     # against browsers (DNS rebinding); a request that carries the export's token is not a browser
     # page reading answers it should not, so it need not be listed in CURATOR_ALLOWED_HOSTS.
-    if request.method == "GET" and request.url.path.startswith(export.PREFIX) and export.token_ok(request):
+    if request.method == "GET" and route_path(request).startswith(export.PREFIX) and export.token_ok(request):
         return await call_next(request)
     # Other hosts only with a login: they are how the page is reached from
     # other machines. Matched whole, port included, as the browser sends it.
@@ -362,8 +366,7 @@ def _redirect(target: str, *, msg: str | None = None, error: str | None = None,
         query.append(("msg", msg))
     if error:
         query.append(("error", error))
-    url = urlunsplit(("", "", parts.path, urlencode(query), anchor or ""))
-    return RedirectResponse(url, status_code=303)
+    return RedirectResponse(mount.url(urlunsplit(("", "", parts.path, urlencode(query), anchor or ""))), status_code=303)
 
 
 def _int_or_none(raw) -> int | None:
@@ -448,7 +451,7 @@ async def index(request: Request, db: AsyncSession = Depends(database.get_db)):
     for_you_status = await foryou.status(db) if filters.for_you else None
     topics = (await db.scalars(select(Topic).order_by(Topic.name))).all()
     scheduler: CuratorScheduler = request.app.state.scheduler
-    here = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+    here = route_path(request) + (f"?{request.url.query}" if request.url.query else "")
     settings = get_settings()
     now = utcnow()
     last_done = await get_state(db, score_window.LAST_DONE_KEY)
@@ -592,7 +595,7 @@ async def login_page(request: Request):
     q = request.query_params
     back = _safe_next(q.get("next"))
     if not get_settings().login_enabled or _logged_in(request):
-        return RedirectResponse(back, status_code=303)
+        return RedirectResponse(mount.url(back), status_code=303)
     return templates.TemplateResponse(
         request, "login.html", {"next": back, "msg": q.get("msg"), "error": q.get("error")}
     )
@@ -943,7 +946,7 @@ async def ratings_page(request: Request, db: AsyncSession = Depends(database.get
     results = (
         await rating_queries.search_outlets(db, find) if finder_source is not None and find else []
     )
-    here = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+    here = route_path(request) + (f"?{request.url.query}" if request.url.query else "")
     return templates.TemplateResponse(
         request,
         "ratings.html",

@@ -207,7 +207,7 @@ document.querySelectorAll('details.model-trial').forEach(function (box) {
   function loadModels() {
     if (loaded) return;
     loaded = true;
-    fetch('/api/ollama-models').then(function (r) { return r.json(); }).then(function (data) {
+    fetch((document.body.dataset.root || '') + '/api/ollama-models').then(function (r) { return r.json(); }).then(function (data) {
       list.textContent = '';
       if (data.error) { list.appendChild(el('span', 'error-text', data.error)); loaded = false; return; }
       if (!data.models.length) { list.appendChild(el('span', 'muted', 'Ollama has no models installed.')); return; }

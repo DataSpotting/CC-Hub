@@ -11,11 +11,11 @@
   </div>
 </div>
 <div class="filters"><div class="seg" role="group" aria-label="Published in">
-  {%- for key, (label, _) in PERIODS.items() %}<a href="/retention?period={{ key }}" {% if key == period %}aria-current="true"{% endif %}>{{ label if key != "all" else "All videos" }}</a>{% endfor %}
+  {%- for key, (label, _) in PERIODS.items() %}<a href="{{ ROOT() }}/retention?period={{ key }}" {% if key == period %}aria-current="true"{% endif %}>{{ label if key != "all" else "All videos" }}</a>{% endfor %}
 </div></div>
 
 {% if not yt %}
-<div class="card"><p>No YouTube data yet. It appears after the first pull; see the <a href="/admin">admin page</a>.</p></div>
+<div class="card"><p>No YouTube data yet. It appears after the first pull; see the <a href="{{ ROOT() }}/admin">admin page</a>.</p></div>
 {% else %}
 
 <h2 class="section">Audience retention, overall</h2>
@@ -45,11 +45,11 @@
   <div class="grid two">
     <div><h3>{{ "Holding best" if o.ranked else "Every one" }}</h3>
       <table class="small"><thead><tr><th>{{ KIND_ONE[k] }}</th><th class="num">Length</th><th class="num">Watching {{ label }}</th></tr></thead><tbody>
-      {% for r in o.best %}<tr><td><a href="/videos/{{ r.key }}">{{ r.title }}</a></td><td class="num">{{ r.duration|duration }}</td><td class="num">{{ r[o.key]|full(0) }}%</td></tr>{% endfor %}
+      {% for r in o.best %}<tr><td><a href="{{ ROOT() }}/videos/{{ r.key }}">{{ r.title }}</a></td><td class="num">{{ r.duration|duration }}</td><td class="num">{{ r[o.key]|full(0) }}%</td></tr>{% endfor %}
       </tbody></table></div>
     {% if o.weakest %}<div><h3>Losing most</h3>
       <table class="small"><thead><tr><th>{{ KIND_ONE[k] }}</th><th class="num">Length</th><th class="num">Watching {{ label }}</th></tr></thead><tbody>
-      {% for r in o.weakest %}<tr><td><a href="/videos/{{ r.key }}">{{ r.title }}</a></td><td class="num">{{ r.duration|duration }}</td><td class="num">{{ r[o.key]|full(0) }}%</td></tr>{% endfor %}
+      {% for r in o.weakest %}<tr><td><a href="{{ ROOT() }}/videos/{{ r.key }}">{{ r.title }}</a></td><td class="num">{{ r.duration|duration }}</td><td class="num">{{ r[o.key]|full(0) }}%</td></tr>{% endfor %}
       </tbody></table></div>{% endif %}
   </div>
   <p class="note">From each video's latest retention curve (organic views). {{ KIND_LONG[k] }} are judged at {{ o.seconds }} seconds, when a viewer decides whether to stay;

@@ -64,8 +64,9 @@ class Settings(BaseSettings):
     #: Most pages of 100 comment threads a run (50 quota units at most).
     youtube_comment_pages: int = 50
 
-    # --- The posting app, pulled from over the internal network.
-    posting_url: str = "http://posting-app:8080"
+    # --- The posting part, pulled over HTTP until phase 4 reads its tables directly. In the hub
+    # that is the process itself, on uvicorn's own port inside the container.
+    posting_url: str = "http://127.0.0.1:8080"
     #: The posting app's METRICS_API_TOKEN, which in the hub's one env file is simply that.
     #: POSTING_API_TOKEN still works. Blank: pulling is off.
     posting_api_token: str = Field("", validation_alias=AliasChoices("METRICS_API_TOKEN", "POSTING_API_TOKEN"))
@@ -78,8 +79,8 @@ class Settings(BaseSettings):
     #: Comments are read again at each of a post's checkpoints, the last at 30 days.
     comments_reread_days: int = 35
 
-    # --- The curator, pulled from over the posting stack's internal network (its Docker name).
-    curator_url: str = "http://curator:8001"
+    # --- The curator part, likewise: the process itself, under its mount prefix.
+    curator_url: str = "http://127.0.0.1:8080/curator"
     #: The curator's METRICS_API_TOKEN. Never read as CURATOR_API_TOKEN: in the hub's one env file
     #: that is the curator's key to the posting app, a different token. Blank: pulling is off.
     curator_api_token: str = Field("", validation_alias=AliasChoices("METRICS_API_TOKEN"))
@@ -99,10 +100,10 @@ class Settings(BaseSettings):
     metrics_allowed_hosts: str = ""
     web_host: str = "127.0.0.1"
     web_port: int = 8002
-    #: The other two apps, linked from the header (blank hides the link). The posting app is
-    #: reached anywhere through Cloudflare; the curator, like this page, on the home network.
-    posting_app_url: str = "https://post.cypherreport.com"
-    curator_app_url: str = "http://192.168.1.208:8001"
+    #: The other two parts, linked from the header (blank hides the link): in the hub, the
+    #: same site, posting at the root and the curator under /curator.
+    posting_app_url: str = "/"
+    curator_app_url: str = "/curator"
 
     @field_validator("app_timezone")
     @classmethod

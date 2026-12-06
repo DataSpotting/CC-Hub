@@ -321,7 +321,7 @@ async def test_the_curator_token_is_checked_against_the_curator_before_it_is_sav
     engine = make_engine(s)
 
     def fake_curator(request):
-        ok = request.headers.get("authorization") == "Bearer good-curator-token" and request.url.path == "/api/export/ping"
+        ok = request.headers.get("authorization") == "Bearer good-curator-token" and request.url.path == "/curator/api/export/ping"  # the hub's curator, under its prefix
         return httpx.Response(200, json={"ok": True}) if ok else httpx.Response(401, text="wrong token")
 
     app = create_app(s, engine=engine, youtube_transport=httpx.MockTransport(FakeGoogle().handle),

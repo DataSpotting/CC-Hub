@@ -14,6 +14,8 @@ from typing import Any
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from hub.core import mount
+
 #: The period choices: query value -> (label, days; None = everything).
 PERIODS: dict[str, tuple[str, int | None]] = {
     "7": ("7 days", 7), "28": ("28 days", 28), "90": ("90 days", 90), "365": ("12 months", 365), "all": ("All time", None),
@@ -546,7 +548,7 @@ async def comment_rows(conn: AsyncConnection, since: datetime, until: datetime, 
             "published_at": r.published_at, "likes": r.likes, "own": bool(r.own), "where": r.source_name,
             "title": label or r.item_key, "url": r.url or (f"https://www.youtube.com/watch?v={r.item_key}" if youtube else None),
             # A video opens its page here; a post opens on its platform.
-            "link": f"/videos/{r.item_key}" if youtube else r.url,
+            "link": mount.url(f"/videos/{r.item_key}") if youtube else r.url,
         })
     return out
 

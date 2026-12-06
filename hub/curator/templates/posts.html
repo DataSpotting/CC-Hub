@@ -15,10 +15,10 @@
   {% endif %}
   <nav class="tabs">
     {% for name, label in [("drafts", "Drafts"), ("scheduled", "Scheduled"), ("sent", "Sent"), ("rejected", "Rejected")] %}
-    <a href="/posts?tab={{ name }}" class="{{ 'active' if tab == name }}">{{ label }} <span class="muted">{{ tab_counts[name] }}</span></a>
+    <a href="{{ ROOT() }}/posts?tab={{ name }}" class="{{ 'active' if tab == name }}">{{ label }} <span class="muted">{{ tab_counts[name] }}</span></a>
     {% endfor %}
     {% if tab in ('sent', 'scheduled') %}
-    <form method="post" action="/posts/refresh" class="inline-form"><input type="hidden" name="tab" value="{{ tab }}"><button type="submit" class="btn btn-ghost btn-sm">Refresh status</button></form>
+    <form method="post" action="{{ ROOT() }}/posts/refresh" class="inline-form"><input type="hidden" name="tab" value="{{ tab }}"><button type="submit" class="btn btn-ghost btn-sm">Refresh status</button></form>
     {% endif %}
   </nav>
 </div>
@@ -26,7 +26,7 @@
 {% if tab == 'drafts' %}
 <details class="style-note">
   <summary>Your style note <span class="muted">— {{ 'rules every draft and summary follows' if style_note else 'none yet: add rules the model should always follow' }}</span></summary>
-  <form method="post" action="/settings/style-note">
+  <form method="post" action="{{ ROOT() }}/settings/style-note">
     <p class="small muted">Plain rules in your own words, one per line, e.g. "Say Texans, not residents", "Never 'slams' or 'blasts'", "End on what happens next".
       They go into every draft and summary prompt, beside your 20 most recent approved posts of the same kind (and, for a summary, the same tone).</p>
     <textarea name="style_note" rows="5" maxlength="{{ max_style_note }}">{{ style_note }}</textarea>
@@ -62,7 +62,7 @@
       {% if post.last_error %}<p class="flash flash-err">{{ post.last_error }}</p>{% endif %}
 
       {% if post.status == 'draft' %}
-      <form method="post" action="/posts/{{ post.id }}/save" class="draft-edit" enctype="multipart/form-data">
+      <form method="post" action="{{ ROOT() }}/posts/{{ post.id }}/save" class="draft-edit" enctype="multipart/form-data">
         <label class="wide">What it is
           <select name="kind" data-post-kind>
             {% for key, label in post_kinds.items() %}
@@ -141,9 +141,9 @@
           <div class="thumb-strip">
             {% for image in card.images %}
             <figure>
-              <img src="/posts/{{ post.id }}/images/{{ image.file }}" alt="Attached photo {{ loop.index }}">
+              <img src="{{ ROOT() }}/posts/{{ post.id }}/images/{{ image.file }}" alt="Attached photo {{ loop.index }}">
               <figcaption class="small muted">Photo {{ loop.index }}</figcaption>
-              <button type="submit" formaction="/posts/{{ post.id }}/images/{{ image.file }}/delete" formnovalidate
+              <button type="submit" formaction="{{ ROOT() }}/posts/{{ post.id }}/images/{{ image.file }}/delete" formnovalidate
                       aria-label="Remove photo {{ loop.index }}" title="Remove">×</button>
             </figure>
             {% endfor %}
@@ -191,7 +191,7 @@
         </fieldset>
         <div class="run-buttons">
           <button type="submit" class="btn btn-ghost btn-sm">Save</button>
-          <button type="submit" formaction="/posts/{{ post.id }}/check" class="btn btn-ghost btn-sm">Check</button>
+          <button type="submit" formaction="{{ ROOT() }}/posts/{{ post.id }}/check" class="btn btn-ghost btn-sm">Check</button>
           {% set shown = (post.text or post.headline or '') %}
           {% set meme_url = compose_url("meme", words=(post.headline or shown), text=shown, link=(post.link or (article.url if article else '')), credit=(article.source.credit if article else '')) if shown else '' %}
           {% if meme_url %}
@@ -199,12 +199,12 @@
           <button type="button" class="btn btn-ghost btn-sm" data-maker="{{ compose_url('card', words=(post.headline or shown), text=shown, link=(post.link or (article.url if article else '')), credit=(article.source.credit if article else ''), send_back=True) }}" title="Opens the posting app's quote card maker with this post's words in it; the finished card is added to this draft's photos">Make a quote card</button>
           {% endif %}
           {% if card.kind != 'commentary' %}
-          <button type="submit" formaction="/posts/{{ post.id }}/redraft" class="btn btn-ghost btn-sm" formnovalidate>Redraft</button>
+          <button type="submit" formaction="{{ ROOT() }}/posts/{{ post.id }}/redraft" class="btn btn-ghost btn-sm" formnovalidate>Redraft</button>
           {% endif %}
-          <button type="submit" formaction="/posts/{{ post.id }}/approve" class="btn btn-primary btn-sm">Approve &amp; post now</button>
+          <button type="submit" formaction="{{ ROOT() }}/posts/{{ post.id }}/approve" class="btn btn-primary btn-sm">Approve &amp; post now</button>
         </div>
         {% if card.kind != 'commentary' and post.article %}
-        <details class="wide model-trial" data-trial-url="/posts/{{ post.id }}/try-model">
+        <details class="wide model-trial" data-trial-url="{{ ROOT() }}/posts/{{ post.id }}/try-model">
           <summary>Try other models</summary>
           <p class="muted small">Pick installed models; each writes this draft in turn and its version appears here as it finishes. Nothing is saved until you use one and press Save. A model's first answer includes loading time.</p>
           <div data-trial-models class="trial-models"><span class="muted">Loading the installed models…</span></div>
@@ -218,9 +218,9 @@
         <fieldset class="schedule wide">
           <legend>Or schedule it <span class="muted">— approves it for later</span></legend>
           <input type="datetime-local" name="scheduled_for" min="{{ schedule_min }}" aria-label="Date and time">
-          <button type="submit" formaction="/posts/{{ post.id }}/schedule" name="when" value="exact" class="btn btn-sm">Schedule</button>
+          <button type="submit" formaction="{{ ROOT() }}/posts/{{ post.id }}/schedule" name="when" value="exact" class="btn btn-sm">Schedule</button>
           {% for key, label in quick_picks.items() %}
-          <button type="submit" formaction="/posts/{{ post.id }}/schedule" name="when" value="{{ key }}" class="btn btn-ghost btn-sm" formnovalidate>{{ label }}</button>
+          <button type="submit" formaction="{{ ROOT() }}/posts/{{ post.id }}/schedule" name="when" value="{{ key }}" class="btn btn-ghost btn-sm" formnovalidate>{{ label }}</button>
           {% endfor %}
         </fieldset>
         {% if post.ab %}
@@ -229,9 +229,9 @@
           <p class="small muted">Its twin is <a href="#p{{ post.ab.twin_id }}">post #{{ post.ab.twin_id }}</a>{% if post.ab.expectation %}; you expect: {{ post.ab.expectation }}{% endif %}.
             Schedule both together: the first at the time picked above, the other some hours later. Which version goes first alternates from test to test.</p>
           <label>Hours between them <input type="number" name="ab_gap_hours" min="1" max="48" value="{{ ab_gap }}"></label>
-          <button type="submit" formaction="/posts/{{ post.id }}/ab/schedule" name="when" value="exact" class="btn btn-sm">Schedule both from the time above</button>
+          <button type="submit" formaction="{{ ROOT() }}/posts/{{ post.id }}/ab/schedule" name="when" value="exact" class="btn btn-sm">Schedule both from the time above</button>
           {% for key, label in quick_picks.items() %}
-          <button type="submit" formaction="/posts/{{ post.id }}/ab/schedule" name="when" value="{{ key }}" class="btn btn-ghost btn-sm" formnovalidate>Both from {{ label|lower }}</button>
+          <button type="submit" formaction="{{ ROOT() }}/posts/{{ post.id }}/ab/schedule" name="when" value="{{ key }}" class="btn btn-ghost btn-sm" formnovalidate>Both from {{ label|lower }}</button>
           {% endfor %}
         </fieldset>
         {% else %}
@@ -243,13 +243,13 @@
           <label>How to reword it (wording tests) <select name="ab_style">{% for key, s in ab_styles.items() %}<option value="{{ key }}">{{ s[0] }}</option>{% endfor %}</select></label>
           <label class="wide">What do you expect, and why? <textarea name="ab_expectation" rows="2" maxlength="2000"></textarea></label>
           <label class="wide">Test name <span class="muted">(optional)</span> <input type="text" name="ab_name" maxlength="200"></label>
-          <button type="submit" formaction="/posts/{{ post.id }}/ab" class="btn btn-sm">Make the other version</button>
+          <button type="submit" formaction="{{ ROOT() }}/posts/{{ post.id }}/ab" class="btn btn-sm">Make the other version</button>
         </details>
         {% endif %}
       </form>
       <details class="rate">
         <summary>Reject</summary>
-        <form method="post" action="/posts/{{ post.id }}/reject" class="rate-form">
+        <form method="post" action="{{ ROOT() }}/posts/{{ post.id }}/reject" class="rate-form">
           <label class="wide">Why reject? <textarea name="reason" rows="2" maxlength="2000"></textarea></label>
           {{ reason_picker("If the story isn't worth posting, why?", hint="recorded with the low rating") }}
           <label class="check"><input type="checkbox" name="not_newsworthy"> The story isn't worth posting (also records a low rating)</label>
@@ -270,7 +270,7 @@
       {% if card.images %}
       <div class="thumb-strip">
         {% for image in card.images %}
-        <figure><img src="/posts/{{ post.id }}/images/{{ image.file }}" alt="Attached photo {{ loop.index }}"></figure>
+        <figure><img src="{{ ROOT() }}/posts/{{ post.id }}/images/{{ image.file }}" alt="Attached photo {{ loop.index }}"></figure>
         {% endfor %}
       </div>
       {% endif %}
@@ -309,20 +309,20 @@
       {% endif %}
       <div class="run-buttons">
         {% if post.status == 'approved' %}
-        <form method="post" action="/posts/{{ post.id }}/retry"><button type="submit" class="btn btn-primary btn-sm">Send now</button></form>
+        <form method="post" action="{{ ROOT() }}/posts/{{ post.id }}/retry"><button type="submit" class="btn btn-primary btn-sm">Send now</button></form>
         {% endif %}
         {% if post.status in ('approved', 'queued') %}
-        <form method="post" action="/posts/{{ post.id }}/cancel"><button type="submit" class="btn btn-ghost btn-sm">Cancel</button></form>
+        <form method="post" action="{{ ROOT() }}/posts/{{ post.id }}/cancel"><button type="submit" class="btn btn-ghost btn-sm">Cancel</button></form>
         {% endif %}
       </div>
       {% if post.status == 'scheduled' %}
-      <form method="post" action="/posts/{{ post.id }}/reschedule" class="schedule">
+      <form method="post" action="{{ ROOT() }}/posts/{{ post.id }}/reschedule" class="schedule">
         <input type="datetime-local" name="scheduled_for" value="{{ local_input(post.scheduled_for) }}" min="{{ schedule_min }}" aria-label="New date and time">
         <button type="submit" name="when" value="exact" class="btn btn-sm">Change time</button>
         {% for key, label in quick_picks.items() %}
         <button type="submit" name="when" value="{{ key }}" class="btn btn-ghost btn-sm" formnovalidate>{{ label }}</button>
         {% endfor %}
-        <button type="submit" formaction="/posts/{{ post.id }}/cancel" class="btn btn-ghost btn-sm" title="Withdraws it from the droplet and puts it back in Drafts">Cancel &amp; back to drafts</button>
+        <button type="submit" formaction="{{ ROOT() }}/posts/{{ post.id }}/cancel" class="btn btn-ghost btn-sm" title="Withdraws it from the droplet and puts it back in Drafts">Cancel &amp; back to drafts</button>
       </form>
       {% endif %}
       {% endif %}

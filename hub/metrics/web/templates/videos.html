@@ -17,18 +17,18 @@
 <div class="filters">
   {{ periods(period, "/videos", extra, eras, era) }}
   <div class="seg" role="group" aria-label="Kind">
-    <a href="/videos?{{ when }}&sort={{ sort }}{{ sh }}" {% if not kind %}aria-current="true"{% endif %}>All</a>
-    <a href="/videos?{{ when }}&kind=short&sort={{ sort }}{{ sh }}" {% if kind == "short" %}aria-current="true"{% endif %}>Shorts</a>
-    <a href="/videos?{{ when }}&kind=video&sort={{ sort }}{{ sh }}" {% if kind == "video" %}aria-current="true"{% endif %}>Videos</a>
-    <a href="/videos?{{ when }}&kind=live&sort={{ sort }}{{ sh }}" {% if kind == "live" %}aria-current="true"{% endif %}>Live</a>
+    <a href="{{ ROOT() }}/videos?{{ when }}&sort={{ sort }}{{ sh }}" {% if not kind %}aria-current="true"{% endif %}>All</a>
+    <a href="{{ ROOT() }}/videos?{{ when }}&kind=short&sort={{ sort }}{{ sh }}" {% if kind == "short" %}aria-current="true"{% endif %}>Shorts</a>
+    <a href="{{ ROOT() }}/videos?{{ when }}&kind=video&sort={{ sort }}{{ sh }}" {% if kind == "video" %}aria-current="true"{% endif %}>Videos</a>
+    <a href="{{ ROOT() }}/videos?{{ when }}&kind=live&sort={{ sort }}{{ sh }}" {% if kind == "live" %}aria-current="true"{% endif %}>Live</a>
   </div>
   {% if shows %}<div class="seg" role="group" aria-label="Show">
-    <a href="/videos?{{ when }}{{ '&kind=' ~ kind if kind else '' }}&sort={{ sort }}" {% if not show %}aria-current="true"{% endif %}>Any show</a>
-    {% for sh in shows %}<a href="/videos?{{ when }}{{ '&kind=' ~ kind if kind else '' }}&sort={{ sort }}&show={{ sh.id }}" {% if show and show.id == sh.id %}aria-current="true"{% endif %}>{{ sh.name }}</a>{% endfor %}
+    <a href="{{ ROOT() }}/videos?{{ when }}{{ '&kind=' ~ kind if kind else '' }}&sort={{ sort }}" {% if not show %}aria-current="true"{% endif %}>Any show</a>
+    {% for sh in shows %}<a href="{{ ROOT() }}/videos?{{ when }}{{ '&kind=' ~ kind if kind else '' }}&sort={{ sort }}&show={{ sh.id }}" {% if show and show.id == sh.id %}aria-current="true"{% endif %}>{{ sh.name }}</a>{% endfor %}
   </div>{% endif %}
   <div class="seg" role="group" aria-label="Order">
     {% for key, label in (("views", "Views in period"), ("lifetime", "Lifetime views"), ("published", "Newest")) %}
-    <a href="/videos?{{ when }}{{ '&kind=' ~ kind if kind else '' }}&sort={{ key }}{{ sh }}" {% if sort == key %}aria-current="true"{% endif %}>{{ label }}</a>
+    <a href="{{ ROOT() }}/videos?{{ when }}{{ '&kind=' ~ kind if kind else '' }}&sort={{ key }}{{ sh }}" {% if sort == key %}aria-current="true"{% endif %}>{{ label }}</a>
     {% endfor %}
   </div>
 </div>
@@ -41,7 +41,7 @@
     <tbody>
     {% for v in rows %}
       <tr>
-        <td class="title"><a href="/videos/{{ v.key }}">{{ v.title }}</a><br>{{ kind_tag(v.kind) }}
+        <td class="title"><a href="{{ ROOT() }}/videos/{{ v.key }}">{{ v.title }}</a><br>{{ kind_tag(v.kind) }}
           {% if v.show %}<span class="small muted"> · {{ v.show }}</span>{% endif %}
           {% if v.availability != "public" %}<span class="small muted"> · {{ v.availability }}</span>{% endif %}</td>
         <td class="small">{{ v.published|local("date") }}</td>

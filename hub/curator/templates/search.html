@@ -6,7 +6,7 @@
   Asks Google News, then GDELT (and NewsAPI if it has a key) — written as you would search Google:
   words, "phrases", OR, and -word to leave one out. Keep the ones you want and they join your articles to be scored and drafted from.
 </p>
-<form method="get" action="/search" class="filters">
+<form method="get" action="{{ ROOT() }}/search" class="filters">
   <label class="wide">Search for <input type="search" name="q" value="{{ query }}" required autofocus placeholder='"Federal Reserve" OR FOMC -crypto'></label>
   <label>From
     <select name="days">
@@ -21,7 +21,7 @@
 
 {% if query and not problem %}
   {% if results %}
-  <form method="post" action="/search/save">
+  <form method="post" action="{{ ROOT() }}/search/save">
     <input type="hidden" name="q" value="{{ query }}">
     <input type="hidden" name="days" value="{{ days }}">
     <p>{{ results | length }} results. <button type="submit" class="btn btn-primary btn-sm">Keep the ticked articles</button></p>
@@ -38,7 +38,7 @@
             <a href="{{ item.url }}" target="_blank" rel="noopener noreferrer"><strong>{{ item.title }}</strong></a>
           </label>
           <p class="meta">
-            {% if item.publisher %}<a class="agency" href="/?agency={{ item.publisher | urlencode }}&days=0">{{ item.publisher }}</a>{% endif %}
+            {% if item.publisher %}<a class="agency" href="{{ ROOT() }}/?agency={{ item.publisher | urlencode }}&days=0">{{ item.publisher }}</a>{% endif %}
             {% if item.published_at %}· {{ item.published_at.strftime('%Y-%m-%d %H:%M') }}{% endif %}
             {% if loop.index0 in stored %}· <span class="tag">already stored</span>{% endif %}
           </p>
@@ -51,7 +51,7 @@
   <div class="empty"><p>Nothing found for “{{ query }}” in that time.</p></div>
   {% endif %}
 
-  <form method="post" action="/sources/add" class="card add-form">
+  <form method="post" action="{{ ROOT() }}/sources/add" class="card add-form">
     <h2>Run this search every cycle</h2>
     <input type="hidden" name="source_type" value="search">
     <input type="hidden" name="target" value="{{ query }}">

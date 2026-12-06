@@ -9,11 +9,11 @@
     {% if trends_status.at %}Last fetched {{ trends_status.at[:16].replace('T', ' ') }} UTC.{% endif %}
   </p>
   <div class="tabs">
-    <a href="/trends?lens=news" class="{{ 'active' if lens == 'news' }}">News &amp; politics</a>
-    <a href="/trends?lens=local" class="{{ 'active' if lens == 'local' }}">Local</a>
-    <a href="/trends?lens=all" class="{{ 'active' if lens == 'all' }}">Everything</a>
-    <a href="/trends?lens=across" class="{{ 'active' if lens == 'across' }}">Across platforms</a>
-    <form method="post" action="/run/trends"><button type="submit" class="btn btn-ghost btn-sm">Fetch now</button></form>
+    <a href="{{ ROOT() }}/trends?lens=news" class="{{ 'active' if lens == 'news' }}">News &amp; politics</a>
+    <a href="{{ ROOT() }}/trends?lens=local" class="{{ 'active' if lens == 'local' }}">Local</a>
+    <a href="{{ ROOT() }}/trends?lens=all" class="{{ 'active' if lens == 'all' }}">Everything</a>
+    <a href="{{ ROOT() }}/trends?lens=across" class="{{ 'active' if lens == 'across' }}">Across platforms</a>
+    <form method="post" action="{{ ROOT() }}/run/trends"><button type="submit" class="btn btn-ghost btn-sm">Fetch now</button></form>
   </div>
 </div>
 
@@ -25,8 +25,8 @@
     <h2>{{ cluster.label }}</h2>
     <p class="muted">On {{ cluster.boards | length }} boards across {{ cluster.platforms }} platform{{ 's' if cluster.platforms != 1 }}
       <span class="trend-actions">
-        <a href="/?q={{ cluster.label | urlencode }}" title="Articles I have already pulled">mine</a>
-        <a href="/search?q={{ cluster.label | urlencode }}" title="Search the web for it">web</a>
+        <a href="{{ ROOT() }}/?q={{ cluster.label | urlencode }}" title="Articles I have already pulled">mine</a>
+        <a href="{{ ROOT() }}/search?q={{ cluster.label | urlencode }}" title="Search the web for it">web</a>
       </span>
     </p>
     <ul class="trends">
@@ -58,8 +58,8 @@
       {% if trend.detail %}<span class="muted">{{ trend.detail }}</span>{% endif %}
       {% if trend.volume %}<span class="muted">· {{ '{:,}'.format(trend.volume) }}</span>{% endif %}
       <span class="trend-actions">
-        <a href="/?q={{ trend.name | urlencode }}" title="Articles I have already pulled">mine</a>
-        <a href="/search?q={{ trend.name | urlencode }}" title="Search the web for it">web</a>
+        <a href="{{ ROOT() }}/?q={{ trend.name | urlencode }}" title="Articles I have already pulled">mine</a>
+        <a href="{{ ROOT() }}/search?q={{ trend.name | urlencode }}" title="Search the web for it">web</a>
       </span>
     </li>
     {% endfor %}

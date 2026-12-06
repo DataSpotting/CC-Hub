@@ -7,28 +7,28 @@
 <title>{% block title %}CypherMetrics{% endblock %}</title>
 <link rel="stylesheet" href="{{ static_url('app.css') }}">
 </head>
-<body>
+<body data-root="{{ ROOT() }}">
 {% if nav != "login" %}
 <header class="top"><div class="bar">
-  <a class="brand" href="/">CypherMetrics</a>
+  <a class="brand" href="{{ ROOT() }}/">CypherMetrics</a>
   <nav class="main" aria-label="Pages">
-    <a href="/" {% if nav == "overview" %}aria-current="page"{% endif %}>Overview</a>
-    <a href="/videos" {% if nav == "videos" %}aria-current="page"{% endif %}>Videos</a>
-    <a href="/retention" {% if nav == "retention" %}aria-current="page"{% endif %}>Retention</a>
-    <a href="/titles" {% if nav == "titles" %}aria-current="page"{% endif %}>Titles</a>
-    <a href="/shows" {% if nav == "shows" %}aria-current="page"{% endif %}>Shows</a>
-    <a href="/posts" {% if nav == "posts" %}aria-current="page"{% endif %}>Posts</a>
-    <a href="/comments" {% if nav == "comments" %}aria-current="page"{% endif %}>Comments</a>
-    <a href="/tests" {% if nav == "tests" %}aria-current="page"{% endif %}>A/B tests</a>
-    <a href="/brief" {% if nav == "brief" %}aria-current="page"{% endif %}>Weekly brief</a>
-    <a href="/eras" {% if nav == "eras" %}aria-current="page"{% endif %}>Eras</a>
-    <a href="/admin" {% if nav == "admin" %}aria-current="page"{% endif %}>Admin</a>
+    <a href="{{ ROOT() }}/" {% if nav == "overview" %}aria-current="page"{% endif %}>Overview</a>
+    <a href="{{ ROOT() }}/videos" {% if nav == "videos" %}aria-current="page"{% endif %}>Videos</a>
+    <a href="{{ ROOT() }}/retention" {% if nav == "retention" %}aria-current="page"{% endif %}>Retention</a>
+    <a href="{{ ROOT() }}/titles" {% if nav == "titles" %}aria-current="page"{% endif %}>Titles</a>
+    <a href="{{ ROOT() }}/shows" {% if nav == "shows" %}aria-current="page"{% endif %}>Shows</a>
+    <a href="{{ ROOT() }}/posts" {% if nav == "posts" %}aria-current="page"{% endif %}>Posts</a>
+    <a href="{{ ROOT() }}/comments" {% if nav == "comments" %}aria-current="page"{% endif %}>Comments</a>
+    <a href="{{ ROOT() }}/tests" {% if nav == "tests" %}aria-current="page"{% endif %}>A/B tests</a>
+    <a href="{{ ROOT() }}/brief" {% if nav == "brief" %}aria-current="page"{% endif %}>Weekly brief</a>
+    <a href="{{ ROOT() }}/eras" {% if nav == "eras" %}aria-current="page"{% endif %}>Eras</a>
+    <a href="{{ ROOT() }}/admin" {% if nav == "admin" %}aria-current="page"{% endif %}>Admin</a>
   </nav>
   <nav class="apps" aria-label="The other apps">
     {% if POSTING_URL %}<a href="{{ POSTING_URL }}/" rel="noopener">Posting ↗</a>{% endif %}
     {% if CURATOR_URL %}<a href="{{ CURATOR_URL }}/" rel="noopener">Curator ↗</a>{% endif %}
   </nav>
-  <form method="post" action="/logout"><button class="link" type="submit">Log out</button></form>
+  <form method="post" action="{{ ROOT() }}/logout"><button class="link" type="submit">Log out</button></form>
 </div></header>
 {% endif %}
 <main>

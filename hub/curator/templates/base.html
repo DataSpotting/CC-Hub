@@ -7,26 +7,26 @@
   <link rel="stylesheet" href="{{ static_url('curator.css') }}">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📰</text></svg>">
 </head>
-<body>
+<body data-root="{{ ROOT() }}">
   <header class="topbar">
-    <a class="brand" href="/">📰 News Curator</a>
+    <a class="brand" href="{{ ROOT() }}/">📰 News Curator</a>
     {% block nav %}
     <nav class="nav">
       {% set current = request.url.path %}
       {% set for_you = current == '/' and request.query_params.get('feed') == 'for-you' %}
-      <a href="/" class="{{ 'active' if current == '/' and not for_you and request.query_params.get('feed') not in ('email', 'bubble') }}">Articles</a>
-      <a href="/?feed=for-you" class="{{ 'active' if for_you }}">For you</a>
-      <a href="/?feed=bubble" class="{{ 'active' if current == '/' and request.query_params.get('feed') == 'bubble' }}">Break the bubble</a>
-      {% if email_enabled() %}<a href="/?feed=email" class="{{ 'active' if current == '/' and request.query_params.get('feed') == 'email' }}">Email</a>{% endif %}
-      <a href="/search" class="{{ 'active' if current.startswith('/search') }}">Search the web</a>
-      <a href="/trends" class="{{ 'active' if current.startswith('/trends') }}">Trending</a>
-      <a href="/posts" class="{{ 'active' if current.startswith('/posts') }}">Posts</a>
-      <a href="/ratings" class="{{ 'active' if current.startswith('/ratings') }}">Ratings</a>
-      <a href="/sources" class="{{ 'active' if current.startswith('/sources') }}">Sources &amp; topics</a>
+      <a href="{{ ROOT() }}/" class="{{ 'active' if current == '/' and not for_you and request.query_params.get('feed') not in ('email', 'bubble') }}">Articles</a>
+      <a href="{{ ROOT() }}/?feed=for-you" class="{{ 'active' if for_you }}">For you</a>
+      <a href="{{ ROOT() }}/?feed=bubble" class="{{ 'active' if current == '/' and request.query_params.get('feed') == 'bubble' }}">Break the bubble</a>
+      {% if email_enabled() %}<a href="{{ ROOT() }}/?feed=email" class="{{ 'active' if current == '/' and request.query_params.get('feed') == 'email' }}">Email</a>{% endif %}
+      <a href="{{ ROOT() }}/search" class="{{ 'active' if current.startswith('/search') }}">Search the web</a>
+      <a href="{{ ROOT() }}/trends" class="{{ 'active' if current.startswith('/trends') }}">Trending</a>
+      <a href="{{ ROOT() }}/posts" class="{{ 'active' if current.startswith('/posts') }}">Posts</a>
+      <a href="{{ ROOT() }}/ratings" class="{{ 'active' if current.startswith('/ratings') }}">Ratings</a>
+      <a href="{{ ROOT() }}/sources" class="{{ 'active' if current.startswith('/sources') }}">Sources &amp; topics</a>
       {% for name, url in other_apps() %}<a href="{{ url }}/" class="other-app" rel="noopener">{{ name }} ↗</a>{% endfor %}
     </nav>
     {% if login_enabled() %}
-    <form method="post" action="/logout" class="logout"><button type="submit" class="btn btn-ghost btn-sm">Log out</button></form>
+    <form method="post" action="{{ ROOT() }}/logout" class="logout"><button type="submit" class="btn btn-ghost btn-sm">Log out</button></form>
     {% endif %}
     {% endblock %}
   </header>

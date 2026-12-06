@@ -11,10 +11,10 @@
 </div>
 <div class="filters">
   <div class="seg" role="group" aria-label="Kind">
-    {% for k in KINDS %}<a href="/titles?kind={{ k }}{{ '&period=' ~ period if period != 'all' }}" {% if k == kind %}aria-current="true"{% endif %}>{{ KIND_LONG[k] }} <span class="muted">{{ counts[k] }}</span></a>{% endfor %}
+    {% for k in KINDS %}<a href="{{ ROOT() }}/titles?kind={{ k }}{{ '&period=' ~ period if period != 'all' }}" {% if k == kind %}aria-current="true"{% endif %}>{{ KIND_LONG[k] }} <span class="muted">{{ counts[k] }}</span></a>{% endfor %}
   </div>
   <div class="seg" role="group" aria-label="Published in">
-    {%- for key, (label, _) in PERIODS.items() %}<a href="/titles?kind={{ kind }}&period={{ key }}" {% if key == period %}aria-current="true"{% endif %}>{{ label if key != "all" else "All videos" }}</a>{% endfor %}
+    {%- for key, (label, _) in PERIODS.items() %}<a href="{{ ROOT() }}/titles?kind={{ kind }}&period={{ key }}" {% if key == period %}aria-current="true"{% endif %}>{{ label if key != "all" else "All videos" }}</a>{% endfor %}
   </div>
 </div>
 
@@ -35,7 +35,7 @@
   <p class="note">This finds what goes together, not what causes what: a title about a big story and its wording cannot be told apart. Treat a strong lift as something to test on the next few videos.</p>
 </details>
 
-{% if not yt %}<div class="card"><p>No YouTube data yet. It appears after the first pull; see the <a href="/admin">admin page</a>.</p></div>
+{% if not yt %}<div class="card"><p>No YouTube data yet. It appears after the first pull; see the <a href="{{ ROOT() }}/admin">admin page</a>.</p></div>
 {% elif not result %}<div class="card"><p class="muted">Not enough {{ KIND_LONG[kind]|lower }} here yet: this needs {{ MIN_VIDEOS }} ({{ counts[kind] }} in this view).</p></div>
 {% else %}{% set r = result %}
 <div class="card">

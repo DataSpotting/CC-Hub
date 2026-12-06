@@ -445,9 +445,10 @@ async def compose_page(
             "max_post_images": MAX_POST_IMAGES,
             "prefill_time": prefill_time,
             "prefill": prefill,
-            # From settings, never the address: a link must not be able to name
-            # where a finished picture is sent.
-            "curator_origin": settings.curator_origin.rstrip("/") if back == "1" else "",
+            # Opened by the curator's draft page as a popup: the finished picture goes
+            # back to it. Only ever to this site's own origin (compose.html), so a link
+            # cannot name where a picture is sent.
+            "back_to_curator": back == "1",
             "thread_limits": thread_limits(),
             "hashtag_platforms": hashtag_platforms(),
         },

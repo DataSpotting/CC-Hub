@@ -29,6 +29,7 @@ from starlette.responses import RedirectResponse
 from starlette.routing import Mount, Route
 
 from hub.core.guard import HubGuard
+from hub.core.mount import CURATOR_PREFIX, METRICS_PREFIX
 from hub.curator.web import app as curator_app
 from hub.metrics import run as metrics_run
 from hub.metrics import schema as metrics_schema
@@ -41,8 +42,6 @@ from hub.posting.security import current_user
 
 log = logging.getLogger(__name__)
 
-CURATOR_PREFIX = "/curator"
-METRICS_PREFIX = "/metrics"
 #: Reached without the login: health checks, the files the pages load, and the curator's
 #: export, which checks its own token (the metrics part calls it unattended).
 OPEN_PATHS = (

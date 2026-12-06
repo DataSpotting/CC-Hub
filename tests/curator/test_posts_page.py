@@ -20,13 +20,11 @@ LOCAL = {"origin": "http://127.0.0.1:8001"}
 
 @pytest.fixture
 def droplet(monkeypatch, settings):
-    """Point the page at a fake posting part, and at an address for its Compose page."""
+    """Point the page at a fake posting part."""
     from hub.curator import web
 
-    configured = settings.model_copy(update={"droplet_public_url": "https://droplet.test"})
     fake = FakeDroplet()
-    monkeypatch.setattr(web, "get_settings", lambda: configured)
-    monkeypatch.setattr(web, "make_posting", lambda: fake.client(configured))
+    monkeypatch.setattr(web, "make_posting", lambda: fake.client(settings))
     return fake
 
 
@@ -438,14 +436,14 @@ async def test_the_page_refreshes_stale_platform_rules_from_the_droplet(web, ses
     assert len(asked) == 1, "asked at most once in the window"
 
 
-async def test_draft_makers_return_their_picture_from_the_posting_apps_origin(web, session, droplet):
+async def test_draft_makers_return_their_picture_from_this_sites_own_origin(web, session, droplet):
     await _draft(session)
     page = (await web.get("/posts")).text.replace("&amp;", "&")
-    assert 'id="maker-config" data-origin="https://droplet.test"' in page
-    assert "data-maker=\"https://droplet.test/compose?open=meme&return=1" in page
-    assert "data-maker=\"https://droplet.test/compose?open=card&return=1" in page
+    assert "data-maker=\"/compose?open=meme&return=1" in page
+    assert "data-maker=\"/compose?open=card&return=1" in page
     script = (await web.get("/static/js/posts.js")).text
-    # Only the popup this page opened, from the posting app's origin, is heard.
+    # Only the popup this page opened, from this page's own origin, is heard.
+    assert "const origin = window.location.origin;" in script
     assert "event.origin !== origin" in script and "event.source !== pending.popup" in script
 
 

@@ -17,7 +17,6 @@ from hub.curator import web as web_module
 from hub.curator import window as score_window
 from hub.curator.collection import get_state, set_state
 from hub.curator.config import CuratorSettings, parse_window
-from hub.curator.handoff import compose_url, droplet_origin
 from hub.curator.models import ArticleScore, Trend
 from hub.curator.scoring import OllamaClient, ScoringReport, score_pending
 from hub.curator.timeutils import utcnow
@@ -85,12 +84,6 @@ def test_an_email_feed_token_must_be_its_own_secret(settings):
     assert settings.serve_problems() == []
     same = _settings(settings, email_feed_token="t" * 20, metrics_api_token="t" * 20)
     assert any("EMAIL_FEED_TOKEN" in p for p in same.serve_problems())
-
-
-def test_links_and_the_popup_origin_use_the_public_address(settings):
-    split = _settings(settings, droplet_public_url="https://post.cypherreport.com")
-    assert droplet_origin(split) == "https://post.cypherreport.com"
-    assert compose_url(split, "meme", words="x").startswith("https://post.cypherreport.com/compose?")
 
 
 # --- The scoring window --------------------------------------------------------------

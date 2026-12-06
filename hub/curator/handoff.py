@@ -21,8 +21,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode
 
+from hub.core.mount import POSTING_PREFIX
 from hub.curator import links
 from hub.curator.config import CuratorSettings
 
@@ -59,15 +60,7 @@ class PostingRejected(PostingError):
         return out or [str(self)]
 
 
-def droplet_origin(settings: CuratorSettings) -> str:
-    """scheme://host of the posting app as the browser sees it, which a popup's
-    reply must come from: the public address, not the one this app calls."""
-    parts = urlsplit(settings.droplet_public)
-    return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else ""
-
-
 def compose_url(
-    settings: CuratorSettings,
     tool: str,
     *,
     words: str,
@@ -76,24 +69,19 @@ def compose_url(
     credit: str = "",
     send_back: bool = False,
 ) -> str:
-    """A link into the posting app's Compose page with a story already in it.
+    """A link into posting's Compose page with a story already in it.
 
-    Memes and quote cards are made in that page (in the browser, on top of its
-    photo library and card designs), and it cannot be reached from the droplet
-    back to this PC, so the hand-over is the address itself. ``tool`` is
-    "meme" or "card". Empty when no droplet is configured. A Google News link
-    is left off: it is not one to post. ``send_back`` asks the page, opened as a
-    popup, to hand the finished picture back to this page (``return=1``); the
-    droplet only does so for the origin its own settings name. The browser
-    opens it, so it is the public address (``DROPLET_PUBLIC_URL``).
+    Memes and quote cards are made in that page (in the browser, on top of its photo library
+    and card designs), and the hand-over is the address itself. ``tool`` is "meme" or "card".
+    A Google News link is left off: it is not one to post. ``send_back`` asks the page, opened
+    as a popup, to hand the finished picture back to this page (``return=1``); it does so only
+    to this site's own origin, which is the curator's too.
     """
-    if not settings.droplet_public:
-        return ""
     if links.is_google_news(link):
         link = ""
     params = {"open": tool, **({"return": "1"} if send_back else {}), "words": words[:300], "text": text[:2000], "link": link[:1500],
               "credit": credit[:120]}
-    return f"{settings.droplet_public}/compose?{urlencode({k: v for k, v in params.items() if v})}"
+    return f"{POSTING_PREFIX}/compose?{urlencode({k: v for k, v in params.items() if v})}"
 
 
 @dataclass

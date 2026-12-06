@@ -99,9 +99,6 @@ class CuratorSettings(BaseSettings):
     drafts_per_cycle: int = 10
 
     # --- Posting (the posting part, called in this process: ``hub/curator/handoff.py``) ---
-    #: The address a browser opens posting at: Compose links, and the origin a
-    #: picture handed back from its popup must come from.
-    droplet_public_url: str = ""
     #: The metrics app's own token for this app's read-only export (``curator/export.py``); the same
     #: value goes in the metrics app's admin page or ``CURATOR_API_TOKEN`` there. Blank: export off.
     metrics_api_token: str = ""
@@ -129,7 +126,7 @@ class CuratorSettings(BaseSettings):
     #: Pages (of 50) pulled per run; the rest wait for the next one.
     email_max_pages: int = 10
     #: The metrics app's dashboard (CC-CypherMetrics, e.g. http://192.168.1.208:8002), linked from
-    #: the header beside the posting app (``droplet_public_url``). Blank hides the link.
+    #: the header beside the posting part. Blank hides the link.
     metrics_url: str = ""
     #: Where approved posts go unless a draft says otherwise.
     post_platforms: str = "bluesky,mastodon,facebook,threads"
@@ -161,7 +158,7 @@ class CuratorSettings(BaseSettings):
             self.curator_data_dir = CURATOR_ROOT / "data"
         return self
 
-    @field_validator("ollama_url", "droplet_public_url", "metrics_url", "reader_url")
+    @field_validator("ollama_url", "metrics_url", "reader_url")
     @classmethod
     def _strip_trailing_slash(cls, value: str) -> str:
         return value.strip().rstrip("/")
@@ -208,10 +205,6 @@ class CuratorSettings(BaseSettings):
     @property
     def card_link_platforms(self) -> set[str]:
         return set(_names(self.link_card_platforms))
-
-    @property
-    def droplet_public(self) -> str:
-        return self.droplet_public_url
 
     @property
     def score_window_times(self) -> tuple[time, time] | None:

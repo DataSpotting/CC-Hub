@@ -13,8 +13,9 @@ on PostgreSQL (posting in `public`, the curator's tables prefixed `curator_`, me
 schema of its own, `metrics`; Alembic owns all three), run as one app (`uvicorn hub.main:app`)
 behind one login, and read one `.env`. **Phase 4 is under way** (the operator's "Continue",
 2026-12-06): the HTTP calls between the parts become direct calls. Done: the curator hands posts
-to posting directly ("Direct calls (phase 4)" below). Still HTTP to the process itself: metrics'
-pulls (`/api/export/*`) and the meme popup's origin settings. Phases 5 and 6 wait for the operator.
+to posting directly, and the meme and quote card popup is same-origin ("Direct calls (phase 4)"
+below). Still HTTP to the process itself: metrics' pulls (`/api/export/*`). Phases 5 and 6 wait
+for the operator.
 
 **The original repositories are never touched**: DataSpotting/CC-SocialPosting,
 CC-NewsCurator, CC-CypherMetrics and CC-CyWebsite (the operator's rule). CC-Hub was built from
@@ -254,9 +255,7 @@ app's many absolute addresses and the curator's links into Compose are unchanged
   a loop that dies is logged, never a reason to stop posting.
 - **Metrics still calls the other parts over HTTP, to the process itself** (until the rest of
   phase 4): it pulls `http://127.0.0.1:8080` and `.../curator` (its defaults now). The curator's
-  hand-off is a direct call now (below). `CURATOR_ORIGIN` is the curator page's address
-  (`.../curator`): posting's header links to it, and the meme popup posts back to it, where only
-  its origin counts (`postMessage` reads the origin of the URL it is given).
+  hand-off and the meme popup need no addresses now (below).
 - **Header links.** Metrics' `POSTING_APP_URL` defaults to `/` and `CURATOR_APP_URL` to
   `/curator`; `_header_link` keeps posting's root as "" (a link), None hides one. The curator
   and posting read `METRICS_URL=/metrics`.
@@ -338,6 +337,20 @@ is always there now, so the sync stage and the page's rules refresh always run.
   everywhere, so no curator test can reach posting's database, and the `web` fixture waits for
   background sends before the next test truncates the tables. `calls` records `hand_over`,
   `validate`, `store_photo`, `statuses`, `reschedule <id>`, `cancel <id>` and `sleep <s>`.
+
+**The meme and quote card popup is same-origin** (`hub/core/mount.py`: `POSTING_PREFIX` "",
+`CURATOR_PREFIX` "/curator", `METRICS_PREFIX` "/metrics", the hub's own mount points, now read by
+the parts too). A draft's "Make a meme / quote card" opens posting's Compose at
+`/compose?...&return=1` (`handoff.compose_url`, no settings); Compose, when `return=1` and it has an
+opener, `postMessage`s the finished picture to `window.location.origin`, and the curator's
+`posts.js` accepts a message only from the popup it opened and from its own origin. One site, so
+the target is fixed by the page itself and no address can name where a picture goes -- the reason
+`CURATOR_ORIGIN` was a setting is gone, and so are it, `DROPLET_PUBLIC_URL`, `droplet_origin` and
+the `#maker-config` element. Posting's header links to the curator through `CURATOR_PREFIX`; the
+curator's links to posting always and to metrics when `METRICS_URL` is set. The plan said "a
+dialog on the draft page"; the popup was kept because the makers are posting's pages and scripts,
+and moving them is phase 5's deduplication. Checked in Chromium: a picture delivered in the popup
+lands in the draft's photos.
 
 ## Decided by the operator (2026-12-06)
 

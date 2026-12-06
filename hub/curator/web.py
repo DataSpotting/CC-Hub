@@ -30,7 +30,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from hub.core import mount
-from hub.core.mount import ROOT, RootPathMiddleware, route_path
+from hub.core.mount import POSTING_PREFIX, ROOT, RootPathMiddleware, route_path
 from hub.curator import (
     ab,
     database,
@@ -68,7 +68,6 @@ from hub.curator.handoff import (
     PostingError,
     PostingRejected,
     compose_url,
-    droplet_origin,
 )
 from hub.curator.ingest import normalise_url, store_articles, url_hash
 from hub.curator.jobs import ALL_STAGES, CuratorScheduler
@@ -164,14 +163,14 @@ templates.env.globals["tone_label"] = tones.label
 templates.env.filters["local"] = format_local
 templates.env.globals["unscored_reason"] = scoring.unscored_reason
 templates.env.globals["latest_reading"] = posting.latest_reading
-templates.env.globals["droplet_origin"] = lambda: droplet_origin(get_settings())
-templates.env.globals["compose_url"] = lambda tool, **kw: compose_url(get_settings(), tool, **kw)
-# The other two apps, linked from the header. Only the posting app's *public* address is a link
-# a browser can open (DROPLET_URL may be Docker-internal); blank hides a link.
+templates.env.globals["compose_url"] = compose_url
+# The other two parts, linked from the header: posting at the hub's root, and metrics where
+# METRICS_URL says (blank hides it).
 templates.env.globals["email_enabled"] = lambda: bool(get_settings().email_feed_url.strip())
 templates.env.globals["email_has_real_link"] = email_feed.has_real_link
 templates.env.globals["other_apps"] = lambda: [
-    (name, url) for name, url in (("Posting", get_settings().droplet_public_url), ("Metrics", get_settings().metrics_url)) if url
+    (name, f"{url}/") for name, url in (("Posting", POSTING_PREFIX), ("Metrics", get_settings().metrics_url.rstrip("/")))
+    if name == "Posting" or url
 ]
 
 

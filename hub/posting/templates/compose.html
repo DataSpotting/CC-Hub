@@ -425,11 +425,12 @@ document.getElementById('find-gif').addEventListener('click', function () {
 });
 
 // Opened from the news curator: the finished picture goes back to the draft that
-// asked for it instead of into a post here. The origin comes from the server.
-const curatorOrigin = {{ curator_origin|tojson }};
+// asked for it instead of into a post here. The curator is part of this site, so the
+// picture goes only to this origin: an opener on any other site is never sent it.
+const backToCurator = {{ back_to_curator|tojson }};
 function deliver(files, fallback, more) {
-  if (curatorOrigin && window.opener && !window.opener.closed) {
-    window.opener.postMessage({ type: 'curator-image', files: Array.from(files) }, curatorOrigin);
+  if (backToCurator && window.opener && !window.opener.closed) {
+    window.opener.postMessage({ type: 'curator-image', files: Array.from(files) }, window.location.origin);
     // "Make another" keeps this window, and the maker in it, open.
     if (!more) window.close();
     return;

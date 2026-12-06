@@ -15,6 +15,12 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 _root: ContextVar[str] = ContextVar("hub_root_path", default="")
 
+#: Where each part lives in the hub (``hub.main`` mounts them here), so a part can link to
+#: another without a setting: posting at the root, the others under their prefixes.
+POSTING_PREFIX = ""
+CURATOR_PREFIX = "/curator"
+METRICS_PREFIX = "/metrics"
+
 
 def ROOT() -> str:  # upper case: read like a constant in templates, {{ ROOT() }}/posts
     """The current request's mount prefix: "" on its own, "/curator" in the hub."""

@@ -10,6 +10,7 @@ import os
 
 from fastapi.templating import Jinja2Templates
 
+from hub.core.mount import CURATOR_PREFIX
 from hub.posting.config import PACKAGE_DIR, settings
 from hub.posting.services import post_kinds
 from hub.posting.timeutils import format_local, format_local_input, humanize_delta
@@ -22,9 +23,10 @@ templates.env.filters["relative"] = humanize_delta
 
 templates.env.globals["app_timezone"] = settings.app_timezone
 templates.env.globals["dry_run"] = settings.dry_run
-# The other two apps, linked from the header; blank hides a link.
+# The other two parts, linked from the header; a blank METRICS_URL hides that link. The
+# curator is always where the hub mounts it.
 templates.env.globals["metrics_url"] = settings.metrics_url.rstrip("/")
-templates.env.globals["curator_url"] = settings.curator_origin.rstrip("/")
+templates.env.globals["curator_url"] = CURATOR_PREFIX
 
 
 STATIC_ROOT = PACKAGE_DIR / "static"

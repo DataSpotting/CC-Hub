@@ -158,13 +158,11 @@ document.querySelectorAll('form.draft-edit').forEach(function (form) {
   }
 });
 
-// "Make a meme / quote card": the posting app's maker opens in a popup and sends the
-// finished picture back, which joins this draft's photos like a pasted one. Only the
-// popup this page opened, from the posting app's own origin, is listened to.
+// "Make a meme / quote card": posting's maker opens in a popup and sends the finished
+// picture back, which joins this draft's photos like a pasted one. Posting is this same
+// site, so only the popup this page opened, from this page's own origin, is listened to.
 (function () {
-  const config = document.getElementById('maker-config');
-  const origin = config ? config.dataset.origin : '';
-  if (!origin) return;
+  const origin = window.location.origin;
   let pending = null;
 
   document.addEventListener('click', function (event) {

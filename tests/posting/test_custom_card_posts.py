@@ -542,19 +542,12 @@ async def test_compose_takes_a_story_from_the_curator(client):
     assert "openQuoteCard(function (files) { if (photoDrop) photoDrop.add(files); }, {\n      text:" not in plain
 
 
-async def test_a_maker_opened_by_the_curator_sends_its_picture_back_to_the_configured_origin(
-    client, monkeypatch
-):
-    from hub.posting.config import settings
-
+async def test_a_maker_opened_by_the_curator_sends_its_picture_back_to_this_origin_only(client):
     asked = {"words": "Rates", "open": "meme", "return": "1"}
-    off = (await client.get("/compose", params=asked)).text
-    assert "const curatorOrigin = \"\";" in off
-
-    monkeypatch.setattr(settings, "curator_origin", "http://127.0.0.1:8001/")
     on = (await client.get("/compose", params=asked)).text
-    assert 'const curatorOrigin = "http://127.0.0.1:8001";' in on
-    # Only when the curator asked, and never from the address.
-    assert 'const curatorOrigin = "";' in (await client.get("/compose")).text
+    assert "const backToCurator = true;" in on
+    # The curator is part of this site: the picture goes to this origin, never one named.
+    assert "postMessage({ type: 'curator-image', files: Array.from(files) }, window.location.origin)" in on
+    assert "const backToCurator = false;" in (await client.get("/compose")).text
     evil = (await client.get("/compose", params={**asked, "origin": "https://evil.example"})).text
     assert "evil.example" not in evil

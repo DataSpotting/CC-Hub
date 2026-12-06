@@ -126,7 +126,7 @@ def test_an_older_google_id_carries_the_address_itself():
 
     raw = b"\x08\x13\x22\x1fhttps://www.example.com/story\xd2\x01\x00"
     article_id = base64.urlsafe_b64encode(raw).decode().rstrip("=")
-    assert links._from_id(article_id) == "https://www.example.com/story"
+    assert links.from_id(article_id) == "https://www.example.com/story"
 
 
 async def test_a_newer_google_link_is_traded_for_the_address():

@@ -12,6 +12,8 @@ import httpx
 import pytest
 from sqlalchemy import select
 
+from hub.core import article_text as core_reader
+from hub.core import netguard
 from hub.core import tones as summary_tones
 from hub.posting.config import settings
 from hub.posting.models import ScheduledPost
@@ -44,7 +46,7 @@ def setup(monkeypatch):
     async def resolve(host):
         return ["10.0.0.5"] if host.endswith(".internal") else ["93.184.216.34"]
 
-    monkeypatch.setattr(article_text, "resolve_addresses", resolve)
+    monkeypatch.setattr(netguard, "resolve_addresses", resolve)
 
 
 def web(replies: list[dict] | None = None, seen: list | None = None, page: str = ARTICLE_HTML, status: int = 200):
@@ -96,9 +98,9 @@ def test_a_closing_pointer_to_a_link_is_left_off_so_the_article_does_not_look_cu
             + "<p>The team will keep testing smaller antennas. To learn more about NASA\u2019s "
               "Artemis program, visit:</p>"
             + '<p><a href="https://www.nasa.gov/artemis">https://www.nasa.gov/artemis</a></p></article>')
-    text = article_text.judge(article_text.extract(html))
+    text = core_reader.judge(core_reader.extract(html), core_reader.COMPOSE)
     assert text.endswith("The team will keep testing smaller antennas.") and "visit:" not in text
-    assert article_text._without_dangling(["A whole sentence of the story.", "Read more:"]) == ["A whole sentence of the story."]
+    assert core_reader._without_dangling(["A whole sentence of the story.", "Read more:"]) == ["A whole sentence of the story."]
     assert "does not make it incomplete" in summary.system_prompt("NASA", "neutral", [])
 
 
@@ -106,7 +108,7 @@ async def test_a_name_that_cannot_be_looked_up_says_so_rather_than_not_public(mo
     async def no_dns(host):
         raise OSError(-2, "Name or service not known")
 
-    monkeypatch.setattr(article_text, "resolve_addresses", no_dns)
+    monkeypatch.setattr(netguard, "resolve_addresses", no_dns)
     with pytest.raises(article_text.ArticleUnreadable, match=r"www\.nasa\.gov could not be looked up"):
         await article_text.read("https://www.nasa.gov/a", transport=httpx.MockTransport(lambda r: httpx.Response(200)))
 
@@ -121,8 +123,8 @@ async def test_only_public_addresses_are_fetched_redirects_included():
     with pytest.raises(article_text.ArticleUnreadable, match="not a public web page"):
         await article_text.read("https://news.example.com/a", transport=httpx.MockTransport(handler))
     assert asked == ["https://news.example.com/a"]
-    assert not await article_text.is_public("http://localhost:8080/")
-    assert not await article_text.is_public("https://news.example.com:8443/a")
+    assert not await netguard.is_public("http://localhost:8080/")
+    assert not await netguard.is_public("https://news.example.com:8443/a")
 
 
 async def test_an_old_google_news_link_is_traded_for_the_articles_own():

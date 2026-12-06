@@ -106,7 +106,7 @@ class CuratorSettings(BaseSettings):
     email_feed_token: str = ""
     #: The PC's page reader (``pagereader/``), e.g. http://192.168.1.77:11435: a real
     #: Chrome there reads an article for a summary when a site refuses this app or
-    #: sends too little (``curator/pcreader.py``). Blank: never asked. The token is
+    #: sends too little (``hub/core/pagereader.py``). Blank: never asked. The token is
     #: the reader's own, the same value as READER_TOKEN on the PC.
     reader_url: str = ""
     reader_token: str = ""

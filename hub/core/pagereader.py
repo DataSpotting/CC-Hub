@@ -1,12 +1,15 @@
-"""Asking the PC's page reader for an article this app could not read.
+"""Asking the PC's page reader for a page the hub could not read itself.
 
-The reader lives in the curator's repository (``pagereader/``): a real Chrome on the
-operator's PC, logged in to their subscriptions. Some sites refuse anything but a
-person's browser -- The Atlantic answered 403 for a gift link, browser headers or
-not, while the PC's Chrome read it whole (2026-12-05). ``article_text.read`` asks it
-only after its own request was refused or came back short, and only when "Summarise
-this link" is pressed. What comes back is judged exactly like a page fetched here.
-The curator asks the same reader the same way (its ``curator/pcreader.py``).
+The reader lives in CC-NewsCurator (``pagereader/``): a real Chrome on the operator's PC,
+logged in to their subscriptions. Some sites refuse anything but a person's browser -- The
+Atlantic answered 403 for a gift link, browser headers or not, while the PC's Chrome read it
+whole (2026-12-05). ``article_text.read_page`` asks it only after its own request was refused
+or came back short, and only for a summary the operator asked for (the curator's Draft a
+summary, Compose's "Summarise this link"). What comes back is judged exactly like a page
+fetched here.
+
+Like Ollama, it needs the PC on; a PC that is off fails fast (``CONNECT_SECONDS``) and the
+error says so. The curator and posting each had a copy of this client until phase 5.
 """
 
 from __future__ import annotations
@@ -15,8 +18,6 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 import httpx
-
-from hub.posting.config import settings
 
 CONNECT_SECONDS = 5.0
 #: The reader allows a page 75 seconds; this waits a little longer for its answer.
@@ -36,25 +37,34 @@ class ReaderPage:
     html: str
 
 
-def configured() -> bool:
-    return bool(settings.reader_url.strip() and settings.reader_token.strip())
+@dataclass(frozen=True)
+class Reader:
+    """Where the reader is (``READER_URL``) and its key (``READER_TOKEN``)."""
+
+    url: str
+    token: str
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.url.strip() and self.token.strip())
+
+    @property
+    def base(self) -> str:
+        return self.url.strip().rstrip("/")
 
 
-def _base() -> str:
-    return settings.reader_url.strip().rstrip("/")
-
-
-async def read(url: str, *, transport: httpx.AsyncBaseTransport | None = None) -> ReaderPage:
+async def read(url: str, reader: Reader, *, user_agent: str | None = None,
+               transport: httpx.AsyncBaseTransport | None = None) -> ReaderPage:
     """The page at ``url`` as the PC's Chrome sees it. Raises ReaderUnavailable."""
-    where = urlsplit(_base()).netloc or _base()
+    where = urlsplit(reader.base).netloc or reader.base
+    headers = {"Authorization": f"Bearer {reader.token.strip()}"}
+    if user_agent:
+        headers["User-Agent"] = user_agent
     try:
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(READ_SECONDS, connect=CONNECT_SECONDS), transport=transport,
         ) as client:
-            response = await client.post(
-                f"{_base()}/read", json={"url": url},
-                headers={"Authorization": f"Bearer {settings.reader_token.strip()}"},
-            )
+            response = await client.post(f"{reader.base}/read", json={"url": url}, headers=headers)
     except httpx.ConnectTimeout:
         raise ReaderUnavailable(f"the PC did not answer at {where} (it is off or asleep, "
                                 "or a firewall is dropping the call).") from None

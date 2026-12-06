@@ -13,6 +13,7 @@ import httpx
 import pytest
 from PIL import Image
 
+from hub.core import netguard
 from hub.posting.services import posting_service
 from hub.posting.services.platforms import bluesky
 from hub.posting.services.platforms.base import PostContent, PostResult
@@ -65,7 +66,7 @@ def adapter_with(monkeypatch, handler):
         return client, SimpleNamespace(handle="me.bsky.social")
 
     monkeypatch.setattr(adapter, "_client", logged_in)
-    monkeypatch.setattr(bluesky, "resolve_addresses", _resolves_public)
+    monkeypatch.setattr(netguard, "resolve_addresses", _resolves_public)
     return adapter, client
 
 
@@ -236,7 +237,7 @@ def _card_fetches(monkeypatch, handler):
             return httpx.Response(500)
         return handler(request)
 
-    monkeypatch.setattr(bluesky, "resolve_addresses", _resolve)
+    monkeypatch.setattr(netguard, "resolve_addresses", _resolve)
     return httpx.MockTransport(recording), seen
 
 
@@ -297,7 +298,7 @@ async def test_a_card_image_on_a_private_address_is_not_fetched(monkeypatch):
         seen.append(str(request.url))
         return httpx.Response(200, content=b"\xff\xd8", headers={"content-type": "image/jpeg"})
 
-    monkeypatch.setattr(bluesky, "resolve_addresses", _resolve)
+    monkeypatch.setattr(netguard, "resolve_addresses", _resolve)
     transport = httpx.MockTransport(handler)
     assert await bluesky.fetch_thumbnail("http://router.example/cam.jpg", transport) is None
     assert seen == []
@@ -308,5 +309,5 @@ async def test_a_host_that_does_not_resolve_is_not_fetched(monkeypatch):
     async def fails(host):
         raise OSError("no such host")
 
-    monkeypatch.setattr(bluesky, "resolve_addresses", fails)
+    monkeypatch.setattr(netguard, "resolve_addresses", fails)
     assert not await bluesky._public("https://nowhere.example/a")

@@ -11,10 +11,8 @@ from __future__ import annotations
 
 import asyncio
 import io
-import ipaddress
 import logging
 import re
-import socket
 import unicodedata
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -26,6 +24,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from hub.core import netguard
 from hub.posting.services.platforms.base import (
     MAX_COMMENTS,
     SENT_THEN_LOST,
@@ -147,38 +146,14 @@ def _web(url: str | None) -> bool:
     return parts.scheme in ("http", "https") and bool(parts.hostname)
 
 
-async def resolve_addresses(host: str) -> list[str]:
-    """Every address ``host`` resolves to. A function so tests can swap it."""
-    infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
-    return [info[4][0] for info in infos]
-
-
 async def _public(url: str) -> bool:
-    """Whether ``url`` is http(s) on the usual ports, to a host whose every
-    address is on the public internet.
+    """Whether ``url`` may be fetched for a card (``hub.core.netguard``, the hub's one check).
 
-    The page and its og:image are whatever a news story links to, and the
-    image is uploaded to Bluesky for anyone to see -- so without this a page
-    could point the app at the router, the home network or another container
-    and have the answer posted. Every address must be public, or a host that
-    also resolves to 192.168.x.x would pass.
+    The page and its og:image are whatever a news story links to, and the image is uploaded
+    to Bluesky for anyone to see -- so without this a page could point the app at the router,
+    the home network or another container and have the answer posted.
     """
-    if not _web(url):
-        return False
-    parts = urlsplit(url)
-    try:
-        port = parts.port
-    except ValueError:
-        return False
-    if port not in (None, 80, 443):
-        return False
-    try:
-        addresses = await resolve_addresses(parts.hostname)
-        return bool(addresses) and all(
-            ipaddress.ip_address(address.split("%")[0]).is_global for address in addresses
-        )
-    except (OSError, UnicodeError, ValueError):
-        return False
+    return _web(url) and await netguard.is_public(url)
 
 
 @asynccontextmanager

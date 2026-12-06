@@ -7,7 +7,8 @@ import json
 import httpx
 import pytest
 
-from hub.curator import fulltext, pcreader
+from hub.core import netguard
+from hub.curator import fulltext
 from hub.curator.config import get_settings
 from tests.curator.test_summaries import ARTICLE_HTML
 
@@ -20,7 +21,7 @@ def public(monkeypatch):
     async def resolve(host):
         return ["10.0.0.5"] if host.endswith(".internal") else ["151.101.1.1"]
 
-    monkeypatch.setattr(fulltext, "resolve_addresses", resolve)
+    monkeypatch.setattr(netguard, "resolve_addresses", resolve)
 
 
 def on(**extra):
@@ -95,4 +96,4 @@ async def test_without_a_reader_the_refusal_says_what_to_do():
         "Couldn't read full article: the site refused (HTTP 403) -- a paywall, or a block on "
         "automated reading. Paste a gift link into the Link box, or summarise it yourself."
     )
-    assert not pcreader.configured(on(reader_token=" "))
+    assert not fulltext.page_reader(on(reader_token=" ")).configured

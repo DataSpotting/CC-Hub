@@ -7,8 +7,9 @@ import json
 import httpx
 import pytest
 
+from hub.core import netguard
 from hub.posting.config import settings
-from hub.posting.services import article_text, page_reader
+from hub.posting.services import article_text
 from tests.posting.test_summary import ARTICLE_HTML
 
 URL = "https://www.theatlantic.com/ideas/2026/12/x/?gift=abc"
@@ -20,7 +21,7 @@ def setup(monkeypatch):
     async def resolve(host):
         return ["10.0.0.5"] if host.endswith(".internal") else ["151.101.1.1"]
 
-    monkeypatch.setattr(article_text, "resolve_addresses", resolve)
+    monkeypatch.setattr(netguard, "resolve_addresses", resolve)
     monkeypatch.setattr(settings, "reader_url", "http://pc.test:11435/")
     monkeypatch.setattr(settings, "reader_token", TOKEN)
 
@@ -73,7 +74,7 @@ async def test_chrome_refused_too_or_without_a_reader_the_old_advice(monkeypatch
     with pytest.raises(article_text.ArticleUnreadable, match="refused the server and the PC's Chrome too"):
         await article_text.read(URL, transport=web(reader={"status": 403, "url": URL, "html": "<p>No</p>"}))
     monkeypatch.setattr(settings, "reader_token", "")
-    assert not page_reader.configured()
+    assert not article_text.page_reader().configured
     with pytest.raises(article_text.ArticleUnreadable) as caught:
         await article_text.read(URL, transport=web())
     assert str(caught.value).endswith("a block on automated reading. Try a gift link, or write the summary yourself.")

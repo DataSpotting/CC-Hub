@@ -10,7 +10,9 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from hub.curator import drafting, export, fulltext, jobs, links, posting, scoring, tones
+from hub.core import article_text as core_reader
+from hub.core import netguard, tones
+from hub.curator import drafting, export, fulltext, jobs, links, posting, scoring
 from hub.curator.collection import get_state
 from hub.curator.models import Article, PublishedPost
 from tests.curator.conftest import NOW, make_article, make_source
@@ -34,7 +36,7 @@ def public(monkeypatch):
     async def resolve(host):
         return ["10.0.0.5"] if host.endswith(".internal") else ["93.184.216.34"]
 
-    monkeypatch.setattr(fulltext, "resolve_addresses", resolve)
+    monkeypatch.setattr(netguard, "resolve_addresses", resolve)
 
 
 def page(handler):
@@ -45,7 +47,7 @@ def page(handler):
 
 
 def test_the_main_text_is_the_articles_paragraphs_not_the_page_around_them():
-    text = fulltext.judge(fulltext.extract(ARTICLE_HTML))
+    text = core_reader.judge(core_reader.extract(ARTICLE_HTML), core_reader.DRAFT)
     assert "98 gigawatts" in text and "Paragraph 5." in text
     assert "Subscribe today" not in text and "Copyright" not in text and "Advertisement" not in text
 
@@ -54,22 +56,22 @@ def test_json_ld_article_body_is_used_and_a_paywall_mark_with_little_text_is_ref
     body = PARAGRAPH * 10
     html = ('<script type="application/ld+json">' + json.dumps(
         {"@graph": [{"@type": "NewsArticle", "articleBody": body}]}) + "</script><p>Teaser only.</p>")
-    assert fulltext.judge(fulltext.extract(html)).startswith("ERCOT now expects")
+    assert core_reader.judge(core_reader.extract(html), core_reader.DRAFT).startswith("ERCOT now expects")
 
     walled = ('<script type="application/ld+json">' + json.dumps(
         {"@type": "NewsArticle", "isAccessibleForFree": "False"}) + "</script><article>"
         + f"<p>{PARAGRAPH}</p><p>{PARAGRAPH}</p><p>{PARAGRAPH}</p><p>{PARAGRAPH}</p></article>")
     with pytest.raises(fulltext.ArticleUnreadable) as caught:
-        fulltext.judge(fulltext.extract(walled))
+        core_reader.judge(core_reader.extract(walled), core_reader.DRAFT)
     assert str(caught.value).startswith("Couldn't read full article: it is behind a paywall")
 
 
 def test_a_subscription_notice_or_too_little_text_is_not_an_article():
     notice = f"<article><p>{PARAGRAPH}</p><p>{PARAGRAPH}</p><p>Subscribe to continue reading this story today.</p></article>"
     with pytest.raises(fulltext.ArticleUnreadable, match="paywall"):
-        fulltext.judge(fulltext.extract(notice))
+        core_reader.judge(core_reader.extract(notice), core_reader.DRAFT)
     with pytest.raises(fulltext.ArticleUnreadable, match="only a few lines"):
-        fulltext.judge(fulltext.extract(f"<p>{PARAGRAPH}</p>"))
+        core_reader.judge(core_reader.extract(f"<p>{PARAGRAPH}</p>"), core_reader.DRAFT)
 
 
 async def test_a_refusal_is_couldnt_read_full_article(public):
@@ -94,7 +96,7 @@ async def test_only_public_addresses_are_fetched_redirects_included(public):
         await fulltext.fetch_text("https://news.example.com/a", transport=page(handler))
     assert asked == ["https://news.example.com/a"], "the private hop is never requested"
     for url in ("http://localhost:8080/", "https://news.example.com:8443/a", "file:///etc/passwd"):
-        assert not await fulltext.is_public(url)
+        assert not await netguard.is_public(url)
 
 
 def test_a_closing_pointer_to_a_link_is_left_off_so_the_article_does_not_look_cut():
@@ -105,9 +107,9 @@ def test_a_closing_pointer_to_a_link_is_left_off_so_the_article_does_not_look_cu
             + "<p>The team will keep testing smaller antennas. To learn more about NASA\u2019s "
               "Artemis program, visit:</p>"
             + '<p><a href="https://www.nasa.gov/artemis">https://www.nasa.gov/artemis</a></p></article>')
-    text = fulltext.judge(fulltext.extract(html))
+    text = core_reader.judge(core_reader.extract(html), core_reader.DRAFT)
     assert text.endswith("The team will keep testing smaller antennas.") and "visit:" not in text
-    assert fulltext._without_dangling(["A whole sentence of the story.", "Read more:"]) == ["A whole sentence of the story."]
+    assert core_reader._without_dangling(["A whole sentence of the story.", "Read more:"]) == ["A whole sentence of the story."]
     assert "does not make it incomplete" in drafting.summary_system("NASA", 500, "neutral")
 
 
@@ -115,7 +117,7 @@ async def test_a_name_that_cannot_be_looked_up_says_so_rather_than_not_public(mo
     async def no_dns(host):
         raise OSError(-2, "Name or service not known")
 
-    monkeypatch.setattr(fulltext, "resolve_addresses", no_dns)
+    monkeypatch.setattr(netguard, "resolve_addresses", no_dns)
     with pytest.raises(fulltext.ArticleUnreadable, match=r"www\.nasa\.gov could not be looked up"):
         await fulltext.fetch_text("https://www.nasa.gov/a", transport=page(lambda r: httpx.Response(200)))
 

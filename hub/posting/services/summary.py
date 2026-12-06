@@ -1,6 +1,6 @@
 """Compose's "Summarise this link": a briefing of an article, in a tone the operator picks.
 
-The page is read first (``services/article_text.py``); the model then writes
+The page is read first (``hub/core/article_text.py``); the model then writes
 connected prose of at most ``MAX_CHARS`` characters, the way an aide briefs a CEO
 or a politician -- never a list of highlights -- crediting the outlet "according
 to ...". The curator writes its summaries to the same rules (its
